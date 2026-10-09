@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="popup.css">
+  <title>Muse Account Switcher</title>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span class="dot"></span>
+      <strong>Muse 账号切换</strong>
+    </div>
+    <button id="tab-settings" class="icon-btn" title="设置">⚙</button>
+  </header>
+
+  <div id="status" class="status" hidden></div>
+
+  <main id="view-main">
+    <div class="save-row">
+      <input id="new-name" type="text" placeholder="当前登录的账号叫什么" maxlength="40">
+      <button id="btn-save" class="primary">保存当前</button>
+    </div>
+    <p id="tab-hint" class="hint" hidden>
+      没检测到 muse.ai 标签页。先打开 <a href="#" id="open-muse">muse.ai</a> 再保存，否则只能存 cookie。
+    </p>
+
+    <ul id="profiles" class="profiles"></ul>
+    <p id="empty" class="empty" hidden>还没有保存的账号。登录一个账号后点「保存当前」。</p>
+
+    <footer>
+      <button id="btn-logout" class="ghost danger">清空登录态</button>
+      <div class="spacer"></div>
+      <button id="btn-export" class="ghost">导出</button>
+      <button id="btn-import" class="ghost">导入</button>
+      <input id="file-import" type="file" accept="application/json" hidden>
+    </footer>
+  </main>
+
+  <main id="view-settings" hidden>
+    <button id="back" class="ghost back">← 返回</button>
+
+    <label class="row">
+      <input id="opt-meta" type="checkbox">
+      <span>
+        一起切换 Meta 账号态（facebook.com / meta.ai）
+        <em>muse.ai 登录走 Meta 账号体系。如果切号后还是被要求验证，打开这个。会请求额外权限。</em>
+      </span>
+    </label>
+
+    <label class="row">
+      <input id="opt-idb" type="checkbox">
+      <span>
+        快照 IndexedDB <b>（实验性）</b>
+        <em>Meta 前端会往 IndexedDB 写缓存。里面的 Blob 等值无法序列化，只能尽力而为。</em>
+      </span>
+    </label>
+
+    <label class="row">
+      <input id="opt-clear-idb" type="checkbox">
+      <span>
+        切换时清空 IndexedDB
+        <em>不确定 session 是否存在 IndexedDB 时别开，可能导致切换后直接登出。</em>
+      </span>
+    </label>
+
+    <div class="row block">
+      <button id="btn-inspect" class="ghost">看看当前存了什么</button>
+      <pre id="inspect-out" hidden></pre>
+    </div>
+
+    <p class="warn">
+      档案以明文存在 <code>chrome.storage.local</code>，等同于 bearer token。
+      别在不信任的机器上用，导出的 JSON 同理。
+    </p>
+  </main>
+
+  <script src="popup.js"></script>
+</body>
+</html>
