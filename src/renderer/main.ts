@@ -22,6 +22,8 @@ let localToast: { text: string; isError: boolean } | null = null;
 let toastTimer: number | null = null;
 
 // Local UI state
+let sidebarCollapsed = false;
+let accountSearch = "";
 let skillsTab: "skills" | "plugins" = "skills";
 let skillSearch = "";
 let selectedGroupTargets: MemberKey[] = [];
@@ -30,12 +32,12 @@ let groupDraftInput = "";
 let syncPassphrase = "";
 
 const AVATAR_GRADIENTS = [
-  "linear-gradient(135deg, #4f46e5, #7c3aed)",
-  "linear-gradient(135deg, #0284c7, #2563eb)",
-  "linear-gradient(135deg, #059669, #0d9488)",
-  "linear-gradient(135deg, #d97706, #ea580c)",
-  "linear-gradient(135deg, #db2777, #9333ea)",
-  "linear-gradient(135deg, #0891b2, #4f46e5)",
+  "linear-gradient(135deg, #0058d6, #2589ff)",
+  "linear-gradient(135deg, #0284c7, #06b6d4)",
+  "linear-gradient(135deg, #059669, #10b981)",
+  "linear-gradient(135deg, #d97706, #f59e0b)",
+  "linear-gradient(135deg, #4f46e5, #6366f1)",
+  "linear-gradient(135deg, #0f766e, #0284c7)",
 ];
 
 function avatarGradientFor(seed: string): string {
@@ -105,6 +107,9 @@ type ModalState =
       extraDanger: string;
       cooldownMs: number;
       intervalMins: number;
+    }
+  | {
+      kind: "update";
     };
 
 let modal: ModalState = null;
@@ -144,6 +149,12 @@ async function openModal(next: ModalState): Promise<void> {
   render();
 }
 
+async function toggleSidebar(): Promise<void> {
+  sidebarCollapsed = !sidebarCollapsed;
+  await api.setSidebarCollapsed(sidebarCollapsed);
+  render();
+}
+
 async function runAction<T>(fn: () => Promise<T>, successMsg?: string): Promise<T | null> {
   try {
     const res = await fn();
@@ -178,34 +189,88 @@ function getActiveAccount(): MuseAccountRecord | null {
   return snapshot.accounts.find((a) => a.id === snapshot!.activeAccountId) || null;
 }
 
-// ------------------------------------------------------------------ Render Sections
+function formatBytes(bytes?: number | null): string {
+  if (!bytes || bytes <= 0) return "";
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
-function renderRail(): string {
-  const sec = snapshot?.activeSection ?? "accounts";
+function sectionHasSidebar(sec: AppSection): boolean {
+  return sec === "accounts" || sec === "groups" || sec === "skills_plugins";
+}
+
+// ------------------------------------------------------------------ Unified Top Bar
+
+function renderTopBar(): string {
+  if (!snapshot) return "";
+  const sec = snapshot.activeSection;
   const isDark = document.documentElement.dataset.theme === "dark";
-  const navBtn = (section: AppSection, ico: string, label: string) => `
-    <button class="rail-btn ${sec === section ? "active" : ""}" data-nav="${section}" title="${label}">
-      <span class="rail-ico">${ico}</span>
-      <span>${label}</span>
-    </button>
-  `;
+  const hasSidebar = sectionHasSidebar(sec);
+  const upd = snapshot.updateState;
+
+  let updateBtnHtml = "";
+  if (upd?.status === "downloading" || upd?.status === "installing") {
+    const pct = Math.round((upd.progress || 0) * 100);
+    updateBtnHtml = `<button class="update-pill" id="btn-open-update-modal" data-no-drag="1">${ICO.download} 更新中 ${pct}%</button>`;
+  } else if (upd?.hasUpdate && upd.latestVersion) {
+    updateBtnHtml = `<button class="update-pill" id="btn-open-update-modal" data-no-drag="1" title="发现新版本，点击查看并自动更新">${ICO.sparkles} 新版 v${esc(upd.latestVersion)}</button>`;
+  }
+
+  let primaryCta = `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.plus} 添加账号</button>`;
+  if (sec === "groups") {
+    primaryCta = `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.plus} 新建群聊</button>`;
+  } else if (sec === "skills_plugins") {
+    primaryCta =
+      skillsTab === "skills"
+        ? `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.plus} 新建 Skill</button>`
+        : `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.plus} 安装插件</button>`;
+  } else if (sec === "sync" || sec === "settings") {
+    primaryCta = `<button class="btn sm" id="btn-back-workspace" data-no-drag="1">返回工作台</button>`;
+  }
+
   return `
-    <aside class="rail">
-      <div class="rail-logo" title="Muse Switcher">${BRAND_LOGO_SVG}</div>
-      <div class="rail-divider"></div>
-      ${navBtn("accounts", ICO.accounts, "账号")}
-      ${navBtn("groups", ICO.groups, "群聊")}
-      ${navBtn("skills_plugins", ICO.puzzle, "技能插件")}
-      <div class="rail-spacer"></div>
-      ${navBtn("sync", ICO.sync, "同步")}
-      ${navBtn("settings", ICO.settings, "设置")}
-      <button class="rail-btn" id="btn-toggle-theme" title="切换深浅色主题">
-        <span class="rail-ico">${isDark ? ICO.sun : ICO.moon}</span>
-        <span>${isDark ? "浅色" : "深色"}</span>
-      </button>
-    </aside>
+    <header class="topbar" data-window-drag="1">
+      <div class="topbar-left">
+        ${
+          hasSidebar
+            ? `<button class="top-icon-btn ${sidebarCollapsed ? "" : "active"}" id="btn-toggle-sidebar" data-no-drag="1" title="展开 / 收起侧栏 (⌘\\)">${ICO.sidebar}</button>`
+            : ""
+        }
+        <div class="brand-pill">
+          <div class="brand-mark">${BRAND_LOGO_SVG}</div>
+          <span class="brand-name">Muse Switcher</span>
+        </div>
+      </div>
+
+      <nav class="topbar-nav" data-no-drag="1">
+        <button class="nav-pill ${sec === "accounts" ? "active" : ""}" data-nav="accounts">
+          ${ICO.layers}
+          <span>工作台</span>
+          ${snapshot.accounts.length > 0 ? `<span class="nav-count">${snapshot.accounts.length}</span>` : ""}
+        </button>
+        <button class="nav-pill ${sec === "groups" ? "active" : ""}" data-nav="groups">
+          ${ICO.groups}
+          <span>群聊室</span>
+          ${snapshot.groupChats.length > 0 ? `<span class="nav-count">${snapshot.groupChats.length}</span>` : ""}
+        </button>
+        <button class="nav-pill ${sec === "skills_plugins" ? "active" : ""}" data-nav="skills_plugins">
+          ${ICO.puzzle}
+          <span>技能插件</span>
+        </button>
+      </nav>
+
+      <div class="topbar-right">
+        ${updateBtnHtml}
+        <button class="top-icon-btn ${sec === "sync" ? "active" : ""}" data-nav="sync" data-no-drag="1" title="加密备份与 WebDAV 同步">${ICO.sync}</button>
+        <button class="top-icon-btn ${sec === "settings" ? "active" : ""}" data-nav="settings" data-no-drag="1" title="偏好设置与检查更新">${ICO.settings}</button>
+        <button class="top-icon-btn" id="btn-toggle-theme" data-no-drag="1" title="切换深浅色主题">${isDark ? ICO.sun : ICO.moon}</button>
+        <div class="top-divider"></div>
+        ${primaryCta}
+      </div>
+    </header>
   `;
 }
+
+// ------------------------------------------------------------------ Sidebar
 
 function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
   if (!snapshot) return "";
@@ -268,7 +333,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
             <span class="acc-name">${esc(acc.alias)}</span>
             ${idx < 9 ? `<span class="kbd">⌘${idx + 1}</span>` : ""}
           </div>
-          <div class="acc-sub">${esc(acc.email || acc.note || (acc.authState === "authenticated" ? "已登录（点邮箱图标可自动识别）" : "待登录"))}</div>
+          <div class="acc-sub">${esc(acc.email || acc.note || (acc.authState === "authenticated" ? "已登录（点邮箱图标识别）" : "待登录"))}</div>
         </div>
       </div>
 
@@ -282,7 +347,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
       </div>
 
       <div class="acc-ops" data-stop-prop="1">
-        <button class="btn xs ghost" data-edit-account="${esc(acc.id)}" title="账号设置 / 代理 / Cookie 导入">${ICO.sliders} 设置</button>
+        <button class="btn xs ghost" data-edit-account="${esc(acc.id)}" title="账号设置 / 代理 / Cookie 导入">${ICO.sliders} 配置</button>
         <div class="spacer"></div>
         <button class="icon-op" data-copy-cookie="${esc(acc.id)}" title="复制 Cookie (Netscape)">${ICO.cookie}</button>
         <button class="icon-op" data-meta-center="${esc(acc.id)}" title="打开 Meta 账户中心识别邮箱">${ICO.mail}</button>
@@ -294,29 +359,50 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
 }
 
 function renderSidebar(): string {
-  if (!snapshot) return `<aside class="sidebar"></aside>`;
+  if (!snapshot || !sectionHasSidebar(snapshot.activeSection)) return "";
+
   const noticeHtml = localToast
     ? `<div class="notice-bar ${localToast.isError ? "error" : ""}">${esc(localToast.text)}</div>`
     : snapshot.notice
       ? `<div class="notice-bar">${esc(snapshot.notice)}</div>`
       : "";
 
+  const collapsedCls = sidebarCollapsed ? "collapsed" : "";
+
   if (snapshot.activeSection === "accounts") {
+    const q = accountSearch.trim().toLowerCase();
+    const filtered = snapshot.accounts
+      .map((acc, idx) => ({ acc, idx }))
+      .filter(
+        ({ acc }) =>
+          !q ||
+          acc.alias.toLowerCase().includes(q) ||
+          (acc.email || "").toLowerCase().includes(q) ||
+          (acc.note || "").toLowerCase().includes(q)
+      );
+
     const cards =
       snapshot.accounts.length === 0
-        ? `<div class="hint-text" style="padding:16px 6px">还没有 Muse 账号。点击右上角「新增」，可直接登录或粘贴 Cookie 导入。</div>`
-        : snapshot.accounts.map((acc, i) => renderAccountCard(acc, i)).join("");
+        ? `<div class="hint-text" style="padding:18px 8px;text-align:center">暂无 Muse 账号。<br/>点击右上角「添加账号」开始使用。</div>`
+        : filtered.length === 0
+          ? `<div class="hint-text" style="padding:16px 8px;text-align:center">未找到匹配的账号。</div>`
+          : filtered.map(({ acc, idx }) => renderAccountCard(acc, idx)).join("");
+
     return `
-      <aside class="sidebar">
-        <div class="sidebar-head">
-          <div class="sidebar-title">Muse 账号 <span class="badge muted">${snapshot.accounts.length}</span></div>
-          <div class="field-row" style="gap:5px">
-            <button class="icon-op" id="btn-refresh-all" title="刷新所有在线账号额度">${ICO.refresh}</button>
-            <button class="btn sm primary" id="btn-add-account">${ICO.plus} 新增</button>
+      <aside class="sidebar ${collapsedCls}">
+        <div class="sidebar-top">
+          <div class="search-box">
+            <span class="search-box-ico">${ICO.search}</span>
+            <input class="search-input" id="account-search-input" placeholder="筛选账号 / 邮箱…" value="${esc(accountSearch)}" />
           </div>
+          <button class="icon-op" id="btn-refresh-all" title="刷新所有在线账号额度">${ICO.refresh}</button>
         </div>
         ${noticeHtml}
         <div class="sidebar-body">${cards}</div>
+        <div class="sidebar-foot">
+          <span>${snapshot.accounts.length} 账号 · ${snapshot.warmAccountIds.length} 在线</span>
+          <span class="kbd">⌘1-9 切号</span>
+        </div>
       </aside>
     `;
   }
@@ -324,7 +410,7 @@ function renderSidebar(): string {
   if (snapshot.activeSection === "groups") {
     const groupCards =
       snapshot.groupChats.length === 0
-        ? `<div class="hint-text" style="padding:16px 6px">暂无群聊。点击「新建」将多个 Muse 账号及外部 API / CLI Agent 拉入同一群聊协作。</div>`
+        ? `<div class="hint-text" style="padding:18px 8px;text-align:center">暂无群聊。<br/>将多个 Muse 账号或外部 Agent 拉入同一群聊协作。</div>`
         : snapshot.groupChats
             .map((g) => {
               const active = snapshot!.activeGroupId === g.id;
@@ -343,7 +429,7 @@ function renderSidebar(): string {
                   </div>
                   <div class="acc-sub">${g.messages.length} 条消息 · ${g.sharedSkills.filter((s) => s.enabled).length} 技能已启用</div>
                   <div class="acc-ops" data-stop-prop="1">
-                    <button class="btn xs ghost" data-edit-group="${esc(g.id)}">${ICO.edit} 编辑成员</button>
+                    <button class="btn xs ghost" data-edit-group="${esc(g.id)}">${ICO.edit} 成员</button>
                     <div class="spacer"></div>
                     <button class="icon-op danger" data-delete-group="${esc(g.id)}" title="删除群聊">${ICO.trash}</button>
                   </div>
@@ -353,79 +439,50 @@ function renderSidebar(): string {
             .join("");
 
     return `
-      <aside class="sidebar">
-        <div class="sidebar-head">
-          <div class="sidebar-title">多号群聊</div>
-          <div class="field-row" style="gap:5px">
-            <button class="btn sm" id="btn-manage-ext">${ICO.terminal} API/CLI</button>
-            <button class="btn sm primary" id="btn-add-group">${ICO.plus} 新建</button>
-          </div>
+      <aside class="sidebar ${collapsedCls}">
+        <div class="sidebar-section-head">
+          <span class="sidebar-section-title">群聊列表</span>
+          <button class="btn xs" id="btn-manage-ext">${ICO.terminal} API/CLI (${snapshot.externalAgents.length})</button>
         </div>
         ${noticeHtml}
-        <div class="sidebar-body">
-          ${groupCards}
-          <div class="panel-card" style="margin-top:auto;padding:12px">
-            <div class="panel-card-title" style="font-size:12.5px">${ICO.terminal} 外部 Agent（${snapshot.externalAgents.length}）</div>
-            <div class="hint-text">支持接入 OpenAI 兼容 API（DeepSeek / Ollama / GPT）与本地 CLI（Claude / Codex）参与混合群聊。</div>
-          </div>
+        <div class="sidebar-body">${groupCards}</div>
+        <div class="sidebar-foot">
+          <span>${snapshot.groupChats.length} 群聊 · ${snapshot.externalAgents.length} 外部成员</span>
         </div>
       </aside>
     `;
   }
 
-  if (snapshot.activeSection === "skills_plugins") {
-    const enabledSkills = snapshot.skills.filter((s) => s.enabled).length;
-    const enabledPlugins = snapshot.plugins.filter((p) => p.enabled).length;
-    return `
-      <aside class="sidebar">
-        <div class="sidebar-head">
-          <div class="sidebar-title">技能与插件中心</div>
-        </div>
-        ${noticeHtml}
-        <div class="sidebar-body">
-          <button class="sidebar-nav-item ${skillsTab === "skills" ? "active" : ""}" data-sp-tab="skills">
-            <span class="sidebar-nav-left">${ICO.book}<span>Skill 技能库</span></span>
-            <span class="badge muted">${enabledSkills}/${snapshot.skills.length}</span>
-          </button>
-          <button class="sidebar-nav-item ${skillsTab === "plugins" ? "active" : ""}" data-sp-tab="plugins">
-            <span class="sidebar-nav-left">${ICO.puzzle}<span>Muse 插件管理</span></span>
-            <span class="badge muted">${enabledPlugins}/${snapshot.plugins.length}</span>
-          </button>
-          <div class="rail-divider" style="width:100%"></div>
-          <button class="btn" id="btn-new-skill" style="justify-content:flex-start">${ICO.plus} 新建自定义 Skill</button>
-          <button class="btn" id="btn-import-skill-md" style="justify-content:flex-start">${ICO.fileText} 导入 SKILL.md 文件</button>
-          <button class="btn" id="btn-scan-skill-dir" style="justify-content:flex-start">${ICO.folder} 扫描本地 Skills 目录</button>
-          <button class="btn" id="btn-install-plugin" style="justify-content:flex-start">${ICO.zap} 安装自定义插件 JSON</button>
-          <button class="btn" id="btn-import-plugin-file" style="justify-content:flex-start">${ICO.upload} 从文件导入插件</button>
-          <div class="panel-card" style="margin-top:auto;padding:12px">
-            <div class="panel-card-title" style="font-size:12.5px">${ICO.sparkles} 工作方式</div>
-            <div class="hint-text">
-              • <strong>Skill</strong>：兼容标准 <code>SKILL.md</code>，在 Muse 对话框输入 <code>/slug</code> 一键展开，或挂载至任意群聊。<br/>
-              • <strong>Plugin</strong>：支持权限自动审批、对话导出、CSS 注入、Slash 宏指令与 Webhook 外部连接器。
-            </div>
-          </div>
-        </div>
-      </aside>
-    `;
-  }
-
+  // skills_plugins
+  const enabledSkills = snapshot.skills.filter((s) => s.enabled).length;
+  const enabledPlugins = snapshot.plugins.filter((p) => p.enabled).length;
   return `
-    <aside class="sidebar">
-      <div class="sidebar-head">
-        <div class="sidebar-title">${snapshot.activeSection === "sync" ? "加密同步与备份" : "应用设置"}</div>
+    <aside class="sidebar ${collapsedCls}">
+      <div class="sidebar-section-head">
+        <span class="sidebar-section-title">扩展分类</span>
       </div>
       ${noticeHtml}
       <div class="sidebar-body">
-        <div class="panel-card" style="padding:14px">
-          <div class="field-row" style="gap:10px">
-            <div class="rail-logo" style="width:36px;height:36px;margin:0">${BRAND_LOGO_SVG}</div>
-            <div>
-              <div style="font-weight:700;font-size:13.5px">Muse Switcher</div>
-              <div class="hint-text">v${esc(snapshot.appVersion)} · Desktop GUI</div>
-            </div>
-          </div>
+        <button class="sidebar-nav-item ${skillsTab === "skills" ? "active" : ""}" data-sp-tab="skills">
+          <span class="sidebar-nav-left">${ICO.book}<span>Skill 技能库</span></span>
+          <span class="badge muted">${enabledSkills}/${snapshot.skills.length}</span>
+        </button>
+        <button class="sidebar-nav-item ${skillsTab === "plugins" ? "active" : ""}" data-sp-tab="plugins">
+          <span class="sidebar-nav-left">${ICO.puzzle}<span>Muse 插件管理</span></span>
+          <span class="badge muted">${enabledPlugins}/${snapshot.plugins.length}</span>
+        </button>
+        <div class="divider-h"></div>
+        <span class="sidebar-section-title" style="padding:2px 4px">快捷操作</span>
+        <button class="btn sm" id="btn-new-skill" style="justify-content:flex-start">${ICO.plus} 新建自定义 Skill</button>
+        <button class="btn sm" id="btn-import-skill-md" style="justify-content:flex-start">${ICO.fileText} 导入 SKILL.md 文件</button>
+        <button class="btn sm" id="btn-scan-skill-dir" style="justify-content:flex-start">${ICO.folder} 扫描本地 Skills 目录</button>
+        <button class="btn sm" id="btn-install-plugin" style="justify-content:flex-start">${ICO.zap} 安装自定义插件 JSON</button>
+        <button class="btn sm" id="btn-import-plugin-file" style="justify-content:flex-start">${ICO.upload} 从文件导入插件</button>
+        <div class="panel-card" style="margin-top:auto;padding:12px">
+          <div class="panel-card-title" style="font-size:12px">${ICO.sparkles} 使用提示</div>
           <div class="hint-text">
-            原生多账号 Chromium Partition 隔离、多号群聊编排（并行 / 评审流 / A2A接力）与 Skill/插件中心。
+            • 在 Muse 输入框输入 <code>/slug</code> 可直接呼出 Skill 快捷补全。<br/>
+            • 插件支持自动审批、Markdown 导出、CSS 注入与 Webhook。
           </div>
         </div>
       </div>
@@ -433,38 +490,60 @@ function renderSidebar(): string {
   `;
 }
 
+// ------------------------------------------------------------------ Stages
+
 function renderAccountsStage(): string {
   const acc = getActiveAccount();
   if (!acc || !snapshot) {
     return `
-      <main class="stage">
-        <div class="stage-topbar">
-          <span class="stage-topbar-title">Muse Switcher</span>
-        </div>
-        <div class="stage-empty">
-          <div class="hero-logo">${BRAND_LOGO_SVG}</div>
-          <h2>欢迎使用 Muse Switcher</h2>
-          <p>专注 Meta Muse（muse.ai）的多账号桌面客户端，支持原生容器隔离、自动识别邮箱与额度、多号群聊协作以及 Skill / 插件扩展。</p>
-          <div class="hero-features">
-            <div class="hero-feat">
-              <div class="hero-feat-ico">${ICO.accounts}</div>
-              <strong>原生容器隔离</strong>
-              <span>每号独立 Cookie、代理与时区，瞬时无刷新切号</span>
+      <main class="stage dotted">
+        <div class="atelier-empty">
+          <div class="atelier-card">
+            <div class="atelier-left">
+              <div class="atelier-emblem">${BRAND_LOGO_SVG}</div>
+              <div class="atelier-kicker">MUSE SWITCHER · MACOS NATIVE</div>
+              <h2>在一个桌面里，<br/>并行驾驭多个 Muse</h2>
+              <p>告别浏览器反复扫码与 Cookie 串号。为每个 Meta Muse 账号分配独立 WebKit 容器、独立代理与额度探测，同时支持多号群聊与 SKILL.md 扩展。</p>
+              <div class="atelier-actions">
+                <button class="btn primary" id="btn-empty-add">${ICO.plus} 登录或导入 Muse 账号</button>
+                <button class="btn" id="btn-empty-legacy">${ICO.upload} 迁移旧版扩展备份</button>
+              </div>
+              <div class="hint-text" style="margin-top:4px">
+                当前版本 v${esc(snapshot?.appVersion || "1.1.0")} ·
+                <button class="btn xs ghost" id="btn-empty-check-update" style="padding:1px 6px">检查更新</button>
+              </div>
             </div>
-            <div class="hero-feat">
-              <div class="hero-feat-ico">${ICO.groups}</div>
-              <strong>多账号群聊协作</strong>
-              <span>并行 / 评审流 / A2A接力，按额度智能路由选号</span>
+            <div class="atelier-right">
+              <div class="atelier-steps">
+                <div class="atelier-step">
+                  <div class="step-num">01</div>
+                  <div>
+                    <strong>原生容器隔离</strong>
+                    <span>每个账号独占独立 WKWebsiteDataStore、Cookie、代理与时区，无刷新秒切不串号。</span>
+                  </div>
+                </div>
+                <div class="atelier-step">
+                  <div class="step-num">02</div>
+                  <div>
+                    <strong>多号协同群聊</strong>
+                    <span>将多个 Muse 与外部 API/CLI 拉入同一群聊，支持并行讨论、评审流与按额度智能选号。</span>
+                  </div>
+                </div>
+                <div class="atelier-step">
+                  <div class="step-num">03</div>
+                  <div>
+                    <strong>技能与插件工作流</strong>
+                    <span>兼容标准 SKILL.md、页内 /slash 技能补全、工具权限自动审批与对话一键导出。</span>
+                  </div>
+                </div>
+              </div>
+              <div class="atelier-shortcuts">
+                <span>快捷键：</span>
+                <span class="kbd" style="margin-left:0">⌘1–9 切号</span>
+                <span class="kbd" style="margin-left:0">⌘[ / ] 上下号</span>
+                <span class="kbd" style="margin-left:0">⌘\\ 侧栏</span>
+              </div>
             </div>
-            <div class="hero-feat">
-              <div class="hero-feat-ico">${ICO.puzzle}</div>
-              <strong>技能与插件中心</strong>
-              <span>兼容 SKILL.md、页内 /slash 补全与自动审批插件</span>
-            </div>
-          </div>
-          <div class="field-row" style="margin-top:4px">
-            <button class="btn primary" id="btn-empty-add">${ICO.plus} 新增 Muse 账号</button>
-            <button class="btn" id="btn-empty-legacy">${ICO.upload} 导入旧版 Chrome 扩展备份</button>
           </div>
         </div>
       </main>
@@ -480,14 +559,15 @@ function renderAccountsStage(): string {
 
   return `
     <main class="stage">
-      <div class="stage-topbar">
+      <div class="subbar">
         <div class="acc-avatar" style="width:24px;height:24px;border-radius:7px;font-size:11px;background:${grad}">
           ${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" />` : esc(initial)}
         </div>
-        <span class="stage-topbar-title">${esc(acc.alias)}</span>
+        <span class="subbar-title">${esc(acc.alias)}</span>
+        ${acc.email ? `<span class="hint-text" style="font-size:11.5px">${esc(acc.email)}</span>` : ""}
         ${acc.proxyUrl ? `<span class="badge muted">${esc(acc.proxyUrl)}</span>` : ""}
         <div class="spacer"></div>
-        <select class="select" id="quick-inject-skill" style="width:190px;padding:4px 9px;font-size:12px;border-radius:7px">
+        <select class="select" id="quick-inject-skill" style="width:185px;padding:4px 9px;font-size:12px;border-radius:8px">
           <option value="">快捷注入 Skill…</option>
           ${skillOptions}
         </select>
@@ -496,7 +576,7 @@ function renderAccountsStage(): string {
         <button class="btn sm" id="btn-refresh-cur-quota" title="同步当前账号额度">${ICO.zap} 额度</button>
         <button class="icon-op" id="btn-reload-muse" title="刷新当前页面">${ICO.refresh}</button>
       </div>
-      <div class="stage-empty" style="opacity:0.45;pointer-events:none">
+      <div class="stage-empty-simple" style="opacity:0.42;pointer-events:none">
         <p>正在呈现「${esc(acc.alias)}」的独立 Muse 会话容器…</p>
       </div>
     </main>
@@ -507,12 +587,11 @@ function renderGroupStage(): string {
   const g = getActiveGroup();
   if (!g || !snapshot) {
     return `
-      <main class="stage">
-        <div class="stage-topbar"><span class="stage-topbar-title">多账号群聊协作</span></div>
-        <div class="stage-empty">
-          <div class="hero-logo" style="width:60px;height:60px;background:var(--primary-soft);border-radius:18px;display:flex;align-items:center;justify-content:center;color:var(--primary);filter:none">${ICO.groups}</div>
-          <h2>创建一个 Muse 协作群聊</h2>
-          <p>将多个独立隔离的 Muse 账号（以及可选的 OpenAI 兼容 API / 本地 CLI Agent）拉入群聊，支持并行讨论、方案评审流、A2A 接力与按额度自动选号。</p>
+      <main class="stage dotted">
+        <div class="stage-empty-simple">
+          <div style="width:54px;height:54px;border-radius:16px;background:var(--primary-soft);color:var(--primary);display:flex;align-items:center;justify-content:center">${ICO.groups}</div>
+          <h2 style="font-size:19px;font-weight:750;color:var(--text-main)">创建一个 Muse 多号协作群聊</h2>
+          <p style="max-width:440px;line-height:1.6">将多个独立隔离的 Muse 账号与 OpenAI 兼容 API / 本地 CLI Agent 拉入群聊，支持并行讨论、评审流水线、A2A 接力与按额度自动选号。</p>
           <button class="btn primary" id="btn-empty-group">${ICO.plus} 创建群聊</button>
         </div>
       </main>
@@ -525,7 +604,7 @@ function renderGroupStage(): string {
 
   const messagesHtml =
     g.messages.length === 0
-      ? `<div class="stage-empty"><p>在下方输入问题，可点名特定成员、使用「@Muse 自动选号」按剩余额度智能路由，或直接发给全体成员。</p></div>`
+      ? `<div class="stage-empty-simple"><p>在下方输入问题，可点名特定成员、使用「@Muse 自动选号」按剩余额度智能路由，或直接发给全体成员。</p></div>`
       : g.messages
           .map((msg) => {
             const statusText =
@@ -570,8 +649,8 @@ function renderGroupStage(): string {
   return `
     <main class="stage">
       <div class="group-wrap">
-        <div class="stage-topbar">
-          <span class="stage-topbar-title">${esc(g.name)}</span>
+        <div class="subbar">
+          <span class="subbar-title">${esc(g.name)}</span>
           <span class="badge muted">${g.members.length} 成员</span>
           <div class="spacer"></div>
           <button class="btn sm" id="btn-group-knowledge">${ICO.book} 知识与技能 (${g.sharedSkills.filter((s) => s.enabled).length})</button>
@@ -580,7 +659,7 @@ function renderGroupStage(): string {
         </div>
 
         <div class="workflow-bar">
-          <span style="color:var(--text-sub);font-weight:500">协作模式</span>
+          <span style="color:var(--text-sub);font-weight:550">协作模式</span>
           <div class="seg-group">
             <button class="seg-btn ${g.workflowMode === "parallel" ? "active" : ""}" data-wf-mode="parallel">并行</button>
             <button class="seg-btn ${g.workflowMode === "review" ? "active" : ""}" data-wf-mode="review">评审流</button>
@@ -629,7 +708,7 @@ function renderGroupStage(): string {
           </div>
           <div class="composer-box">
             <textarea id="group-input" rows="2" placeholder="输入群聊问题（⌘/Ctrl + Enter 发送，支持 @成员名 或 @Muse）…">${esc(groupDraftInput)}</textarea>
-            <button class="btn primary" id="btn-group-send" style="height:38px;padding:0 16px">${ICO.send} 发送</button>
+            <button class="btn primary" id="btn-group-send" style="height:36px;padding:0 16px">${ICO.send} 发送</button>
           </div>
         </div>
       </div>
@@ -696,10 +775,10 @@ function renderSkillsPluginsStage(): string {
 
     return `
       <main class="stage">
-        <div class="stage-topbar">
-          <span class="stage-topbar-title">${ICO.book} Skill 技能库（兼容 SKILL.md）</span>
+        <div class="subbar">
+          <span class="subbar-title">${ICO.book} Skill 技能库（兼容 SKILL.md）</span>
           <div class="spacer"></div>
-          <input class="input" id="skill-search-input" style="width:220px;padding:5px 10px;font-size:12.5px" placeholder="搜索技能名 / slug / 分类…" value="${esc(skillSearch)}" />
+          <input class="input" id="skill-search-input" style="width:220px;padding:5px 10px;font-size:12px" placeholder="搜索技能名 / slug / 分类…" value="${esc(skillSearch)}" />
           ${
             snapshot.groupChats.length > 0
               ? `<select class="select" id="attach-target-group" style="width:155px;padding:5px 9px;font-size:12px">${groupOpts}</select>`
@@ -782,8 +861,8 @@ function renderSkillsPluginsStage(): string {
 
   return `
     <main class="stage">
-      <div class="stage-topbar">
-        <span class="stage-topbar-title">${ICO.puzzle} Muse 插件管理</span>
+      <div class="subbar">
+        <span class="subbar-title">${ICO.puzzle} Muse 插件管理</span>
         <div class="spacer"></div>
         <button class="btn sm primary" id="btn-top-install-plugin">${ICO.plus} 安装自定义插件</button>
       </div>
@@ -797,55 +876,70 @@ function renderSkillsPluginsStage(): string {
 function renderSyncStage(): string {
   if (!snapshot) return `<main class="stage"></main>`;
   const wd = snapshot.settings.webdav;
+  const noticeHtml = localToast
+    ? `<div class="notice-bar ${localToast.isError ? "error" : ""}" style="margin:0">${esc(localToast.text)}</div>`
+    : snapshot.notice
+      ? `<div class="notice-bar" style="margin:0">${esc(snapshot.notice)}</div>`
+      : "";
+
   return `
     <main class="stage">
-      <div class="stage-topbar"><span class="stage-topbar-title">${ICO.sync} 端到端加密备份与 WebDAV 云同步</span></div>
-      <div class="stage-body" style="display:flex;flex-direction:column;gap:16px;max-width:860px">
-        <div class="panel-card">
-          <div class="panel-card-title">${ICO.lock} 加密备份文件（.musebackup · AES-256-GCM）</div>
-          <div class="panel-card-desc">完整打包所有 Muse 账号、隔离容器 Cookie、代理配置、群聊记录、Skill 技能库与自定义插件；口令仅在本地加解密，绝不上传。导入采用增量合并，不覆盖本地已有数据。</div>
-          <div class="field">
-            <label>加密 / 解密口令（至少 4 位）</label>
-            <input id="sync-passphrase" class="input" type="password" placeholder="输入自定义口令…" value="${esc(syncPassphrase)}" />
+      <div class="stage-body">
+        <div class="centered-canvas">
+          <div class="canvas-header">
+            <div>
+              <h1>加密备份与云同步</h1>
+              <p>所有账号 Cookie、代理配置、群聊记录与 Skill/插件均采用本地 AES-256-GCM 端到端加密。</p>
+            </div>
           </div>
-          <div class="field-row">
-            <button class="btn primary" id="btn-export-backup">${ICO.download} 导出加密备份</button>
-            <button class="btn" id="btn-import-backup">${ICO.upload} 导入并增量合并</button>
-          </div>
-        </div>
+          ${noticeHtml}
 
-        <div class="panel-card">
-          <div class="panel-card-title">${ICO.sync} WebDAV 端到端加密云同步</div>
-          <div class="panel-card-desc">支持坚果云、Nextcloud、AList / OpenList、NAS 等标准 WebDAV 服务（公网强制 HTTPS，局域网支持 HTTP）。使用上方同一加密口令在本地加密后上传。</div>
-          <div class="field">
-            <label>WebDAV 目录地址</label>
-            <input id="wd-url" class="input" placeholder="例如 https://dav.jianguoyun.com/dav/muse-switcher/" value="${esc(wd.url)}" />
-          </div>
-          <div class="field-row">
-            <div class="field" style="flex:1">
-              <label>用户名</label>
-              <input id="wd-user" class="input" value="${esc(wd.username)}" />
+          <div class="panel-card">
+            <div class="panel-card-title">${ICO.lock} 本地加密备份文件（.musebackup）</div>
+            <div class="panel-card-desc">口令仅在本地用于 PBKDF2-SHA256 密钥派生与加解密，绝不上传。导入采用增量合并，不会覆盖本地已有数据。</div>
+            <div class="field">
+              <label>加密 / 解密口令（至少 4 位）</label>
+              <input id="sync-passphrase" class="input" type="password" placeholder="输入自定义口令…" value="${esc(syncPassphrase)}" />
             </div>
-            <div class="field" style="flex:1">
-              <label>应用密码</label>
-              <input id="wd-pass" class="input" type="password" value="${esc(wd.password)}" />
-            </div>
-            <div class="field" style="flex:1">
-              <label>同步文件名</label>
-              <input id="wd-file" class="input" value="${esc(wd.filename)}" />
+            <div class="field-row">
+              <button class="btn primary" id="btn-export-backup">${ICO.download} 导出加密备份</button>
+              <button class="btn" id="btn-import-backup">${ICO.upload} 导入并增量合并</button>
             </div>
           </div>
-          <div class="field-row">
-            <button class="btn" id="btn-wd-test">测试连接</button>
-            <button class="btn primary" id="btn-wd-push">${ICO.upload} 加密上传</button>
-            <button class="btn" id="btn-wd-pull">${ICO.download} 拉取合并</button>
-          </div>
-        </div>
 
-        <div class="panel-card">
-          <div class="panel-card-title">${ICO.puzzle} 从旧版 muse-switcher Chrome 扩展迁移</div>
-          <div class="panel-card-desc">如果你之前使用过 Chrome 扩展版 <code>muse-switcher</code>，可直接选择其导出的 <code>muse-accounts-YYYY-MM-DD.json</code>，一键迁移全部账号与登录态到独立桌面容器。</div>
-          <div><button class="btn" id="btn-import-legacy-chrome">${ICO.upload} 导入旧版扩展 JSON</button></div>
+          <div class="panel-card">
+            <div class="panel-card-title">${ICO.sync} WebDAV 端到端加密云同步</div>
+            <div class="panel-card-desc">兼容坚果云、Nextcloud、AList / OpenList、NAS 等标准 WebDAV 服务（公网强制 HTTPS，局域网支持 HTTP）。</div>
+            <div class="field">
+              <label>WebDAV 目录地址</label>
+              <input id="wd-url" class="input" placeholder="例如 https://dav.jianguoyun.com/dav/muse-switcher/" value="${esc(wd.url)}" />
+            </div>
+            <div class="field-row">
+              <div class="field" style="flex:1">
+                <label>用户名</label>
+                <input id="wd-user" class="input" value="${esc(wd.username)}" />
+              </div>
+              <div class="field" style="flex:1">
+                <label>应用密码</label>
+                <input id="wd-pass" class="input" type="password" value="${esc(wd.password)}" />
+              </div>
+              <div class="field" style="flex:1">
+                <label>同步文件名</label>
+                <input id="wd-file" class="input" value="${esc(wd.filename)}" />
+              </div>
+            </div>
+            <div class="field-row">
+              <button class="btn" id="btn-wd-test">测试连接</button>
+              <button class="btn primary" id="btn-wd-push">${ICO.upload} 加密上传</button>
+              <button class="btn" id="btn-wd-pull">${ICO.download} 拉取合并</button>
+            </div>
+          </div>
+
+          <div class="panel-card">
+            <div class="panel-card-title">${ICO.puzzle} 从旧版 Chrome 扩展迁移</div>
+            <div class="panel-card-desc">选择旧版扩展导出的 <code>muse-accounts-YYYY-MM-DD.json</code>，一键迁移全部账号与登录态到独立桌面容器。</div>
+            <div><button class="btn" id="btn-import-legacy-chrome">${ICO.upload} 导入旧版扩展 JSON</button></div>
+          </div>
         </div>
       </div>
     </main>
@@ -855,83 +949,135 @@ function renderSyncStage(): string {
 function renderSettingsStage(): string {
   if (!snapshot) return `<main class="stage"></main>`;
   const st = snapshot.settings;
+  const upd = snapshot.updateState;
+  const isChecking = upd?.status === "checking";
+  const isUpdating = upd?.status === "downloading" || upd?.status === "installing";
+  const pct = Math.round((upd?.progress || 0) * 100);
+
+  const noticeHtml = localToast
+    ? `<div class="notice-bar ${localToast.isError ? "error" : ""}" style="margin:0">${esc(localToast.text)}</div>`
+    : snapshot.notice
+      ? `<div class="notice-bar" style="margin:0">${esc(snapshot.notice)}</div>`
+      : "";
+
   return `
     <main class="stage">
-      <div class="stage-topbar"><span class="stage-topbar-title">${ICO.settings} 偏好设置与站点适配</span></div>
-      <div class="stage-body" style="display:flex;flex-direction:column;gap:16px;max-width:860px">
-        <div class="panel-card">
-          <div class="panel-card-title">常规与保活</div>
-          <div class="toggle-row">
+      <div class="stage-body">
+        <div class="centered-canvas">
+          <div class="canvas-header">
             <div>
-              <strong>工具权限自动审批（Muse 前台与后台保活账号）</strong>
-              <small>自动点击单次授权按钮（「允许一次」「允许」等），严格拦截删除、退出、支付、改密等高危操作。</small>
+              <h1>偏好设置与更新</h1>
+              <p>Muse Switcher v${esc(snapshot.appVersion)} · 原生 macOS AppKit + WKWebView</p>
             </div>
-            <input type="checkbox" class="switch" id="set-auto-approve" ${st.autoApprove ? "checked" : ""} />
           </div>
-          <div class="toggle-row">
-            <div>
-              <strong>同代理仅保活当前账号（防多号同 IP 限流）</strong>
-              <small>共用同一代理或均走系统默认代理的 Muse 账号，切号时自动释放旧窗口；为各账号配置独立代理后可关闭。</small>
+          ${noticeHtml}
+
+          <div class="panel-card">
+            <div class="panel-card-head">
+              <div>
+                <div class="panel-card-title">
+                  ${ICO.sparkles} 软件更新与自动升级
+                  <span class="badge muted">当前 v${esc(snapshot.appVersion)}</span>
+                  ${
+                    upd?.hasUpdate && upd.latestVersion
+                      ? `<span class="badge">新版本 v${esc(upd.latestVersion)}</span>`
+                      : upd?.status === "up_to_date"
+                        ? `<span class="badge ok">已是最新</span>`
+                        : ""
+                  }
+                </div>
+                <div class="panel-card-desc">${esc(upd?.message || "从 GitHub Releases 检查新版本，并支持一键下载、自动替换与重启。")}</div>
+              </div>
+              <div class="field-row">
+                <button class="btn sm" id="btn-check-updates" ${isChecking || isUpdating ? "disabled" : ""}>${ICO.refresh} ${isChecking ? "检查中…" : "检查更新"}</button>
+                ${
+                  upd?.hasUpdate
+                    ? `<button class="btn sm primary" id="btn-open-update-modal-settings" ${isUpdating ? "disabled" : ""}>${ICO.download} ${isUpdating ? `更新中 ${pct}%` : "立即自动更新"}</button>`
+                    : ""
+                }
+              </div>
             </div>
-            <input type="checkbox" class="switch" id="set-isolate-proxy" ${st.isolateSameProxyKeepAlive ? "checked" : ""} />
+            ${
+              isUpdating
+                ? `<div class="update-banner">
+                    <div class="quota-row"><strong>${esc(upd?.message || "正在更新…")}</strong><span>${pct}%</span></div>
+                    <div class="quota-bar"><div class="quota-fill" style="width:${pct}%"></div></div>
+                  </div>`
+                : ""
+            }
+            <div class="toggle-row" style="border-top:1px solid var(--border);padding-top:10px">
+              <div>
+                <strong>启动时自动检查更新</strong>
+                <small>后台静默检测 GitHub Releases 新版本，有更新时在顶部栏轻提示。</small>
+              </div>
+              <input type="checkbox" class="switch" id="set-auto-updates" ${st.autoCheckUpdates !== false ? "checked" : ""} />
+            </div>
           </div>
-          <div class="toggle-row">
-            <div>
-              <strong>关闭窗口时最小化到系统托盘</strong>
-              <small>保持后台保活与全局快捷键呼出响应。</small>
+
+          <div class="panel-card">
+            <div class="panel-card-title">常规与保活</div>
+            <div class="toggle-row">
+              <div>
+                <strong>工具权限自动审批（Muse 前台与后台保活账号）</strong>
+                <small>自动点击单次授权按钮（「允许一次」「允许」等），严格拦截删除、退出、支付、改密等高危操作。</small>
+              </div>
+              <input type="checkbox" class="switch" id="set-auto-approve" ${st.autoApprove ? "checked" : ""} />
             </div>
-            <input type="checkbox" class="switch" id="set-tray" ${st.minimizeToTray ? "checked" : ""} />
+            <div class="toggle-row">
+              <div>
+                <strong>同代理仅保活当前账号（防多号同 IP 限流）</strong>
+                <small>共用同一代理或均走系统默认代理的 Muse 账号，切号时自动释放旧窗口；配置独立代理后可关闭。</small>
+              </div>
+              <input type="checkbox" class="switch" id="set-isolate-proxy" ${st.isolateSameProxyKeepAlive ? "checked" : ""} />
+            </div>
+            <div class="toggle-row">
+              <div>
+                <strong>关闭窗口时最小化到系统托盘</strong>
+                <small>保留菜单栏快捷入口与后台保活状态。</small>
+              </div>
+              <input type="checkbox" class="switch" id="set-tray" ${st.minimizeToTray ? "checked" : ""} />
+            </div>
+            <div class="toggle-row">
+              <div>
+                <strong>后台静默保活 / 额度巡检间隔</strong>
+                <small>设为 0 表示仅手动刷新。</small>
+              </div>
+              <select id="set-sync-interval" class="select" style="width:140px">
+                ${[0, 5, 15, 30, 60]
+                  .map(
+                    (m) =>
+                      `<option value="${m}" ${st.silentSyncIntervalMins === m ? "selected" : ""}>${m === 0 ? "仅手动 (0)" : `每 ${m} 分钟`}</option>`
+                  )
+                  .join("")}
+              </select>
+            </div>
+            <div class="toggle-row">
+              <div>
+                <strong>界面主题</strong>
+                <small>跟随 macOS 系统外观或手动固定浅色 / 深色主题。</small>
+              </div>
+              <select id="set-theme" class="select" style="width:140px">
+                <option value="system" ${st.theme === "system" ? "selected" : ""}>跟随系统</option>
+                <option value="light" ${st.theme === "light" ? "selected" : ""}>浅色模式</option>
+                <option value="dark" ${st.theme === "dark" ? "selected" : ""}>深色模式</option>
+              </select>
+            </div>
           </div>
-          <div class="toggle-row">
-            <div>
-              <strong>后台静默保活 / 额度巡检间隔</strong>
-              <small>设为 0 表示仅手动刷新。</small>
-            </div>
-            <select id="set-sync-interval" class="select" style="width:140px">
-              ${[0, 5, 15, 30, 60]
-                .map(
-                  (m) =>
-                    `<option value="${m}" ${st.silentSyncIntervalMins === m ? "selected" : ""}>${m === 0 ? "仅手动 (0)" : `每 ${m} 分钟`}</option>`
-                )
-                .join("")}
-            </select>
-          </div>
-          <div class="toggle-row">
-            <div>
-              <strong>全局呼出 / 隐藏快捷键</strong>
-              <small>${snapshot.globalShortcutError ? `<span style="color:var(--danger)">${esc(snapshot.globalShortcutError)}</span>` : snapshot.globalShortcutActive ? "已生效（窗口内支持 ⌘1~9 与 ⌘[/] 切号）" : "未启用"}</small>
-            </div>
+
+          <div class="panel-card">
+            <div class="panel-card-title">Muse 站点选择器适配器覆盖（高级）</div>
+            <div class="panel-card-desc">当 muse.ai 前端 DOM 更新导致群聊无法定位输入框或回复区域时，可在此覆盖选择器配置（JSON 数组）。</div>
+            <textarea id="site-adapters-json" class="textarea mono" rows="8" placeholder="留空表示使用内置 Muse 适配规则…">${esc(snapshot.siteAdapters.overrideJson || JSON.stringify(snapshot.siteAdapters.adapters[0], null, 2))}</textarea>
             <div class="field-row">
-              <input id="set-shortcut" class="input" style="width:215px" value="${esc(st.globalShortcut)}" placeholder="CommandOrControl+Shift+M" />
-              <button class="btn sm" id="btn-save-shortcut">应用</button>
+              <button class="btn primary" id="btn-save-adapters">保存适配覆盖</button>
+              <button class="btn" id="btn-reset-adapters">恢复默认</button>
             </div>
           </div>
-          <div class="toggle-row">
-            <div>
-              <strong>界面主题</strong>
-              <small>跟随系统或手动固定浅色/深色主题。</small>
-            </div>
-            <select id="set-theme" class="select" style="width:140px">
-              <option value="system" ${st.theme === "system" ? "selected" : ""}>跟随系统</option>
-              <option value="light" ${st.theme === "light" ? "selected" : ""}>浅色模式</option>
-              <option value="dark" ${st.theme === "dark" ? "selected" : ""}>深色模式</option>
-            </select>
-          </div>
-        </div>
 
-        <div class="panel-card">
-          <div class="panel-card-title">Muse 站点选择器适配器覆盖（高级）</div>
-          <div class="panel-card-desc">当 muse.ai 前端 DOM 更新导致群聊无法定位输入框或回复区域时，可在此覆盖选择器配置（JSON 数组）。</div>
-          <textarea id="site-adapters-json" class="textarea mono" rows="8" placeholder="留空表示使用内置 Muse 适配规则…">${esc(snapshot.siteAdapters.overrideJson || JSON.stringify(snapshot.siteAdapters.adapters[0], null, 2))}</textarea>
-          <div class="field-row">
-            <button class="btn primary" id="btn-save-adapters">保存适配覆盖</button>
-            <button class="btn" id="btn-reset-adapters">恢复默认</button>
+          <div class="panel-card">
+            <div class="panel-card-title">本地数据目录</div>
+            <div class="hint-text">数据目录：<code>${esc(snapshot.userDataDir)}</code><br/>Skills 目录：<code>${esc(snapshot.skillsDir)}</code></div>
           </div>
-        </div>
-
-        <div class="panel-card">
-          <div class="panel-card-title">本地数据目录</div>
-          <div class="hint-text">数据目录：<code>${esc(snapshot.userDataDir)}</code><br/>Skills 目录：<code>${esc(snapshot.skillsDir)}</code></div>
         </div>
       </div>
     </main>
@@ -942,6 +1088,60 @@ function renderSettingsStage(): string {
 
 function renderModal(): string {
   if (!modal || !snapshot) return "";
+
+  if (modal.kind === "update") {
+    const upd = snapshot.updateState;
+    const isBusy = upd?.status === "downloading" || upd?.status === "installing" || upd?.status === "checking";
+    const pct = Math.round((upd?.progress || 0) * 100);
+    return `
+      <div class="modal-backdrop" id="modal-backdrop">
+        <div class="modal-box">
+          <div class="modal-head">
+            <span>软件更新 · Muse Switcher</span>
+            <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
+          </div>
+          <div class="modal-body">
+            <div class="field-row" style="flex-wrap:wrap">
+              <span class="badge muted">当前 v${esc(snapshot.appVersion)}</span>
+              ${
+                upd?.latestVersion
+                  ? `${ICO.arrowRight}<span class="badge ${upd.hasUpdate ? "" : "ok"}">最新 v${esc(upd.latestVersion)}</span>`
+                  : ""
+              }
+              ${upd?.assetSize ? `<span class="hint-text">安装包约 ${esc(formatBytes(upd.assetSize))}</span>` : ""}
+            </div>
+            ${upd?.releaseTitle ? `<div style="font-weight:700;font-size:14px">${esc(upd.releaseTitle)}</div>` : ""}
+            ${
+              upd?.status === "downloading" || upd?.status === "installing"
+                ? `<div class="update-banner">
+                    <div class="quota-row"><strong>${esc(upd.message || "正在自动更新…")}</strong><span>${pct}%</span></div>
+                    <div class="quota-bar"><div class="quota-fill" style="width:${pct}%"></div></div>
+                  </div>`
+                : `<div class="hint-text">${esc(upd?.message || "")}</div>`
+            }
+            ${
+              upd?.releaseNotes
+                ? `<div class="release-notes-box">${esc(upd.releaseNotes)}</div>`
+                : ""
+            }
+          </div>
+          <div class="modal-foot">
+            ${
+              upd?.releaseUrl
+                ? `<button class="btn" id="btn-open-release-url">前往 GitHub 下载</button>`
+                : ""
+            }
+            <button class="btn" id="btn-modal-recheck" ${isBusy ? "disabled" : ""}>${ICO.refresh} 重新检查</button>
+            ${
+              upd?.hasUpdate && upd.downloadUrl
+                ? `<button class="btn primary" id="btn-install-update-now" ${isBusy ? "disabled" : ""}>${ICO.download} ${isBusy ? "正在更新…" : "立即自动更新并重启"}</button>`
+                : `<button class="btn primary" id="btn-cancel-modal">知道了</button>`
+            }
+          </div>
+        </div>
+      </div>
+    `;
+  }
 
   if (modal.kind === "account") {
     return `
@@ -1071,7 +1271,7 @@ function renderModal(): string {
           </div>
           <div class="modal-body">
             <div style="display:flex;flex-direction:column;gap:6px">${existingHtml}</div>
-            <div class="rail-divider" style="width:100%"></div>
+            <div class="divider-h"></div>
             <div class="field-row" style="flex-wrap:wrap">
               <span style="font-size:12px;font-weight:600">快速填充：</span>
               <button class="btn xs" data-ext-preset="openai">OpenAI</button>
@@ -1361,10 +1561,12 @@ function render(): void {
   else stageHtml = renderSettingsStage();
 
   root.innerHTML = `
-    <div class="shell">
-      ${renderRail()}
-      ${renderSidebar()}
-      ${stageHtml}
+    <div class="app-frame">
+      ${renderTopBar()}
+      <div class="workspace">
+        ${renderSidebar()}
+        ${stageHtml}
+      </div>
     </div>
     ${renderModal()}
   `;
@@ -1377,6 +1579,41 @@ function render(): void {
 
 // ------------------------------------------------------------------ Event Binding
 
+function openAddAccountModal(): Promise<void> {
+  return openModal({
+    kind: "account",
+    editingId: null,
+    alias: "",
+    note: "",
+    proxyUrl: "",
+    timezone: "",
+    cookieText: "",
+    proxyTestMsg: "",
+  });
+}
+
+function openCreateGroupModal(): Promise<void> {
+  return openModal({
+    kind: "group",
+    editingId: null,
+    name: "",
+    members: snapshot?.accounts.slice(0, 2).map((a) => ({ kind: "muse", id: a.id })) || [],
+  });
+}
+
+function openNewSkillModal(): Promise<void> {
+  return openModal({
+    kind: "skill_editor",
+    editingId: null,
+    name: "",
+    slug: "",
+    description: "",
+    category: "自定义",
+    scope: "global",
+    content: "",
+  });
+}
+
 function bindEvents(): void {
   document.querySelectorAll<HTMLElement>("[data-nav]").forEach((el) => {
     el.onclick = () => {
@@ -1385,24 +1622,56 @@ function bindEvents(): void {
     };
   });
 
+  document.getElementById("btn-back-workspace")?.addEventListener("click", () => {
+    void runAction(() => api.setSection("accounts"));
+  });
+
+  document.getElementById("btn-toggle-sidebar")?.addEventListener("click", () => {
+    void toggleSidebar();
+  });
+
   document.getElementById("btn-toggle-theme")?.addEventListener("click", () => {
     const isDark = document.documentElement.dataset.theme === "dark";
     void runAction(() => api.updateSettings({ theme: isDark ? "light" : "dark" }));
   });
 
-  const openAddAccountModal = () =>
-    openModal({
-      kind: "account",
-      editingId: null,
-      alias: "",
-      note: "",
-      proxyUrl: "",
-      timezone: "",
-      cookieText: "",
-      proxyTestMsg: "",
+  document.getElementById("btn-top-primary-cta")?.addEventListener("click", () => {
+    const sec = snapshot?.activeSection ?? "accounts";
+    if (sec === "accounts") void openAddAccountModal();
+    else if (sec === "groups") void openCreateGroupModal();
+    else if (sec === "skills_plugins") {
+      if (skillsTab === "skills") void openNewSkillModal();
+      else void openModal({ kind: "plugin_install", rawJson: "" });
+    }
+  });
+
+  document.getElementById("btn-open-update-modal")?.addEventListener("click", () => {
+    void openModal({ kind: "update" });
+  });
+  document.getElementById("btn-open-update-modal-settings")?.addEventListener("click", () => {
+    void openModal({ kind: "update" });
+  });
+  document.getElementById("btn-empty-check-update")?.addEventListener("click", () => {
+    void runAction(async () => {
+      await api.checkForUpdates(false);
+      await openModal({ kind: "update" });
     });
-  document.getElementById("btn-add-account")?.addEventListener("click", openAddAccountModal);
-  document.getElementById("btn-empty-add")?.addEventListener("click", openAddAccountModal);
+  });
+  document.getElementById("btn-check-updates")?.addEventListener("click", () => {
+    void runAction(() => api.checkForUpdates(false));
+  });
+
+  document.getElementById("account-search-input")?.addEventListener("input", (e) => {
+    accountSearch = (e.target as HTMLInputElement).value;
+    render();
+    const inp = document.getElementById("account-search-input") as HTMLInputElement | null;
+    if (inp) {
+      inp.focus();
+      inp.setSelectionRange(accountSearch.length, accountSearch.length);
+    }
+  });
+
+  document.getElementById("btn-empty-add")?.addEventListener("click", () => void openAddAccountModal());
   document.getElementById("btn-empty-legacy")?.addEventListener("click", () => {
     void runAction(() => api.importLegacyChromeExport());
   });
@@ -1486,15 +1755,7 @@ function bindEvents(): void {
     }, `已将技能「${sk.name}」填入 Muse 输入框`);
   });
 
-  const openCreateGroupModal = () =>
-    openModal({
-      kind: "group",
-      editingId: null,
-      name: "",
-      members: snapshot?.accounts.slice(0, 2).map((a) => ({ kind: "muse", id: a.id })) || [],
-    });
-  document.getElementById("btn-add-group")?.addEventListener("click", openCreateGroupModal);
-  document.getElementById("btn-empty-group")?.addEventListener("click", openCreateGroupModal);
+  document.getElementById("btn-empty-group")?.addEventListener("click", () => void openCreateGroupModal());
 
   document.getElementById("btn-manage-ext")?.addEventListener("click", () => {
     void openModal({
@@ -1678,19 +1939,7 @@ function bindEvents(): void {
     }
   });
 
-  document.getElementById("btn-new-skill")?.addEventListener("click", () => {
-    void openModal({
-      kind: "skill_editor",
-      editingId: null,
-      name: "",
-      slug: "",
-      description: "",
-      category: "自定义",
-      scope: "global",
-      content: "",
-    });
-  });
-
+  document.getElementById("btn-new-skill")?.addEventListener("click", () => void openNewSkillModal());
   document.getElementById("btn-import-skill-md")?.addEventListener("click", () => {
     void runAction(() => api.importSkillMarkdownFiles());
   });
@@ -1847,6 +2096,9 @@ function bindEvents(): void {
     void runAction(() => api.importLegacyChromeExport());
   });
 
+  document.getElementById("set-auto-updates")?.addEventListener("change", (e) => {
+    void runAction(() => api.updateSettings({ autoCheckUpdates: (e.target as HTMLInputElement).checked }));
+  });
   document.getElementById("set-auto-approve")?.addEventListener("change", (e) => {
     void runAction(() => api.updateSettings({ autoApprove: (e.target as HTMLInputElement).checked }));
   });
@@ -1862,10 +2114,6 @@ function bindEvents(): void {
     void runAction(() =>
       api.updateSettings({ silentSyncIntervalMins: Number((e.target as HTMLSelectElement).value) })
     );
-  });
-  document.getElementById("btn-save-shortcut")?.addEventListener("click", () => {
-    const val = (document.getElementById("set-shortcut") as HTMLInputElement)?.value || "";
-    void runAction(() => api.updateSettings({ globalShortcut: val }), "已更新全局快捷键");
   });
   document.getElementById("set-theme")?.addEventListener("change", (e) => {
     void runAction(() =>
@@ -1885,6 +2133,19 @@ function bindEvents(): void {
   document.getElementById("modal-backdrop")?.addEventListener("click", (e) => {
     if (e.target === e.currentTarget) void openModal(null);
   });
+
+  if (modal?.kind === "update") {
+    document.getElementById("btn-modal-recheck")?.addEventListener("click", () => {
+      void runAction(() => api.checkForUpdates(false));
+    });
+    document.getElementById("btn-install-update-now")?.addEventListener("click", () => {
+      void runAction(() => api.installUpdate());
+    });
+    document.getElementById("btn-open-release-url")?.addEventListener("click", () => {
+      const url = snapshot?.updateState?.releaseUrl;
+      if (url) void runAction(() => api.openExternalUrl(url));
+    });
+  }
 
   if (modal?.kind === "account") {
     const m = modal;
@@ -2109,7 +2370,40 @@ function bindEvents(): void {
   }
 }
 
+// Global Native macOS Titlebar Drag, Double-Click Zoom & ⌘\ Sidebar Toggle
+function setupNativeWindowInteractions(): void {
+  const isInteractiveTarget = (target: EventTarget | null): boolean => {
+    const el = target instanceof HTMLElement ? target : null;
+    if (!el) return true;
+    return Boolean(el.closest("button, a, input, select, textarea, [data-no-drag]"));
+  };
+
+  document.addEventListener("mousedown", (e) => {
+    if (e.button !== 0 || e.detail > 1) return;
+    const el = e.target instanceof HTMLElement ? e.target : null;
+    if (!el?.closest("[data-window-drag]")) return;
+    if (isInteractiveTarget(el)) return;
+    e.preventDefault();
+    void api.startWindowDrag();
+  });
+
+  document.addEventListener("dblclick", (e) => {
+    const el = e.target instanceof HTMLElement ? e.target : null;
+    if (!el?.closest("[data-window-drag]")) return;
+    if (isInteractiveTarget(el)) return;
+    void api.toggleWindowZoom();
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === "\\") {
+      e.preventDefault();
+      void toggleSidebar();
+    }
+  });
+}
+
 async function init(): Promise<void> {
+  setupNativeWindowInteractions();
   api.onSnapshot((next) => {
     snapshot = next;
     render();

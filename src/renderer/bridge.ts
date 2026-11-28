@@ -21,6 +21,9 @@ export interface MuseDesktopApi {
   onSnapshot: (cb: (snap: ManagerSnapshot) => void) => () => void;
   setSection: (section: AppSection) => Promise<ManagerSnapshot>;
   setModalOpen: (open: boolean) => Promise<void>;
+  setSidebarCollapsed: (collapsed: boolean) => Promise<void>;
+  startWindowDrag: () => Promise<void>;
+  toggleWindowZoom: () => Promise<void>;
 
   createAccount: (payload: {
     alias?: string;
@@ -143,6 +146,9 @@ export interface MuseDesktopApi {
     cfg: WebDavConfig,
     passphrase: string
   ) => Promise<{ snapshot: ManagerSnapshot; summary: SyncImportSummary }>;
+
+  checkForUpdates: (silent?: boolean) => Promise<ManagerSnapshot>;
+  installUpdate: () => Promise<ManagerSnapshot>;
 }
 
 declare global {
@@ -180,6 +186,9 @@ export function createNativeMuseApi(): MuseDesktopApi {
     },
     setSection: (section) => invoke("setSection", section),
     setModalOpen: (open) => invoke("setModalOpen", open),
+    setSidebarCollapsed: (collapsed) => invoke("setSidebarCollapsed", collapsed),
+    startWindowDrag: () => invoke("startWindowDrag"),
+    toggleWindowZoom: () => invoke("toggleWindowZoom"),
 
     createAccount: (payload) => invoke("createAccount", payload),
     selectAccount: (accountId) => invoke("selectAccount", accountId),
@@ -241,5 +250,8 @@ export function createNativeMuseApi(): MuseDesktopApi {
     testWebDav: (cfg) => invoke("testWebDav", cfg),
     pushWebDav: (cfg, passphrase) => invoke("pushWebDav", cfg, passphrase),
     pullWebDav: (cfg, passphrase) => invoke("pullWebDav", cfg, passphrase),
+
+    checkForUpdates: (silent) => invoke("checkForUpdates", Boolean(silent)),
+    installUpdate: () => invoke("installUpdate"),
   };
 }

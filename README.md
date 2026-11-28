@@ -2,8 +2,8 @@
 
 专注 **Meta Muse（[muse.ai](https://muse.ai)）** 的超轻量原生 macOS 桌面端（**仅 ~2.3 MB，无 Electron / Chromium 冗余**），提供原生级多账号隔离切换、多账号群聊协作与 **Skill / 插件管理中心**。
 
-- **原生架构**：Swift 6 + AppKit + WebKit（macOS 14+ 原生 `WKWebsiteDataStore(forIdentifier:)` 多账号容器隔离 + 原生 `ProxyConfiguration` 独立代理 + `NSStatusItem` 菜单栏托盘 + `CryptoKit` AES-256-GCM 加密）。
-- **设计语言**：围绕 Meta Muse 标志性的「暖白圆角卡片 + 钴蓝手写 `m`」打造三层叠卡图标（寓意多账号叠加切换）与统一钴蓝主题的原生桌面 UI（支持浅色 / 深色双主题）。
+- **原生架构**：Swift 6 + AppKit + WebKit（macOS 14+ 原生 `WKWebsiteDataStore(forIdentifier:)` 多账号容器隔离 + 原生 `ProxyConfiguration` 独立代理 + `NSStatusItem` 菜单栏托盘 + `CryptoKit` AES-256-GCM 加密 + GitHub Releases 自动检查与一键更新）。
+- **原创 Muse Atelier 设计语言**：围绕 Meta Muse 标志性的「暖白圆角卡片 + 钴蓝手写 `m`」打造三层叠卡图标、统一顶部居中分段导航栏（原生拖拽与双击缩放、侧栏 `⌘\` 可折叠、无冗余左侧竖条）、叠卡式账号列表与浅色 / 深色双主题。
 
 ---
 
@@ -30,10 +30,11 @@
   - 5 个内置可配置插件：**工具权限自动审批**（优先单次允许、严格拦截删除/退出/支付/改密等高危操作）、**页内 Skill `/slash` 快捷指令**、**Muse 对话导出 Markdown**、**Muse 页面 CSS 布局增强**、**后台保活与额度巡检**。
   - **自定义声明式插件（JSON 清单）**：支持导入/导出/启停/卸载，声明 `customCss`、`slashCommands`、`webhooks`（外部 HTTP 连接器）及 `bundledSkills`。
 
-### 4. 加密备份、WebDAV 云同步与旧版迁移
+### 4. 加密备份、WebDAV 云同步与自动更新
 - **`.musebackup` 端到端加密备份**：PBKDF2-SHA256 + `AES-256-GCM` 打包账号、隔离容器 Cookie、群聊、Skill 与插件；增量合并导入。
 - **WebDAV 端到端加密同步**：支持坚果云、Nextcloud、AList / OpenList、NAS（公网强制 HTTPS，局域网支持 HTTP）。
 - **旧版 Chrome 扩展一键迁移**：支持导入旧版 `muse-switcher` 导出的 `muse-accounts-*.json`。
+- **检查更新与一键自动更新**：支持启动静默检查、菜单栏/设置页手动检查 GitHub Releases 最新版本，并提供进度条下载、自动解压替换与重启升级。
 
 ---
 
@@ -75,7 +76,8 @@ macos/
     ├── CookieAndCrypto.swift       # Cookie 解析导出、SKILL.md、插件校验、AES-256-GCM 与 WebDAV
     ├── MuseScripts.swift           # Muse 页面注入脚本（额度/邮箱/自动审批/Slash面板/群聊）
     ├── ExternalTransport.swift     # OpenAI SSE API、本地 CLI、Webhook 与代理测试
-    └── GroupEngine.swift           # 群聊 @路由、额度评分、评审流与结论汇总
+    ├── GroupEngine.swift           # 群聊 @路由、额度评分、评审流与结论汇总
+    └── Updater.swift               # GitHub Releases 版本检查、流式下载与自动替换重启
 src/
 ├── renderer/                       # Vite 构建的桌面 GUI（icons.ts / bridge.ts / main.ts / styles.css）
 ├── shared/                         # 共享类型与核心算法

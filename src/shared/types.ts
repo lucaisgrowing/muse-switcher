@@ -215,6 +215,33 @@ export interface AppSettings {
   silentSyncIntervalMins: number;
   skillsWatchDir: string;
   webdav: WebDavConfig;
+  autoCheckUpdates?: boolean;
+}
+
+export type UpdateStatusKind =
+  | "idle"
+  | "checking"
+  | "available"
+  | "up_to_date"
+  | "downloading"
+  | "installing"
+  | "error";
+
+export interface UpdateState {
+  status: UpdateStatusKind;
+  currentVersion: string;
+  latestVersion: string | null;
+  hasUpdate: boolean;
+  releaseTitle: string | null;
+  releaseNotes: string | null;
+  releaseUrl: string | null;
+  downloadUrl: string | null;
+  assetName: string | null;
+  assetSize: number | null;
+  publishedAt: string | null;
+  checkedAtMs: number | null;
+  progress: number;
+  message: string | null;
 }
 
 export interface ProxyTestResult {
@@ -300,4 +327,5 @@ export interface ManagerSnapshot {
   notice: string | null;
   userDataDir: string;
   skillsDir: string;
+  updateState?: UpdateState;
 }

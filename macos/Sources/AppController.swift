@@ -3,9 +3,20 @@ import Foundation
 import UniformTypeIdentifiers
 import WebKit
 
-private let LEFT_PANE_WIDTH: CGFloat = 368
-private let TOP_BAR_HEIGHT: CGFloat = 48
+private let SIDEBAR_WIDTH: CGFloat = 284
+private let TOP_BAR_HEIGHT: CGFloat = 44
+private let ACCOUNT_SUBBAR_HEIGHT: CGFloat = 44
 private let MAX_WARM_VIEWS = 8
+
+@MainActor
+final class ShellWebView: WKWebView {
+  var lastMouseDownEvent: NSEvent?
+
+  override func mouseDown(with event: NSEvent) {
+    lastMouseDownEvent = event
+    super.mouseDown(with: event)
+  }
+}
 
 @MainActor
 final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate {
@@ -73,7 +84,7 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate {
 final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandlerWithReply, WKNavigationDelegate {
   private var window: NSWindow!
   private var containerView: NSView!
-  private var uiWebView: WKWebView!
+  private var uiWebView: ShellWebView!
   private var statusItem: NSStatusItem?
 
   private let userDataDir: URL
@@ -85,7 +96,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   private var activeAccountId: String?
   private var activeGroupId: String?
   private var modalOpen: Bool = false
+  private var sidebarCollapsed: Bool = false
   private var notice: String?
+  private var updateState: UpdateState = UpdateState.initial(
+    currentVersion: (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1.0"
+  )
 
   private var warmPool: [String: WarmMuseView] = [:]
   private var accountErrors: [String: String] = [:]
@@ -97,6 +112,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
   private var probeTimer: Timer?
   private var silentSyncTimer: Timer?
+  private var mouseDownMonitor: Any?
+  private var lastWindowMouseDown: NSEvent?
   private var isQuitting = false
 
   override init() {
@@ -128,6 +145,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         layoutWebViews()
       }
     }
+
+    if store.settings.autoCheckUpdates {
+      Task { @MainActor [weak self] in
+        try? await Task.sleep(nanoseconds: 3_500_000_000)
+        guard let self, !self.isQuitting else { return }
+        await self.performUpdateCheck(silent: true)
+      }
+    }
   }
 
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -143,6 +168,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     isQuitting = true
     probeTimer?.invalidate()
     silentSyncTimer?.invalidate()
+    if let mon = mouseDownMonitor {
+      NSEvent.removeMonitor(mon)
+      mouseDownMonitor = nil
+    }
   }
 
   func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -154,7 +183,24 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   }
 
   func windowDidResize(_ notification: Notification) {
+    positionTrafficLights()
     layoutWebViews()
+  }
+
+  func windowDidEndLiveResize(_ notification: Notification) {
+    positionTrafficLights()
+  }
+
+  private func positionTrafficLights() {
+    let buttons: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+    let xs: [CGFloat] = [16, 36, 56]
+    for (idx, kind) in buttons.enumerated() {
+      guard let btn = window?.standardWindowButton(kind) else { continue }
+      var f = btn.frame
+      f.origin.x = xs[idx]
+      f.origin.y = 1
+      btn.setFrameOrigin(f.origin)
+    }
   }
 
   // MARK: - Window, Menu & Tray
@@ -165,6 +211,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     let appMenuItem = NSMenuItem()
     let appMenu = NSMenu(title: "Muse Switcher")
     appMenu.addItem(withTitle: "关于 Muse Switcher", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+    let checkUpdItem = NSMenuItem(title: "检查更新…", action: #selector(handleMenuCheckUpdates), keyEquivalent: "")
+    checkUpdItem.target = self
+    appMenu.addItem(checkUpdItem)
     appMenu.addItem(.separator())
     appMenu.addItem(withTitle: "隐藏 Muse Switcher", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
     appMenu.addItem(.separator())
@@ -210,6 +259,91 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   @objc private func quitApp() {
     isQuitting = true
     NSApp.terminate(nil)
+  }
+
+  @objc private func handleMenuCheckUpdates() {
+    Task { @MainActor in
+      await performUpdateCheck(silent: false)
+    }
+  }
+
+  private func currentAppVersion() -> String {
+    (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1.0"
+  }
+
+  @discardableResult
+  func performUpdateCheck(silent: Bool) async -> ManagerSnapshot {
+    let ver = currentAppVersion()
+    updateState.status = "checking"
+    updateState.currentVersion = ver
+    updateState.message = "正在检查 GitHub 最新版本…"
+    emitSnapshot()
+
+    let res = await fetchLatestGithubRelease(currentVersion: ver)
+    updateState = res
+    if !silent {
+      if res.hasUpdate {
+        notice = "发现新版本 v\(res.latestVersion ?? "")，点击顶部「更新」即可自动安装"
+      } else if res.status == "up_to_date" {
+        notice = "当前已是最新版本 v\(ver)"
+      } else if let msg = res.message {
+        notice = msg
+      }
+    }
+    let snap = makeSnapshot()
+    emitSnapshot(snap)
+    return snap
+  }
+
+  func performAutoInstallUpdate() async throws -> ManagerSnapshot {
+    guard updateState.hasUpdate, let dlUrl = updateState.downloadUrl, !dlUrl.isEmpty else {
+      throw AppError("当前没有可自动安装的新版本，请先检查更新")
+    }
+    guard updateState.status != "downloading" && updateState.status != "installing" else {
+      return makeSnapshot()
+    }
+
+    let ver = currentAppVersion()
+    let expectedSize = updateState.assetSize
+    updateState.status = "downloading"
+    updateState.progress = 0.02
+    updateState.message = "准备下载更新包…"
+    emitSnapshot()
+
+    do {
+      let prepared = try await downloadAndPrepareAutoUpdate(
+        downloadUrl: dlUrl,
+        expectedSize: expectedSize,
+        currentVersion: ver
+      ) { [weak self] status, progress, msg in
+        Task { @MainActor [weak self] in
+          guard let self else { return }
+          self.updateState.status = status
+          self.updateState.progress = progress
+          self.updateState.message = msg
+          self.emitSnapshot()
+        }
+      }
+
+      updateState.status = "installing"
+      updateState.progress = 1.0
+      updateState.message = "正在替换为新版本并自动重启…"
+      notice = "正在更新至 v\(updateState.latestVersion ?? "")，应用将自动重启…"
+      let snap = makeSnapshot()
+      emitSnapshot(snap)
+
+      try spawnSwapAndRelaunchHelper(scriptArgs: prepared.scriptArgs)
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+        self?.quitApp()
+      }
+      return snap
+    } catch {
+      updateState.status = "error"
+      updateState.progress = 0
+      updateState.message = error.localizedDescription
+      emitSnapshot()
+      throw error
+    }
   }
 
   @objc private func handleShortcutSwitch(_ sender: NSMenuItem) {
@@ -287,7 +421,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     cfg.userContentController = ucc
     cfg.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
 
-    uiWebView = WKWebView(frame: containerView.bounds, configuration: cfg)
+    uiWebView = ShellWebView(frame: containerView.bounds, configuration: cfg)
     uiWebView.autoresizingMask = [.width, .height]
     uiWebView.navigationDelegate = self
     containerView.addSubview(uiWebView)
@@ -298,16 +432,26 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     }
 
     window.makeKeyAndOrderFront(nil)
+    positionTrafficLights()
     NSApp.activate(ignoringOtherApps: true)
+
+    mouseDownMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+      if event.window == self?.window {
+        self?.lastWindowMouseDown = event
+      }
+      return event
+    }
   }
 
   func layoutWebViews() {
     guard let bounds = containerView?.bounds else { return }
     let showStage = activeSection == "accounts" && !modalOpen && activeAccountId != nil
-    let w = max(200, bounds.width - LEFT_PANE_WIDTH)
-    let h = max(200, bounds.height - TOP_BAR_HEIGHT)
-    // AppKit origin is bottom-left! Top bar is at the top of the window, so y = 0, height = bounds.height - TOP_BAR_HEIGHT
-    let visibleFrame = NSRect(x: LEFT_PANE_WIDTH, y: 0, width: w, height: h)
+    let leftW: CGFloat = sidebarCollapsed ? 0 : SIDEBAR_WIDTH
+    let topInset: CGFloat = TOP_BAR_HEIGHT + ACCOUNT_SUBBAR_HEIGHT
+    let w = max(200, bounds.width - leftW)
+    let h = max(200, bounds.height - topInset)
+    // AppKit origin is bottom-left: y = 0, height = bounds.height - topInset
+    let visibleFrame = NSRect(x: leftW, y: 0, width: w, height: h)
 
     for (accId, entry) in warmPool {
       let shouldShow = showStage && accId == activeAccountId
@@ -332,7 +476,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       enc.outputFormatting = [.prettyPrinted]
       ovJson = String(data: (try? enc.encode(store.siteAdapterOverrides)) ?? Data(), encoding: .utf8) ?? ""
     }
-    let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.0"
+    let ver = currentAppVersion()
     return ManagerSnapshot(
       platform: "darwin",
       appVersion: ver,
@@ -352,7 +496,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       globalShortcutError: nil,
       notice: notice,
       userDataDir: userDataDir.path,
-      skillsDir: skillsDir.path
+      skillsDir: skillsDir.path,
+      updateState: updateState
     )
   }
 
@@ -625,6 +770,25 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     case "setModalOpen":
       modalOpen = (args.first as? Bool) ?? false
       layoutWebViews()
+      return true
+
+    case "setSidebarCollapsed":
+      sidebarCollapsed = (args.first as? Bool) ?? false
+      layoutWebViews()
+      return true
+
+    case "startWindowDrag":
+      let ev = lastWindowMouseDown ?? uiWebView.lastMouseDownEvent ?? NSApp.currentEvent
+      if let ev, (NSEvent.pressedMouseButtons & 1) != 0 {
+        DispatchQueue.main.async { [weak self] in
+          guard let self, (NSEvent.pressedMouseButtons & 1) != 0 else { return }
+          self.window.performDrag(with: ev)
+        }
+      }
+      return true
+
+    case "toggleWindowZoom":
+      window.performZoom(nil)
       return true
 
     case "createAccount":
@@ -1200,9 +1364,17 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       }
       if let iso = p["isolateSameProxyKeepAlive"] as? Bool { store.settings.isolateSameProxyKeepAlive = iso }
       if let iv = p["silentSyncIntervalMins"] as? Int { store.settings.silentSyncIntervalMins = max(0, min(120, iv)) }
+      if let acu = p["autoCheckUpdates"] as? Bool { store.settings.autoCheckUpdates = acu }
       restartSilentSyncTimer()
       await syncPluginsToAllViews()
       return try toJsonObj(persistAndEmit())
+
+    case "checkForUpdates":
+      let silent = (args.first as? Bool) ?? false
+      return try toJsonObj(await performUpdateCheck(silent: silent))
+
+    case "installUpdate":
+      return try toJsonObj(try await performAutoInstallUpdate())
 
     // MARK: Sync & Backup
     case "exportEncryptedBackup":

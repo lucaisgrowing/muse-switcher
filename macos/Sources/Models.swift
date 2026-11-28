@@ -253,6 +253,83 @@ struct AppSettings: Codable, Equatable {
   var silentSyncIntervalMins: Int
   var skillsWatchDir: String
   var webdav: WebDavConfig
+  var autoCheckUpdates: Bool = true
+
+  enum CodingKeys: String, CodingKey {
+    case theme, minimizeToTray, globalShortcut, autoApprove, isolateSameProxyKeepAlive
+    case silentSyncIntervalMins, skillsWatchDir, webdav, autoCheckUpdates
+  }
+
+  init(
+    theme: String,
+    minimizeToTray: Bool,
+    globalShortcut: String,
+    autoApprove: Bool,
+    isolateSameProxyKeepAlive: Bool,
+    silentSyncIntervalMins: Int,
+    skillsWatchDir: String,
+    webdav: WebDavConfig,
+    autoCheckUpdates: Bool = true
+  ) {
+    self.theme = theme
+    self.minimizeToTray = minimizeToTray
+    self.globalShortcut = globalShortcut
+    self.autoApprove = autoApprove
+    self.isolateSameProxyKeepAlive = isolateSameProxyKeepAlive
+    self.silentSyncIntervalMins = silentSyncIntervalMins
+    self.skillsWatchDir = skillsWatchDir
+    self.webdav = webdav
+    self.autoCheckUpdates = autoCheckUpdates
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    theme = try c.decodeIfPresent(String.self, forKey: .theme) ?? "system"
+    minimizeToTray = try c.decodeIfPresent(Bool.self, forKey: .minimizeToTray) ?? true
+    globalShortcut = try c.decodeIfPresent(String.self, forKey: .globalShortcut) ?? "CommandOrControl+Shift+M"
+    autoApprove = try c.decodeIfPresent(Bool.self, forKey: .autoApprove) ?? false
+    isolateSameProxyKeepAlive = try c.decodeIfPresent(Bool.self, forKey: .isolateSameProxyKeepAlive) ?? true
+    silentSyncIntervalMins = try c.decodeIfPresent(Int.self, forKey: .silentSyncIntervalMins) ?? 15
+    skillsWatchDir = try c.decodeIfPresent(String.self, forKey: .skillsWatchDir) ?? ""
+    webdav = try c.decodeIfPresent(WebDavConfig.self, forKey: .webdav) ?? WebDavConfig(url: "", username: "", password: "", filename: "muse-switcher-sync.musebackup")
+    autoCheckUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? true
+  }
+}
+
+struct UpdateState: Codable, Equatable {
+  var status: String // "idle" | "checking" | "available" | "up_to_date" | "downloading" | "installing" | "error"
+  var currentVersion: String
+  var latestVersion: String?
+  var hasUpdate: Bool
+  var releaseTitle: String?
+  var releaseNotes: String?
+  var releaseUrl: String?
+  var downloadUrl: String?
+  var assetName: String?
+  var assetSize: Int64?
+  var publishedAt: String?
+  var checkedAtMs: Int64?
+  var progress: Double
+  var message: String?
+
+  static func initial(currentVersion: String) -> UpdateState {
+    UpdateState(
+      status: "idle",
+      currentVersion: currentVersion,
+      latestVersion: nil,
+      hasUpdate: false,
+      releaseTitle: nil,
+      releaseNotes: nil,
+      releaseUrl: nil,
+      downloadUrl: nil,
+      assetName: nil,
+      assetSize: nil,
+      publishedAt: nil,
+      checkedAtMs: nil,
+      progress: 0,
+      message: nil
+    )
+  }
 }
 
 struct CookieSpec: Codable, Equatable {
@@ -338,6 +415,7 @@ struct ManagerSnapshot: Codable {
   var notice: String?
   var userDataDir: String
   var skillsDir: String
+  var updateState: UpdateState
 }
 
 func nowMs() -> Int64 {
