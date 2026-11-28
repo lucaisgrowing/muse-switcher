@@ -185,15 +185,26 @@ func renderTrayIcon(pixelSize: Int) -> Data {
   )!
   ctx.setAllowsAntialiasing(true)
   ctx.setShouldAntialias(true)
-  let box = CGRect(x: s * 0.12, y: s * 0.22, width: s * 0.76, height: s * 0.56)
-  drawMuseCursiveM(
-    in: ctx,
-    rect: box,
-    strokeColorTop: CGColor(red: 0, green: 0, blue: 0, alpha: 1),
-    strokeColorBottom: CGColor(red: 0, green: 0, blue: 0, alpha: 1),
-    lineWidth: s * 0.135,
-    alpha: 1.0
-  )
+  let box = CGRect(x: s * (1.6 / 18.0), y: s * (3.8 / 18.0), width: s * (14.8 / 18.0), height: s * (10.4 / 18.0))
+  func pt(_ nx: CGFloat, _ ny: CGFloat) -> CGPoint {
+    CGPoint(x: box.minX + nx * box.width, y: box.maxY - ny * box.height)
+  }
+  let path = CGMutablePath()
+  path.move(to: pt(0.03, 0.42))
+  path.addCurve(to: pt(0.22, 0.12), control1: pt(0.08, 0.25), control2: pt(0.16, 0.12))
+  path.addCurve(to: pt(0.16, 0.86), control1: pt(0.26, 0.12), control2: pt(0.17, 0.62))
+  path.addCurve(to: pt(0.51, 0.17), control1: pt(0.22, 0.66), control2: pt(0.41, 0.17))
+  path.addCurve(to: pt(0.45, 0.86), control1: pt(0.56, 0.17), control2: pt(0.46, 0.64))
+  path.addCurve(to: pt(0.79, 0.26), control1: pt(0.51, 0.66), control2: pt(0.70, 0.26))
+  path.addCurve(to: pt(0.75, 0.84), control1: pt(0.84, 0.26), control2: pt(0.73, 0.68))
+  path.addCurve(to: pt(0.97, 0.56), control1: pt(0.78, 0.90), control2: pt(0.90, 0.72))
+
+  ctx.addPath(path)
+  ctx.setStrokeColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
+  ctx.setLineWidth(s * (1.65 / 18.0))
+  ctx.setLineCap(.round)
+  ctx.setLineJoin(.round)
+  ctx.strokePath()
   let cgImg = ctx.makeImage()!
   return NSBitmapImageRep(cgImage: cgImg).representation(using: .png, properties: [:])!
 }

@@ -364,21 +364,56 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     Task { @MainActor in _ = try? await selectAccount(accId) }
   }
 
+  private func makeVectorTrayIcon() -> NSImage {
+    let size = NSSize(width: 18, height: 18)
+    let img = NSImage(size: size, flipped: false) { rect in
+      guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+      ctx.setAllowsAntialiasing(true)
+      ctx.setShouldAntialias(true)
+
+      // Crisp optical-tuned handwritten Muse cursive 'm' for 18pt Retina menu bar (SF Symbols Medium weight)
+      let box = CGRect(x: 1.6, y: 3.8, width: 14.8, height: 10.4)
+      func pt(_ nx: CGFloat, _ ny: CGFloat) -> CGPoint {
+        CGPoint(x: box.minX + nx * box.width, y: box.maxY - ny * box.height)
+      }
+
+      let path = CGMutablePath()
+      path.move(to: pt(0.03, 0.42))
+      // Arch 1
+      path.addCurve(to: pt(0.22, 0.12), control1: pt(0.08, 0.25), control2: pt(0.16, 0.12))
+      path.addCurve(to: pt(0.16, 0.86), control1: pt(0.26, 0.12), control2: pt(0.17, 0.62))
+      // Arch 2 (generous counter spacing so stems stay razor-sharp at 18pt)
+      path.addCurve(to: pt(0.51, 0.17), control1: pt(0.22, 0.66), control2: pt(0.41, 0.17))
+      path.addCurve(to: pt(0.45, 0.86), control1: pt(0.56, 0.17), control2: pt(0.46, 0.64))
+      // Arch 3 + crisp upward tail
+      path.addCurve(to: pt(0.79, 0.26), control1: pt(0.51, 0.66), control2: pt(0.70, 0.26))
+      path.addCurve(to: pt(0.75, 0.84), control1: pt(0.84, 0.26), control2: pt(0.73, 0.68))
+      path.addCurve(to: pt(0.97, 0.56), control1: pt(0.78, 0.90), control2: pt(0.90, 0.72))
+
+      ctx.addPath(path)
+      ctx.setStrokeColor(NSColor.black.cgColor)
+      ctx.setLineWidth(1.65)
+      ctx.setLineCap(.round)
+      ctx.setLineJoin(.round)
+      ctx.strokePath()
+      return true
+    }
+    img.isTemplate = true
+    return img
+  }
+
   private func setupTray() {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-    if let resUrl = Bundle.main.url(forResource: "trayTemplate", withExtension: "png"),
-       let img = NSImage(contentsOf: resUrl) {
-      img.isTemplate = true
-      img.size = NSSize(width: 18, height: 18)
-      item.button?.image = img
-    } else {
-      item.button?.title = "M"
-    }
+    item.button?.image = makeVectorTrayIcon()
+    item.button?.imageScaling = .scaleProportionallyDown
     item.button?.toolTip = "Muse Switcher"
     let menu = NSMenu()
     let toggleItem = NSMenuItem(title: "显示 / 隐藏 Muse Switcher", action: #selector(toggleWindow), keyEquivalent: "")
     toggleItem.target = self
     menu.addItem(toggleItem)
+    let updateItem = NSMenuItem(title: "检查更新…", action: #selector(handleMenuCheckUpdates), keyEquivalent: "")
+    updateItem.target = self
+    menu.addItem(updateItem)
     menu.addItem(.separator())
     let quitItem = NSMenuItem(title: "退出 Muse Switcher", action: #selector(quitApp), keyEquivalent: "q")
     quitItem.target = self
