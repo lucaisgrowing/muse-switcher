@@ -160,22 +160,32 @@ enum MuseScripts {
         return { planLabel, planValue, planSubtext, planUsedPercent, extraLabel, extraValue, extraSubtext, extraUsedPercent };
       };
 
+      const SKIP_INSPECT_KEYS = new Set(['messages', 'message', 'conversation', 'conversations', 'turns', 'history', 'content', 'contents', 'prompt', 'prompts', 'choices', 'parts', 'examples', 'samples', 'suggestions', 'tool_calls', 'toolCalls', 'delta', 'deltas']);
       const inspectNode = (node, depth, skipSub) => {
-        if (!node || typeof node !== 'object' || depth > 10) return;
-        if (Array.isArray(node)) { for (let i = 0; i < node.length && i < 30; i++) inspectNode(node[i], depth + 1, skipSub); return; }
-        for (const ek of ['email', 'user_email', 'userEmail', 'contact_email', 'primary_email', 'account_email', 'verified_email']) {
+        if (!node || typeof node !== 'object' || depth > 8) return;
+        if (Array.isArray(node)) { for (let i = 0; i < node.length && i < 20; i++) inspectNode(node[i], depth + 1, skipSub); return; }
+        const looksLikeUserObj = ('user_id' in node || 'userId' in node || 'account_id' in node || 'accountId' in node || 'subscription' in node || 'is_authenticated' in node || 'authenticated' in node);
+        for (const ek of ['user_email', 'userEmail', 'contact_email', 'primary_email', 'account_email', 'verified_email']) {
           if (typeof node[ek] === 'string' && node[ek].includes('@')) recordApiEmail(node[ek]);
         }
-        if ('user_id' in node || 'userId' in node || 'email' in node) {
+        if (looksLikeUserObj && typeof node.email === 'string' && node.email.includes('@')) {
+          recordApiEmail(node.email);
+        }
+        if (looksLikeUserObj) {
           for (const nk of ['display_name', 'displayName', 'full_name', 'fullName', 'username']) {
             if (typeof node[nk] === 'string') recordApiName(node[nk]);
           }
         }
-        if (typeof node.avatar_url === 'string' && node.avatar_url.startsWith('http')) window.__museApiAvatar = node.avatar_url;
+        if (looksLikeUserObj && typeof node.avatar_url === 'string' && node.avatar_url.startsWith('http')) window.__museApiAvatar = node.avatar_url;
         let nextSkip = Boolean(skipSub);
         if (!nextSkip) { const mapped = mapMuseSub(node); if (mapped) { saveDetail(mapped); nextSkip = true; } }
         const keys = Object.keys(node);
-        for (let i = 0; i < keys.length && i < 40; i++) { const v = node[keys[i]]; if (v && typeof v === 'object') inspectNode(v, depth + 1, nextSkip); }
+        for (let i = 0; i < keys.length && i < 35; i++) {
+          const k = keys[i];
+          if (SKIP_INSPECT_KEYS.has(k)) continue;
+          const v = node[k];
+          if (v && typeof v === 'object') inspectNode(v, depth + 1, nextSkip);
+        }
       };
       const inspectText = (txt) => {
         if (typeof txt !== 'string' || txt.length < 2 || txt.length > 500000) return;
@@ -440,7 +450,7 @@ enum MuseScripts {
       if (isMetaCenter) {
         push(bodyText);
         const valid = [...new Set(cands.map((c) => c.toLowerCase()))].filter((c) => !bad.test(c) && !c.endsWith('@example.com'));
-        return mk({ email: valid.find((e) => !prov.test(e)) || valid[0] || '' });
+        return mk({ email: valid.find((e) => !prov.test(e)) || valid[0] || '', emailAuthoritative: true });
       }
       if (!isMuse) return mk({});
       const hasComposer = Array.from(document.querySelectorAll('textarea, [contenteditable="true"]')).some((el) => !el.disabled && el.getBoundingClientRect().width > 120);
@@ -452,15 +462,10 @@ enum MuseScripts {
       if (!hasComposer && window.__museAuthCheck && window.__museAuthCheck.status === 'invalid') return mk({ loggedOut: true });
       if (!hasComposer && !/^\/(settings|profile|account)\b/.test(path) && (!window.__museAuthCheck || window.__museAuthCheck.status !== 'ok')) return mk({});
       if (window.__museApiEmail) cands.push(window.__museApiEmail);
-      try {
-        if (Array.isArray(self.__next_f)) {
-          for (const e of self.__next_f) {
-            const s = Array.isArray(e) && typeof e[1] === 'string' ? e[1] : (typeof e === 'string' ? e : '');
-            if (s && s.includes('@') && s.length < 180000) push(s);
-          }
-        }
-      } catch (_) {}
-      push(bodyText);
+      // Only inspect visible text on explicit account/settings pages — never scrape chat body or sample landing cards
+      if (/^\/(settings|profile|account)\b/.test(path)) {
+        push(bodyText);
+      }
       const valid = [...new Set(cands.map((c) => c.toLowerCase()))].filter((c) => !bad.test(c) && !c.endsWith('@example.com') && !c.endsWith('@sentry.io'));
       const foundEmail = valid.find((e) => !prov.test(e)) || valid[0] || '';
       let avatar = window.__museApiAvatar || '';

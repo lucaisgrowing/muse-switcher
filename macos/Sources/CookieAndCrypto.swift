@@ -220,7 +220,7 @@ func formatCookiesAsHeader(_ cookies: [CookieSpec], targetHost: String = "muse.a
 }
 
 func summarizeCookieExpiry(_ cookies: [CookieSpec], nowMs: Int64 = nowMs()) -> CookieExpirySummary {
-  let noise = ["_ga", "_gid", "_fbp", "_fbc", "amplitude", "mixpanel", "segment", "intercom", "sentry", "datadog", "analytics", "telemetry", "csrf", "xsrf", "locale", "theme", "wd", "dpr"]
+  let noise = ["_ga", "_gid", "_fbp", "_fbc", "amplitude", "mixpanel", "segment", "intercom", "sentry", "datadog", "analytics", "telemetry", "csrf", "xsrf", "locale", "theme", "wd", "dpr", "datr", "sb", "fr"]
   let authKw = ["session", "sess", "token", "auth", "jwt", "refresh", "oauth", "oidc", "sso", "login", "credential", "bearer"]
 
   var valid: [(httpOnly: Bool, auth: Bool, expMs: Int64?)] = []
@@ -230,7 +230,7 @@ func summarizeCookieExpiry(_ cookies: [CookieSpec], nowMs: Int64 = nowMs()) -> C
     let expMs: Int64? = (c.session == true || c.expirationDate == nil) ? nil : Int64(c.expirationDate! * 1000.0)
     if let e = expMs, e <= nowMs { continue }
     let isAuth = authKw.contains(where: { lower.contains($0) }) ||
-      ["sid", "c_user", "xs", "datr"].contains(lower) ||
+      ["sid", "c_user", "xs"].contains(lower) ||
       lower.hasPrefix("__secure-") || lower.hasPrefix("__host-")
     valid.append((c.httpOnly, isAuth, expMs))
   }

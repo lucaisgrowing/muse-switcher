@@ -81,7 +81,7 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate {
 }
 
 @MainActor
-final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandlerWithReply, WKNavigationDelegate {
+final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandlerWithReply, WKNavigationDelegate, WKUIDelegate {
   private var window: NSWindow!
   private var containerView: NSView!
   private var uiWebView: ShellWebView!
@@ -189,6 +189,49 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
   func windowDidEndLiveResize(_ notification: Notification) {
     positionTrafficLights()
+  }
+
+  // MARK: - WKUIDelegate (Native macOS confirm / alert dialogs for UI WebView)
+
+  func webView(
+    _ webView: WKWebView,
+    runJavaScriptAlertPanelWithMessage message: String,
+    initiatedByFrame frame: WKFrameInfo,
+    completionHandler: @escaping @MainActor () -> Void
+  ) {
+    let alert = NSAlert()
+    alert.messageText = "Muse Switcher"
+    alert.informativeText = message
+    alert.alertStyle = .informational
+    alert.addButton(withTitle: "确定")
+    if let win = window {
+      alert.beginSheetModal(for: win) { _ in completionHandler() }
+    } else {
+      alert.runModal()
+      completionHandler()
+    }
+  }
+
+  func webView(
+    _ webView: WKWebView,
+    runJavaScriptConfirmPanelWithMessage message: String,
+    initiatedByFrame frame: WKFrameInfo,
+    completionHandler: @escaping @MainActor (Bool) -> Void
+  ) {
+    let alert = NSAlert()
+    alert.messageText = "请确认"
+    alert.informativeText = message
+    alert.alertStyle = .warning
+    alert.addButton(withTitle: "确定")
+    alert.addButton(withTitle: "取消")
+    if let win = window {
+      alert.beginSheetModal(for: win) { resp in
+        completionHandler(resp == .alertFirstButtonReturn)
+      }
+    } else {
+      let resp = alert.runModal()
+      completionHandler(resp == .alertFirstButtonReturn)
+    }
   }
 
   private func positionTrafficLights() {
@@ -459,6 +502,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     uiWebView = ShellWebView(frame: containerView.bounds, configuration: cfg)
     uiWebView.autoresizingMask = [.width, .height]
     uiWebView.navigationDelegate = self
+    uiWebView.uiDelegate = self
     containerView.addSubview(uiWebView)
 
     if let uiDir = Bundle.main.resourceURL?.appendingPathComponent("ui", isDirectory: true) {
@@ -567,12 +611,20 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     }
   }
 
-  func ensureAccountView(_ accountId: String, foreground: Bool) async throws -> WarmMuseView {
+  func ensureAccountView(
+    _ accountId: String,
+    foreground: Bool,
+    initialCookies: [CookieSpec]? = nil,
+    clearBeforeImport: Bool = false
+  ) async throws -> WarmMuseView {
     guard let acc = store.accounts.first(where: { $0.id == accountId }) else { throw AppError("账号不存在") }
-    if let existing = warmPool[accountId] {
+    if let existing = warmPool[accountId], initialCookies == nil {
       existing.lastUsedMs = nowMs()
       if foreground { releaseSameProxyPeers(for: acc) }
       return existing
+    }
+    if let old = warmPool.removeValue(forKey: accountId) {
+      old.webView.removeFromSuperview()
     }
     if foreground { releaseSameProxyPeers(for: acc) }
     if warmPool.count >= MAX_WARM_VIEWS {
@@ -587,6 +639,18 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     warmPool[accountId] = entry
     entry.webView.isHidden = true
     containerView.addSubview(entry.webView)
+
+    if clearBeforeImport {
+      await entry.dataStore.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+    }
+    if let cookies = initialCookies, !cookies.isEmpty {
+      for spec in cookies {
+        if let hc = makeHTTPCookie(from: spec) {
+          await entry.dataStore.httpCookieStore.setCookie(hc)
+        }
+      }
+    }
+
     entry.webView.load(URLRequest(url: URL(string: "https://muse.ai/")!))
     layoutWebViews()
     return entry
@@ -685,10 +749,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       }
     }
 
-    if let email = obj["email"] as? String, !email.isEmpty, store.accounts[idx].email != email {
-      store.accounts[idx].email = email
-      if store.accounts[idx].autoAlias { store.accounts[idx].alias = email }
-      changed = true
+    let emailAuthoritative = (obj["emailAuthoritative"] as? Bool) == true
+    if let email = obj["email"] as? String, !email.isEmpty {
+      if emailAuthoritative || store.accounts[idx].email == nil || store.accounts[idx].email != email {
+        if store.accounts[idx].email != email {
+          store.accounts[idx].email = email
+          if store.accounts[idx].autoAlias { store.accounts[idx].alias = email }
+          changed = true
+        }
+      }
     }
     if let dn = obj["displayName"] as? String, !dn.isEmpty, store.accounts[idx].displayName != dn {
       store.accounts[idx].displayName = dn
@@ -846,14 +915,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         authState: cookies.isEmpty ? "unknown" : "authenticated",
         cookieExpiresAtMs: exp.expiresAtMs, cookieSessionOnly: exp.sessionOnly, lastSyncedAtMs: nil
       )
-      if !cookies.isEmpty { _ = await writeCookies(cookies, toAccountId: id) }
       store.accounts.append(rec)
       activeAccountId = id
       store.lastActiveAccountId = id
       activeSection = "accounts"
       notice = cookies.isEmpty ? "已创建「\(alias)」，请在右侧完成登录" : "已创建「\(alias)」并导入 \(cookies.count) 条 Cookie"
       let snap = persistAndEmit()
-      _ = try await ensureAccountView(id, foreground: true)
+      _ = try await ensureAccountView(id, foreground: true, initialCookies: cookies.isEmpty ? nil : cookies, clearBeforeImport: false)
       layoutWebViews()
       return try toJsonObj(snap)
 
@@ -880,22 +948,29 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         let cleanTz = ntz.isEmpty ? nil : ntz
         if store.accounts[idx].timezone != cleanTz { store.accounts[idx].timezone = cleanTz; needsRecreate = true }
       }
+      var importedCookies: [CookieSpec]? = nil
       if let ck = (p["cookieText"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !ck.isEmpty {
         let parsed = try parseCookieInput(ck)
-        let written = await writeCookies(parsed, toAccountId: id)
-        if let eh = extractEmailHintFromCookies(parsed), store.accounts[idx].email == nil {
-          store.accounts[idx].email = eh
-          if store.accounts[idx].autoAlias { store.accounts[idx].alias = eh }
-        }
+        importedCookies = parsed
+        let eh = extractEmailHintFromCookies(parsed)
+        store.accounts[idx].email = eh
+        store.accounts[idx].displayName = nil
+        store.accounts[idx].avatarUrl = nil
+        store.accounts[idx].quotaText = nil
+        store.accounts[idx].quotaPercent = nil
+        store.accounts[idx].quotaDetail = nil
+        if store.accounts[idx].autoAlias, let eh { store.accounts[idx].alias = eh }
         let exp = summarizeCookieExpiry(parsed)
         store.accounts[idx].cookieExpiresAtMs = exp.expiresAtMs
         store.accounts[idx].cookieSessionOnly = exp.sessionOnly
         store.accounts[idx].authState = "authenticated"
         accountErrors.removeValue(forKey: id)
-        notice = "已为「\(store.accounts[idx].alias)」导入 \(written) 条 Cookie"
+        notice = "已清空旧会话并为「\(store.accounts[idx].alias)」导入 \(parsed.count) 条 Cookie"
         needsRecreate = true
       }
-      if needsRecreate, let old = warmPool.removeValue(forKey: id) {
+      if let importedCookies {
+        _ = try await ensureAccountView(id, foreground: activeAccountId == id, initialCookies: importedCookies, clearBeforeImport: true)
+      } else if needsRecreate, let old = warmPool.removeValue(forKey: id) {
         old.webView.removeFromSuperview()
         if activeAccountId == id {
           _ = try await ensureAccountView(id, foreground: true)
@@ -934,6 +1009,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let ds = warmPool[id]?.dataStore ?? WKWebsiteDataStore(forIdentifier: uuid)
       await ds.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
       store.accounts[idx].authState = "logged_out"
+      store.accounts[idx].email = nil
+      store.accounts[idx].displayName = nil
+      store.accounts[idx].avatarUrl = nil
       store.accounts[idx].quotaText = nil
       store.accounts[idx].quotaPercent = nil
       store.accounts[idx].quotaDetail = nil
