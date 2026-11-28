@@ -742,6 +742,13 @@ enum StorePersistence {
     if let idx = parsed.plugins.firstIndex(where: { $0.id == "builtin-auto-approve" }) {
       parsed.plugins[idx].enabled = parsed.settings.autoApprove
     }
+    for i in parsed.accounts.indices {
+      if parsed.accounts[i].authState == "authenticated" && parsed.accounts[i].alias.hasPrefix("待登录账号") {
+        let fallback = parsed.accounts[i].alias.replacingOccurrences(of: "待登录账号", with: "Muse 账号")
+        parsed.accounts[i].alias = parsed.accounts[i].email ?? parsed.accounts[i].displayName ?? fallback
+        parsed.accounts[i].autoAlias = true
+      }
+    }
     return parsed
   }
 

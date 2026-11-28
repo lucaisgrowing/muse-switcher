@@ -747,6 +747,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         store.accounts[idx].authState = "authenticated"
         changed = true
       }
+      if store.accounts[idx].alias.hasPrefix("待登录账号") {
+        let fallback = store.accounts[idx].alias.replacingOccurrences(of: "待登录账号", with: "Muse 账号")
+        store.accounts[idx].alias = store.accounts[idx].email ?? store.accounts[idx].displayName ?? fallback
+        store.accounts[idx].autoAlias = true
+        changed = true
+      }
     }
 
     let emailAuthoritative = (obj["emailAuthoritative"] as? Bool) == true
@@ -754,14 +760,19 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       if emailAuthoritative || store.accounts[idx].email == nil || store.accounts[idx].email != email {
         if store.accounts[idx].email != email {
           store.accounts[idx].email = email
-          if store.accounts[idx].autoAlias { store.accounts[idx].alias = email }
+          if store.accounts[idx].autoAlias || store.accounts[idx].alias.hasPrefix("待登录账号") {
+            store.accounts[idx].alias = email
+            store.accounts[idx].autoAlias = true
+          }
           changed = true
         }
       }
     }
     if let dn = obj["displayName"] as? String, !dn.isEmpty, store.accounts[idx].displayName != dn {
       store.accounts[idx].displayName = dn
-      if store.accounts[idx].autoAlias && store.accounts[idx].email == nil { store.accounts[idx].alias = dn }
+      if (store.accounts[idx].autoAlias || store.accounts[idx].alias.hasPrefix("待登录账号")) && store.accounts[idx].email == nil {
+        store.accounts[idx].alias = dn
+      }
       changed = true
     }
     if let av = obj["avatar"] as? String, !av.isEmpty, store.accounts[idx].avatarUrl != av {
@@ -935,8 +946,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
             let idx = store.accounts.firstIndex(where: { $0.id == id }) else { throw AppError("账号不存在") }
       var needsRecreate = false
       if let a = (p["alias"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !a.isEmpty {
-        store.accounts[idx].alias = String(a.prefix(48))
-        store.accounts[idx].autoAlias = false
+        let nextAlias = String(a.prefix(48))
+        if nextAlias != store.accounts[idx].alias && !nextAlias.hasPrefix("待登录账号") {
+          store.accounts[idx].alias = nextAlias
+          store.accounts[idx].autoAlias = false
+        }
       }
       if let n = p["note"] as? String { store.accounts[idx].note = String(n.prefix(120)) }
       if p.keys.contains("proxyUrl") {
@@ -959,7 +973,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         store.accounts[idx].quotaText = nil
         store.accounts[idx].quotaPercent = nil
         store.accounts[idx].quotaDetail = nil
-        if store.accounts[idx].autoAlias, let eh { store.accounts[idx].alias = eh }
+        if store.accounts[idx].autoAlias || store.accounts[idx].alias.hasPrefix("待登录账号") {
+          let fallback = store.accounts[idx].alias.replacingOccurrences(of: "待登录账号", with: "Muse 账号")
+          store.accounts[idx].alias = eh ?? fallback
+          store.accounts[idx].autoAlias = true
+        }
         let exp = summarizeCookieExpiry(parsed)
         store.accounts[idx].cookieExpiresAtMs = exp.expiresAtMs
         store.accounts[idx].cookieSessionOnly = exp.sessionOnly
