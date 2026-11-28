@@ -323,8 +323,8 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
     <div class="acc-card ${isActive ? "active" : ""}" data-select-account="${esc(acc.id)}">
       <div class="acc-head">
         <div class="acc-avatar-wrap">
-          <div class="acc-avatar" style="background:${grad}">
-            ${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" />` : esc(initial)}
+          <div class="acc-avatar ${acc.avatarUrl ? "has-photo" : ""}" style="${acc.avatarUrl ? "" : `background:${grad}`}">
+            ${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" draggable="false" />` : esc(initial)}
           </div>
           <span class="acc-status-ring ${statusCls}" title="${esc(pageErr?.message || acc.authState)}"></span>
         </div>
@@ -560,8 +560,8 @@ function renderAccountsStage(): string {
   return `
     <main class="stage">
       <div class="subbar">
-        <div class="acc-avatar" style="width:24px;height:24px;border-radius:7px;font-size:11px;background:${grad}">
-          ${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" />` : esc(initial)}
+        <div class="acc-avatar ${acc.avatarUrl ? "has-photo" : ""}" style="width:24px;height:24px;border-radius:7px;font-size:11px;${acc.avatarUrl ? "" : `background:${grad}`}">
+          ${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" draggable="false" />` : esc(initial)}
         </div>
         <span class="subbar-title">${esc(acc.alias)}</span>
         ${acc.email ? `<span class="hint-text" style="font-size:11.5px">${esc(acc.email)}</span>` : ""}

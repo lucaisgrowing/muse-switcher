@@ -112,6 +112,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
   private var probeTimer: Timer?
   private var silentSyncTimer: Timer?
+  private var metaEmailProbedAtMs: [String: Int64] = [:]
+  private var metaEmailProbeInflight: Set<String> = []
   private var mouseDownMonitor: Any?
   private var lastWindowMouseDown: NSEvent?
   private var isQuitting = false
@@ -740,6 +742,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         store.accounts[idx].quotaText = nil
         store.accounts[idx].quotaPercent = nil
         store.accounts[idx].quotaDetail = nil
+        store.accounts[idx].cookieExpiresAtMs = nil
+        store.accounts[idx].cookieSessionOnly = false
         changed = true
       }
     } else if (obj["auth"] as? Bool) == true {
@@ -792,18 +796,87 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     }
 
     let cookies = await readCookies(fromAccountId: accountId)
-    let exp = summarizeCookieExpiry(cookies)
-    if store.accounts[idx].cookieExpiresAtMs != exp.expiresAtMs || store.accounts[idx].cookieSessionOnly != exp.sessionOnly {
-      store.accounts[idx].cookieExpiresAtMs = exp.expiresAtMs
-      store.accounts[idx].cookieSessionOnly = exp.sessionOnly
+    if store.accounts[idx].email == nil, let hint = extractEmailHintFromCookies(cookies) {
+      store.accounts[idx].email = hint
+      if store.accounts[idx].autoAlias || store.accounts[idx].alias.hasPrefix("待登录账号") {
+        store.accounts[idx].alias = hint
+      }
       changed = true
     }
+
+    if store.accounts[idx].authState != "logged_out" {
+      let exp = summarizeCookieExpiry(cookies)
+      if store.accounts[idx].cookieExpiresAtMs != exp.expiresAtMs || store.accounts[idx].cookieSessionOnly != exp.sessionOnly {
+        store.accounts[idx].cookieExpiresAtMs = exp.expiresAtMs
+        store.accounts[idx].cookieSessionOnly = exp.sessionOnly
+        changed = true
+      }
+    }
     if changed { persistAndEmit() }
+
+    // If authenticated & still missing email, silently probe Meta Account Center in background using this account's cookies
+    if store.accounts[idx].authState == "authenticated" && store.accounts[idx].email == nil {
+      scheduleSilentMetaEmailProbe(accountId: accountId, cookies: cookies)
+    }
+  }
+
+  private func scheduleSilentMetaEmailProbe(accountId: String, cookies: [CookieSpec]) {
+    guard !metaEmailProbeInflight.contains(accountId) else { return }
+    let now = nowMs()
+    if let prev = metaEmailProbedAtMs[accountId], now - prev < 180_000 { return }
+    let hasMetaCookies = cookies.contains { hostMatchesDomain($0.domain, "meta.com") }
+    guard hasMetaCookies else { return }
+    guard let acc = store.accounts.first(where: { $0.id == accountId }) else { return }
+
+    metaEmailProbeInflight.insert(accountId)
+    metaEmailProbedAtMs[accountId] = now
+
+    Task { @MainActor [weak self] in
+      guard let self else { return }
+      defer { self.metaEmailProbeInflight.remove(accountId) }
+
+      let uuid = UUID(uuidString: accountId) ?? UUID()
+      let ds = self.warmPool[accountId]?.dataStore ?? WKWebsiteDataStore(forIdentifier: uuid)
+      if let proxyUrl = acc.proxyUrl, let proxyCfg = makeProxyConfiguration(from: proxyUrl) {
+        ds.proxyConfigurations = [proxyCfg]
+      }
+      let cfg = WKWebViewConfiguration()
+      cfg.websiteDataStore = ds
+      let tempWv = WKWebView(frame: NSRect(x: -2000, y: -2000, width: 800, height: 600), configuration: cfg)
+      tempWv.isHidden = true
+      tempWv.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+      self.containerView.addSubview(tempWv)
+      defer {
+        tempWv.stopLoading()
+        tempWv.removeFromSuperview()
+      }
+
+      tempWv.load(URLRequest(url: URL(string: "https://accountscenter.meta.com/")!))
+
+      for attempt in 0..<15 {
+        try? await Task.sleep(nanoseconds: attempt == 0 ? 1_000_000_000 : 700_000_000)
+        guard let curIdx = self.store.accounts.firstIndex(where: { $0.id == accountId }),
+              self.store.accounts[curIdx].email == nil else { break }
+        guard let raw = (try? await tempWv.evaluateJavaScript(MuseScripts.identityProbeJs)) as? String,
+              let data = raw.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+        if (obj["loggedOut"] as? Bool) == true { break }
+        if let email = obj["email"] as? String, !email.isEmpty {
+          self.store.accounts[curIdx].email = email
+          if self.store.accounts[curIdx].autoAlias || self.store.accounts[curIdx].alias.hasPrefix("待登录账号") || self.store.accounts[curIdx].alias.hasPrefix("Muse 账号") {
+            self.store.accounts[curIdx].alias = email
+            self.store.accounts[curIdx].autoAlias = true
+          }
+          self.persistAndEmit()
+          break
+        }
+      }
+    }
   }
 
   private func startTimers() {
     probeTimer?.invalidate()
-    probeTimer = Timer.scheduledTimer(withTimeInterval: 6.0, repeats: true) { [weak self] _ in
+    probeTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
       Task { @MainActor in
         guard let self, let id = self.activeAccountId, self.warmPool[id] != nil else { return }
         await self.probeAccountView(id, forceQuota: false)
@@ -933,6 +1006,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       notice = cookies.isEmpty ? "已创建「\(alias)」，请在右侧完成登录" : "已创建「\(alias)」并导入 \(cookies.count) 条 Cookie"
       let snap = persistAndEmit()
       _ = try await ensureAccountView(id, foreground: true, initialCookies: cookies.isEmpty ? nil : cookies, clearBeforeImport: false)
+      if !cookies.isEmpty && emailHint == nil {
+        scheduleSilentMetaEmailProbe(accountId: id, cookies: cookies)
+      }
       layoutWebViews()
       return try toJsonObj(snap)
 
@@ -987,7 +1063,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         needsRecreate = true
       }
       if let importedCookies {
+        metaEmailProbedAtMs.removeValue(forKey: id)
         _ = try await ensureAccountView(id, foreground: activeAccountId == id, initialCookies: importedCookies, clearBeforeImport: true)
+        if store.accounts[idx].email == nil {
+          scheduleSilentMetaEmailProbe(accountId: id, cookies: importedCookies)
+        }
       } else if needsRecreate, let old = warmPool.removeValue(forKey: id) {
         old.webView.removeFromSuperview()
         if activeAccountId == id {

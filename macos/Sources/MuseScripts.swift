@@ -468,11 +468,78 @@ enum MuseScripts {
       }
       const valid = [...new Set(cands.map((c) => c.toLowerCase()))].filter((c) => !bad.test(c) && !c.endsWith('@example.com') && !c.endsWith('@sentry.io'));
       const foundEmail = valid.find((e) => !prov.test(e)) || valid[0] || '';
-      let avatar = window.__museApiAvatar || '';
-      if (!avatar) {
-        const avEl = document.querySelector('[data-hatch-avatar-host] img, [data-testid*="avatar" i] img, header [class*="avatar" i] img');
-        if (avEl && avEl.src && avEl.src.startsWith('http')) avatar = avEl.src;
-      }
+      const extractLiveAvatar = () => {
+        const selectors = [
+          '[data-hatch-media-owner="avatar-layer"]',
+          '[data-hatch-avatar-host]:not([data-hatch-avatar-host-hidden="true"]) video',
+          '[data-hatch-avatar-host]:not([data-hatch-avatar-host-hidden="true"]) img',
+          '[data-hatch-avatar-host] video',
+          '[data-hatch-avatar-host] img',
+          '[data-hatch-avatar-media-static] video',
+          '[data-hatch-avatar-media-static] img',
+          '[class*="hatch-avatar"] video',
+          '[class*="hatch-avatar"] img',
+          '[data-avatar-parity-side] img',
+          '[data-testid*="avatar" i] img',
+          'header [class*="avatar" i] img',
+          'nav [class*="avatar" i] img',
+          'button[aria-label*="Profile" i] img',
+          'button[aria-label*="Account" i] img',
+          'img[src^="blob:"]',
+          '[class*="avatar" i] img'
+        ];
+        let target = null;
+        for (const sel of selectors) {
+          const isHatch = sel.includes('hatch');
+          const list = document.querySelectorAll(sel);
+          for (const el of list) {
+            if (el.closest && el.closest('.landing-rebus-avatar-slot')) continue;
+            const r = el.getBoundingClientRect();
+            if (!isHatch && (r.width < 16 || r.height < 16 || r.width > 520 || Math.abs(r.width - r.height) > 64)) continue;
+            if (isHatch && r.width > 520) continue;
+            if (el.tagName === 'VIDEO' && el.readyState >= 2 && el.videoWidth > 0) { target = el; break; }
+            if (el.tagName === 'IMG' && el.complete && el.naturalWidth > 0) { target = el; break; }
+          }
+          if (target) break;
+        }
+        if (!target) return window.__museApiAvatar || window.__museAvatarData || '';
+        const isVideo = target.tagName === 'VIDEO';
+        const srcKey = (target.currentSrc || target.src || target.poster || '') + (isVideo ? ('@' + Math.floor((target.currentTime || 0) * 2)) : '');
+        if (!isVideo && srcKey && window.__museAvatarKey === srcKey && window.__museAvatarData) {
+          return window.__museAvatarData;
+        }
+        try {
+          const sw = isVideo ? target.videoWidth : target.naturalWidth;
+          const sh = isVideo ? target.videoHeight : target.naturalHeight;
+          if (!sw || !sh) return window.__museApiAvatar || window.__museAvatarData || '';
+          const size = 72;
+          const canvas = document.createElement('canvas');
+          canvas.width = size;
+          canvas.height = size;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return window.__museApiAvatar || window.__museAvatarData || '';
+          const side = Math.min(sw, sh);
+          const sx = (sw - side) / 2;
+          const sy = (sh - side) / 2;
+          ctx.drawImage(target, sx, sy, side, side, 0, 0, size, size);
+          const px = ctx.getImageData(0, 0, size, size).data;
+          let visible = 0;
+          for (let i = 3; i < px.length; i += 64) { if (px[i] > 12) { visible++; if (visible >= 4) break; } }
+          if (visible < 4) return window.__museApiAvatar || window.__museAvatarData || '';
+          let dataUrl = canvas.toDataURL('image/webp', 0.85);
+          if (!dataUrl || !dataUrl.startsWith('data:image/') || dataUrl.length < 32) {
+            dataUrl = canvas.toDataURL('image/png');
+          }
+          if (dataUrl && dataUrl.startsWith('data:image/') && dataUrl.length < 60000) {
+            window.__museAvatarKey = srcKey;
+            window.__museAvatarData = dataUrl;
+            return dataUrl;
+          }
+        } catch (_) {}
+        if (!isVideo && target.src && target.src.startsWith('http')) return target.src;
+        return window.__museApiAvatar || window.__museAvatarData || '';
+      };
+      const avatar = extractLiveAvatar();
       let detail = window.__museQuotaDetail || null;
       if (!detail) { try { const c = localStorage.getItem('__muse_cached_quota_detail_v2__'); if (c) detail = JSON.parse(c); } catch (_) {} }
       const quotaText = detail ? (detail.planValue || detail.planLabel) : ((window.__museQuota && window.__museQuota.text) || '');

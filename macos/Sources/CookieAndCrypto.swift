@@ -219,64 +219,115 @@ func formatCookiesAsHeader(_ cookies: [CookieSpec], targetHost: String = "muse.a
   return list.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
 }
 
-func summarizeCookieExpiry(_ cookies: [CookieSpec], nowMs: Int64 = nowMs()) -> CookieExpirySummary {
-  let noise = ["_ga", "_gid", "_fbp", "_fbc", "amplitude", "mixpanel", "segment", "intercom", "sentry", "datadog", "analytics", "telemetry", "csrf", "xsrf", "locale", "theme", "wd", "dpr", "datr", "sb", "fr"]
-  let authKw = ["session", "sess", "token", "auth", "jwt", "refresh", "oauth", "oidc", "sso", "login", "credential", "bearer"]
+private func isNoiseCookieName(_ name: String) -> Bool {
+  let lower = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+  if lower.isEmpty { return true }
+  let exact: Set<String> = [
+    "_ga", "_gid", "_gat", "_fbp", "_fbc", "_ttclid", "_uetsid", "_uetvid", "_clck", "_clsk",
+    "__cf_bm", "cf_clearance", "__cfduid", "_cfuvid", "__cflb", "ak_bmsc", "bm_sz", "bm_sv",
+    "_abck", "aws-waf-token", "hubspotutk", "_rdt_uuid", "_pin_unauth", "muc_ads",
+    "locale", "lang", "theme", "color_scheme", "tz", "timezone", "dpr", "wd", "viewport",
+    "datr", "sb", "fr", "oai-did", "device_id", "did", "client_id", "guest_id", "anon_id",
+  ]
+  if exact.contains(lower) { return true }
+  let prefixes = [
+    "_ga_", "_gid_", "_gat_", "_gcl_", "_hj", "_pk_", "_ym_", "_dd_s",
+    "ajs_", "amplitude_", "mp_", "ph_", "intercom-", "__hs", "__cf", "cf_",
+    "incap_ses_", "visid_incap_",
+  ]
+  if prefixes.contains(where: { lower.hasPrefix($0) }) { return true }
+  let substrings = ["csrf", "xsrf", "analytics", "telemetry", "sentry", "datadog", "intercom"]
+  return substrings.contains(where: { lower.contains($0) })
+}
 
+private func isAuthCookieName(_ name: String) -> Bool {
+  let lower = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+  let authKw = ["session", "sess", "token", "auth", "jwt", "refresh", "oauth", "oidc", "sso", "login", "credential", "bearer"]
+  if authKw.contains(where: { lower.contains($0) }) { return true }
+  return ["sid", "c_user", "xs"].contains(lower) ||
+    lower.hasSuffix(".sid") || lower.hasSuffix("_sid") || lower.hasSuffix("-sid") ||
+    lower.hasPrefix("__secure-") || lower.hasPrefix("__host-")
+}
+
+func summarizeCookieExpiry(_ cookies: [CookieSpec], nowMs: Int64 = nowMs()) -> CookieExpirySummary {
   var valid: [(httpOnly: Bool, auth: Bool, expMs: Int64?)] = []
   for c in cookies {
-    let lower = c.name.lowercased()
-    if noise.contains(where: { lower == $0 || lower.contains($0) }) { continue }
+    if isNoiseCookieName(c.name) { continue }
     let expMs: Int64? = (c.session == true || c.expirationDate == nil) ? nil : Int64(c.expirationDate! * 1000.0)
     if let e = expMs, e <= nowMs { continue }
-    let isAuth = authKw.contains(where: { lower.contains($0) }) ||
-      ["sid", "c_user", "xs"].contains(lower) ||
-      lower.hasPrefix("__secure-") || lower.hasPrefix("__host-")
-    valid.append((c.httpOnly, isAuth, expMs))
+    valid.append((c.httpOnly, isAuthCookieName(c.name), expMs))
   }
   guard !valid.isEmpty else { return CookieExpirySummary(expiresAtMs: nil, sessionOnly: false) }
 
-  func pick(_ pred: (Bool, Bool) -> Bool) -> CookieExpirySummary? {
-    var matched = false
+  func pickTimed(_ pred: (Bool, Bool) -> Bool) -> CookieExpirySummary? {
     var maxExp: Int64? = nil
     for v in valid where pred(v.httpOnly, v.auth) {
-      matched = true
       if let e = v.expMs { maxExp = maxExp == nil ? e : max(maxExp!, e) }
     }
-    return matched ? CookieExpirySummary(expiresAtMs: maxExp, sessionOnly: maxExp == nil) : nil
+    if let e = maxExp { return CookieExpirySummary(expiresAtMs: e, sessionOnly: false) }
+    return nil
   }
 
-  return pick { $0 && $1 } ?? pick { _, a in a } ?? pick { h, _ in h } ?? pick { _, _ in true } ?? CookieExpirySummary(expiresAtMs: nil, sessionOnly: false)
+  if let res = pickTimed({ $0 && $1 }) ?? pickTimed({ _, a in a }) ?? pickTimed({ h, _ in h }) ?? pickTimed({ _, _ in true }) {
+    return res
+  }
+  return CookieExpirySummary(expiresAtMs: nil, sessionOnly: true)
 }
 
 func extractEmailHintFromCookies(_ cookies: [CookieSpec]) -> String? {
   let regex = try? NSRegularExpression(pattern: "[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}")
+  let badPrefix = try? NSRegularExpression(pattern: "^(support|privacy|help|legal|press|noreply|no-reply|info|security|contact|abuse|feedback|sales|terms|hello|team|admin)@", options: [.caseInsensitive])
+  let emailKeys: Set<String> = [
+    "email", "user_email", "userEmail", "contact_email", "contactEmail",
+    "primary_email", "primaryEmail", "email_address", "emailAddress",
+    "billing_email", "billingEmail", "customer_email", "customerEmail",
+    "login_email", "loginEmail", "account_email", "accountEmail",
+    "verified_email", "verifiedEmail", "display_label", "displayLabel",
+    "contact_point", "contactPoint", "sub", "preferred_username", "upn",
+  ]
   var candidates: [String] = []
   func scan(_ s: String) {
     guard s.contains("@"), let regex else { return }
     let ns = s as NSString
     for m in regex.matches(in: s, range: NSRange(location: 0, length: ns.length)) {
       let email = ns.substring(with: m.range).lowercased()
-      if !email.hasSuffix("@example.com") && !email.hasSuffix("@sentry.io") && !candidates.contains(email) {
-        candidates.append(email)
+      if email.hasSuffix("@example.com") || email.hasSuffix("@sentry.io") { continue }
+      if let badPrefix, badPrefix.firstMatch(in: email, range: NSRange(location: 0, length: (email as NSString).length)) != nil { continue }
+      if !candidates.contains(email) { candidates.append(email) }
+    }
+  }
+  func scanJson(_ obj: Any, depth: Int) {
+    guard depth <= 6 else { return }
+    if let dict = obj as? [String: Any] {
+      for (k, v) in dict {
+        if emailKeys.contains(k), let s = v as? String { scan(s) }
+        else if v is [String: Any] || v is [Any] { scanJson(v, depth: depth + 1) }
       }
+    } else if let arr = obj as? [Any] {
+      for item in arr.prefix(20) { scanJson(item, depth: depth + 1) }
     }
   }
   for c in cookies {
+    let dec = c.value.removingPercentEncoding ?? c.value
     scan(c.value)
-    if let dec = c.value.removingPercentEncoding { scan(dec) }
-    let parts = c.value.split(separator: ".")
-    let segs = parts.count >= 3 ? [String(parts[1]), String(parts[2])] : [c.value]
+    if dec != c.value { scan(dec) }
+    let trimmed = dec.trimmingCharacters(in: .whitespacesAndNewlines)
+    let dotParts = trimmed.split(separator: ".")
+    let segs: [String] = dotParts.count >= 3 ? [String(dotParts[1]), String(dotParts[2])] : (!trimmed.contains(".") ? [trimmed] : [])
     for seg in segs where seg.count >= 12 && seg.count <= 8192 {
       var b64 = seg.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
       let rem = b64.count % 4
       if rem > 0 { b64 += String(repeating: "=", count: 4 - rem) }
-      if let d = Data(base64Encoded: b64), let txt = String(data: d, encoding: .utf8) {
-        scan(txt)
+      if let data = Data(base64Encoded: b64) {
+        if let json = try? JSONSerialization.jsonObject(with: data) {
+          scanJson(json, depth: 0)
+        } else if let txt = String(data: data, encoding: .utf8), txt.contains("@") {
+          scan(txt)
+        }
       }
     }
   }
-  return candidates.first(where: { !$0.hasSuffix("muse.ai") && !$0.hasSuffix("meta.com") && !$0.hasSuffix("facebook.com") }) ?? candidates.first
+  return candidates.first(where: { !$0.hasSuffix("@muse.ai") && !$0.hasSuffix("@meta.com") && !$0.hasSuffix("@facebook.com") }) ?? candidates.first
 }
 
 // MARK: - SKILL.md Parser / Serializer & Local Scanner
