@@ -1,0 +1,296 @@
+import Foundation
+import Network
+
+func normalizeAccountProxy(_ raw: String?) throws -> String? {
+  let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+  guard !trimmed.isEmpty else { return nil }
+  guard let u = URL(string: trimmed),
+        let scheme = u.scheme?.lowercased(),
+        ["http", "https", "socks5"].contains(scheme),
+        let host = u.host, !host.isEmpty,
+        let port = u.port, (1...65535).contains(port) else {
+    throw AppError("代理格式无效，示例：http://127.0.0.1:7890 或 socks5://127.0.0.1:7890")
+  }
+  return "\(scheme)://\(host):\(port)"
+}
+
+func makeProxyConfiguration(from proxyUrl: String) -> ProxyConfiguration? {
+  guard let u = URL(string: proxyUrl),
+        let host = u.host,
+        let portNum = u.port,
+        let port = NWEndpoint.Port(rawValue: UInt16(portNum)) else {
+    return nil
+  }
+  let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: port)
+  if u.scheme?.lowercased() == "socks5" {
+    return ProxyConfiguration(socksv5Proxy: endpoint)
+  }
+  return ProxyConfiguration(httpCONNECTProxy: endpoint)
+}
+
+func testAccountProxy(_ rawProxy: String?) async throws -> ProxyTestResult {
+  let proxyUrl = try normalizeAccountProxy(rawProxy)
+  let targetHost = "muse.ai"
+  let start = Date()
+
+  if proxyUrl == nil {
+    var req = URLRequest(url: URL(string: "https://muse.ai/")!)
+    req.httpMethod = "HEAD"
+    req.timeoutInterval = 8
+    do {
+      let (_, resp) = try await URLSession.shared.data(for: req)
+      let ms = Int(Date().timeIntervalSince(start) * 1000)
+      let code = (resp as? HTTPURLResponse)?.statusCode
+      return ProxyTestResult(ok: true, latencyMs: ms, statusCode: code, targetHost: targetHost, usedProxy: false, message: "系统网络连通 · \(ms) ms (HTTP \(code ?? 200))")
+    } catch {
+      let ms = Int(Date().timeIntervalSince(start) * 1000)
+      return ProxyTestResult(ok: false, latencyMs: ms, statusCode: nil, targetHost: targetHost, usedProxy: false, message: "连接失败（\(error.localizedDescription)，耗时 \(ms) ms）")
+    }
+  }
+
+  let cfg = URLSessionConfiguration.ephemeral
+  cfg.timeoutIntervalForRequest = 8
+  cfg.timeoutIntervalForResource = 10
+  if let p = proxyUrl, let u = URL(string: p), let host = u.host, let port = u.port {
+    if u.scheme?.lowercased() == "socks5" {
+      cfg.connectionProxyDictionary = [
+        kCFNetworkProxiesSOCKSEnable as String: 1,
+        kCFNetworkProxiesSOCKSProxy as String: host,
+        kCFNetworkProxiesSOCKSPort as String: port,
+      ]
+    } else {
+      cfg.connectionProxyDictionary = [
+        kCFNetworkProxiesHTTPEnable as String: 1,
+        kCFNetworkProxiesHTTPProxy as String: host,
+        kCFNetworkProxiesHTTPPort as String: port,
+        kCFNetworkProxiesHTTPSEnable as String: 1,
+        kCFNetworkProxiesHTTPSProxy as String: host,
+        kCFNetworkProxiesHTTPSPort as String: port,
+      ]
+    }
+  }
+
+  let session = URLSession(configuration: cfg)
+  defer { session.invalidateAndCancel() }
+  var req = URLRequest(url: URL(string: "https://muse.ai/")!)
+  req.httpMethod = "HEAD"
+  do {
+    let (_, resp) = try await session.data(for: req)
+    let ms = Int(Date().timeIntervalSince(start) * 1000)
+    let code = (resp as? HTTPURLResponse)?.statusCode
+    return ProxyTestResult(ok: true, latencyMs: ms, statusCode: code, targetHost: targetHost, usedProxy: true, message: "代理连通 · \(ms) ms (HTTP \(code ?? 200))")
+  } catch {
+    let ms = Int(Date().timeIntervalSince(start) * 1000)
+    return ProxyTestResult(ok: false, latencyMs: ms, statusCode: nil, targetHost: targetHost, usedProxy: true, message: "代理不可用（\(error.localizedDescription)，耗时 \(ms) ms）")
+  }
+}
+
+func renderMacroTemplate(_ template: String, input: String, account: String, url: String) -> String {
+  let formatter = DateFormatter()
+  formatter.dateFormat = "yyyy-MM-dd"
+  let dateStr = formatter.string(from: Date())
+  return template
+    .replacingOccurrences(of: "{{input}}", with: input)
+    .replacingOccurrences(of: "{{selection}}", with: "")
+    .replacingOccurrences(of: "{{account}}", with: account)
+    .replacingOccurrences(of: "{{url}}", with: url)
+    .replacingOccurrences(of: "{{date}}", with: dateStr)
+}
+
+func executeOpenAiApiTurn(
+  agent: ExternalAgentRecord,
+  systemPrompt: String,
+  userPrompt: String,
+  onProgress: @escaping @Sendable (String) -> Void
+) async throws -> String {
+  let cleanBase = agent.baseUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+  let endpointStr = cleanBase.hasSuffix("/chat/completions") ? cleanBase : "\(cleanBase)/chat/completions"
+  guard let endpoint = URL(string: endpointStr) else { throw AppError("API Base URL 无效") }
+
+  var messages: [[String: String]] = []
+  if !systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+    messages.append(["role": "system", "content": systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)])
+  }
+  messages.append(["role": "user", "content": userPrompt])
+
+  let bodyObj: [String: Any] = ["model": agent.model, "stream": true, "messages": messages]
+  var req = URLRequest(url: endpoint)
+  req.httpMethod = "POST"
+  req.timeoutInterval = 120
+  req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+  if !agent.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+    req.setValue("Bearer \(agent.apiKey.trimmingCharacters(in: .whitespacesAndNewlines))", forHTTPHeaderField: "Authorization")
+  }
+  req.httpBody = try JSONSerialization.data(withJSONObject: bodyObj)
+
+  let (bytes, response) = try await URLSession.shared.bytes(for: req)
+  let httpResp = response as? HTTPURLResponse
+  let status = httpResp?.statusCode ?? 0
+  guard (200...299).contains(status) else {
+    var errBuf = ""
+    for try await line in bytes.lines {
+      errBuf += line
+      if errBuf.count > 400 { break }
+    }
+    throw AppError("HTTP \(status): \(errBuf.prefix(240))")
+  }
+
+  let ct = (httpResp?.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+  if !ct.contains("event-stream") && ct.contains("json") {
+    var full = ""
+    for try await line in bytes.lines { full += line }
+    if let data = full.data(using: .utf8),
+       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+       let choices = json["choices"] as? [[String: Any]],
+       let msg = choices.first?["message"] as? [String: Any],
+       let content = msg["content"] as? String {
+      let clean = content.trimmingCharacters(in: .whitespacesAndNewlines)
+      onProgress(clean)
+      return clean
+    }
+    throw AppError("API 返回 JSON 缺少有效回复内容")
+  }
+
+  var acc = ""
+  var lastEmit = Date.distantPast
+  for try await rawLine in bytes.lines {
+    let line = rawLine.trimmingCharacters(in: .whitespaces)
+    guard line.hasPrefix("data:") else { continue }
+    let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+    if payload.isEmpty || payload == "[DONE]" { continue }
+    if let data = payload.data(using: .utf8),
+       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+       let choices = json["choices"] as? [[String: Any]],
+       let c0 = choices.first {
+      let piece = ((c0["delta"] as? [String: Any])?["content"] as? String)
+        ?? ((c0["message"] as? [String: Any])?["content"] as? String)
+        ?? (c0["text"] as? String)
+      if let p = piece, !p.isEmpty {
+        acc += p
+        if Date().timeIntervalSince(lastEmit) >= 0.16 {
+          lastEmit = Date()
+          onProgress(acc.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+      }
+    }
+  }
+  let finalOut = acc.trimmingCharacters(in: .whitespacesAndNewlines)
+  guard !finalOut.isEmpty else { throw AppError("模型 API 未返回有效回复") }
+  onProgress(finalOut)
+  return finalOut
+}
+
+func executeLocalCliTurn(
+  agent: ExternalAgentRecord,
+  fullPrompt: String,
+  onProgress: @escaping @Sendable (String) -> Void
+) async throws -> String {
+  try await withCheckedThrowingContinuation { cont in
+    DispatchQueue.global(qos: .userInitiated).async {
+      let proc = Process()
+      let usesPlaceholder = agent.args.contains(where: { $0.contains("{prompt}") })
+      let finalArgs = usesPlaceholder ? agent.args.map { $0.replacingOccurrences(of: "{prompt}", with: fullPrompt) } : agent.args
+      proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+      proc.arguments = [agent.command] + finalArgs
+      if let wd = agent.workdir, !wd.isEmpty {
+        proc.currentDirectoryURL = URL(fileURLWithPath: wd)
+      }
+      var env = ProcessInfo.processInfo.environment
+      let home = NSHomeDirectory()
+      let extras = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "\(home)/.local/bin", "\(home)/.npm-global/bin", "\(home)/.cargo/bin"]
+      env["PATH"] = ([env["PATH"] ?? ""] + extras).filter { !$0.isEmpty }.joined(separator: ":")
+      proc.environment = env
+
+      let outPipe = Pipe()
+      let errPipe = Pipe()
+      let inPipe = Pipe()
+      proc.standardOutput = outPipe
+      proc.standardError = errPipe
+      if !usesPlaceholder { proc.standardInput = inPipe }
+
+      var stdoutData = Data()
+      var stderrData = Data()
+      let lock = NSLock()
+
+      outPipe.fileHandleForReading.readabilityHandler = { fh in
+        let chunk = fh.availableData
+        guard !chunk.isEmpty else { return }
+        lock.lock()
+        stdoutData.append(chunk)
+        let str = String(data: stdoutData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        lock.unlock()
+        if !str.isEmpty { onProgress(str) }
+      }
+      errPipe.fileHandleForReading.readabilityHandler = { fh in
+        let chunk = fh.availableData
+        guard !chunk.isEmpty else { return }
+        lock.lock()
+        if stderrData.count < 4096 { stderrData.append(chunk) }
+        lock.unlock()
+      }
+
+      do {
+        try proc.run()
+      } catch {
+        cont.resume(throwing: AppError("启动本地 CLI「\(agent.command)」失败：\(error.localizedDescription)"))
+        return
+      }
+
+      if !usesPlaceholder {
+        if let d = fullPrompt.data(using: .utf8) { try? inPipe.fileHandleForWriting.write(contentsOf: d) }
+        try? inPipe.fileHandleForWriting.close()
+      }
+
+      let deadline = DispatchTime.now() + .seconds(120)
+      let waitGroup = DispatchGroup()
+      waitGroup.enter()
+      DispatchQueue.global().async { proc.waitUntilExit(); waitGroup.leave() }
+      if waitGroup.wait(timeout: deadline) == .timedOut {
+        proc.terminate()
+        cont.resume(throwing: AppError("本地 CLI 执行超时（120 秒）"))
+        return
+      }
+      outPipe.fileHandleForReading.readabilityHandler = nil
+      errPipe.fileHandleForReading.readabilityHandler = nil
+
+      lock.lock()
+      let outText = (String(data: stdoutData, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let errText = (String(data: stderrData, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      lock.unlock()
+
+      if !outText.isEmpty {
+        onProgress(outText)
+        cont.resume(returning: outText)
+      } else {
+        let msg = errText.isEmpty ? "本地 CLI 退出码 \(proc.terminationStatus)，未输出有效内容" : String(errText.prefix(240))
+        cont.resume(throwing: AppError(msg))
+      }
+    }
+  }
+}
+
+func executePluginWebhook(action: PluginWebhookAction, input: String, account: String, url: String) async throws -> String {
+  let renderedUrlStr = renderMacroTemplate(action.url, input: input, account: account, url: url)
+  guard let endpoint = URL(string: renderedUrlStr) else { throw AppError("Webhook URL 无效") }
+  var req = URLRequest(url: endpoint)
+  req.httpMethod = action.method
+  req.timeoutInterval = 30
+  for (k, v) in action.headers { req.setValue(v, forHTTPHeaderField: k) }
+  if action.method == "POST" {
+    if req.value(forHTTPHeaderField: "Content-Type") == nil {
+      req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    }
+    let bodyStr = renderMacroTemplate(action.bodyTemplate, input: input, account: account, url: url)
+    req.httpBody = Data(bodyStr.utf8)
+  }
+  let (data, resp) = try await URLSession.shared.data(for: req)
+  let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+  let text = String(data: data, encoding: .utf8) ?? ""
+  guard (200...299).contains(code) else { throw AppError("Webhook HTTP \(code): \(text.prefix(200))") }
+  if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+    for k in ["result", "output", "text", "message"] {
+      if let s = obj[k] as? String { return s }
+    }
+  }
+  return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Webhook 执行成功" : text.trimmingCharacters(in: .whitespacesAndNewlines)
+}

@@ -1,0 +1,30 @@
+{
+  "name": "muse-switcher",
+  "version": "1.0.0",
+  "description": "Muse Switcher — 原生 macOS 客户端：Meta Muse (muse.ai) 多账号隔离切换、多账号群聊协作与插件/Skill 管理",
+  "scripts": {
+    "dev:ui": "vite",
+    "build:ui": "vite build",
+    "typecheck": "tsc -p tsconfig.renderer.json --noEmit",
+    "build:app": "bash scripts/build-app.sh",
+    "start": "npm run build:app && open \"dist/Muse Switcher.app\"",
+    "test": "tsc -p tsconfig.tests.json && node --test dist-tests/tests/*.test.js"
+  },
+  "keywords": [
+    "muse",
+    "meta-muse",
+    "account-manager",
+    "group-chat",
+    "skills",
+    "plugins",
+    "macos",
+    "swift",
+    "wkwebview"
+  ],
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}

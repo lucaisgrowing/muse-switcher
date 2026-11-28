@@ -1,90 +1,90 @@
-# Muse Account Switcher
+# Muse Switcher（macOS 原生桌面客户端 `.app`）
 
-一键切换 [muse.ai](https://muse.ai)（Meta Muse）的多个账号，免去每次都收邮箱/短信验证码。
+专注 **Meta Muse（[muse.ai](https://muse.ai)）** 的超轻量原生 macOS 桌面端（**仅 ~2.3 MB，无 Electron / Chromium 冗余**），提供原生级多账号隔离切换、多账号群聊协作与 **Skill / 插件管理中心**。
 
-muse.ai 的登录是纯 OTP：输入手机号或邮箱 → 收验证码 → 跳 `auth.muse.ai/aymh/` 走 Meta 账号体系。
-网页端没有账号切换入口，想换号只能登出再收一次码。这个扩展把每个账号的登录态整体存下来，
-切换时还原，不用再过一次验证。
+- **原生架构**：Swift 6 + AppKit + WebKit（macOS 14+ 原生 `WKWebsiteDataStore(forIdentifier:)` 多账号容器隔离 + 原生 `ProxyConfiguration` 独立代理 + `NSStatusItem` 菜单栏托盘 + `CryptoKit` AES-256-GCM 加密）。
+- **设计语言**：围绕 Meta Muse 标志性的「暖白圆角卡片 + 钴蓝手写 `m`」打造三层叠卡图标（寓意多账号叠加切换）与统一钴蓝主题的原生桌面 UI（支持浅色 / 深色双主题）。
 
-做法就是快照/还原登录态，没有绕过任何验证——第一次登录照常收码。
+---
 
-## 装
+## 核心特性
 
-```bash
-git clone https://github.com/<you>/muse-switcher.git
-```
+### 1. Muse 原生多账号容器隔离与快速切换
+- **OS 级会话隔离**：每个 Muse 账号对应独立 UUID 的 `WKWebsiteDataStore`，Cookie、`localStorage`、`IndexedDB` 完全隔离，多号可同时保活、瞬时切号。
+- **自动识别邮箱、头像与额度**：拦截 Muse 后端与 `fetchSubscriptionAction`，自动同步订阅用量、重置日期与额外额度（Top-up）；支持一键打开 Meta 账户中心（`accountscenter.meta.com`）自动识别真实邮箱，一键直达 Muse Spaces。
+- **多格式 Cookie 导入与一键复制**：支持粘贴 **JSON 数组**、**Netscape `cookies.txt`** 或 **HTTP `Cookie:` 请求头** 直接写入独立容器（自动过滤只保留 `.muse.ai` / `.meta.com` 等白名单域名），展示核心认证 Cookie 剩余有效期，支持一键复制。
+- **独立代理与时区**：使用 macOS 14+ 原生 `WKWebsiteDataStore.proxyConfigurations` 为每个账号单独绑定 HTTP CONNECT 或 SOCKS5 代理（内置连通性与延迟测速）及自定义时区；默认开启「同代理仅保活当前账号」防同 IP 限流。
+- **原生快捷键与菜单栏托盘**：支持 `⌘1~9`、`⌘[` / `⌘]` 快捷切号，关闭窗口最小化到菜单栏。
 
-Chrome / Edge → `chrome://extensions` → 打开「开发者模式」→「加载已解压的扩展程序」→ 选这个目录。
+### 2. 多账号群聊协作（保留群聊功能）
+- **Muse 多号 + 外部 Agent 同群**：将多个隔离 Muse 账号与外部 **OpenAI 兼容 API**（OpenAI / DeepSeek / Ollama）或 **本地 CLI**（Claude Code / Codex CLI）拉入同一群聊。
+- **三种协作编排模式**：**并行讨论**、**评审流（方案初稿 → 交叉评审 → 综合定稿）**、**A2A 接力（1–3 跳）**。
+- **智能路由与容错**：支持 `@成员`、`@全体成员` 与 **`@Muse 自动选号`**（按剩余额度智能选号，失败自动冷却 2 分钟并故障转移）。
+- **知识沉淀与适配**：支持共享上下文、单条沉淀与「沉淀本轮结论」、成员角色设定、开启新话题与 Muse DOM 选择器适配器覆盖。
 
-图标是脚本生成的，仓库里已带。想重新生成：`python3 tools/make_icons.py`（纯 stdlib，不需要 PIL）。
+### 3. 插件 / Skill 管理中心
+- **Skill 技能库（兼容 `SKILL.md`）**：
+  - 内置 5 个高频预设技能，支持导入/导出标准 YAML Frontmatter `SKILL.md` 文件与**扫描本地 Skills 目录**批量导入。
+  - 在 Muse 输入框键入 `/slug` 触发页内快捷补全，或在顶栏一键注入到当前 Muse 对话框，也可一键挂载到群聊。
+- **Muse 插件管理**：
+  - 5 个内置可配置插件：**工具权限自动审批**（优先单次允许、严格拦截删除/退出/支付/改密等高危操作）、**页内 Skill `/slash` 快捷指令**、**Muse 对话导出 Markdown**、**Muse 页面 CSS 布局增强**、**后台保活与额度巡检**。
+  - **自定义声明式插件（JSON 清单）**：支持导入/导出/启停/卸载，声明 `customCss`、`slashCommands`、`webhooks`（外部 HTTP 连接器）及 `bundledSkills`。
 
-## 用
+### 4. 加密备份、WebDAV 云同步与旧版迁移
+- **`.musebackup` 端到端加密备份**：PBKDF2-SHA256 + `AES-256-GCM` 打包账号、隔离容器 Cookie、群聊、Skill 与插件；增量合并导入。
+- **WebDAV 端到端加密同步**：支持坚果云、Nextcloud、AList / OpenList、NAS（公网强制 HTTPS，局域网支持 HTTP）。
+- **旧版 Chrome 扩展一键迁移**：支持导入旧版 `muse-switcher` 导出的 `muse-accounts-*.json`。
 
-1. 正常登录账号 A（该收的码还是要收）
-2. 在 muse.ai 页面上点扩展图标 → 填个名字 → **保存当前**
-3. 点 **清空登录态**，登录账号 B，同样保存
-4. 之后在列表里点 **切换** 就行，页面会自动刷新
+---
 
-| 按钮 | 作用 |
-| --- | --- |
-| 切换 | 清掉当前登录态，还原选中的账号 |
-| ↻ | 用当前浏览器状态覆盖这个档案（session 续期后用它刷新） |
-| ✎ / ✕ | 重命名 / 删除 |
-| 清空登录态 | 只清浏览器里的，不动已保存的档案 |
-| 导出 / 导入 | JSON 备份，换机器时用 |
+## 构建与运行（macOS 14+）
 
-## 存了什么
-
-- **Cookies** — `.muse.ai` 全域，含 `httpOnly` 的。走 `chrome.cookies` API，所以页面 JS 拿不到的也能存
-- **localStorage / sessionStorage** — 当前 muse.ai 标签页的 origin
-- **IndexedDB** — 可选，默认关，见下
-
-还原 cookie 时处理了几个容易踩的点：`__Host-` 前缀不能带 `domain`、`hostOnly` 要如实还原、
-分区 cookie（CHIPS）要带上 `partitionKey`、session cookie 不能写 `expirationDate`。
-
-## 设置里的三个开关
-
-**一起切换 Meta 账号态**（默认关）
-muse.ai 的登录走 Meta 账号体系。如果只换 muse.ai 的 cookie 后还是被要求重新验证，
-说明登录态挂在 Meta 那边，打开这个会连 `facebook.com` / `meta.ai` 的 cookie 一起换
-（会弹权限请求）。副作用是你的 Facebook / Instagram 登录态也跟着切，自己权衡。
-
-**快照 IndexedDB**（默认关，实验性）
-Meta 的前端往 IndexedDB 写缓存。数据跨 `executeScript` 边界回传时会走 JSON 序列化，
-Blob / File 这类值会变成 `{}`，所以只能算 best-effort。
-
-**切换时清空 IndexedDB**（默认关）
-不确定 session 是否存在 IndexedDB 时别开，可能导致切换后直接登出。
-
-设置页的 **看看当前存了什么** 会列出当前所有 cookie 的名字、域、flag 和值长度（不显示值本身），
-以及 localStorage / sessionStorage 的键名。切不成功时先看这个，确认登录态到底挂在哪。
-
-## 注意
-
-档案以**明文**存在 `chrome.storage.local`，等同于一堆 bearer token——拿到就能登进你的账号。
-导出的 JSON 同理。别在不信任的机器上用，也别把导出文件传到公开地方。
-
-想加密备份的话，可以把导出的 JSON 过一道 `age`：
+环境要求：macOS 14.0+（Apple Silicon）、Xcode Command Line Tools（Swift 6）、Node.js 20+（仅构建前端静态资源时需要，运行 `.app` 无需 Node）。
 
 ```bash
-age -p -o muse-accounts.json.age muse-accounts-2026-10-09.json && rm muse-accounts-2026-10-09.json
+npm install
+node node_modules/esbuild/install.js
+
+# 构建独立的原生 macOS 应用：dist/Muse Switcher.app (~2.3 MB)
+npm run build:app
+
+# 构建并直接打开应用
+npm start
 ```
 
-切换后如果还是要求验证码，大概是服务端把 session 绑了设备指纹，或者登录态在 Meta 侧——
-先用「看看当前存了什么」对比一下保存前后的 cookie 差异，再考虑打开 Meta 开关。
+可以将 `dist/Muse Switcher.app` 直接拖入 `/Applications`（应用程序）目录使用。
 
-## 同类项目
+### 开发检查与测试
 
-针对 muse.ai 写的，所以处理了上面那些 cookie 细节。要通用的可以看这些：
+```bash
+npm run typecheck
+npm test
+```
 
-- [AnMe](https://github.com/Zhu-junwei/AnMe) — 通用多站多账号切换，中文 UI，扩展 + 用户脚本两种形态
-- [SwitchCookies](https://github.com/clionertr/SwitchCookies) — 按站点管理 cookie 并快速切换
-- [chatgpt-account-switcher](https://github.com/jzoker/chatgpt-account-switcher) — ChatGPT 专用，思路相同
-- [cookie-quick-manager](https://github.com/ysard/cookie-quick-manager) — Firefox，完整 cookie 编辑器
+---
 
-不想装扩展的话，Chrome 多配置文件（`chrome://profile-picker`）或 Firefox
-[Multi-Account Containers](https://addons.mozilla.org/firefox/addon/multi-account-containers/)
-也能做到账号隔离，代价是每个账号占一个窗口。
+## 项目结构
+
+```text
+macos/
+├── Info.plist                      # macOS .app 元信息配置
+└── Sources/
+    ├── main.swift                  # AppKit 应用入口
+    ├── AppController.swift         # 原生窗口、菜单栏托盘、WKWebView 隔离与群聊/插件编排
+    ├── Models.swift                # 数据模型与原子化持久化存储
+    ├── CookieAndCrypto.swift       # Cookie 解析导出、SKILL.md、插件校验、AES-256-GCM 与 WebDAV
+    ├── MuseScripts.swift           # Muse 页面注入脚本（额度/邮箱/自动审批/Slash面板/群聊）
+    ├── ExternalTransport.swift     # OpenAI SSE API、本地 CLI、Webhook 与代理测试
+    └── GroupEngine.swift           # 群聊 @路由、额度评分、评审流与结论汇总
+src/
+├── renderer/                       # Vite 构建的桌面 GUI（icons.ts / bridge.ts / main.ts / styles.css）
+├── shared/                         # 共享类型与核心算法
+└── tests/core.test.ts              # 单元测试
+tools/render_icon.swift             # CoreGraphics 叠加 Muse 卡片图标与 .iconset 渲染脚本
+scripts/build-app.sh                # 一键构建 dist/Muse Switcher.app
+```
+
+---
 
 ## License
 

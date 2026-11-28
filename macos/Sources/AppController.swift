@@ -1,0 +1,1616 @@
+import AppKit
+import Foundation
+import UniformTypeIdentifiers
+import WebKit
+
+private let LEFT_PANE_WIDTH: CGFloat = 368
+private let TOP_BAR_HEIGHT: CGFloat = 48
+private let MAX_WARM_VIEWS = 8
+
+@MainActor
+final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate {
+  let accountId: String
+  let webView: WKWebView
+  let dataStore: WKWebsiteDataStore
+  var ready: Bool = false
+  var lastUsedMs: Int64 = nowMs()
+  weak var controller: AppController?
+
+  init(accountId: String, account: MuseAccountRecord, controller: AppController) {
+    self.accountId = accountId
+    self.controller = controller
+    let uuid = UUID(uuidString: accountId) ?? UUID()
+    let store = WKWebsiteDataStore(forIdentifier: uuid)
+    if let proxyUrl = account.proxyUrl, let proxyCfg = makeProxyConfiguration(from: proxyUrl) {
+      store.proxyConfigurations = [proxyCfg]
+    } else {
+      store.proxyConfigurations = []
+    }
+    self.dataStore = store
+
+    let cfg = WKWebViewConfiguration()
+    cfg.websiteDataStore = store
+    cfg.preferences.javaScriptCanOpenWindowsAutomatically = true
+    let ucc = WKUserContentController()
+    if let tz = account.timezone, !tz.isEmpty {
+      ucc.addUserScript(WKUserScript(source: MuseScripts.timezoneOverrideJs(tz), injectionTime: .atDocumentStart, forMainFrameOnly: false))
+    }
+    ucc.addUserScript(WKUserScript(source: MuseScripts.netHookInitJs, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    ucc.addUserScript(WKUserScript(source: MuseScripts.runtimeInitJs, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    cfg.userContentController = ucc
+
+    self.webView = WKWebView(frame: .zero, configuration: cfg)
+    super.init()
+    self.webView.navigationDelegate = self
+    self.webView.uiDelegate = self
+    self.webView.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+    self.webView.allowsBackForwardNavigationGestures = true
+  }
+
+  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    ready = true
+    Task { @MainActor [weak self] in
+      guard let self, let ctrl = self.controller else { return }
+      await ctrl.syncPluginsToView(self)
+      await ctrl.probeAccountView(self.accountId, forceQuota: false)
+    }
+  }
+
+  func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+    if let url = navigationAction.request.url {
+      let host = (url.host ?? "").lowercased()
+      if host == "muse.ai" || host.hasSuffix(".muse.ai") || host == "meta.com" || host.hasSuffix(".meta.com") || host == "facebook.com" || host.hasSuffix(".facebook.com") {
+        webView.load(URLRequest(url: url))
+      } else {
+        NSWorkspace.shared.open(url)
+      }
+    }
+    return nil
+  }
+}
+
+@MainActor
+final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandlerWithReply, WKNavigationDelegate {
+  private var window: NSWindow!
+  private var containerView: NSView!
+  private var uiWebView: WKWebView!
+  private var statusItem: NSStatusItem?
+
+  private let userDataDir: URL
+  private let storeUrl: URL
+  private let skillsDir: URL
+  private var store: MuseStoreFile
+
+  private var activeSection: String = "accounts"
+  private var activeAccountId: String?
+  private var activeGroupId: String?
+  private var modalOpen: Bool = false
+  private var notice: String?
+
+  private var warmPool: [String: WarmMuseView] = [:]
+  private var accountErrors: [String: String] = [:]
+  private var busyMembers: Set<String> = []
+  private var cooldownUntilMs: [String: Int64] = [:]
+  private var lastAssignedMs: [String: Int64] = [:]
+  private var stickyChannelAccount: [String: MemberKey] = [:]
+  private var groupContextSynced: [String: String] = [:]
+
+  private var probeTimer: Timer?
+  private var silentSyncTimer: Timer?
+  private var isQuitting = false
+
+  override init() {
+    let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+    self.userDataDir = appSupport.appendingPathComponent("MuseSwitcher", isDirectory: true)
+    self.storeUrl = userDataDir.appendingPathComponent("muse-switcher-store.json")
+    self.skillsDir = userDataDir.appendingPathComponent("skills", isDirectory: true)
+    try? FileManager.default.createDirectory(at: skillsDir, withIntermediateDirectories: true)
+    self.store = StorePersistence.load(from: storeUrl)
+    super.init()
+
+    if let last = store.lastActiveAccountId, store.accounts.contains(where: { $0.id == last }) {
+      self.activeAccountId = last
+    } else {
+      self.activeAccountId = store.accounts.first?.id
+    }
+    self.activeGroupId = store.groupChats.first?.id
+  }
+
+  func applicationDidFinishLaunching(_ notification: Notification) {
+    setupMainMenu()
+    setupTray()
+    setupMainWindow()
+    startTimers()
+
+    if let accId = activeAccountId {
+      Task { @MainActor in
+        _ = try? await ensureAccountView(accId, foreground: true)
+        layoutWebViews()
+      }
+    }
+  }
+
+  func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+    !store.settings.minimizeToTray
+  }
+
+  func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+    if !flag { window.makeKeyAndOrderFront(nil) }
+    return true
+  }
+
+  func applicationWillTerminate(_ notification: Notification) {
+    isQuitting = true
+    probeTimer?.invalidate()
+    silentSyncTimer?.invalidate()
+  }
+
+  func windowShouldClose(_ sender: NSWindow) -> Bool {
+    if !isQuitting && store.settings.minimizeToTray {
+      window.orderOut(nil)
+      return false
+    }
+    return true
+  }
+
+  func windowDidResize(_ notification: Notification) {
+    layoutWebViews()
+  }
+
+  // MARK: - Window, Menu & Tray
+
+  private func setupMainMenu() {
+    let mainMenu = NSMenu()
+
+    let appMenuItem = NSMenuItem()
+    let appMenu = NSMenu(title: "Muse Switcher")
+    appMenu.addItem(withTitle: "关于 Muse Switcher", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+    appMenu.addItem(.separator())
+    appMenu.addItem(withTitle: "隐藏 Muse Switcher", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+    appMenu.addItem(.separator())
+    let quitItem = NSMenuItem(title: "退出 Muse Switcher", action: #selector(quitApp), keyEquivalent: "q")
+    quitItem.target = self
+    appMenu.addItem(quitItem)
+    appMenuItem.submenu = appMenu
+    mainMenu.addItem(appMenuItem)
+
+    let editMenuItem = NSMenuItem()
+    let editMenu = NSMenu(title: "编辑")
+    editMenu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
+    editMenu.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "Z")
+    editMenu.addItem(.separator())
+    editMenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+    editMenu.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+    editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+    editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+    editMenuItem.submenu = editMenu
+    mainMenu.addItem(editMenuItem)
+
+    let switchMenuItem = NSMenuItem()
+    let switchMenu = NSMenu(title: "账号")
+    for idx in 1...9 {
+      let item = NSMenuItem(title: "切换到账号 \(idx)", action: #selector(handleShortcutSwitch(_:)), keyEquivalent: "\(idx)")
+      item.tag = idx
+      item.target = self
+      switchMenu.addItem(item)
+    }
+    switchMenu.addItem(.separator())
+    let prevItem = NSMenuItem(title: "上一个账号", action: #selector(handleShortcutPrev), keyEquivalent: "[")
+    prevItem.target = self
+    switchMenu.addItem(prevItem)
+    let nextItem = NSMenuItem(title: "下一个账号", action: #selector(handleShortcutNext), keyEquivalent: "]")
+    nextItem.target = self
+    switchMenu.addItem(nextItem)
+    switchMenuItem.submenu = switchMenu
+    mainMenu.addItem(switchMenuItem)
+
+    NSApp.mainMenu = mainMenu
+  }
+
+  @objc private func quitApp() {
+    isQuitting = true
+    NSApp.terminate(nil)
+  }
+
+  @objc private func handleShortcutSwitch(_ sender: NSMenuItem) {
+    let idx = sender.tag - 1
+    guard idx >= 0 && idx < store.accounts.count else { return }
+    let accId = store.accounts[idx].id
+    Task { @MainActor in _ = try? await selectAccount(accId) }
+  }
+
+  @objc private func handleShortcutPrev() { switchByOffset(-1) }
+  @objc private func handleShortcutNext() { switchByOffset(1) }
+
+  private func switchByOffset(_ delta: Int) {
+    guard !store.accounts.isEmpty else { return }
+    let cur = store.accounts.firstIndex(where: { $0.id == activeAccountId }) ?? 0
+    let next = (cur + delta + store.accounts.count) % store.accounts.count
+    let accId = store.accounts[next].id
+    Task { @MainActor in _ = try? await selectAccount(accId) }
+  }
+
+  private func setupTray() {
+    let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    if let resUrl = Bundle.main.url(forResource: "trayTemplate", withExtension: "png"),
+       let img = NSImage(contentsOf: resUrl) {
+      img.isTemplate = true
+      img.size = NSSize(width: 18, height: 18)
+      item.button?.image = img
+    } else {
+      item.button?.title = "M"
+    }
+    item.button?.toolTip = "Muse Switcher"
+    let menu = NSMenu()
+    let toggleItem = NSMenuItem(title: "显示 / 隐藏 Muse Switcher", action: #selector(toggleWindow), keyEquivalent: "")
+    toggleItem.target = self
+    menu.addItem(toggleItem)
+    menu.addItem(.separator())
+    let quitItem = NSMenuItem(title: "退出 Muse Switcher", action: #selector(quitApp), keyEquivalent: "q")
+    quitItem.target = self
+    menu.addItem(quitItem)
+    item.menu = menu
+    self.statusItem = item
+  }
+
+  @objc private func toggleWindow() {
+    if window.isVisible && window.isKeyWindow {
+      window.orderOut(nil)
+    } else {
+      NSApp.activate(ignoringOtherApps: true)
+      window.makeKeyAndOrderFront(nil)
+    }
+  }
+
+  private func setupMainWindow() {
+    let rect = NSRect(x: 0, y: 0, width: 1360, height: 880)
+    window = NSWindow(
+      contentRect: rect,
+      styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+      backing: .buffered,
+      defer: false
+    )
+    window.title = "Muse Switcher"
+    window.titleVisibility = .hidden
+    window.titlebarAppearsTransparent = true
+    window.minSize = NSSize(width: 980, height: 640)
+    window.center()
+    window.delegate = self
+
+    containerView = NSView(frame: rect)
+    containerView.autoresizingMask = [.width, .height]
+    window.contentView = containerView
+
+    let cfg = WKWebViewConfiguration()
+    let ucc = WKUserContentController()
+    ucc.addScriptMessageHandler(self, contentWorld: .page, name: "museBridge")
+    cfg.userContentController = ucc
+    cfg.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
+
+    uiWebView = WKWebView(frame: containerView.bounds, configuration: cfg)
+    uiWebView.autoresizingMask = [.width, .height]
+    uiWebView.navigationDelegate = self
+    containerView.addSubview(uiWebView)
+
+    if let uiDir = Bundle.main.resourceURL?.appendingPathComponent("ui", isDirectory: true) {
+      let indexUrl = uiDir.appendingPathComponent("index.html")
+      uiWebView.loadFileURL(indexUrl, allowingReadAccessTo: uiDir)
+    }
+
+    window.makeKeyAndOrderFront(nil)
+    NSApp.activate(ignoringOtherApps: true)
+  }
+
+  func layoutWebViews() {
+    guard let bounds = containerView?.bounds else { return }
+    let showStage = activeSection == "accounts" && !modalOpen && activeAccountId != nil
+    let w = max(200, bounds.width - LEFT_PANE_WIDTH)
+    let h = max(200, bounds.height - TOP_BAR_HEIGHT)
+    // AppKit origin is bottom-left! Top bar is at the top of the window, so y = 0, height = bounds.height - TOP_BAR_HEIGHT
+    let visibleFrame = NSRect(x: LEFT_PANE_WIDTH, y: 0, width: w, height: h)
+
+    for (accId, entry) in warmPool {
+      let shouldShow = showStage && accId == activeAccountId
+      entry.webView.frame = visibleFrame
+      entry.webView.isHidden = !shouldShow
+      if shouldShow && entry.webView.superview == nil {
+        containerView.addSubview(entry.webView)
+      }
+    }
+  }
+
+  // MARK: - Snapshot & Push to UI
+
+  func makeSnapshot() -> ManagerSnapshot {
+    let errs = accountErrors.map { AccountPageError(accountId: $0.key, message: $0.value) }
+    let adapters = mergeSiteAdapters(store.siteAdapterOverrides)
+    let ovJson: String
+    if store.siteAdapterOverrides.isEmpty {
+      ovJson = ""
+    } else {
+      let enc = JSONEncoder()
+      enc.outputFormatting = [.prettyPrinted]
+      ovJson = String(data: (try? enc.encode(store.siteAdapterOverrides)) ?? Data(), encoding: .utf8) ?? ""
+    }
+    let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.0"
+    return ManagerSnapshot(
+      platform: "darwin",
+      appVersion: ver,
+      activeSection: activeSection,
+      accounts: store.accounts,
+      activeAccountId: activeAccountId,
+      warmAccountIds: Array(warmPool.keys),
+      accountErrors: errs,
+      groupChats: store.groupChats,
+      activeGroupId: activeGroupId,
+      externalAgents: store.externalAgents,
+      skills: store.skills,
+      plugins: store.plugins,
+      siteAdapters: SiteAdaptersSnapshot(adapters: adapters, hasOverrides: !store.siteAdapterOverrides.isEmpty, overrideJson: ovJson),
+      settings: store.settings,
+      globalShortcutActive: true,
+      globalShortcutError: nil,
+      notice: notice,
+      userDataDir: userDataDir.path,
+      skillsDir: skillsDir.path
+    )
+  }
+
+  @discardableResult
+  func persistAndEmit() -> ManagerSnapshot {
+    StorePersistence.saveAtomic(store, to: storeUrl)
+    let snap = makeSnapshot()
+    emitSnapshot(snap)
+    return snap
+  }
+
+  func emitSnapshot(_ snap: ManagerSnapshot? = nil) {
+    let s = snap ?? makeSnapshot()
+    guard let data = try? JSONEncoder().encode(s),
+          let json = String(data: data, encoding: .utf8) else { return }
+    let js = "window.__museOnSnapshot && window.__museOnSnapshot(\(json));"
+    uiWebView?.evaluateJavaScript(js, completionHandler: nil)
+  }
+
+  // MARK: - WKWebView Isolation & Probing
+
+  private func releaseSameProxyPeers(for target: MuseAccountRecord) {
+    guard store.settings.isolateSameProxyKeepAlive else { return }
+    let tp = (target.proxyUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    for (otherId, entry) in warmPool where otherId != target.id {
+      if busyMembers.contains("muse:\(otherId)") { continue }
+      let op = (store.accounts.first(where: { $0.id == otherId })?.proxyUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      if op == tp {
+        entry.webView.removeFromSuperview()
+        warmPool.removeValue(forKey: otherId)
+      }
+    }
+  }
+
+  func ensureAccountView(_ accountId: String, foreground: Bool) async throws -> WarmMuseView {
+    guard let acc = store.accounts.first(where: { $0.id == accountId }) else { throw AppError("账号不存在") }
+    if let existing = warmPool[accountId] {
+      existing.lastUsedMs = nowMs()
+      if foreground { releaseSameProxyPeers(for: acc) }
+      return existing
+    }
+    if foreground { releaseSameProxyPeers(for: acc) }
+    if warmPool.count >= MAX_WARM_VIEWS {
+      if let oldest = warmPool.values
+        .filter({ $0.accountId != accountId && $0.accountId != activeAccountId && !busyMembers.contains("muse:\($0.accountId)") })
+        .min(by: { $0.lastUsedMs < $1.lastUsedMs }) {
+        oldest.webView.removeFromSuperview()
+        warmPool.removeValue(forKey: oldest.accountId)
+      }
+    }
+    let entry = WarmMuseView(accountId: accountId, account: acc, controller: self)
+    warmPool[accountId] = entry
+    entry.webView.isHidden = true
+    containerView.addSubview(entry.webView)
+    entry.webView.load(URLRequest(url: URL(string: "https://muse.ai/")!))
+    layoutWebViews()
+    return entry
+  }
+
+  func syncPluginsToView(_ entry: WarmMuseView) async {
+    let autoPl = store.plugins.first(where: { $0.id == "builtin-auto-approve" })
+    let autoEnabled = store.settings.autoApprove || (autoPl?.enabled ?? false)
+    let cooldownMs = autoPl?.config["cooldownMs"]?.intValue ?? 4000
+    let extraDanger = autoPl?.config["extraDangerKeywords"]?.stringValue ?? ""
+
+    let slashPl = store.plugins.first(where: { $0.id == "builtin-quick-skill-palette" })
+    let slashEnabled = slashPl?.enabled ?? true
+    var slashItems: [PluginSlashCommand] = []
+    if slashEnabled {
+      for sk in store.skills where sk.enabled && sk.scope != "group_chat" {
+        slashItems.append(PluginSlashCommand(command: sk.slug, title: sk.name, description: sk.description, template: sk.content))
+      }
+      for pl in store.plugins where pl.enabled {
+        if let cmds = pl.slashCommands { slashItems.append(contentsOf: cmds) }
+      }
+    }
+
+    let cssBlocks = store.plugins.filter { $0.enabled && !($0.customCss ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.compactMap(\.customCss).joined(separator: "\n")
+
+    let js = """
+    (() => {
+      window.__museAutoApprove = \(autoEnabled ? "true" : "false");
+      window.__museAutoApproveCooldownMs = \(cooldownMs);
+      window.__museAutoApproveExtraDanger = \(MuseScripts.jsonString(extraDanger));
+      window.__museSlashEnabled = \(slashEnabled ? "true" : "false");
+      window.__museSlashItems = \(MuseScripts.jsonString(slashItems));
+      let st = document.getElementById('__muse_plugin_css__');
+      if (!st) { st = document.createElement('style'); st.id = '__muse_plugin_css__'; (document.head || document.documentElement).appendChild(st); }
+      st.textContent = \(MuseScripts.jsonString(cssBlocks));
+    })();
+    """
+    _ = try? await entry.webView.evaluateJavaScript(js)
+  }
+
+  func syncPluginsToAllViews() async {
+    for entry in warmPool.values { await syncPluginsToView(entry) }
+  }
+
+  private func writeCookies(_ cookies: [CookieSpec], toAccountId accountId: String) async -> Int {
+    let uuid = UUID(uuidString: accountId) ?? UUID()
+    let dataStore = warmPool[accountId]?.dataStore ?? WKWebsiteDataStore(forIdentifier: uuid)
+    var count = 0
+    for spec in cookies {
+      if let hc = makeHTTPCookie(from: spec) {
+        await dataStore.httpCookieStore.setCookie(hc)
+        count += 1
+      }
+    }
+    return count
+  }
+
+  private func readCookies(fromAccountId accountId: String) async -> [CookieSpec] {
+    let uuid = UUID(uuidString: accountId) ?? UUID()
+    let dataStore = warmPool[accountId]?.dataStore ?? WKWebsiteDataStore(forIdentifier: uuid)
+    let all = await dataStore.httpCookieStore.allCookies()
+    return all.filter { isMuseAllowedCookieDomain($0.domain) }.map(cookieSpec(from:))
+  }
+
+  func probeAccountView(_ accountId: String, forceQuota: Bool) async {
+    guard let entry = warmPool[accountId],
+          let idx = store.accounts.firstIndex(where: { $0.id == accountId }) else { return }
+    if forceQuota {
+      _ = try? await entry.webView.evaluateJavaScript("window.__museRefreshBackendQuota && window.__museRefreshBackendQuota(true);")
+      try? await Task.sleep(nanoseconds: 850_000_000)
+    }
+    guard let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.identityProbeJs)) as? String,
+          let data = raw.data(using: .utf8),
+          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+
+    var changed = false
+    let pageErr = (obj["pageError"] as? String) ?? ""
+    if !pageErr.isEmpty {
+      if accountErrors[accountId] != pageErr { accountErrors[accountId] = pageErr; changed = true }
+    } else if accountErrors.removeValue(forKey: accountId) != nil {
+      changed = true
+    }
+
+    if (obj["loggedOut"] as? Bool) == true {
+      if store.accounts[idx].authState != "logged_out" {
+        store.accounts[idx].authState = "logged_out"
+        store.accounts[idx].quotaText = nil
+        store.accounts[idx].quotaPercent = nil
+        store.accounts[idx].quotaDetail = nil
+        changed = true
+      }
+    } else if (obj["auth"] as? Bool) == true {
+      if store.accounts[idx].authState != "authenticated" {
+        store.accounts[idx].authState = "authenticated"
+        changed = true
+      }
+    }
+
+    if let email = obj["email"] as? String, !email.isEmpty, store.accounts[idx].email != email {
+      store.accounts[idx].email = email
+      if store.accounts[idx].autoAlias { store.accounts[idx].alias = email }
+      changed = true
+    }
+    if let dn = obj["displayName"] as? String, !dn.isEmpty, store.accounts[idx].displayName != dn {
+      store.accounts[idx].displayName = dn
+      if store.accounts[idx].autoAlias && store.accounts[idx].email == nil { store.accounts[idx].alias = dn }
+      changed = true
+    }
+    if let av = obj["avatar"] as? String, !av.isEmpty, store.accounts[idx].avatarUrl != av {
+      store.accounts[idx].avatarUrl = av
+      changed = true
+    }
+    if let qdObj = obj["quotaDetail"], !(qdObj is NSNull),
+       let qdData = try? JSONSerialization.data(withJSONObject: qdObj),
+       let qd = try? JSONDecoder().decode(QuotaDetail.self, from: qdData) {
+      if store.accounts[idx].quotaDetail != qd {
+        store.accounts[idx].quotaDetail = qd
+        store.accounts[idx].quotaText = (obj["quotaText"] as? String) ?? qd.planValue
+        store.accounts[idx].quotaPercent = obj["quotaPct"] as? Int
+        store.accounts[idx].lastSyncedAtMs = nowMs()
+        changed = true
+      }
+    }
+
+    let cookies = await readCookies(fromAccountId: accountId)
+    let exp = summarizeCookieExpiry(cookies)
+    if store.accounts[idx].cookieExpiresAtMs != exp.expiresAtMs || store.accounts[idx].cookieSessionOnly != exp.sessionOnly {
+      store.accounts[idx].cookieExpiresAtMs = exp.expiresAtMs
+      store.accounts[idx].cookieSessionOnly = exp.sessionOnly
+      changed = true
+    }
+    if changed { persistAndEmit() }
+  }
+
+  private func startTimers() {
+    probeTimer?.invalidate()
+    probeTimer = Timer.scheduledTimer(withTimeInterval: 6.0, repeats: true) { [weak self] _ in
+      Task { @MainActor in
+        guard let self, let id = self.activeAccountId, self.warmPool[id] != nil else { return }
+        await self.probeAccountView(id, forceQuota: false)
+      }
+    }
+    restartSilentSyncTimer()
+  }
+
+  private func restartSilentSyncTimer() {
+    silentSyncTimer?.invalidate()
+    silentSyncTimer = nil
+    let mins = store.settings.silentSyncIntervalMins
+    let keepPl = store.plugins.first(where: { $0.id == "builtin-quota-keepalive" })
+    guard mins > 0 && (keepPl?.enabled ?? true) else { return }
+    silentSyncTimer = Timer.scheduledTimer(withTimeInterval: TimeInterval(mins * 60), repeats: true) { [weak self] _ in
+      Task { @MainActor in
+        guard let self else { return }
+        for id in Array(self.warmPool.keys) {
+          await self.probeAccountView(id, forceQuota: true)
+          try? await Task.sleep(nanoseconds: 1_200_000_000)
+        }
+      }
+    }
+  }
+
+  // MARK: - Account Operations
+
+  func selectAccount(_ accountId: String) async throws -> ManagerSnapshot {
+    guard store.accounts.contains(where: { $0.id == accountId }) else { throw AppError("账号不存在") }
+    activeAccountId = accountId
+    store.lastActiveAccountId = accountId
+    activeSection = "accounts"
+    notice = nil
+    _ = try await ensureAccountView(accountId, foreground: true)
+    layoutWebViews()
+    return persistAndEmit()
+  }
+
+  // MARK: - Bridge Router (WKScriptMessageHandlerWithReply)
+
+  func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) async -> (Any?, String?) {
+    guard let body = message.body as? [String: Any],
+          let method = body["method"] as? String else {
+      return (nil, "无效的桥接请求")
+    }
+    let args = (body["args"] as? [Any]) ?? []
+    do {
+      let result = try await dispatch(method: method, args: args)
+      return (result, nil)
+    } catch {
+      return (nil, error.localizedDescription)
+    }
+  }
+
+  private func toJsonObj<T: Encodable>(_ value: T) throws -> Any {
+    let data = try JSONEncoder().encode(value)
+    return try JSONSerialization.jsonObject(with: data)
+  }
+
+  private func decodeArg<T: Decodable>(_ raw: Any?, as type: T.Type) throws -> T {
+    guard let raw, !(raw is NSNull) else { throw AppError("缺少必要参数") }
+    let data = try JSONSerialization.data(withJSONObject: raw)
+    return try JSONDecoder().decode(type, from: data)
+  }
+
+  private func dispatch(method: String, args: [Any]) async throws -> Any {
+    switch method {
+    case "getSnapshot":
+      return try toJsonObj(makeSnapshot())
+
+    case "setSection":
+      activeSection = (args.first as? String) ?? "accounts"
+      notice = nil
+      layoutWebViews()
+      let snap = makeSnapshot()
+      emitSnapshot(snap)
+      return try toJsonObj(snap)
+
+    case "setModalOpen":
+      modalOpen = (args.first as? Bool) ?? false
+      layoutWebViews()
+      return true
+
+    case "createAccount":
+      let p = (args.first as? [String: Any]) ?? [:]
+      let proxy = try normalizeAccountProxy(p["proxyUrl"] as? String)
+      let tz = ((p["timezone"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let cookieText = ((p["cookieText"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let cookies = cookieText.isEmpty ? [] : try parseCookieInput(cookieText)
+      let emailHint = cookies.isEmpty ? nil : extractEmailHintFromCookies(cookies)
+      let id = UUID().uuidString.lowercased()
+      let rawAlias = ((p["alias"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let autoAlias = rawAlias.isEmpty
+      let alias = !rawAlias.isEmpty ? rawAlias : (emailHint ?? (cookies.isEmpty ? "待登录账号 \(store.accounts.count + 1)" : "Muse 账号 \(store.accounts.count + 1)"))
+      let exp = cookies.isEmpty ? CookieExpirySummary(expiresAtMs: nil, sessionOnly: false) : summarizeCookieExpiry(cookies)
+      let rec = MuseAccountRecord(
+        id: id, alias: alias, email: emailHint, displayName: nil,
+        note: String(((p["note"] as? String) ?? "").prefix(120)),
+        createdAtMs: nowMs(), autoAlias: autoAlias, proxyUrl: proxy,
+        timezone: tz.isEmpty ? nil : tz, avatarUrl: nil, quotaText: nil, quotaPercent: nil, quotaDetail: nil,
+        authState: cookies.isEmpty ? "unknown" : "authenticated",
+        cookieExpiresAtMs: exp.expiresAtMs, cookieSessionOnly: exp.sessionOnly, lastSyncedAtMs: nil
+      )
+      if !cookies.isEmpty { _ = await writeCookies(cookies, toAccountId: id) }
+      store.accounts.append(rec)
+      activeAccountId = id
+      store.lastActiveAccountId = id
+      activeSection = "accounts"
+      notice = cookies.isEmpty ? "已创建「\(alias)」，请在右侧完成登录" : "已创建「\(alias)」并导入 \(cookies.count) 条 Cookie"
+      let snap = persistAndEmit()
+      _ = try await ensureAccountView(id, foreground: true)
+      layoutWebViews()
+      return try toJsonObj(snap)
+
+    case "selectAccount":
+      guard let id = args.first as? String else { throw AppError("缺少账号 ID") }
+      return try toJsonObj(try await selectAccount(id))
+
+    case "updateAccount":
+      let p = (args.first as? [String: Any]) ?? [:]
+      guard let id = p["accountId"] as? String,
+            let idx = store.accounts.firstIndex(where: { $0.id == id }) else { throw AppError("账号不存在") }
+      var needsRecreate = false
+      if let a = (p["alias"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !a.isEmpty {
+        store.accounts[idx].alias = String(a.prefix(48))
+        store.accounts[idx].autoAlias = false
+      }
+      if let n = p["note"] as? String { store.accounts[idx].note = String(n.prefix(120)) }
+      if p.keys.contains("proxyUrl") {
+        let np = try normalizeAccountProxy(p["proxyUrl"] as? String)
+        if store.accounts[idx].proxyUrl != np { store.accounts[idx].proxyUrl = np; needsRecreate = true }
+      }
+      if p.keys.contains("timezone") {
+        let ntz = ((p["timezone"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanTz = ntz.isEmpty ? nil : ntz
+        if store.accounts[idx].timezone != cleanTz { store.accounts[idx].timezone = cleanTz; needsRecreate = true }
+      }
+      if let ck = (p["cookieText"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !ck.isEmpty {
+        let parsed = try parseCookieInput(ck)
+        let written = await writeCookies(parsed, toAccountId: id)
+        if let eh = extractEmailHintFromCookies(parsed), store.accounts[idx].email == nil {
+          store.accounts[idx].email = eh
+          if store.accounts[idx].autoAlias { store.accounts[idx].alias = eh }
+        }
+        let exp = summarizeCookieExpiry(parsed)
+        store.accounts[idx].cookieExpiresAtMs = exp.expiresAtMs
+        store.accounts[idx].cookieSessionOnly = exp.sessionOnly
+        store.accounts[idx].authState = "authenticated"
+        accountErrors.removeValue(forKey: id)
+        notice = "已为「\(store.accounts[idx].alias)」导入 \(written) 条 Cookie"
+        needsRecreate = true
+      }
+      if needsRecreate, let old = warmPool.removeValue(forKey: id) {
+        old.webView.removeFromSuperview()
+        if activeAccountId == id {
+          _ = try await ensureAccountView(id, foreground: true)
+        }
+      }
+      return try toJsonObj(persistAndEmit())
+
+    case "deleteAccount":
+      guard let id = args.first as? String,
+            let idx = store.accounts.firstIndex(where: { $0.id == id }) else { throw AppError("账号不存在") }
+      let removed = store.accounts.remove(at: idx)
+      if let entry = warmPool.removeValue(forKey: id) { entry.webView.removeFromSuperview() }
+      if let uuid = UUID(uuidString: id) {
+        try? await WKWebsiteDataStore.remove(forIdentifier: uuid)
+      }
+      accountErrors.removeValue(forKey: id)
+      let key = MemberKey(kind: "muse", id: id)
+      for i in store.groupChats.indices {
+        store.groupChats[i].members.removeAll { $0 == key }
+        store.groupChats[i].memberRoles.removeAll { $0.member == key }
+        store.groupChats[i].threadBindings.removeAll { $0.member == key }
+      }
+      if activeAccountId == id {
+        activeAccountId = store.accounts.first?.id
+        store.lastActiveAccountId = activeAccountId
+        if let nextId = activeAccountId { _ = try? await ensureAccountView(nextId, foreground: true) }
+      }
+      notice = "已删除账号「\(removed.alias)」"
+      layoutWebViews()
+      return try toJsonObj(persistAndEmit())
+
+    case "clearAccountSession":
+      guard let id = args.first as? String,
+            let idx = store.accounts.firstIndex(where: { $0.id == id }) else { throw AppError("账号不存在") }
+      let uuid = UUID(uuidString: id) ?? UUID()
+      let ds = warmPool[id]?.dataStore ?? WKWebsiteDataStore(forIdentifier: uuid)
+      await ds.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+      store.accounts[idx].authState = "logged_out"
+      store.accounts[idx].quotaText = nil
+      store.accounts[idx].quotaPercent = nil
+      store.accounts[idx].quotaDetail = nil
+      store.accounts[idx].cookieExpiresAtMs = nil
+      store.accounts[idx].cookieSessionOnly = false
+      accountErrors.removeValue(forKey: id)
+      warmPool[id]?.webView.load(URLRequest(url: URL(string: "https://muse.ai/")!))
+      notice = "已清理「\(store.accounts[idx].alias)」会话数据，请重新登录"
+      return try toJsonObj(persistAndEmit())
+
+    case "refreshAccountQuota":
+      if let id = args.first as? String, !id.isEmpty {
+        _ = try await ensureAccountView(id, foreground: id == activeAccountId)
+        await probeAccountView(id, forceQuota: true)
+        notice = "已触发额度与状态同步"
+      } else {
+        for id in Array(warmPool.keys) { await probeAccountView(id, forceQuota: true) }
+        notice = "已刷新 \(warmPool.count) 个在线账号的额度与状态"
+      }
+      return try toJsonObj(persistAndEmit())
+
+    case "copyAccountCookies":
+      guard let id = args.first as? String else { throw AppError("缺少账号 ID") }
+      let fmt = (args.count > 1 ? args[1] as? String : nil) ?? "netscape"
+      let cookies = await readCookies(fromAccountId: id)
+      guard !cookies.isEmpty else { throw AppError("该账号隔离容器内暂无 Muse/Meta Cookie") }
+      let text: String
+      if fmt == "json" {
+        let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted]
+        text = String(data: try enc.encode(cookies), encoding: .utf8) ?? "[]"
+      } else if fmt == "header" {
+        text = formatCookiesAsHeader(cookies)
+      } else {
+        text = formatCookiesAsNetscape(cookies)
+      }
+      NSPasteboard.general.clearContents()
+      NSPasteboard.general.setString(text, forType: .string)
+      notice = "已复制 \(cookies.count) 条 Cookie（\(fmt.uppercased())）"
+      emitSnapshot()
+      return ["count": cookies.count, "format": fmt]
+
+    case "testProxy":
+      let res = try await testAccountProxy(args.first as? String)
+      return try toJsonObj(res)
+
+    case "reloadActiveMuse":
+      if let id = activeAccountId { warmPool[id]?.webView.reload() }
+      return true
+
+    case "openMetaAccountCenter":
+      guard let id = args.first as? String else { throw AppError("缺少账号 ID") }
+      activeAccountId = id
+      activeSection = "accounts"
+      let entry = try await ensureAccountView(id, foreground: true)
+      entry.webView.load(URLRequest(url: URL(string: "https://accountscenter.meta.com/")!))
+      layoutWebViews()
+      notice = "已打开 Meta 账户中心（可用于自动识别真实邮箱）"
+      return try toJsonObj(persistAndEmit())
+
+    case "openMuseSpaces":
+      guard let id = args.first as? String else { throw AppError("缺少账号 ID") }
+      activeAccountId = id
+      activeSection = "accounts"
+      let entry = try await ensureAccountView(id, foreground: true)
+      entry.webView.load(URLRequest(url: URL(string: "https://muse.ai/spaces")!))
+      layoutWebViews()
+      return try toJsonObj(persistAndEmit())
+
+    case "openExternalUrl":
+      if let s = args.first as? String, let u = URL(string: s) { NSWorkspace.shared.open(u) }
+      return true
+
+    case "injectTextToActiveMuse":
+      guard let id = activeAccountId else { return ["ok": false, "error": "未选中 Muse 账号"] }
+      let text = (args.first as? String) ?? ""
+      let autoSub = (args.count > 1 ? args[1] as? Bool : nil) ?? false
+      let entry = try await ensureAccountView(id, foreground: true)
+      let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildInjectComposerJs(text: text, autoSubmit: autoSub))) as? String ?? "{\"ok\":false,\"error\":\"注入失败\"}"
+      return (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) ?? ["ok": false]
+
+    case "exportActiveConversation":
+      if let expPl = store.plugins.first(where: { $0.id == "builtin-conversation-exporter" }), !expPl.enabled {
+        throw AppError("请先在「技能插件」中启用「Muse 对话导出 Markdown」插件")
+      }
+      guard let id = activeAccountId, let entry = warmPool[id] else { throw AppError("请先打开一个 Muse 账号") }
+      guard let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.exportConversationJs)) as? String,
+            let obj = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
+            (obj["ok"] as? Bool) == true,
+            let msgs = obj["messages"] as? [[String: Any]], !msgs.isEmpty else {
+        throw AppError("当前页面没有可导出的对话内容")
+      }
+      let accName = store.accounts.first(where: { $0.id == id })?.alias ?? "Muse"
+      var lines = ["# \((obj["title"] as? String) ?? "Muse Conversation")", "", "- 账号：\(accName)", "- 页面：\((obj["url"] as? String) ?? "https://muse.ai/")", "", "---", ""]
+      for m in msgs {
+        lines.append("### \((m["role"] as? String ?? "MESSAGE").uppercased())")
+        lines.append("")
+        lines.append((m["content"] as? String) ?? "")
+        lines.append("")
+      }
+      let panel = NSSavePanel()
+      panel.nameFieldStringValue = "muse-chat.md"
+      panel.allowedContentTypes = [.plainText]
+      if panel.runModal() == .OK, let url = panel.url {
+        try lines.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
+        notice = "已导出 \(msgs.count) 段对话至 \(url.lastPathComponent)"
+        emitSnapshot()
+        return ["savedPath": url.path, "messageCount": msgs.count]
+      }
+      return ["messageCount": msgs.count]
+
+    // MARK: Group Chat
+    case "selectGroupChat":
+      activeSection = "groups"
+      if let gid = args.first as? String, store.groupChats.contains(where: { $0.id == gid }) { activeGroupId = gid }
+      else { activeGroupId = store.groupChats.first?.id }
+      layoutWebViews()
+      let snap = makeSnapshot()
+      emitSnapshot(snap)
+      return try toJsonObj(snap)
+
+    case "createGroupChat":
+      let name = ((args.first as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !name.isEmpty else { throw AppError("群聊名称不能为空") }
+      let members = try decodeArg(args.count > 1 ? args[1] : nil, as: [MemberKey].self)
+      guard !members.isEmpty else { throw AppError("请至少选择 1 位群成员") }
+      let gid = UUID().uuidString.lowercased()
+      store.groupChats.append(GroupChatRecord(
+        id: gid, name: String(name.prefix(32)), members: members, createdAtMs: nowMs(),
+        messages: [], sharedContext: "", sharedSkills: [], memberRoles: [],
+        workflowMode: "parallel", maxRelayHops: 2, threadBindings: []
+      ))
+      activeGroupId = gid
+      activeSection = "groups"
+      layoutWebViews()
+      return try toJsonObj(persistAndEmit())
+
+    case "updateGroupChat":
+      guard let gid = args.first as? String, let idx = store.groupChats.firstIndex(where: { $0.id == gid }) else { throw AppError("群聊不存在") }
+      let name = ((args[1] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let members = try decodeArg(args[2], as: [MemberKey].self)
+      guard !name.isEmpty, !members.isEmpty else { throw AppError("名称与成员均不能为空") }
+      store.groupChats[idx].name = String(name.prefix(32))
+      store.groupChats[idx].members = members
+      return try toJsonObj(persistAndEmit())
+
+    case "deleteGroupChat":
+      guard let gid = args.first as? String, let idx = store.groupChats.firstIndex(where: { $0.id == gid }) else { throw AppError("群聊不存在") }
+      store.groupChats.remove(at: idx)
+      if activeGroupId == gid { activeGroupId = store.groupChats.first?.id }
+      return try toJsonObj(persistAndEmit())
+
+    case "updateGroupKnowledge":
+      let p = (args.first as? [String: Any]) ?? [:]
+      guard let gid = p["groupId"] as? String, let idx = store.groupChats.firstIndex(where: { $0.id == gid }) else { throw AppError("群聊不存在") }
+      store.groupChats[idx].sharedContext = String(((p["sharedContext"] as? String) ?? "").prefix(8000))
+      if let skRaw = p["sharedSkills"] { store.groupChats[idx].sharedSkills = try decodeArg(skRaw, as: [GroupSharedSkill].self) }
+      if let rlRaw = p["memberRoles"] { store.groupChats[idx].memberRoles = try decodeArg(rlRaw, as: [GroupMemberRole].self) }
+      groupContextSynced = groupContextSynced.filter { !$0.key.hasPrefix("\(gid)|") }
+      return try toJsonObj(persistAndEmit())
+
+    case "appendGroupSharedContext":
+      guard let gid = args.first as? String, let idx = store.groupChats.firstIndex(where: { $0.id == gid }) else { throw AppError("群聊不存在") }
+      let snippet = ((args[1] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !snippet.isEmpty else { throw AppError("沉淀内容不能为空") }
+      let prev = store.groupChats[idx].sharedContext.trimmingCharacters(in: .whitespacesAndNewlines)
+      store.groupChats[idx].sharedContext = String((prev.isEmpty ? snippet : "\(prev)\n\n\(snippet)").suffix(8000))
+      groupContextSynced = groupContextSynced.filter { !$0.key.hasPrefix("\(gid)|") }
+      notice = "已沉淀到共享上下文"
+      return try toJsonObj(persistAndEmit())
+
+    case "pinLatestRoundConclusion":
+      guard let gid = args.first as? String, let g = store.groupChats.first(where: { $0.id == gid }) else { throw AppError("群聊不存在") }
+      guard let sum = summarizeLatestRound(g) else { throw AppError("最近一轮暂无已完成回复可沉淀") }
+      return try await dispatch(method: "appendGroupSharedContext", args: [gid, sum])
+
+    case "updateGroupWorkflow":
+      guard let gid = args.first as? String, let idx = store.groupChats.firstIndex(where: { $0.id == gid }) else { throw AppError("群聊不存在") }
+      store.groupChats[idx].workflowMode = (args[1] as? String) ?? "parallel"
+      store.groupChats[idx].maxRelayHops = max(1, min(3, (args[2] as? Int) ?? 2))
+      return try toJsonObj(persistAndEmit())
+
+    case "startGroupNewTopic":
+      guard let gid = args.first as? String, let idx = store.groupChats.firstIndex(where: { $0.id == gid }) else { throw AppError("群聊不存在") }
+      let keep = (args.count > 1 ? args[1] as? Bool : nil) ?? true
+      store.groupChats[idx].messages = []
+      store.groupChats[idx].threadBindings = []
+      if !keep { store.groupChats[idx].sharedContext = "" }
+      groupContextSynced = groupContextSynced.filter { !$0.key.hasPrefix("\(gid)|") }
+      notice = keep ? "已开启新话题（保留共享上下文）" : "已开启新话题"
+      return try toJsonObj(persistAndEmit())
+
+    case "sendGroupMessage":
+      let p = (args.first as? [String: Any]) ?? [:]
+      guard let gid = p["groupId"] as? String else { throw AppError("缺少群聊 ID") }
+      let content = ((p["content"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let targets = p["targetMembers"] != nil ? (try? decodeArg(p["targetMembers"], as: [MemberKey].self)) : nil
+      let channels = p["autoChannels"] as? [String]
+      return try toJsonObj(try await sendGroupMessage(groupId: gid, content: content, targetMembers: targets, autoChannels: channels))
+
+    case "retryGroupMessage":
+      guard let gid = args.first as? String, let mid = args[1] as? String else { throw AppError("缺少参数") }
+      return try toJsonObj(try await retryGroupMessage(groupId: gid, messageId: mid))
+
+    // MARK: External Agents
+    case "upsertExternalAgent":
+      let p = (args.first as? [String: Any]) ?? [:]
+      let kind = (p["kind"] as? String) ?? "openai_api"
+      let name = ((p["name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !name.isEmpty else { throw AppError("外部成员名称不能为空") }
+      let id = (p["id"] as? String) ?? UUID().uuidString.lowercased()
+      let rec: ExternalAgentRecord
+      if kind == "openai_api" {
+        let baseUrl = ((p["baseUrl"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = ((p["model"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !baseUrl.isEmpty, !model.isEmpty else { throw AppError("Base URL 和 Model 不能为空") }
+        rec = ExternalAgentRecord(id: id, kind: kind, name: name, baseUrl: baseUrl, apiKey: (p["apiKey"] as? String) ?? "", model: model, command: "", args: [], workdir: nil, createdAtMs: nowMs())
+      } else {
+        let cmd = ((p["command"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cmd.isEmpty else { throw AppError("CLI 命令不能为空") }
+        rec = ExternalAgentRecord(id: id, kind: kind, name: name, baseUrl: "", apiKey: "", model: "", command: cmd, args: (p["args"] as? [String]) ?? [], workdir: p["workdir"] as? String, createdAtMs: nowMs())
+      }
+      if let idx = store.externalAgents.firstIndex(where: { $0.id == id }) { store.externalAgents[idx] = rec }
+      else { store.externalAgents.append(rec) }
+      return try toJsonObj(persistAndEmit())
+
+    case "deleteExternalAgent":
+      guard let id = args.first as? String, let idx = store.externalAgents.firstIndex(where: { $0.id == id }) else { throw AppError("外部成员不存在") }
+      let key = store.externalAgents.remove(at: idx).memberKey
+      for i in store.groupChats.indices { store.groupChats[i].members.removeAll { $0 == key } }
+      return try toJsonObj(persistAndEmit())
+
+    // MARK: Skills & Plugins
+    case "upsertSkill":
+      let p = (args.first as? [String: Any]) ?? [:]
+      let name = ((p["name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let content = ((p["content"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !name.isEmpty, !content.isEmpty else { throw AppError("技能名称与内容均不能为空") }
+      let slug = slugifySkillName(((p["slug"] as? String) ?? "").isEmpty ? name : (p["slug"] as! String))
+      if let eid = p["id"] as? String, let idx = store.skills.firstIndex(where: { $0.id == eid }) {
+        store.skills[idx].name = String(name.prefix(48))
+        store.skills[idx].slug = slug
+        store.skills[idx].description = String(((p["description"] as? String) ?? "").prefix(160))
+        store.skills[idx].category = String(((p["category"] as? String) ?? "自定义").prefix(24))
+        store.skills[idx].scope = (p["scope"] as? String) ?? store.skills[idx].scope
+        store.skills[idx].content = String(content.prefix(6000))
+        store.skills[idx].updatedAtMs = nowMs()
+      } else {
+        store.skills.insert(SkillRecord(
+          id: UUID().uuidString.lowercased(), name: String(name.prefix(48)), slug: slug,
+          description: String(((p["description"] as? String) ?? "").prefix(160)),
+          category: String(((p["category"] as? String) ?? "自定义").prefix(24)),
+          content: String(content.prefix(6000)), enabled: (p["enabled"] as? Bool) ?? true,
+          scope: (p["scope"] as? String) ?? "global", sourcePath: nil, pluginId: nil, updatedAtMs: nowMs()
+        ), at: 0)
+      }
+      await syncPluginsToAllViews()
+      return try toJsonObj(persistAndEmit())
+
+    case "toggleSkill":
+      guard let id = args.first as? String, let idx = store.skills.firstIndex(where: { $0.id == id }) else { throw AppError("技能不存在") }
+      store.skills[idx].enabled = (args[1] as? Bool) ?? true
+      await syncPluginsToAllViews()
+      return try toJsonObj(persistAndEmit())
+
+    case "deleteSkill":
+      guard let id = args.first as? String else { throw AppError("技能不存在") }
+      store.skills.removeAll { $0.id == id }
+      await syncPluginsToAllViews()
+      return try toJsonObj(persistAndEmit())
+
+    case "importSkillMarkdownFiles":
+      let panel = NSOpenPanel()
+      panel.allowsMultipleSelection = true
+      panel.canChooseFiles = true
+      panel.allowedContentTypes = [.plainText]
+      var imported = 0
+      if panel.runModal() == .OK {
+        for url in panel.urls {
+          if let raw = try? String(contentsOf: url, encoding: .utf8),
+             let rec = try? parseSkillMarkdown(raw, fallbackName: url.deletingPathExtension().lastPathComponent, sourcePath: url.path) {
+            if let idx = store.skills.firstIndex(where: { $0.slug == rec.slug }) { store.skills[idx] = rec }
+            else { store.skills.insert(rec, at: 0) }
+            imported += 1
+          }
+        }
+        await syncPluginsToAllViews()
+        notice = "已导入 \(imported) 个 SKILL.md"
+      }
+      return ["snapshot": try toJsonObj(persistAndEmit()), "imported": imported]
+
+    case "scanLocalSkillsFolder":
+      var targetUrl: URL? = nil
+      if let p = args.first as? String, !p.isEmpty { targetUrl = URL(fileURLWithPath: p) }
+      else {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        if panel.runModal() == .OK { targetUrl = panel.url }
+      }
+      guard let dir = targetUrl else { return ["snapshot": try toJsonObj(makeSnapshot()), "imported": 0, "dirPath": NSNull()] }
+      let found = scanLocalSkillsDirectory(dir)
+      for rec in found {
+        if let idx = store.skills.firstIndex(where: { $0.slug == rec.slug }) { store.skills[idx] = rec }
+        else { store.skills.insert(rec, at: 0) }
+      }
+      store.settings.skillsWatchDir = dir.path
+      await syncPluginsToAllViews()
+      notice = found.isEmpty ? "目录中未发现 .md / SKILL.md" : "从 \(dir.lastPathComponent) 扫描导入 \(found.count) 个 Skill"
+      return ["snapshot": try toJsonObj(persistAndEmit()), "imported": found.count, "dirPath": dir.path]
+
+    case "exportSkillMarkdown":
+      guard let id = args.first as? String, let sk = store.skills.first(where: { $0.id == id }) else { throw AppError("技能不存在") }
+      let panel = NSSavePanel()
+      panel.nameFieldStringValue = "\(sk.slug)-SKILL.md"
+      if panel.runModal() == .OK, let url = panel.url {
+        try serializeSkillMarkdown(sk).write(to: url, atomically: true, encoding: .utf8)
+        notice = "已导出 \(url.lastPathComponent)"
+        emitSnapshot()
+        return ["savedPath": url.path]
+      }
+      return ["savedPath": NSNull()]
+
+    case "attachSkillToGroup":
+      guard let sid = args.first as? String, let gid = args[1] as? String,
+            let sk = store.skills.first(where: { $0.id == sid }),
+            let idx = store.groupChats.firstIndex(where: { $0.id == gid }) else { throw AppError("技能或群聊不存在") }
+      if let sIdx = store.groupChats[idx].sharedSkills.firstIndex(where: { $0.name == sk.name }) {
+        store.groupChats[idx].sharedSkills[sIdx].content = sk.content
+        store.groupChats[idx].sharedSkills[sIdx].enabled = true
+      } else {
+        store.groupChats[idx].sharedSkills.append(GroupSharedSkill(id: UUID().uuidString.lowercased(), name: sk.name, description: sk.description, content: sk.content, enabled: true, globalSkillId: sk.id))
+      }
+      notice = "已将「\(sk.name)」挂载到群聊「\(store.groupChats[idx].name)」"
+      return try toJsonObj(persistAndEmit())
+
+    case "togglePlugin":
+      guard let pid = args.first as? String, let idx = store.plugins.firstIndex(where: { $0.id == pid }) else { throw AppError("插件不存在") }
+      let enabled = (args[1] as? Bool) ?? true
+      store.plugins[idx].enabled = enabled
+      if pid == "builtin-auto-approve" { store.settings.autoApprove = enabled }
+      if pid == "builtin-quota-keepalive" { restartSilentSyncTimer() }
+      for i in store.skills.indices where store.skills[i].pluginId == pid { store.skills[i].enabled = enabled }
+      await syncPluginsToAllViews()
+      return try toJsonObj(persistAndEmit())
+
+    case "updatePluginConfig":
+      guard let pid = args.first as? String, let idx = store.plugins.firstIndex(where: { $0.id == pid }) else { throw AppError("插件不存在") }
+      if let cfgRaw = args[1] as? [String: Any] {
+        for (k, v) in cfgRaw {
+          if let b = v as? Bool { store.plugins[idx].config[k] = .bool(b) }
+          else if let i = v as? Int { store.plugins[idx].config[k] = .int(i) }
+          else if let d = v as? Double { store.plugins[idx].config[k] = .double(d) }
+          else if let s = v as? String { store.plugins[idx].config[k] = .string(s) }
+        }
+      }
+      if args.count > 2, let css = args[2] as? String { store.plugins[idx].customCss = css }
+      if pid == "builtin-quota-keepalive", let iv = store.plugins[idx].config["intervalMins"]?.intValue {
+        store.settings.silentSyncIntervalMins = max(0, min(120, iv))
+        restartSilentSyncTimer()
+      }
+      await syncPluginsToAllViews()
+      notice = "已保存插件「\(store.plugins[idx].name)」配置"
+      return try toJsonObj(persistAndEmit())
+
+    case "installCustomPlugin":
+      let raw = (args.first as? String) ?? ""
+      let pl = try validateCustomPluginManifest(raw)
+      if let idx = store.plugins.firstIndex(where: { $0.id == pl.id }) { store.plugins[idx] = pl }
+      else { store.plugins.append(pl) }
+      if let bundled = pl.bundledSkills {
+        store.skills.removeAll { $0.pluginId == pl.id }
+        for bs in bundled {
+          store.skills.insert(SkillRecord(
+            id: UUID().uuidString.lowercased(), name: bs.name, slug: bs.slug ?? slugifySkillName(bs.name),
+            description: bs.description, category: bs.category ?? pl.name, content: bs.content,
+            enabled: pl.enabled, scope: "global", sourcePath: nil, pluginId: pl.id, updatedAtMs: nowMs()
+          ), at: 0)
+        }
+      }
+      await syncPluginsToAllViews()
+      notice = "已安装插件「\(pl.name) v\(pl.version)」"
+      return try toJsonObj(persistAndEmit())
+
+    case "importPluginJsonFile":
+      let panel = NSOpenPanel()
+      panel.allowedContentTypes = [.json]
+      if panel.runModal() == .OK, let url = panel.url, let raw = try? String(contentsOf: url, encoding: .utf8) {
+        let pl = try validateCustomPluginManifest(raw)
+        let snap = try await dispatch(method: "installCustomPlugin", args: [raw])
+        return ["snapshot": snap, "pluginName": pl.name]
+      }
+      return ["snapshot": try toJsonObj(makeSnapshot()), "pluginName": NSNull()]
+
+    case "exportPluginJson":
+      guard let pid = args.first as? String, let pl = store.plugins.first(where: { $0.id == pid }) else { throw AppError("插件不存在") }
+      let panel = NSSavePanel()
+      panel.nameFieldStringValue = "\(pl.id).muse-plugin.json"
+      if panel.runModal() == .OK, let url = panel.url {
+        let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted]
+        try enc.encode(pl).write(to: url)
+        notice = "已导出插件「\(pl.name)」"
+        emitSnapshot()
+        return ["savedPath": url.path]
+      }
+      return ["savedPath": NSNull()]
+
+    case "deletePlugin":
+      guard let pid = args.first as? String, let idx = store.plugins.firstIndex(where: { $0.id == pid }) else { throw AppError("插件不存在") }
+      if store.plugins[idx].builtin { throw AppError("内置插件不支持删除") }
+      let name = store.plugins.remove(at: idx).name
+      store.skills.removeAll { $0.pluginId == pid }
+      await syncPluginsToAllViews()
+      notice = "已卸载插件「\(name)」"
+      return try toJsonObj(persistAndEmit())
+
+    case "runPluginWebhook":
+      guard let pid = args.first as? String, let wid = args[1] as? String,
+            let pl = store.plugins.first(where: { $0.id == pid && $0.enabled }),
+            let action = pl.webhooks?.first(where: { $0.id == wid }) else { throw AppError("Webhook 动作不可用") }
+      let input = (args.count > 2 ? args[2] as? String : nil) ?? ""
+      let accName = store.accounts.first(where: { $0.id == activeAccountId })?.alias ?? ""
+      let curUrl = activeAccountId.flatMap { warmPool[$0]?.webView.url?.absoluteString } ?? "https://muse.ai/"
+      let out = try await executePluginWebhook(action: action, input: input, account: accName, url: curUrl)
+      if action.insertMode == "copy" {
+        NSPasteboard.general.clearContents(); NSPasteboard.general.setString(out, forType: .string)
+        notice = "Webhook 结果已复制"
+      } else if action.insertMode == "append_composer", activeAccountId != nil {
+        _ = try? await dispatch(method: "injectTextToActiveMuse", args: [out, false])
+        notice = "Webhook 结果已填入 Muse 输入框"
+      } else {
+        notice = "Webhook「\(action.name)」执行成功"
+      }
+      emitSnapshot()
+      return ["output": out]
+
+    // MARK: Settings & Adapters
+    case "saveSiteAdapterOverrides":
+      let raw = ((args.first as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      if raw.isEmpty {
+        store.siteAdapterOverrides = []
+      } else {
+        guard let d = raw.data(using: .utf8), let arr = try? JSONDecoder().decode([SiteAdapterConfig].self, from: d) else {
+          throw AppError("站点适配 JSON 格式无效，请填写 SiteAdapterConfig 数组")
+        }
+        store.siteAdapterOverrides = arr
+      }
+      notice = "已更新站点适配规则"
+      return try toJsonObj(persistAndEmit())
+
+    case "resetSiteAdapterOverrides":
+      store.siteAdapterOverrides = []
+      notice = "已恢复默认 Muse 站点适配规则"
+      return try toJsonObj(persistAndEmit())
+
+    case "updateSettings":
+      let p = (args.first as? [String: Any]) ?? [:]
+      if let t = p["theme"] as? String { store.settings.theme = t }
+      if let m = p["minimizeToTray"] as? Bool { store.settings.minimizeToTray = m }
+      if let g = p["globalShortcut"] as? String { store.settings.globalShortcut = g }
+      if let a = p["autoApprove"] as? Bool {
+        store.settings.autoApprove = a
+        if let i = store.plugins.firstIndex(where: { $0.id == "builtin-auto-approve" }) { store.plugins[i].enabled = a }
+      }
+      if let iso = p["isolateSameProxyKeepAlive"] as? Bool { store.settings.isolateSameProxyKeepAlive = iso }
+      if let iv = p["silentSyncIntervalMins"] as? Int { store.settings.silentSyncIntervalMins = max(0, min(120, iv)) }
+      restartSilentSyncTimer()
+      await syncPluginsToAllViews()
+      return try toJsonObj(persistAndEmit())
+
+    // MARK: Sync & Backup
+    case "exportEncryptedBackup":
+      let pass = (args.first as? String) ?? ""
+      let payload = await buildBackupPayload()
+      let env = try encryptBackupPayload(payload, passphrase: pass)
+      let panel = NSSavePanel()
+      panel.nameFieldStringValue = "muse-switcher-backup.musebackup"
+      if panel.runModal() == .OK, let url = panel.url {
+        let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted]
+        try enc.encode(env).write(to: url)
+        notice = "已加密导出 \(env.summary.accountCount) 个账号"
+        emitSnapshot()
+        return ["savedPath": url.path, "accountCount": env.summary.accountCount, "cookieAccountCount": env.summary.cookieAccountCount]
+      }
+      return ["savedPath": NSNull(), "accountCount": env.summary.accountCount, "cookieAccountCount": env.summary.cookieAccountCount]
+
+    case "importEncryptedBackup":
+      let pass = (args.first as? String) ?? ""
+      let panel = NSOpenPanel()
+      if panel.runModal() == .OK, let url = panel.url {
+        let raw = try Data(contentsOf: url)
+        let payload = try decryptBackupEnvelope(raw, passphrase: pass)
+        let summary = await mergeBackupPayload(payload)
+        notice = "增量导入完成：新增 \(summary.addedAccounts) 个账号、\(summary.mergedSkills) 个技能"
+        return ["snapshot": try toJsonObj(persistAndEmit()), "summary": try toJsonObj(summary)]
+      }
+      return ["snapshot": try toJsonObj(makeSnapshot()), "summary": NSNull()]
+
+    case "importLegacyChromeExport":
+      let panel = NSOpenPanel()
+      panel.allowedContentTypes = [.json]
+      if panel.runModal() == .OK, let url = panel.url {
+        let raw = try Data(contentsOf: url)
+        let accounts = try parseLegacyChromeExtensionExport(raw)
+        for item in accounts {
+          let id = UUID().uuidString.lowercased()
+          let exp = summarizeCookieExpiry(item.cookies)
+          store.accounts.append(MuseAccountRecord(
+            id: id, alias: item.alias, email: extractEmailHintFromCookies(item.cookies), displayName: nil,
+            note: item.note, createdAtMs: item.savedAt, autoAlias: false, proxyUrl: nil, timezone: nil,
+            avatarUrl: nil, quotaText: nil, quotaPercent: nil, quotaDetail: nil,
+            authState: item.cookies.isEmpty ? "unknown" : "authenticated",
+            cookieExpiresAtMs: exp.expiresAtMs, cookieSessionOnly: exp.sessionOnly, lastSyncedAtMs: nil
+          ))
+          if !item.cookies.isEmpty { _ = await writeCookies(item.cookies, toAccountId: id) }
+        }
+        if activeAccountId == nil { activeAccountId = store.accounts.first?.id }
+        notice = "已从旧版 Chrome 扩展迁移 \(accounts.count) 个 Muse 账号"
+        return ["snapshot": try toJsonObj(persistAndEmit()), "imported": accounts.count]
+      }
+      return ["snapshot": try toJsonObj(makeSnapshot()), "imported": 0]
+
+    case "testWebDav":
+      let cfg = try decodeArg(args.first, as: WebDavConfig.self)
+      store.settings.webdav = cfg
+      StorePersistence.saveAtomic(store, to: storeUrl)
+      return try toJsonObj(try await testWebDavConnection(cfg))
+
+    case "pushWebDav":
+      let cfg = try decodeArg(args.first, as: WebDavConfig.self)
+      let pass = (args[1] as? String) ?? ""
+      store.settings.webdav = cfg
+      StorePersistence.saveAtomic(store, to: storeUrl)
+      let res = try await pushEncryptedWebDav(cfg, payload: await buildBackupPayload(), passphrase: pass)
+      notice = "已加密上传 \(res.accountCount) 个账号至 WebDAV"
+      emitSnapshot()
+      return try toJsonObj(res)
+
+    case "pullWebDav":
+      let cfg = try decodeArg(args.first, as: WebDavConfig.self)
+      let pass = (args[1] as? String) ?? ""
+      store.settings.webdav = cfg
+      StorePersistence.saveAtomic(store, to: storeUrl)
+      let payload = try await pullEncryptedWebDav(cfg, passphrase: pass)
+      let summary = await mergeBackupPayload(payload)
+      notice = "WebDAV 拉取合并完成：新增 \(summary.addedAccounts) 账号"
+      return ["snapshot": try toJsonObj(persistAndEmit()), "summary": try toJsonObj(summary)]
+
+    default:
+      throw AppError("未知方法: \(method)")
+    }
+  }
+
+  // MARK: - Group Chat Execution
+
+  private func eligibleMembers(for group: GroupChatRecord) -> [EligibleMember] {
+    var out: [EligibleMember] = []
+    for m in group.members {
+      if m.kind == "muse" {
+        if let acc = store.accounts.first(where: { $0.id == m.id }), acc.authState != "logged_out", accountErrors[acc.id] == nil {
+          out.append(EligibleMember(key: m, alias: acc.alias))
+        }
+      } else if let ext = store.externalAgents.first(where: { $0.id == m.id }) {
+        out.append(EligibleMember(key: m, alias: ext.name))
+      }
+    }
+    return out
+  }
+
+  private func pickAutoChannel(group: GroupChatRecord, channel: String, eligible: [EligibleMember], excluded: [MemberKey]) throws -> EligibleMember {
+    let now = nowMs()
+    let cands = eligible.filter { $0.key.kind == channel && !excluded.contains($0.key) }
+    guard !cands.isEmpty else { throw AppError("渠道「\(channel)」下暂无可用成员") }
+    var usable: [(member: EligibleMember, cooldown: Bool, busy: Bool, eval: AccountQuotaEval, last: Int64)] = []
+    for m in cands {
+      var ev = AccountQuotaEval(depleted: false, stickyOk: true, tier: 3, effectiveUsedPercent: 50)
+      if m.key.kind == "muse" {
+        guard let acc = store.accounts.first(where: { $0.id == m.key.id }), acc.authState != "logged_out" else { continue }
+        ev = evaluateAccountQuota(acc)
+      }
+      if ev.depleted { continue }
+      let k = m.key.keyId
+      usable.append((m, (cooldownUntilMs[k] ?? 0) > now, busyMembers.contains(k), ev, lastAssignedMs[k] ?? 0))
+    }
+    guard !usable.isEmpty else { throw AppError("渠道「\(channel)」下所有账号额度已耗尽") }
+    if let sticky = stickyChannelAccount["\(group.id):\(channel)"],
+       let hit = usable.first(where: { $0.member.key == sticky && !$0.busy && !$0.cooldown && $0.eval.stickyOk }) {
+      return hit.member
+    }
+    usable.sort {
+      if $0.cooldown != $1.cooldown { return !$0.cooldown }
+      if $0.busy != $1.busy { return !$0.busy }
+      if $0.eval.tier != $1.eval.tier { return $0.eval.tier < $1.eval.tier }
+      if $0.eval.effectiveUsedPercent != $1.eval.effectiveUsedPercent { return $0.eval.effectiveUsedPercent < $1.eval.effectiveUsedPercent }
+      return $0.last < $1.last
+    }
+    return usable[0].member
+  }
+
+  private func sendGroupMessage(groupId: String, content: String, targetMembers: [MemberKey]?, autoChannels: [String]?) async throws -> ManagerSnapshot {
+    guard let gIdx = store.groupChats.firstIndex(where: { $0.id == groupId }) else { throw AppError("未找到群聊") }
+    guard !content.isEmpty else { throw AppError("发送内容不能为空") }
+    let g = store.groupChats[gIdx]
+    let eligible = eligibleMembers(for: g)
+    guard !eligible.isEmpty else { throw AppError("当前群聊没有可用的在线成员") }
+
+    let parsed = parseAtMentions(content, eligible: eligible)
+    var dispatchList: [(member: EligibleMember, autoChannel: String?)] = []
+    if parsed.mentionAll {
+      dispatchList = eligible.map { ($0, nil) }
+    } else {
+      let explicit = !parsed.keys.isEmpty ? parsed.keys : (targetMembers ?? [])
+      for k in explicit {
+        if let hit = eligible.first(where: { $0.key == k }), !dispatchList.contains(where: { $0.member.key == k }) {
+          dispatchList.append((hit, nil))
+        }
+      }
+      let allChannels = Array(Set((autoChannels ?? []) + parsed.channels))
+      for ch in allChannels where !dispatchList.contains(where: { $0.member.key.kind == ch }) {
+        let picked = try pickAutoChannel(group: g, channel: ch, eligible: eligible, excluded: dispatchList.map(\.member.key))
+        lastAssignedMs[picked.key.keyId] = nowMs()
+        dispatchList.append((picked, ch))
+      }
+      if dispatchList.isEmpty { dispatchList = eligible.map { ($0, nil) } }
+    }
+
+    let ts = nowMs()
+    store.groupChats[gIdx].messages.append(GroupChatMessage(
+      id: UUID().uuidString.lowercased(), role: "user", sender: nil, senderName: "我",
+      content: content, createdAtMs: ts, status: "done", targets: dispatchList.map(\.member.key),
+      error: nil, stageLabel: nil, hopDepth: 0, autoRoutedChannel: nil
+    ))
+
+    var jobs: [(member: EligibleMember, msgId: String, autoCh: String?)] = []
+    let total = dispatchList.count
+    for (idx, item) in dispatchList.enumerated() {
+      var stage: String? = nil
+      if g.workflowMode == "review" && total >= 2 {
+        if idx == 0 { stage = "方案初稿" }
+        else if idx == total - 1 && total >= 3 { stage = "综合定稿" }
+        else { stage = "交叉评审" }
+      }
+      let mid = UUID().uuidString.lowercased()
+      store.groupChats[gIdx].messages.append(GroupChatMessage(
+        id: mid, role: "assistant", sender: item.member.key, senderName: item.member.alias,
+        content: "", createdAtMs: ts + Int64(idx + 1), status: "queued", targets: [],
+        error: nil, stageLabel: stage, hopDepth: 0, autoRoutedChannel: item.autoChannel
+      ))
+      jobs.append((item.member, mid, item.autoChannel))
+    }
+    let snap = persistAndEmit()
+
+    if g.workflowMode == "review" && jobs.count >= 2 {
+      Task { @MainActor in await runReviewPipeline(groupId: groupId, rawContent: content, jobs: jobs) }
+    } else if g.workflowMode == "a2a_relay" {
+      let visited = jobs.map(\.member.key)
+      for job in jobs {
+        Task { @MainActor in await runA2aChain(groupId: groupId, member: job.member, msgId: job.msgId, rawContent: content, hopDepth: 0, visited: visited, autoCh: job.autoCh) }
+      }
+    } else {
+      for job in jobs {
+        Task { @MainActor in _ = await runMemberTurnWithFailover(groupId: groupId, member: job.member, msgId: job.msgId, rawContent: content, stageInstr: nil, hopDepth: 0, autoCh: job.autoCh) }
+      }
+    }
+    return snap
+  }
+
+  private func retryGroupMessage(groupId: String, messageId: String) async throws -> ManagerSnapshot {
+    guard let gIdx = store.groupChats.firstIndex(where: { $0.id == groupId }),
+          let mIdx = store.groupChats[gIdx].messages.firstIndex(where: { $0.id == messageId && $0.role == "assistant" }),
+          let sender = store.groupChats[gIdx].messages[mIdx].sender else { throw AppError("未找到可重试消息") }
+    let userContent = store.groupChats[gIdx].messages[..<mIdx].last(where: { $0.role == "user" })?.content ?? ""
+    guard !userContent.isEmpty else { throw AppError("缺少原始提问") }
+    let alias = store.groupChats[gIdx].messages[mIdx].senderName
+    let autoCh = store.groupChats[gIdx].messages[mIdx].autoRoutedChannel
+    store.groupChats[gIdx].messages[mIdx].status = "queued"
+    store.groupChats[gIdx].messages[mIdx].content = ""
+    store.groupChats[gIdx].messages[mIdx].error = nil
+    let snap = persistAndEmit()
+    Task { @MainActor in
+      _ = await runMemberTurnWithFailover(groupId: groupId, member: EligibleMember(key: sender, alias: alias), msgId: messageId, rawContent: userContent, stageInstr: nil, hopDepth: 0, autoCh: autoCh)
+    }
+    return snap
+  }
+
+  private func updateMsg(groupId: String, msgId: String, status: String? = nil, content: String? = nil, error: String?? = nil, sender: MemberKey? = nil, senderName: String? = nil, persist: Bool = false) {
+    guard let gIdx = store.groupChats.firstIndex(where: { $0.id == groupId }),
+          let mIdx = store.groupChats[gIdx].messages.firstIndex(where: { $0.id == msgId }) else { return }
+    if let status { store.groupChats[gIdx].messages[mIdx].status = status }
+    if let content { store.groupChats[gIdx].messages[mIdx].content = content }
+    if let error { store.groupChats[gIdx].messages[mIdx].error = error }
+    if let sender { store.groupChats[gIdx].messages[mIdx].sender = sender }
+    if let senderName { store.groupChats[gIdx].messages[mIdx].senderName = senderName }
+    if persist { persistAndEmit() } else { emitSnapshot() }
+  }
+
+  private func runReviewPipeline(groupId: String, rawContent: String, jobs: [(member: EligibleMember, msgId: String, autoCh: String?)]) async {
+    let draftJob = jobs[0]
+    guard let draftRes = await runMemberTurnWithFailover(
+      groupId: groupId, member: draftJob.member, msgId: draftJob.msgId, rawContent: rawContent,
+      stageInstr: buildReviewStageInstruction(stage: "draft", draftText: "", draftAuthor: draftJob.member.alias),
+      hopDepth: 0, autoCh: draftJob.autoCh
+    ) else {
+      for rest in jobs.dropFirst() { updateMsg(groupId: groupId, msgId: rest.msgId, status: "error", error: .some("初稿失败，评审已跳过"), persist: true) }
+      return
+    }
+    let hasSynth = jobs.count >= 3
+    let critiqueJobs = hasSynth ? Array(jobs[1..<(jobs.count - 1)]) : Array(jobs[1...])
+    let critInstr = buildReviewStageInstruction(stage: "critique", draftText: draftRes.reply, draftAuthor: draftRes.member.alias)
+    var critiques: [(String, String)] = []
+    for cj in critiqueJobs {
+      if let res = await runMemberTurnWithFailover(groupId: groupId, member: cj.member, msgId: cj.msgId, rawContent: rawContent, stageInstr: critInstr, hopDepth: 0, autoCh: cj.autoCh) {
+        critiques.append((res.member.alias, res.reply))
+      }
+    }
+    if hasSynth, let synthJob = jobs.last {
+      let synthInstr = buildReviewStageInstruction(stage: "synthesis", draftText: draftRes.reply, draftAuthor: draftRes.member.alias, critiques: critiques)
+      _ = await runMemberTurnWithFailover(groupId: groupId, member: synthJob.member, msgId: synthJob.msgId, rawContent: rawContent, stageInstr: synthInstr, hopDepth: 0, autoCh: synthJob.autoCh)
+    }
+  }
+
+  private func runA2aChain(groupId: String, member: EligibleMember, msgId: String, rawContent: String, hopDepth: Int, visited: [MemberKey], autoCh: String?) async {
+    guard let res = await runMemberTurnWithFailover(groupId: groupId, member: member, msgId: msgId, rawContent: rawContent, stageInstr: nil, hopDepth: hopDepth, autoCh: autoCh),
+          let gIdx = store.groupChats.firstIndex(where: { $0.id == groupId }),
+          hopDepth < store.groupChats[gIdx].maxRelayHops else { return }
+    let eligible = eligibleMembers(for: store.groupChats[gIdx])
+    let parsed = parseAtMentions(res.reply, eligible: eligible)
+    let nextKeys = parsed.keys.filter { !visited.contains($0) }.prefix(2)
+    for nk in nextKeys {
+      guard let nextM = eligible.first(where: { $0.key == nk }) else { continue }
+      let nextMsgId = UUID().uuidString.lowercased()
+      store.groupChats[gIdx].messages.append(GroupChatMessage(
+        id: nextMsgId, role: "assistant", sender: nextM.key, senderName: nextM.alias,
+        content: "", createdAtMs: nowMs(), status: "queued", targets: [], error: nil,
+        stageLabel: "A2A 接力 #\(hopDepth + 1)", hopDepth: hopDepth + 1, autoRoutedChannel: nil
+      ))
+      persistAndEmit()
+      let handoff = "前序成员「\(res.member.alias)」向你接力：\n---\n\(res.reply.prefix(3200))\n---\n原始问题：\(rawContent)"
+      await runA2aChain(groupId: groupId, member: nextM, msgId: nextMsgId, rawContent: handoff, hopDepth: hopDepth + 1, visited: visited + [nk], autoCh: nil)
+    }
+  }
+
+  private func runMemberTurnWithFailover(groupId: String, member: EligibleMember, msgId: String, rawContent: String, stageInstr: String?, hopDepth: Int, autoCh: String?) async -> (member: EligibleMember, reply: String)? {
+    if let reply = await runSingleMemberTurn(groupId: groupId, member: member, msgId: msgId, rawContent: rawContent, stageInstr: stageInstr, hopDepth: hopDepth) {
+      stickyChannelAccount["\(groupId):\(member.key.kind)"] = member.key
+      cooldownUntilMs.removeValue(forKey: member.key.keyId)
+      return (member, reply)
+    }
+    cooldownUntilMs[member.key.keyId] = nowMs() + AUTO_ROUTE_COOLDOWN_MS
+    guard let ch = autoCh, let g = store.groupChats.first(where: { $0.id == groupId }) else { return nil }
+    guard let nextM = try? pickAutoChannel(group: g, channel: ch, eligible: eligibleMembers(for: g), excluded: [member.key]) else { return nil }
+    lastAssignedMs[nextM.key.keyId] = nowMs()
+    updateMsg(groupId: groupId, msgId: msgId, status: "queued", content: "", error: .some(nil), sender: nextM.key, senderName: nextM.alias, persist: true)
+    if let reply2 = await runSingleMemberTurn(groupId: groupId, member: nextM, msgId: msgId, rawContent: rawContent, stageInstr: stageInstr, hopDepth: hopDepth) {
+      stickyChannelAccount["\(groupId):\(nextM.key.kind)"] = nextM.key
+      return (nextM, reply2)
+    }
+    return nil
+  }
+
+  private func runSingleMemberTurn(groupId: String, member: EligibleMember, msgId: String, rawContent: String, stageInstr: String?, hopDepth: Int) async -> String? {
+    guard let g = store.groupChats.first(where: { $0.id == groupId }) else { return nil }
+    let busyKey = member.key.keyId
+    busyMembers.insert(busyKey)
+    defer { busyMembers.remove(busyKey) }
+
+    let eligible = eligibleMembers(for: g)
+    let fp = "\(g.sharedContext)|\(g.sharedSkills.filter(\.enabled).map(\.name).joined(separator: ","))|\(g.memberRoles.first(where: { $0.member == member.key })?.role ?? "")"
+    let syncKey = "\(groupId)|\(busyKey)"
+    let includeK = member.key.kind != "muse" || groupContextSynced[syncKey] != fp
+    let prompts = buildGroupMemberPrompt(group: g, memberKey: member.key, memberAlias: member.alias, eligible: eligible, rawUserContent: rawContent, stageInstruction: stageInstr, includeKnowledge: includeK, hopDepth: hopDepth)
+
+    updateMsg(groupId: groupId, msgId: msgId, status: "sending", error: .some(nil))
+
+    do {
+      if member.key.kind == "api" || member.key.kind == "cli" {
+        guard let ext = store.externalAgents.first(where: { $0.id == member.key.id }) else {
+          updateMsg(groupId: groupId, msgId: msgId, status: "error", error: .some("外部成员已被删除"), persist: true)
+          return nil
+        }
+        let reply: String
+        if ext.kind == "openai_api" {
+          reply = try await executeOpenAiApiTurn(agent: ext, systemPrompt: prompts.systemPrompt, userPrompt: prompts.userPrompt) { [weak self] partial in
+            Task { @MainActor in self?.updateMsg(groupId: groupId, msgId: msgId, status: "streaming", content: partial) }
+          }
+        } else {
+          reply = try await executeLocalCliTurn(agent: ext, fullPrompt: prompts.combinedWebPrompt) { [weak self] partial in
+            Task { @MainActor in self?.updateMsg(groupId: groupId, msgId: msgId, status: "streaming", content: partial) }
+          }
+        }
+        updateMsg(groupId: groupId, msgId: msgId, status: "done", content: reply, error: .some(nil), persist: true)
+        return reply
+      }
+
+      let entry = try await ensureAccountView(member.key.id, foreground: false)
+      for _ in 0..<40 where !entry.ready { try? await Task.sleep(nanoseconds: 350_000_000) }
+      let host = entry.webView.url?.host ?? "muse.ai"
+      let adapter = resolveAdapterForHost(store.siteAdapterOverrides, host: host)
+      let jobId = "job_\(UUID().uuidString.prefix(8))"
+      let sendRaw = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildGroupSendJs(adapter: adapter, jobId: jobId, promptText: prompts.combinedWebPrompt))) as? String ?? "{}"
+      let sendObj = (try? JSONSerialization.jsonObject(with: Data(sendRaw.utf8)) as? [String: Any]) ?? [:]
+      guard (sendObj["ok"] as? Bool) == true else {
+        let st = (sendObj["status"] as? String) == "needs_auth" ? "needs_auth" : "error"
+        updateMsg(groupId: groupId, msgId: msgId, status: st, error: .some((sendObj["error"] as? String) ?? "发送失败"), persist: true)
+        return nil
+      }
+      groupContextSynced[syncKey] = fp
+      updateMsg(groupId: groupId, msgId: msgId, status: "streaming")
+
+      for _ in 0..<150 {
+        try? await Task.sleep(nanoseconds: 700_000_000)
+        guard let pollRaw = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildGroupPollJs(adapter: adapter, jobId: jobId))) as? String,
+              let pObj = try? JSONSerialization.jsonObject(with: Data(pollRaw.utf8)) as? [String: Any] else { continue }
+        let state = (pObj["state"] as? String) ?? "streaming"
+        let txt = (pObj["text"] as? String) ?? ""
+        if state == "streaming" {
+          if !txt.isEmpty { updateMsg(groupId: groupId, msgId: msgId, status: "streaming", content: txt) }
+        } else if state == "done" {
+          updateMsg(groupId: groupId, msgId: msgId, status: "done", content: txt, error: .some(nil), persist: true)
+          return txt
+        } else {
+          updateMsg(groupId: groupId, msgId: msgId, status: state == "needs_auth" ? "needs_auth" : "error", error: .some((pObj["error"] as? String) ?? "回复异常"), persist: true)
+          return nil
+        }
+      }
+      updateMsg(groupId: groupId, msgId: msgId, status: "error", error: .some("等待回复超时"), persist: true)
+      return nil
+    } catch {
+      updateMsg(groupId: groupId, msgId: msgId, status: "error", error: .some(error.localizedDescription), persist: true)
+      return nil
+    }
+  }
+
+  // MARK: - Backup Helpers
+
+  private func buildBackupPayload() async -> BackupPayload {
+    var ckMap: [String: [CookieSpec]] = [:]
+    for acc in store.accounts { ckMap[acc.id] = await readCookies(fromAccountId: acc.id) }
+    return BackupPayload(
+      version: 1, exportedAtMs: nowMs(), accounts: store.accounts, accountCookies: ckMap,
+      groupChats: store.groupChats, externalAgents: store.externalAgents,
+      skills: store.skills, plugins: store.plugins, siteAdapterOverrides: store.siteAdapterOverrides
+    )
+  }
+
+  private func mergeBackupPayload(_ payload: BackupPayload) async -> SyncImportSummary {
+    var s = SyncImportSummary(addedAccounts: 0, updatedAccounts: 0, importedCookieAccounts: 0, mergedGroups: 0, mergedExternalAgents: 0, mergedSkills: 0, mergedPlugins: 0)
+    for acc in payload.accounts {
+      if let idx = store.accounts.firstIndex(where: { $0.id == acc.id }) {
+        store.accounts[idx].email = acc.email ?? store.accounts[idx].email
+        store.accounts[idx].proxyUrl = acc.proxyUrl ?? store.accounts[idx].proxyUrl
+        store.accounts[idx].timezone = acc.timezone ?? store.accounts[idx].timezone
+        s.updatedAccounts += 1
+      } else {
+        store.accounts.append(acc)
+        s.addedAccounts += 1
+      }
+      if let cookies = payload.accountCookies[acc.id], !cookies.isEmpty {
+        let n = await writeCookies(cookies, toAccountId: acc.id)
+        if n > 0 { s.importedCookieAccounts += 1 }
+      }
+    }
+    for e in payload.externalAgents where !store.externalAgents.contains(where: { $0.id == e.id }) {
+      store.externalAgents.append(e); s.mergedExternalAgents += 1
+    }
+    for g in payload.groupChats where !store.groupChats.contains(where: { $0.id == g.id }) {
+      store.groupChats.append(g); s.mergedGroups += 1
+    }
+    for sk in payload.skills where !store.skills.contains(where: { $0.slug == sk.slug }) {
+      store.skills.append(sk); s.mergedSkills += 1
+    }
+    for pl in payload.plugins where !pl.builtin && !store.plugins.contains(where: { $0.id == pl.id }) {
+      store.plugins.append(pl); s.mergedPlugins += 1
+    }
+    store.plugins = ensureBuiltinPlugins(store.plugins)
+    if activeAccountId == nil { activeAccountId = store.accounts.first?.id }
+    await syncPluginsToAllViews()
+    return s
+  }
+}

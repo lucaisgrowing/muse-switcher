@@ -1,0 +1,688 @@
+import Foundation
+
+struct MemberKey: Codable, Equatable, Hashable {
+  var kind: String // "muse" | "api" | "cli"
+  var id: String
+
+  var keyId: String { "\(kind):\(id)" }
+}
+
+struct QuotaDetail: Codable, Equatable {
+  var planLabel: String
+  var planValue: String
+  var planSubtext: String?
+  var planUsedPercent: Int?
+  var extraLabel: String?
+  var extraValue: String?
+  var extraSubtext: String?
+  var extraUsedPercent: Int?
+}
+
+struct MuseAccountRecord: Codable, Equatable {
+  var id: String
+  var alias: String
+  var email: String?
+  var displayName: String?
+  var note: String
+  var createdAtMs: Int64
+  var autoAlias: Bool
+  var proxyUrl: String?
+  var timezone: String?
+  var avatarUrl: String?
+  var quotaText: String?
+  var quotaPercent: Int?
+  var quotaDetail: QuotaDetail?
+  var authState: String // "unknown" | "authenticated" | "logged_out"
+  var cookieExpiresAtMs: Int64?
+  var cookieSessionOnly: Bool
+  var lastSyncedAtMs: Int64?
+}
+
+struct AccountPageError: Codable, Equatable {
+  var accountId: String
+  var message: String
+}
+
+struct ExternalAgentRecord: Codable, Equatable {
+  var id: String
+  var kind: String // "openai_api" | "local_cli"
+  var name: String
+  var baseUrl: String
+  var apiKey: String
+  var model: String
+  var command: String
+  var args: [String]
+  var workdir: String?
+  var createdAtMs: Int64
+
+  var memberKey: MemberKey {
+    MemberKey(kind: kind == "openai_api" ? "api" : "cli", id: id)
+  }
+}
+
+struct SkillRecord: Codable, Equatable {
+  var id: String
+  var name: String
+  var slug: String
+  var description: String
+  var category: String
+  var content: String
+  var enabled: Bool
+  var scope: String // "global" | "muse_chat" | "group_chat"
+  var sourcePath: String?
+  var pluginId: String?
+  var updatedAtMs: Int64
+}
+
+struct PluginSlashCommand: Codable, Equatable {
+  var command: String
+  var title: String
+  var description: String
+  var template: String
+}
+
+struct PluginWebhookAction: Codable, Equatable {
+  var id: String
+  var name: String
+  var description: String
+  var url: String
+  var method: String // "POST" | "GET"
+  var headers: [String: String]
+  var bodyTemplate: String
+  var insertMode: String // "append_composer" | "copy" | "notify"
+}
+
+struct BundledSkillDef: Codable, Equatable {
+  var name: String
+  var slug: String?
+  var description: String
+  var category: String?
+  var content: String
+}
+
+enum AnyCodableValue: Codable, Equatable {
+  case string(String)
+  case int(Int)
+  case double(Double)
+  case bool(Bool)
+  case null
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.singleValueContainer()
+    if c.decodeNil() { self = .null; return }
+    if let b = try? c.decode(Bool.self) { self = .bool(b); return }
+    if let i = try? c.decode(Int.self) { self = .int(i); return }
+    if let d = try? c.decode(Double.self) { self = .double(d); return }
+    if let s = try? c.decode(String.self) { self = .string(s); return }
+    self = .null
+  }
+
+  func encode(to encoder: Encoder) throws {
+    var c = encoder.singleValueContainer()
+    switch self {
+    case .string(let s): try c.encode(s)
+    case .int(let i): try c.encode(i)
+    case .double(let d): try c.encode(d)
+    case .bool(let b): try c.encode(b)
+    case .null: try c.encodeNil()
+    }
+  }
+
+  var stringValue: String? {
+    if case .string(let s) = self { return s }
+    return nil
+  }
+
+  var intValue: Int? {
+    switch self {
+    case .int(let i): return i
+    case .double(let d): return Int(d)
+    default: return nil
+    }
+  }
+
+  var boolValue: Bool? {
+    if case .bool(let b) = self { return b }
+    return nil
+  }
+}
+
+struct PluginRecord: Codable, Equatable {
+  var id: String
+  var name: String
+  var version: String
+  var description: String
+  var author: String
+  var builtin: Bool
+  var enabled: Bool
+  var category: String
+  var config: [String: AnyCodableValue]
+  var customCss: String?
+  var slashCommands: [PluginSlashCommand]?
+  var webhooks: [PluginWebhookAction]?
+  var bundledSkills: [BundledSkillDef]?
+  var updatedAtMs: Int64
+}
+
+struct GroupSharedSkill: Codable, Equatable {
+  var id: String
+  var name: String
+  var description: String
+  var content: String
+  var enabled: Bool
+  var globalSkillId: String?
+}
+
+struct GroupMemberRole: Codable, Equatable {
+  var member: MemberKey
+  var role: String
+}
+
+struct GroupThreadBinding: Codable, Equatable {
+  var member: MemberKey
+  var threadUrl: String
+  var updatedAtMs: Int64
+}
+
+struct GroupChatMessage: Codable, Equatable {
+  var id: String
+  var role: String // "user" | "assistant"
+  var sender: MemberKey?
+  var senderName: String
+  var content: String
+  var createdAtMs: Int64
+  var status: String // "queued" | "sending" | "streaming" | "done" | "needs_auth" | "error"
+  var targets: [MemberKey]
+  var error: String?
+  var stageLabel: String?
+  var hopDepth: Int?
+  var autoRoutedChannel: String?
+}
+
+struct GroupChatRecord: Codable, Equatable {
+  var id: String
+  var name: String
+  var members: [MemberKey]
+  var createdAtMs: Int64
+  var messages: [GroupChatMessage]
+  var sharedContext: String
+  var sharedSkills: [GroupSharedSkill]
+  var memberRoles: [GroupMemberRole]
+  var workflowMode: String // "parallel" | "review" | "a2a_relay"
+  var maxRelayHops: Int
+  var threadBindings: [GroupThreadBinding]
+}
+
+struct SiteAdapterConfig: Codable, Equatable {
+  var id: String
+  var name: String
+  var hostPatterns: [String]
+  var composerSelectors: [String]
+  var sendButtonSelectors: [String]
+  var stopButtonSelectors: [String]
+  var messageListSelectors: [String]
+  var assistantMessageSelectors: [String]
+  var newChatSelectors: [String]
+  var newChatUrl: String?
+  var threadUrlPatterns: [String]
+  var transientStatusWords: [String]
+  var chatApiPatterns: [String]
+  var preferEnterSubmit: Bool
+  var asyncAgent: Bool
+}
+
+struct SiteAdaptersSnapshot: Codable {
+  var adapters: [SiteAdapterConfig]
+  var hasOverrides: Bool
+  var overrideJson: String
+}
+
+struct WebDavConfig: Codable, Equatable {
+  var url: String
+  var username: String
+  var password: String
+  var filename: String
+}
+
+struct AppSettings: Codable, Equatable {
+  var theme: String // "system" | "light" | "dark"
+  var minimizeToTray: Bool
+  var globalShortcut: String
+  var autoApprove: Bool
+  var isolateSameProxyKeepAlive: Bool
+  var silentSyncIntervalMins: Int
+  var skillsWatchDir: String
+  var webdav: WebDavConfig
+}
+
+struct CookieSpec: Codable, Equatable {
+  var name: String
+  var value: String
+  var domain: String
+  var path: String
+  var secure: Bool
+  var httpOnly: Bool
+  var sameSite: String?
+  var expirationDate: Double?
+  var hostOnly: Bool?
+  var session: Bool?
+}
+
+struct CookieExpirySummary {
+  var expiresAtMs: Int64?
+  var sessionOnly: Bool
+}
+
+struct ProxyTestResult: Codable {
+  var ok: Bool
+  var latencyMs: Int
+  var statusCode: Int?
+  var targetHost: String
+  var usedProxy: Bool
+  var message: String
+}
+
+struct SyncImportSummary: Codable {
+  var addedAccounts: Int
+  var updatedAccounts: Int
+  var importedCookieAccounts: Int
+  var mergedGroups: Int
+  var mergedExternalAgents: Int
+  var mergedSkills: Int
+  var mergedPlugins: Int
+}
+
+struct WebDavTestResult: Codable {
+  var ok: Bool
+  var remoteUrl: String
+  var fileExists: Bool
+  var message: String
+}
+
+struct WebDavPushResult: Codable {
+  var remoteUrl: String
+  var accountCount: Int
+  var cookieAccountCount: Int
+  var sizeBytes: Int
+}
+
+struct MuseStoreFile: Codable {
+  var version: Int
+  var accounts: [MuseAccountRecord]
+  var lastActiveAccountId: String?
+  var groupChats: [GroupChatRecord]
+  var externalAgents: [ExternalAgentRecord]
+  var skills: [SkillRecord]
+  var plugins: [PluginRecord]
+  var siteAdapterOverrides: [SiteAdapterConfig]
+  var settings: AppSettings
+}
+
+struct ManagerSnapshot: Codable {
+  var platform: String
+  var appVersion: String
+  var activeSection: String
+  var accounts: [MuseAccountRecord]
+  var activeAccountId: String?
+  var warmAccountIds: [String]
+  var accountErrors: [AccountPageError]
+  var groupChats: [GroupChatRecord]
+  var activeGroupId: String?
+  var externalAgents: [ExternalAgentRecord]
+  var skills: [SkillRecord]
+  var plugins: [PluginRecord]
+  var siteAdapters: SiteAdaptersSnapshot
+  var settings: AppSettings
+  var globalShortcutActive: Bool
+  var globalShortcutError: String?
+  var notice: String?
+  var userDataDir: String
+  var skillsDir: String
+}
+
+func nowMs() -> Int64 {
+  Int64(Date().timeIntervalSince1970 * 1000.0)
+}
+
+func slugifySkillName(_ name: String) -> String {
+  let lower = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+  let replaced = lower.replacingOccurrences(
+    of: "[^a-z0-9\\u{4e00}-\\u{9fa5}_-]+",
+    with: "-",
+    options: .regularExpression
+  ).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+  return replaced.isEmpty ? "skill" : String(replaced.prefix(32))
+}
+
+func defaultSettings() -> AppSettings {
+  AppSettings(
+    theme: "system",
+    minimizeToTray: true,
+    globalShortcut: "CommandOrControl+Shift+M",
+    autoApprove: false,
+    isolateSameProxyKeepAlive: true,
+    silentSyncIntervalMins: 15,
+    skillsWatchDir: "",
+    webdav: WebDavConfig(url: "", username: "", password: "", filename: "muse-switcher-sync.musebackup")
+  )
+}
+
+func defaultSkills(_ ts: Int64 = nowMs()) -> [SkillRecord] {
+  [
+    SkillRecord(
+      id: "preset-concise-zh",
+      name: "极致简洁中文",
+      slug: "concise",
+      description: "约束回复直接给结论和关键点，禁止寒暄和铺垫。",
+      category: "通用",
+      content: "统一使用简体中文回复；直接给结论、关键依据和可执行方案，禁止客套和冗余铺垫。",
+      enabled: true,
+      scope: "global",
+      sourcePath: nil,
+      pluginId: nil,
+      updatedAtMs: ts
+    ),
+    SkillRecord(
+      id: "preset-arch-review",
+      name: "架构与风险评审",
+      slug: "arch-review",
+      description: "从稳定性、边界情况、安全性和性能四个维度输出意见。",
+      category: "工程",
+      content: "分析技术方案时优先检查边界情况、并发竞争、权限安全与资源占用，明确指出取舍、潜在风险和可落地的修复建议。",
+      enabled: false,
+      scope: "global",
+      sourcePath: nil,
+      pluginId: nil,
+      updatedAtMs: ts
+    ),
+    SkillRecord(
+      id: "preset-fact-check",
+      name: "交叉事实核查",
+      slug: "fact-check",
+      description: "要求先指出前序发言或前提中的漏洞，再补充新结论。",
+      category: "评审",
+      content: "若共享上下文或前序成员发言存在事实错误、逻辑矛盾、假设漏洞或遗漏，请先逐条指出并修正，再给出补充判断。",
+      enabled: false,
+      scope: "group_chat",
+      sourcePath: nil,
+      pluginId: nil,
+      updatedAtMs: ts
+    ),
+    SkillRecord(
+      id: "preset-deep-research",
+      name: "深度调研报告",
+      slug: "research",
+      description: "结构化输出背景、多维对比表、核心结论与来源标注。",
+      category: "调研",
+      content: "请以结构化调研报告格式回答：1) 核心结论摘要（3条以内）；2) 关键维度对比表；3) 风险与盲区；4) 推荐下一步行动。",
+      enabled: false,
+      scope: "global",
+      sourcePath: nil,
+      pluginId: nil,
+      updatedAtMs: ts
+    ),
+    SkillRecord(
+      id: "preset-code-refactor",
+      name: "代码重构专家",
+      slug: "refactor",
+      description: "聚焦可读性、模块化、类型安全与最小变更原则。",
+      category: "工程",
+      content: "审查或重构代码时遵循最小变更原则：优先消除隐蔽 bug、边界漏洞和重复逻辑，保持接口向后兼容，并附上关键改动说明与测试建议。",
+      enabled: false,
+      scope: "muse_chat",
+      sourcePath: nil,
+      pluginId: nil,
+      updatedAtMs: ts
+    ),
+  ]
+}
+
+func defaultBuiltinPlugins(_ ts: Int64 = nowMs()) -> [PluginRecord] {
+  [
+    PluginRecord(
+      id: "builtin-auto-approve",
+      name: "工具权限自动审批",
+      version: "1.0.0",
+      description: "自动识别 Muse 页面中的工具/命令单次授权弹窗并点击「允许」，严格拦截删除、退出登录、支付、改密等高危操作。",
+      author: "Muse Switcher",
+      builtin: true,
+      enabled: false,
+      category: "automation",
+      config: [
+        "preferSingleAllow": .bool(true),
+        "cooldownMs": .int(4000),
+        "extraDangerKeywords": .string(""),
+      ],
+      customCss: nil,
+      slashCommands: nil,
+      webhooks: nil,
+      bundledSkills: nil,
+      updatedAtMs: ts
+    ),
+    PluginRecord(
+      id: "builtin-quick-skill-palette",
+      name: "页内 Skill 快捷指令 (/slash)",
+      version: "1.0.0",
+      description: "在 Muse 对话框中输入 / 触发全局 Skill 与插件快捷指令补全，一键展开技能模板，并支持顶栏快捷注入。",
+      author: "Muse Switcher",
+      builtin: true,
+      enabled: true,
+      category: "prompt",
+      config: ["triggerPrefix": .string("/")],
+      customCss: nil,
+      slashCommands: [
+        PluginSlashCommand(
+          command: "summary",
+          title: "总结要点",
+          description: "将当前内容提炼为 3-5 条核心结论",
+          template: "请将以下内容提炼为 3~5 条核心结论，并列出待办事项：\n\n{{input}}"
+        ),
+        PluginSlashCommand(
+          command: "translate",
+          title: "中英互译（信达雅）",
+          description: "自动识别语言并给出自然流畅的译文",
+          template: "请将以下内容自然流畅地翻译（中文翻英文，其他语言翻简体中文），保留术语准确性：\n\n{{input}}"
+        ),
+      ],
+      webhooks: nil,
+      bundledSkills: nil,
+      updatedAtMs: ts
+    ),
+    PluginRecord(
+      id: "builtin-conversation-exporter",
+      name: "Muse 对话导出 Markdown",
+      version: "1.0.0",
+      description: "一键提取当前 Muse 会话的完整消息记录，导出为结构化 Markdown 文件。",
+      author: "Muse Switcher",
+      builtin: true,
+      enabled: true,
+      category: "automation",
+      config: ["includeTimestamp": .bool(true)],
+      customCss: nil,
+      slashCommands: nil,
+      webhooks: nil,
+      bundledSkills: nil,
+      updatedAtMs: ts
+    ),
+    PluginRecord(
+      id: "builtin-custom-theme-css",
+      name: "Muse 页面布局与样式增强",
+      version: "1.0.0",
+      description: "向 Muse 页面安全注入自定义 CSS（如宽屏对话、紧凑排版、隐藏冗余横幅等）。",
+      author: "Muse Switcher",
+      builtin: true,
+      enabled: false,
+      category: "ui",
+      config: ["wideChat": .bool(true)],
+      customCss: "/* Muse 宽屏阅读增强 */\nmain [class*='max-w-'] { max-width: 1080px !important; }",
+      slashCommands: nil,
+      webhooks: nil,
+      bundledSkills: nil,
+      updatedAtMs: ts
+    ),
+    PluginRecord(
+      id: "builtin-quota-keepalive",
+      name: "后台保活与额度自动巡检",
+      version: "1.0.0",
+      description: "定时检测已登录 Muse 账号的会话有效性与订阅/额外额度，支持同代理防限流隔离。",
+      author: "Muse Switcher",
+      builtin: true,
+      enabled: true,
+      category: "automation",
+      config: ["intervalMins": .int(15), "isolateSameProxy": .bool(true)],
+      customCss: nil,
+      slashCommands: nil,
+      webhooks: nil,
+      bundledSkills: nil,
+      updatedAtMs: ts
+    ),
+  ]
+}
+
+func ensureBuiltinPlugins(_ existing: [PluginRecord]) -> [PluginRecord] {
+  let defaults = defaultBuiltinPlugins()
+  var byId: [String: PluginRecord] = [:]
+  for p in existing { byId[p.id] = p }
+  var out: [PluginRecord] = []
+  for def in defaults {
+    if var prev = byId.removeValue(forKey: def.id) {
+      prev.builtin = true
+      for (k, v) in def.config where prev.config[k] == nil {
+        prev.config[k] = v
+      }
+      out.append(prev)
+    } else {
+      out.append(def)
+    }
+  }
+  for custom in existing where !custom.builtin {
+    out.append(custom)
+  }
+  return out
+}
+
+func builtinSiteAdapters() -> [SiteAdapterConfig] {
+  [
+    SiteAdapterConfig(
+      id: "muse",
+      name: "Muse · Meta",
+      hostPatterns: ["muse.ai", "*.muse.ai"],
+      composerSelectors: ["textarea[placeholder*=\"消息\"]", "textarea[placeholder*=\"Message\" i]", "textarea"],
+      sendButtonSelectors: ["button[aria-label*=\"发送\"]", "button[title*=\"发送\"]", "button[aria-label*=\"Send\" i]", "button[type=\"submit\"]"],
+      stopButtonSelectors: ["button[aria-label*=\"停止\"]", "button[aria-label*=\"Stop\" i]", "button[data-testid*=\"stop\" i]"],
+      messageListSelectors: ["[data-testid=\"message-list\"]"],
+      assistantMessageSelectors: ["[data-message-author-role=\"assistant\"]", "[data-testid*=\"assistant\" i]"],
+      newChatSelectors: ["button[aria-label*=\"新对话\"]", "button[aria-label*=\"New chat\" i]", "a[aria-label*=\"New chat\" i]"],
+      newChatUrl: "https://muse.ai/",
+      threadUrlPatterns: ["/c/", "/chat/", "/thread/", "/s/"],
+      transientStatusWords: [
+        "正在预热", "预热中", "空闲中", "已连接", "连接中", "正在连接", "仍在发送中", "发送中",
+        "努力工作中", "工作中", "努力思考中", "检索中", "正在检索", "正在回复", "回复中",
+        "正在分析", "分析中", "正在查询", "查询中", "正在处理", "处理中", "正在生成", "生成中",
+        "正在准备", "准备中", "搜索中", "正在搜索", "正在搜索网页", "正在联网搜索",
+        "Researching channels", "Researching", "Searching", "加载中", "待命中",
+      ],
+      chatApiPatterns: ["/api/", "/events", "/chat", "/view"],
+      preferEnterSubmit: false,
+      asyncAgent: true
+    ),
+    SiteAdapterConfig(
+      id: "generic",
+      name: "通用适配兜底",
+      hostPatterns: ["*"],
+      composerSelectors: ["textarea", "[contenteditable=\"true\"]", "[role=\"textbox\"]"],
+      sendButtonSelectors: ["button[data-testid*=\"send\" i]", "button[aria-label*=\"Send\" i]", "button[aria-label*=\"发送\"]", "button[type=\"submit\"]"],
+      stopButtonSelectors: ["button[aria-label*=\"Stop\" i]", "button[aria-label*=\"停止\"]", "button[data-testid*=\"stop\" i]", "[aria-busy=\"true\"]"],
+      messageListSelectors: ["[data-testid=\"message-list\"]", "[data-testid*=\"chat-messages\" i]"],
+      assistantMessageSelectors: ["[data-message-author-role=\"assistant\"]", "[data-role=\"assistant\"]"],
+      newChatSelectors: ["button[aria-label*=\"New chat\" i]", "button[aria-label*=\"新对话\"]"],
+      newChatUrl: nil,
+      threadUrlPatterns: ["/c/", "/chat/", "/app/", "/s/", "cid="],
+      transientStatusWords: [],
+      chatApiPatterns: ["/api/", "/chat", "/conversation", "/completion", "/stream"],
+      preferEnterSubmit: false,
+      asyncAgent: false
+    ),
+  ]
+}
+
+func mergeSiteAdapters(_ overrides: [SiteAdapterConfig]) -> [SiteAdapterConfig] {
+  var result = builtinSiteAdapters()
+  for ov in overrides {
+    if let idx = result.firstIndex(where: { $0.id == ov.id }) {
+      result[idx] = ov
+    } else if let gIdx = result.firstIndex(where: { $0.id == "generic" }) {
+      result.insert(ov, at: gIdx)
+    } else {
+      result.append(ov)
+    }
+  }
+  return result
+}
+
+func resolveAdapterForHost(_ overrides: [SiteAdapterConfig], host: String) -> SiteAdapterConfig {
+  let h = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+  let adapters = mergeSiteAdapters(overrides)
+  for a in adapters where a.id != "generic" {
+    for pat in a.hostPatterns {
+      let p = pat.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      if p == "*" { return a }
+      if p.hasPrefix("*.") {
+        let suf = String(p.dropFirst(2))
+        if h == suf || h.hasSuffix(".\(suf)") { return a }
+      } else if h == p {
+        return a
+      }
+    }
+  }
+  return adapters.first(where: { $0.id == "generic" }) ?? builtinSiteAdapters()[1]
+}
+
+enum StorePersistence {
+  static func createDefaultStore() -> MuseStoreFile {
+    let ts = nowMs()
+    return MuseStoreFile(
+      version: 1,
+      accounts: [],
+      lastActiveAccountId: nil,
+      groupChats: [],
+      externalAgents: [],
+      skills: defaultSkills(ts),
+      plugins: defaultBuiltinPlugins(ts),
+      siteAdapterOverrides: [],
+      settings: defaultSettings()
+    )
+  }
+
+  static func load(from url: URL) -> MuseStoreFile {
+    guard let data = try? Data(contentsOf: url),
+          var parsed = try? JSONDecoder().decode(MuseStoreFile.self, from: data) else {
+      return createDefaultStore()
+    }
+    parsed.plugins = ensureBuiltinPlugins(parsed.plugins)
+    if parsed.skills.isEmpty { parsed.skills = defaultSkills() }
+    if let idx = parsed.plugins.firstIndex(where: { $0.id == "builtin-auto-approve" }) {
+      parsed.plugins[idx].enabled = parsed.settings.autoApprove
+    }
+    return parsed
+  }
+
+  static func saveAtomic(_ store: MuseStoreFile, to url: URL) {
+    let dir = url.deletingLastPathComponent()
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+    guard let data = try? encoder.encode(store) else { return }
+    let tmp = dir.appendingPathComponent(".muse-store.tmp.\(UUID().uuidString)")
+    do {
+      try data.write(to: tmp, options: .atomic)
+      if FileManager.default.fileExists(atPath: url.path) {
+        _ = try FileManager.default.replaceItemAt(url, withItemAt: tmp)
+      } else {
+        try FileManager.default.moveItem(at: tmp, to: url)
+      }
+    } catch {
+      try? FileManager.default.removeItem(at: tmp)
+    }
+  }
+}

@@ -1,4 +1,9 @@
+node_modules/
+dist/
+dist-renderer/
+dist-tests/
 .DS_Store
-*.zip
+*.log
+*.musebackup
 muse-accounts-*.json
-muse-accounts-*.json.age
+icons/AppIcon.iconset/
