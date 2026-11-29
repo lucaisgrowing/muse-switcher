@@ -458,11 +458,16 @@ const GITHUB_ISSUE_URL = "https://github.com/lucaisgrowing/muse-switcher/issues/
 
 function renderSidebarCommunityBanner(): string {
   return `
-    <div class="gh-promo">
-      <span class="gh-promo-ico">${ICO.star}</span>
-      <span class="gh-promo-text">
-        喜欢请在 <a href="#" data-open-url="${GITHUB_REPO_URL}">GitHub 点个 Star</a>，需要更多功能？<a href="#" data-open-url="${GITHUB_ISSUE_URL}">请提 Issue</a>
-      </span>
+    <div class="gh-dock">
+      <button class="gh-dock-btn star" data-open-url="${GITHUB_REPO_URL}" title="喜欢请在 GitHub 点个 Star">
+        <span class="gh-dock-ico">${ICO.github}</span>
+        <span>Star</span>
+      </button>
+      <span class="gh-dock-sep"></span>
+      <button class="gh-dock-btn issue" data-open-url="${GITHUB_ISSUE_URL}" title="需要更多功能？请提 Issue">
+        <span class="gh-dock-ico">${ICO.messageCircle}</span>
+        <span>提 Issue</span>
+      </button>
     </div>
   `;
 }
@@ -618,15 +623,13 @@ function renderAccountsStage(): string {
                 <button class="btn primary" id="btn-empty-add">${ICO.plus} 登录或导入 Muse 账号</button>
                 <button class="btn" id="btn-empty-legacy">${ICO.upload} 迁移旧版扩展备份</button>
               </div>
-              <div class="hint-text" style="margin-top:4px">
-                当前版本 v${esc(snapshot?.appVersion || "1.2.2")} ·
+              <div class="hint-text" style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                <span>当前版本 v${esc(snapshot?.appVersion || "1.2.3")}</span>
+                <span>·</span>
                 <button class="btn xs ghost" id="btn-empty-check-update" style="padding:1px 6px">检查更新</button>
-              </div>
-              <div class="gh-promo inline">
-                <span class="gh-promo-ico">${ICO.star}</span>
-                <span class="gh-promo-text">
-                  喜欢请在 <a href="#" data-open-url="${GITHUB_REPO_URL}">GitHub 点个 Star</a>，需要更多功能？<a href="#" data-open-url="${GITHUB_ISSUE_URL}">请提 Issue</a>
-                </span>
+                <span>·</span>
+                <button class="btn xs ghost" data-open-url="${GITHUB_REPO_URL}" title="喜欢请在 GitHub 点个 Star" style="padding:1px 6px">${ICO.github} Star</button>
+                <button class="btn xs ghost" data-open-url="${GITHUB_ISSUE_URL}" title="需要更多功能？请提 Issue" style="padding:1px 6px">${ICO.messageCircle} 反馈</button>
               </div>
             </div>
             <div class="atelier-right">
@@ -1193,11 +1196,11 @@ function renderSettingsStage(): string {
           <div class="panel-card">
             <div class="panel-card-head">
               <div>
-                <div class="panel-card-title">${ICO.github} 开源支持与反馈</div>
-                <div class="panel-card-desc">喜欢请在 GitHub 点个 Star，需要更多功能？请提 Issue 告诉我们。</div>
+                <div class="panel-card-title">${ICO.github} 开源仓库与反馈</div>
+                <div class="panel-card-desc">喜欢欢迎点个 Star 支持，有新需求或问题欢迎提交 Issue。</div>
               </div>
               <div class="field-row">
-                <button class="btn sm primary" data-open-url="${GITHUB_REPO_URL}">${ICO.star} GitHub 点 Star</button>
+                <button class="btn sm primary" data-open-url="${GITHUB_REPO_URL}">${ICO.github} Star</button>
                 <button class="btn sm" data-open-url="${GITHUB_ISSUE_URL}">${ICO.messageCircle} 提 Issue</button>
               </div>
             </div>
