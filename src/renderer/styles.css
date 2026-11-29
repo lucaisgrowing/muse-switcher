@@ -747,6 +747,92 @@ html, body, #app {
   box-shadow: 0 0 0 2px var(--primary-soft);
 }
 
+/* Collapsed compact card for inactive/offline accounts */
+.acc-card.compact {
+  padding: 8px 10px;
+  border-radius: 11px;
+  gap: 0;
+  box-shadow: 0 1px 2px rgba(20, 23, 31, 0.03);
+}
+
+.acc-card.compact:hover {
+  border-color: var(--border-strong);
+}
+
+.acc-avatar.compact {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  font-size: 12px;
+}
+
+.compact-expiry {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 99px;
+  background: var(--panel-subtle);
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.compact-expiry.ok {
+  background: var(--online-soft);
+  color: var(--online);
+}
+
+.compact-expiry.warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.compact-expiry.danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.compact-quota-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 3px;
+}
+
+.quota-bar.compact {
+  width: 56px;
+  height: 4px;
+  flex-shrink: 0;
+}
+
+.compact-quota-text {
+  font-size: 11px;
+  color: var(--text-sub);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.compact-quota-text.danger {
+  color: var(--danger);
+}
+
+.compact-hover-ops {
+  display: none;
+  align-items: center;
+  gap: 1px;
+  flex-shrink: 0;
+}
+
+.acc-card.compact:hover .compact-hover-ops {
+  display: flex;
+}
+
+.acc-card.compact:hover .kbd {
+  display: none;
+}
+
 .acc-main {
   flex: 1;
   min-width: 0;

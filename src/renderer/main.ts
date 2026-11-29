@@ -332,6 +332,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
     quotaHtml = `<div class="quota-box"><div class="quota-row"><span style="color:var(--text-muted)">正在同步额度与状态…</span></div><div class="quota-bar"><div class="quota-fill syncing" style="width:45%"></div></div></div>`;
   }
 
+  const isExpanded = isActive || isWarm;
   const subText =
     acc.email ||
     acc.note ||
@@ -340,6 +341,77 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
         ? "已登录 · 正在同步邮箱与额度…"
         : "已登录（点邮箱图标识别）"
       : "待登录");
+
+  if (!isExpanded) {
+    let compactBarPct: number | null = null;
+    let compactBarCls = "";
+    let compactQuotaLabel = "";
+    if (acc.authState === "logged_out") {
+      compactQuotaLabel = "未登录";
+    } else if (pageErr) {
+      compactQuotaLabel = "状态异常";
+    } else if (acc.quotaDetail) {
+      const d = acc.quotaDetail;
+      const pPct = typeof d.planUsedPercent === "number" ? d.planUsedPercent : null;
+      const ePct = typeof d.extraUsedPercent === "number" ? d.extraUsedPercent : null;
+      if (pPct !== null && pPct >= 100 && ePct !== null) {
+        compactBarPct = ePct;
+        compactBarCls = ePct >= 95 ? "danger" : ePct >= 80 ? "warn" : "";
+        compactQuotaLabel = `基础已满 · 额外 ${ePct}%`;
+      } else if (pPct !== null) {
+        compactBarPct = pPct;
+        compactBarCls = pPct >= 95 ? "danger" : pPct >= 80 ? "warn" : "";
+        compactQuotaLabel = `${d.planLabel} ${pPct}%`;
+      } else {
+        compactQuotaLabel = d.planValue || d.planLabel;
+      }
+    } else if (isSyncing) {
+      compactQuotaLabel = "同步额度中…";
+    } else if (acc.quotaText && acc.quotaText !== "正在同步额度…") {
+      compactQuotaLabel = acc.quotaText;
+    } else {
+      compactQuotaLabel = acc.email || "点击切换";
+    }
+
+    const compactExpiry =
+      acc.authState !== "logged_out"
+        ? expiry.text.replace(/^剩余\s*/, "")
+        : "未登录";
+
+    return `
+      <div class="acc-card compact" data-select-account="${esc(acc.id)}" draggable="true" title="${esc(acc.email || acc.alias)}">
+        <div class="acc-head">
+          <div class="acc-avatar-wrap">
+            <div class="acc-avatar compact ${acc.avatarUrl ? "has-photo" : ""}" style="${acc.avatarUrl ? "" : `background:${grad}`}">
+              ${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" draggable="false" />` : esc(initial)}
+            </div>
+            <span class="acc-status-ring ${statusCls}"></span>
+          </div>
+          <div class="acc-main">
+            <div class="acc-name-row">
+              <span class="acc-name">${esc(acc.alias)}</span>
+              <span class="compact-expiry ${expiry.tone}">${esc(compactExpiry)}</span>
+              ${idx < 9 ? `<span class="kbd">⌘${idx + 1}</span>` : ""}
+            </div>
+            <div class="compact-quota-row">
+              ${
+                isSyncing && compactBarPct === null
+                  ? `<div class="quota-bar compact"><div class="quota-fill syncing" style="width:45%"></div></div>`
+                  : compactBarPct !== null
+                    ? `<div class="quota-bar compact"><div class="quota-fill ${compactBarCls}" style="width:${compactBarPct}%"></div></div>`
+                    : ""
+              }
+              <span class="compact-quota-text ${pageErr || acc.authState === "logged_out" ? "danger" : ""}">${esc(compactQuotaLabel)}</span>
+            </div>
+          </div>
+          <div class="compact-hover-ops" data-stop-prop="1">
+            <button class="icon-op" data-edit-account="${esc(acc.id)}" title="配置账号">${ICO.sliders}</button>
+            <button class="icon-op danger" data-delete-account="${esc(acc.id)}" title="删除账号">${ICO.trash}</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
 
   return `
     <div class="acc-card ${isActive ? "active" : ""}" data-select-account="${esc(acc.id)}" draggable="true">
