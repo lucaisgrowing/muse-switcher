@@ -404,6 +404,45 @@ html, body, #app {
   background: var(--chrome-bg);
 }
 
+.gh-promo {
+  margin: 0 11px 9px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-sub);
+}
+
+.gh-promo.inline {
+  margin: 4px 0 0;
+  background: var(--panel-subtle);
+}
+
+.gh-promo-ico {
+  color: #e59c0c;
+  display: inline-flex;
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.gh-promo-text a {
+  color: var(--primary);
+  font-weight: 600;
+  text-decoration: none;
+  border-bottom: 1px solid var(--primary-soft-border);
+  transition: border-color 0.14s ease, color 0.14s ease;
+}
+
+.gh-promo-text a:hover {
+  color: var(--primary-hover);
+  border-bottom-color: var(--primary);
+}
+
 .notice-bar {
   margin: 0 11px 8px;
   padding: 8px 10px;

@@ -453,6 +453,20 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
   `;
 }
 
+const GITHUB_REPO_URL = "https://github.com/lucaisgrowing/muse-switcher";
+const GITHUB_ISSUE_URL = "https://github.com/lucaisgrowing/muse-switcher/issues/new";
+
+function renderSidebarCommunityBanner(): string {
+  return `
+    <div class="gh-promo">
+      <span class="gh-promo-ico">${ICO.star}</span>
+      <span class="gh-promo-text">
+        喜欢请在 <a href="#" data-open-url="${GITHUB_REPO_URL}">GitHub 点个 Star</a>，需要更多功能？<a href="#" data-open-url="${GITHUB_ISSUE_URL}">请提 Issue</a>
+      </span>
+    </div>
+  `;
+}
+
 function renderSidebar(): string {
   if (!snapshot || !sectionHasSidebar(snapshot.activeSection)) return "";
 
@@ -494,6 +508,7 @@ function renderSidebar(): string {
         </div>
         ${noticeHtml}
         <div class="sidebar-body">${cards}</div>
+        ${renderSidebarCommunityBanner()}
         <div class="sidebar-foot">
           <span>${snapshot.accounts.length} 账号 · ${snapshot.warmAccountIds.length} 在线</span>
           <span class="kbd">⌘1-9 切号</span>
@@ -604,8 +619,14 @@ function renderAccountsStage(): string {
                 <button class="btn" id="btn-empty-legacy">${ICO.upload} 迁移旧版扩展备份</button>
               </div>
               <div class="hint-text" style="margin-top:4px">
-                当前版本 v${esc(snapshot?.appVersion || "1.1.0")} ·
+                当前版本 v${esc(snapshot?.appVersion || "1.2.2")} ·
                 <button class="btn xs ghost" id="btn-empty-check-update" style="padding:1px 6px">检查更新</button>
+              </div>
+              <div class="gh-promo inline">
+                <span class="gh-promo-ico">${ICO.star}</span>
+                <span class="gh-promo-text">
+                  喜欢请在 <a href="#" data-open-url="${GITHUB_REPO_URL}">GitHub 点个 Star</a>，需要更多功能？<a href="#" data-open-url="${GITHUB_ISSUE_URL}">请提 Issue</a>
+                </span>
               </div>
             </div>
             <div class="atelier-right">
@@ -1170,6 +1191,19 @@ function renderSettingsStage(): string {
           </div>
 
           <div class="panel-card">
+            <div class="panel-card-head">
+              <div>
+                <div class="panel-card-title">${ICO.github} 开源支持与反馈</div>
+                <div class="panel-card-desc">喜欢请在 GitHub 点个 Star，需要更多功能？请提 Issue 告诉我们。</div>
+              </div>
+              <div class="field-row">
+                <button class="btn sm primary" data-open-url="${GITHUB_REPO_URL}">${ICO.star} GitHub 点 Star</button>
+                <button class="btn sm" data-open-url="${GITHUB_ISSUE_URL}">${ICO.messageCircle} 提 Issue</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel-card">
             <div class="panel-card-title">本地数据目录</div>
             <div class="hint-text">数据目录：<code>${esc(snapshot.userDataDir)}</code><br/>Skills 目录：<code>${esc(snapshot.skillsDir)}</code></div>
           </div>
@@ -1714,6 +1748,14 @@ function bindEvents(): void {
     el.onclick = () => {
       const sec = el.dataset.nav as AppSection;
       void runAction(() => api.setSection(sec));
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-open-url]").forEach((el) => {
+    el.onclick = (e) => {
+      e.preventDefault();
+      const url = el.dataset.openUrl;
+      if (url) void runAction(() => api.openExternalUrl(url));
     };
   });
 
