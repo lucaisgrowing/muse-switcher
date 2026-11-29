@@ -469,7 +469,6 @@ html, body, #app {
   font-size: 11.5px;
   font-weight: 550;
   line-height: 1.45;
-  animation: toastIn 0.18s ease;
 }
 
 .notice-bar.error {
@@ -1041,8 +1040,11 @@ button {
 }
 
 .btn.primary:hover:not(:disabled) {
-  filter: brightness(1.07);
-  box-shadow: 0 4px 12px rgba(0, 100, 224, 0.34);
+  background: var(--primary-grad);
+  border-color: transparent;
+  color: #ffffff;
+  filter: brightness(1.08);
+  box-shadow: 0 4px 12px rgba(0, 100, 224, 0.36);
 }
 
 .btn.ghost {
@@ -1053,6 +1055,7 @@ button {
 
 .btn.ghost:hover:not(:disabled) {
   background: var(--sidebar-hover);
+  border-color: transparent;
   color: var(--text-main);
 }
 
@@ -1546,7 +1549,10 @@ button {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  animation: modalIn 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.modal-box.animate-in {
+  animation: modalIn 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .modal-head {

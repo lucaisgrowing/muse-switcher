@@ -113,6 +113,7 @@ type ModalState =
     };
 
 let modal: ModalState = null;
+let modalNeedsAnim = false;
 
 function esc(s: unknown): string {
   return String(s ?? "")
@@ -144,6 +145,7 @@ function applyTheme(): void {
 }
 
 async function openModal(next: ModalState): Promise<void> {
+  modalNeedsAnim = Boolean(next) && (!modal || modal.kind !== next?.kind);
   modal = next;
   await api.setModalOpen(Boolean(next));
   render();
@@ -1119,8 +1121,8 @@ function renderSettingsStage(): string {
             ${
               isUpdating
                 ? `<div class="update-banner">
-                    <div class="quota-row"><strong>${esc(upd?.message || "正在更新…")}</strong><span>${pct}%</span></div>
-                    <div class="quota-bar"><div class="quota-fill" style="width:${pct}%"></div></div>
+                    <div class="quota-row"><strong data-upd-progress-msg="1">${esc(upd?.message || "正在更新…")}</strong><span data-upd-progress-pct="1">${pct}%</span></div>
+                    <div class="quota-bar"><div class="quota-fill" data-upd-progress-bar="1" style="width:${pct}%"></div></div>
                   </div>`
                 : ""
             }
@@ -1221,13 +1223,15 @@ function renderSettingsStage(): string {
 function renderModal(): string {
   if (!modal || !snapshot) return "";
 
+  const modalBoxCls = modalNeedsAnim ? "modal-box animate-in" : "modal-box";
+
   if (modal.kind === "update") {
     const upd = snapshot.updateState;
     const isBusy = upd?.status === "downloading" || upd?.status === "installing" || upd?.status === "checking";
     const pct = Math.round((upd?.progress || 0) * 100);
     return `
       <div class="modal-backdrop" id="modal-backdrop">
-        <div class="modal-box">
+        <div class="${modalBoxCls}">
           <div class="modal-head">
             <span>软件更新 · Muse Switcher</span>
             <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
@@ -1246,8 +1250,8 @@ function renderModal(): string {
             ${
               upd?.status === "downloading" || upd?.status === "installing"
                 ? `<div class="update-banner">
-                    <div class="quota-row"><strong>${esc(upd.message || "正在自动更新…")}</strong><span>${pct}%</span></div>
-                    <div class="quota-bar"><div class="quota-fill" style="width:${pct}%"></div></div>
+                    <div class="quota-row"><strong data-upd-progress-msg="1">${esc(upd.message || "正在自动更新…")}</strong><span data-upd-progress-pct="1">${pct}%</span></div>
+                    <div class="quota-bar"><div class="quota-fill" data-upd-progress-bar="1" style="width:${pct}%"></div></div>
                   </div>`
                 : `<div class="hint-text">${esc(upd?.message || "")}</div>`
             }
@@ -1685,6 +1689,9 @@ function render(): void {
   const root = document.getElementById("app");
   if (!root || !snapshot) return;
 
+  const prevSidebarScroll = document.querySelector(".sidebar-body")?.scrollTop ?? 0;
+  const prevStageScroll = document.querySelector(".stage-body")?.scrollTop ?? 0;
+
   let stageHtml = "";
   if (snapshot.activeSection === "accounts") stageHtml = renderAccountsStage();
   else if (snapshot.activeSection === "groups") stageHtml = renderGroupStage();
@@ -1702,9 +1709,14 @@ function render(): void {
     </div>
     ${renderModal()}
   `;
+  modalNeedsAnim = false;
 
   bindEvents();
 
+  const nextSidebar = document.querySelector(".sidebar-body");
+  if (nextSidebar && prevSidebarScroll > 0) nextSidebar.scrollTop = prevSidebarScroll;
+  const nextStage = document.querySelector(".stage-body");
+  if (nextStage && prevStageScroll > 0) nextStage.scrollTop = prevStageScroll;
   const feed = document.getElementById("chat-feed");
   if (feed) feed.scrollTop = feed.scrollHeight;
 }
@@ -2574,9 +2586,44 @@ function setupNativeWindowInteractions(): void {
   });
 }
 
+function patchUpdateProgressInPlace(next: ManagerSnapshot): boolean {
+  const prevUpd = snapshot?.updateState;
+  const nextUpd = next.updateState;
+  if (!prevUpd || !nextUpd) return false;
+  const bothUpdating =
+    (prevUpd.status === "downloading" || prevUpd.status === "installing") &&
+    (nextUpd.status === "downloading" || nextUpd.status === "installing");
+  if (!bothUpdating) return false;
+  if (snapshot?.activeSection !== next.activeSection) return false;
+  if (snapshot?.notice !== next.notice) return false;
+
+  const pct = Math.round((nextUpd.progress || 0) * 100);
+  const bars = document.querySelectorAll<HTMLElement>("[data-upd-progress-bar]");
+  if (bars.length === 0) return false;
+
+  bars.forEach((bar) => {
+    bar.style.width = `${pct}%`;
+  });
+  document.querySelectorAll<HTMLElement>("[data-upd-progress-pct]").forEach((el) => {
+    el.textContent = `${pct}%`;
+  });
+  document.querySelectorAll<HTMLElement>("[data-upd-progress-msg]").forEach((el) => {
+    el.textContent = nextUpd.message || "正在自动更新…";
+  });
+  const topPill = document.getElementById("btn-open-update-modal");
+  if (topPill) topPill.innerHTML = `${ICO.download} 更新中 ${pct}%`;
+  const setBtn = document.getElementById("btn-open-update-modal-settings");
+  if (setBtn) setBtn.innerHTML = `${ICO.download} 更新中 ${pct}%`;
+  return true;
+}
+
 async function init(): Promise<void> {
   setupNativeWindowInteractions();
   api.onSnapshot((next) => {
+    if (patchUpdateProgressInPlace(next)) {
+      snapshot = next;
+      return;
+    }
     snapshot = next;
     render();
   });
