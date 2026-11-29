@@ -43,6 +43,11 @@ struct AccountPageError: Codable, Equatable {
   var message: String
 }
 
+struct AccountBotState: Codable, Equatable {
+  var accountId: String
+  var status: String // "idle" | "working" | "needs_auth"
+}
+
 struct ExternalAgentRecord: Codable, Equatable {
   var id: String
   var kind: String // "openai_api" | "local_cli"
@@ -403,6 +408,8 @@ struct ManagerSnapshot: Codable {
   var activeAccountId: String?
   var warmAccountIds: [String]
   var accountErrors: [AccountPageError]
+  var accountBotStates: [AccountBotState]
+  var syncingAccountIds: [String]
   var groupChats: [GroupChatRecord]
   var activeGroupId: String?
   var externalAgents: [ExternalAgentRecord]

@@ -42,6 +42,7 @@ export interface MuseDesktopApi {
     cookieText?: string;
   }) => Promise<ManagerSnapshot>;
   deleteAccount: (accountId: string) => Promise<ManagerSnapshot>;
+  reorderAccounts: (orderedIds: string[]) => Promise<ManagerSnapshot>;
   clearAccountSession: (accountId: string) => Promise<ManagerSnapshot>;
   refreshAccountQuota: (accountId?: string) => Promise<ManagerSnapshot>;
   copyAccountCookies: (
@@ -194,6 +195,7 @@ export function createNativeMuseApi(): MuseDesktopApi {
     selectAccount: (accountId) => invoke("selectAccount", accountId),
     updateAccount: (payload) => invoke("updateAccount", payload),
     deleteAccount: (accountId) => invoke("deleteAccount", accountId),
+    reorderAccounts: (orderedIds) => invoke("reorderAccounts", orderedIds),
     clearAccountSession: (accountId) => invoke("clearAccountSession", accountId),
     refreshAccountQuota: (accountId) => invoke("refreshAccountQuota", accountId ?? ""),
     copyAccountCookies: (accountId, format) => invoke("copyAccountCookies", accountId, format),

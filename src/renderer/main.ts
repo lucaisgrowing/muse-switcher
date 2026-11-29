@@ -272,18 +272,26 @@ function renderTopBar(): string {
 
 // ------------------------------------------------------------------ Sidebar
 
+let draggedAccountId: string | null = null;
+
 function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
   if (!snapshot) return "";
   const isActive = snapshot.activeAccountId === acc.id;
   const isWarm = snapshot.warmAccountIds.includes(acc.id);
+  const isSyncing = (snapshot.syncingAccountIds || []).includes(acc.id);
   const pageErr = snapshot.accountErrors.find((e) => e.accountId === acc.id);
+  const botState = (snapshot.accountBotStates || []).find((b) => b.accountId === acc.id)?.status || "idle";
   const statusCls = pageErr
     ? "err"
-    : acc.authState === "authenticated"
-      ? "ok"
-      : acc.authState === "logged_out"
-        ? "err"
-        : "warn";
+    : acc.authState === "logged_out"
+      ? "err"
+      : botState === "needs_auth"
+        ? "warn pulse"
+        : botState === "working"
+          ? "working pulse"
+          : acc.authState === "authenticated"
+            ? "ok"
+            : "warn";
   const expiry = formatRemainingExpiry(acc.cookieExpiresAtMs, acc.cookieSessionOnly);
   const initial = (acc.alias || "M").slice(0, 1).toUpperCase();
   const grad = avatarGradientFor(acc.id || acc.alias);
@@ -293,6 +301,8 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
     const d = acc.quotaDetail;
     const pct = d.planUsedPercent ?? 0;
     const fillCls = pct >= 95 ? "danger" : pct >= 80 ? "warn" : "";
+    const extraPct = typeof d.extraUsedPercent === "number" ? d.extraUsedPercent : null;
+    const extraFillCls = extraPct !== null ? (extraPct >= 95 ? "danger" : extraPct >= 80 ? "warn" : "") : "";
     quotaHtml = `
       <div class="quota-box">
         <div class="quota-row">
@@ -310,30 +320,42 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
             ? `<div class="quota-row" style="margin-top:2px;padding-top:4px;border-top:1px dashed var(--border)">
                 <span>${esc(d.extraLabel)}</span>
                 <strong>${esc(d.extraValue || "")}</strong>
-              </div>`
+              </div>
+              ${extraPct !== null ? `<div class="quota-bar"><div class="quota-fill ${extraFillCls}" style="width:${extraPct}%"></div></div>` : ""}`
             : ""
         }
       </div>
     `;
-  } else if (acc.quotaText) {
+  } else if (acc.quotaText && acc.quotaText !== "正在同步额度…") {
     quotaHtml = `<div class="quota-box"><div class="quota-row"><span>额度</span><strong>${esc(acc.quotaText)}</strong></div></div>`;
+  } else if (isSyncing && acc.authState !== "logged_out") {
+    quotaHtml = `<div class="quota-box"><div class="quota-row"><span style="color:var(--text-muted)">正在同步额度与状态…</span></div><div class="quota-bar"><div class="quota-fill syncing" style="width:45%"></div></div></div>`;
   }
 
+  const subText =
+    acc.email ||
+    acc.note ||
+    (acc.authState === "authenticated"
+      ? isSyncing
+        ? "已登录 · 正在同步邮箱与额度…"
+        : "已登录（点邮箱图标识别）"
+      : "待登录");
+
   return `
-    <div class="acc-card ${isActive ? "active" : ""}" data-select-account="${esc(acc.id)}">
+    <div class="acc-card ${isActive ? "active" : ""}" data-select-account="${esc(acc.id)}" draggable="true">
       <div class="acc-head">
         <div class="acc-avatar-wrap">
           <div class="acc-avatar ${acc.avatarUrl ? "has-photo" : ""}" style="${acc.avatarUrl ? "" : `background:${grad}`}">
             ${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" draggable="false" />` : esc(initial)}
           </div>
-          <span class="acc-status-ring ${statusCls}" title="${esc(pageErr?.message || acc.authState)}"></span>
+          <span class="acc-status-ring ${statusCls}" title="${esc(pageErr?.message || (botState === "working" ? "Muse Bot 工作中" : botState === "needs_auth" ? "等待授权确认" : acc.authState))}"></span>
         </div>
         <div class="acc-main">
           <div class="acc-name-row">
             <span class="acc-name">${esc(acc.alias)}</span>
             ${idx < 9 ? `<span class="kbd">⌘${idx + 1}</span>` : ""}
           </div>
-          <div class="acc-sub">${esc(acc.email || acc.note || (acc.authState === "authenticated" ? "已登录（点邮箱图标识别）" : "待登录"))}</div>
+          <div class="acc-sub">${esc(subText)}</div>
         </div>
       </div>
 
@@ -341,9 +363,10 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
       ${quotaHtml}
 
       <div class="acc-meta-row">
-        <span class="badge ${expiry.tone}">${esc(expiry.text)}</span>
+        ${acc.authState !== "logged_out" ? `<span class="badge ${expiry.tone}">${esc(expiry.text)}</span>` : `<span class="badge danger">未登录</span>`}
         ${acc.proxyUrl ? `<span class="badge muted" title="${esc(acc.proxyUrl)}">独立代理</span>` : ""}
-        ${isWarm ? `<span class="badge ok">在线</span>` : ""}
+        ${botState === "working" ? `<span class="badge">工作中</span>` : botState === "needs_auth" ? `<span class="badge warn">待授权</span>` : isWarm ? `<span class="badge ok">在线</span>` : ""}
+        ${isSyncing ? `<span class="badge muted">同步中</span>` : ""}
       </div>
 
       <div class="acc-ops" data-stop-prop="1">
@@ -1684,9 +1707,41 @@ function bindEvents(): void {
   });
 
   document.querySelectorAll<HTMLElement>("[data-select-account]").forEach((el) => {
+    const accId = el.dataset.selectAccount!;
     el.onclick = () => {
-      void runAction(() => api.selectAccount(el.dataset.selectAccount!));
+      void runAction(() => api.selectAccount(accId));
     };
+    el.addEventListener("dragstart", (e) => {
+      draggedAccountId = accId;
+      el.classList.add("dragging");
+      e.dataTransfer?.setData("text/plain", accId);
+    });
+    el.addEventListener("dragend", () => {
+      draggedAccountId = null;
+      el.classList.remove("dragging");
+      document.querySelectorAll(".acc-card.drag-over").forEach((c) => c.classList.remove("drag-over"));
+    });
+    el.addEventListener("dragover", (e) => {
+      if (!draggedAccountId || draggedAccountId === accId) return;
+      e.preventDefault();
+      el.classList.add("drag-over");
+    });
+    el.addEventListener("dragleave", () => {
+      el.classList.remove("drag-over");
+    });
+    el.addEventListener("drop", (e) => {
+      e.preventDefault();
+      el.classList.remove("drag-over");
+      if (!draggedAccountId || draggedAccountId === accId || !snapshot) return;
+      const ids = snapshot.accounts.map((a) => a.id);
+      const fromIdx = ids.indexOf(draggedAccountId);
+      const toIdx = ids.indexOf(accId);
+      if (fromIdx < 0 || toIdx < 0) return;
+      ids.splice(fromIdx, 1);
+      ids.splice(toIdx, 0, draggedAccountId);
+      draggedAccountId = null;
+      void runAction(() => api.reorderAccounts(ids));
+    });
   });
 
   document.querySelectorAll<HTMLElement>("[data-edit-account]").forEach((el) => {

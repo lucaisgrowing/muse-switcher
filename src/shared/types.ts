@@ -44,6 +44,11 @@ export interface AccountPageError {
   message: string;
 }
 
+export interface AccountBotState {
+  accountId: string;
+  status: "idle" | "working" | "needs_auth";
+}
+
 export type ExternalAgentKind = "openai_api" | "local_cli";
 
 export interface ExternalAgentRecord {
@@ -315,6 +320,8 @@ export interface ManagerSnapshot {
   activeAccountId: string | null;
   warmAccountIds: string[];
   accountErrors: AccountPageError[];
+  accountBotStates?: AccountBotState[];
+  syncingAccountIds?: string[];
   groupChats: GroupChatRecord[];
   activeGroupId: string | null;
   externalAgents: ExternalAgentRecord[];

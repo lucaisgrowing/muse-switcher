@@ -60,10 +60,18 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate {
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
     ready = true
+    let accId = self.accountId
     Task { @MainActor [weak self] in
       guard let self, let ctrl = self.controller else { return }
       await ctrl.syncPluginsToView(self)
-      await ctrl.probeAccountView(self.accountId, forceQuota: false)
+      await ctrl.probeAccountView(accId, forceQuota: false)
+      // Staged hydration probes so Turbopack quota & identity populate immediately after load
+      for delayNs: UInt64 in [1_400_000_000, 2_400_000_000] {
+        try? await Task.sleep(nanoseconds: delayNs)
+        guard ctrl.isWarmViewCurrent(accId, view: self) else { break }
+        let needsQuota = ctrl.accountMissingQuotaOrEmail(accId)
+        await ctrl.probeAccountView(accId, forceQuota: needsQuota)
+      }
     }
   }
 
@@ -104,6 +112,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
   private var warmPool: [String: WarmMuseView] = [:]
   private var accountErrors: [String: String] = [:]
+  private var accountBotStates: [String: String] = [:]
+  private var syncingAccountIds: Set<String> = []
+  private var typedEmailHints: [String: String] = [:]
   private var busyMembers: Set<String> = []
   private var cooldownUntilMs: [String: Int64] = [:]
   private var lastAssignedMs: [String: Int64] = [:]
@@ -114,6 +125,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   private var silentSyncTimer: Timer?
   private var metaEmailProbedAtMs: [String: Int64] = [:]
   private var metaEmailProbeInflight: Set<String> = []
+  private var coldSyncInflight: Bool = false
   private var mouseDownMonitor: Any?
   private var lastWindowMouseDown: NSEvent?
   private var isQuitting = false
@@ -146,6 +158,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         _ = try? await ensureAccountView(accId, foreground: true)
         layoutWebViews()
       }
+    }
+
+    // Startup: refresh cookie expiry for all accounts immediately & silently fill missing quota/email/avatar for cold accounts
+    Task { @MainActor [weak self] in
+      guard let self else { return }
+      await self.refreshAllCookieExpiries()
+      try? await Task.sleep(nanoseconds: 2_800_000_000)
+      guard !self.isQuitting else { return }
+      await self.syncMissingColdAccounts()
     }
 
     if store.settings.autoCheckUpdates {
@@ -548,6 +569,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
   func makeSnapshot() -> ManagerSnapshot {
     let errs = accountErrors.map { AccountPageError(accountId: $0.key, message: $0.value) }
+    let botStates = accountBotStates.map { AccountBotState(accountId: $0.key, status: $0.value) }
     let adapters = mergeSiteAdapters(store.siteAdapterOverrides)
     let ovJson: String
     if store.siteAdapterOverrides.isEmpty {
@@ -566,6 +588,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       activeAccountId: activeAccountId,
       warmAccountIds: Array(warmPool.keys),
       accountErrors: errs,
+      accountBotStates: botStates,
+      syncingAccountIds: Array(syncingAccountIds),
       groupChats: store.groupChats,
       activeGroupId: activeGroupId,
       externalAgents: store.externalAgents,
@@ -717,26 +741,87 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     return all.filter { isMuseAllowedCookieDomain($0.domain) }.map(cookieSpec(from:))
   }
 
-  func probeAccountView(_ accountId: String, forceQuota: Bool) async {
-    guard let entry = warmPool[accountId],
-          let idx = store.accounts.firstIndex(where: { $0.id == accountId }) else { return }
-    if forceQuota {
-      _ = try? await entry.webView.evaluateJavaScript("window.__museRefreshBackendQuota && window.__museRefreshBackendQuota(true);")
-      try? await Task.sleep(nanoseconds: 850_000_000)
+  func isWarmViewCurrent(_ accountId: String, view: WarmMuseView) -> Bool {
+    warmPool[accountId] === view
+  }
+
+  func accountMissingQuotaOrEmail(_ accountId: String) -> Bool {
+    guard let acc = store.accounts.first(where: { $0.id == accountId }) else { return false }
+    return acc.authState != "logged_out" && (acc.quotaDetail == nil || acc.email == nil || acc.avatarUrl == nil)
+  }
+
+  private func refreshAllCookieExpiries() async {
+    var changed = false
+    for idx in store.accounts.indices {
+      let accId = store.accounts[idx].id
+      if store.accounts[idx].authState == "logged_out" { continue }
+      let cookies = await readCookies(fromAccountId: accId)
+      if store.accounts[idx].email == nil, let hint = extractEmailHintFromCookies(cookies) {
+        store.accounts[idx].email = hint
+        if store.accounts[idx].autoAlias || store.accounts[idx].alias.hasPrefix("待登录账号") || store.accounts[idx].alias.hasPrefix("Muse 账号") {
+          store.accounts[idx].alias = hint
+        }
+        changed = true
+      }
+      let exp = summarizeCookieExpiry(cookies)
+      if store.accounts[idx].cookieExpiresAtMs != exp.expiresAtMs || store.accounts[idx].cookieSessionOnly != exp.sessionOnly {
+        store.accounts[idx].cookieExpiresAtMs = exp.expiresAtMs
+        store.accounts[idx].cookieSessionOnly = exp.sessionOnly
+        changed = true
+      }
     }
-    guard let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.identityProbeJs)) as? String,
+    if changed { persistAndEmit() }
+  }
+
+  func probeAccountView(_ accountId: String, forceQuota: Bool, customWebView: WKWebView? = nil) async {
+    guard let targetWv = customWebView ?? warmPool[accountId]?.webView,
+          store.accounts.contains(where: { $0.id == accountId }) else { return }
+
+    if forceQuota {
+      let triggerJs = """
+      (() => {
+        try {
+          if (typeof window.__museVerifySession === 'function') window.__museVerifySession(true);
+          if (typeof window.__museRefreshIdentity === 'function') window.__museRefreshIdentity();
+          if (typeof window.__museRefreshBackendQuota === 'function') window.__museRefreshBackendQuota(true);
+        } catch (_) {}
+      })();
+      """
+      _ = try? await targetWv.evaluateJavaScript(triggerJs)
+      // Wait up to ~3.6s until backend quota settles (handles proxy latency cleanly)
+      for _ in 0..<5 {
+        try? await Task.sleep(nanoseconds: 720_000_000)
+        let ready = (try? await targetWv.evaluateJavaScript("Boolean(window.__museQuotaDetail && !window.__museQuotaInflight)")) as? Bool ?? false
+        if ready { break }
+      }
+    }
+
+    guard let raw = (try? await targetWv.evaluateJavaScript(MuseScripts.identityProbeJs)) as? String,
           let data = raw.data(using: .utf8),
-          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let idx = store.accounts.firstIndex(where: { $0.id == accountId }) else { return }
 
     var changed = false
+    var transientChanged = false
     let pageErr = (obj["pageError"] as? String) ?? ""
     if !pageErr.isEmpty {
-      if accountErrors[accountId] != pageErr { accountErrors[accountId] = pageErr; changed = true }
+      if accountErrors[accountId] != pageErr { accountErrors[accountId] = pageErr; transientChanged = true }
     } else if accountErrors.removeValue(forKey: accountId) != nil {
-      changed = true
+      transientChanged = true
+    }
+
+    if let typed = obj["typed"] as? String, !typed.isEmpty {
+      typedEmailHints[accountId] = typed
+    }
+
+    let nextBotStatus = (obj["botStatus"] as? String) ?? "idle"
+    if accountBotStates[accountId] != nextBotStatus {
+      accountBotStates[accountId] = nextBotStatus
+      transientChanged = true
     }
 
     if (obj["loggedOut"] as? Bool) == true {
+      let wasAuth = store.accounts[idx].authState == "authenticated"
       if store.accounts[idx].authState != "logged_out" {
         store.accounts[idx].authState = "logged_out"
         store.accounts[idx].quotaText = nil
@@ -746,6 +831,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         store.accounts[idx].cookieSessionOnly = false
         changed = true
       }
+      if (obj["staleSession"] as? Bool) == true && wasAuth && customWebView == nil {
+        targetWv.load(URLRequest(url: URL(string: "https://muse.ai/api/logout")!))
+      }
     } else if (obj["auth"] as? Bool) == true {
       if store.accounts[idx].authState != "authenticated" {
         store.accounts[idx].authState = "authenticated"
@@ -753,18 +841,20 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       }
       if store.accounts[idx].alias.hasPrefix("待登录账号") {
         let fallback = store.accounts[idx].alias.replacingOccurrences(of: "待登录账号", with: "Muse 账号")
-        store.accounts[idx].alias = store.accounts[idx].email ?? store.accounts[idx].displayName ?? fallback
+        store.accounts[idx].alias = store.accounts[idx].email ?? typedEmailHints[accountId] ?? store.accounts[idx].displayName ?? fallback
         store.accounts[idx].autoAlias = true
         changed = true
       }
     }
 
     let emailAuthoritative = (obj["emailAuthoritative"] as? Bool) == true
-    if let email = obj["email"] as? String, !email.isEmpty {
+    let detectedEmail = (obj["email"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+      ?? ((obj["auth"] as? Bool) == true ? typedEmailHints[accountId] : nil)
+    if let email = detectedEmail {
       if emailAuthoritative || store.accounts[idx].email == nil || store.accounts[idx].email != email {
         if store.accounts[idx].email != email {
           store.accounts[idx].email = email
-          if store.accounts[idx].autoAlias || store.accounts[idx].alias.hasPrefix("待登录账号") {
+          if store.accounts[idx].autoAlias || store.accounts[idx].alias.hasPrefix("待登录账号") || store.accounts[idx].alias.hasPrefix("Muse 账号") {
             store.accounts[idx].alias = email
             store.accounts[idx].autoAlias = true
           }
@@ -793,12 +883,18 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         store.accounts[idx].lastSyncedAtMs = nowMs()
         changed = true
       }
+    } else if let qt = obj["quotaText"] as? String, !qt.isEmpty, qt != "正在同步额度…", store.accounts[idx].quotaDetail == nil {
+      if store.accounts[idx].quotaText != qt {
+        store.accounts[idx].quotaText = qt
+        store.accounts[idx].quotaPercent = obj["quotaPct"] as? Int
+        changed = true
+      }
     }
 
     let cookies = await readCookies(fromAccountId: accountId)
     if store.accounts[idx].email == nil, let hint = extractEmailHintFromCookies(cookies) {
       store.accounts[idx].email = hint
-      if store.accounts[idx].autoAlias || store.accounts[idx].alias.hasPrefix("待登录账号") {
+      if store.accounts[idx].autoAlias || store.accounts[idx].alias.hasPrefix("待登录账号") || store.accounts[idx].alias.hasPrefix("Muse 账号") {
         store.accounts[idx].alias = hint
       }
       changed = true
@@ -813,10 +909,101 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       }
     }
     if changed { persistAndEmit() }
+    else if transientChanged { emitSnapshot() }
 
-    // If authenticated & still missing email, silently probe Meta Account Center in background using this account's cookies
     if store.accounts[idx].authState == "authenticated" && store.accounts[idx].email == nil {
       scheduleSilentMetaEmailProbe(accountId: accountId, cookies: cookies)
+    }
+  }
+
+  /// Syncs a cold (not in warmPool) Muse account via a short-lived off-screen hidden WKWebView
+  /// sharing that account's isolated WKWebsiteDataStore + proxy, so ALL accounts show live quota/email/avatar!
+  private func syncColdAccountInBackground(_ accountId: String) async {
+    guard warmPool[accountId] == nil,
+          let acc = store.accounts.first(where: { $0.id == accountId }),
+          acc.authState != "logged_out" else { return }
+
+    syncingAccountIds.insert(accountId)
+    emitSnapshot()
+    defer {
+      syncingAccountIds.remove(accountId)
+      emitSnapshot()
+    }
+
+    let uuid = UUID(uuidString: accountId) ?? UUID()
+    let ds = WKWebsiteDataStore(forIdentifier: uuid)
+    if let proxyUrl = acc.proxyUrl, let proxyCfg = makeProxyConfiguration(from: proxyUrl) {
+      ds.proxyConfigurations = [proxyCfg]
+    } else {
+      ds.proxyConfigurations = []
+    }
+    let cfg = WKWebViewConfiguration()
+    cfg.websiteDataStore = ds
+    let ucc = WKUserContentController()
+    if let tz = acc.timezone, !tz.isEmpty {
+      ucc.addUserScript(WKUserScript(source: MuseScripts.timezoneOverrideJs(tz), injectionTime: .atDocumentStart, forMainFrameOnly: false))
+    }
+    ucc.addUserScript(WKUserScript(source: MuseScripts.runtimeInitJs, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    cfg.userContentController = ucc
+
+    let tempWv = WKWebView(frame: NSRect(x: -2400, y: -2400, width: 1024, height: 768), configuration: cfg)
+    tempWv.isHidden = true
+    tempWv.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+    containerView.addSubview(tempWv)
+    defer {
+      tempWv.stopLoading()
+      tempWv.removeFromSuperview()
+    }
+
+    tempWv.load(URLRequest(url: URL(string: "https://muse.ai/")!))
+
+    // Wait for page hydration & Turbopack quota fetch (up to ~14s max, exits immediately once quotaDetail arrives)
+    for attempt in 0..<10 {
+      try? await Task.sleep(nanoseconds: attempt == 0 ? 2_200_000_000 : 1_300_000_000)
+      if isQuitting || warmPool[accountId] != nil { break }
+      let shouldForce = (attempt == 1 || attempt == 4)
+      await probeAccountView(accountId, forceQuota: shouldForce, customWebView: tempWv)
+      guard let cur = store.accounts.first(where: { $0.id == accountId }) else { break }
+      if cur.authState == "logged_out" { break }
+      if cur.quotaDetail != nil && cur.avatarUrl != nil { break }
+    }
+  }
+
+  private func syncMissingColdAccounts() async {
+    guard !coldSyncInflight else { return }
+    coldSyncInflight = true
+    defer { coldSyncInflight = false }
+
+    let targets = store.accounts
+      .filter { $0.authState != "logged_out" && warmPool[$0.id] == nil && ($0.quotaDetail == nil || $0.avatarUrl == nil || $0.email == nil) }
+      .map(\.id)
+    for id in targets {
+      if isQuitting { break }
+      await syncColdAccountInBackground(id)
+      try? await Task.sleep(nanoseconds: 800_000_000)
+    }
+  }
+
+  private func refreshAllAccounts(includeCold: Bool) async {
+    await refreshAllCookieExpiries()
+    for id in Array(warmPool.keys) {
+      if isQuitting { break }
+      syncingAccountIds.insert(id)
+      emitSnapshot()
+      await probeAccountView(id, forceQuota: true)
+      syncingAccountIds.remove(id)
+      emitSnapshot()
+      try? await Task.sleep(nanoseconds: 600_000_000)
+    }
+    if includeCold && !coldSyncInflight {
+      coldSyncInflight = true
+      defer { coldSyncInflight = false }
+      let coldIds = store.accounts.filter { $0.authState != "logged_out" && warmPool[$0.id] == nil }.map(\.id)
+      for id in coldIds {
+        if isQuitting { break }
+        await syncColdAccountInBackground(id)
+        try? await Task.sleep(nanoseconds: 800_000_000)
+      }
     }
   }
 
@@ -894,10 +1081,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     silentSyncTimer = Timer.scheduledTimer(withTimeInterval: TimeInterval(mins * 60), repeats: true) { [weak self] _ in
       Task { @MainActor in
         guard let self else { return }
-        for id in Array(self.warmPool.keys) {
-          await self.probeAccountView(id, forceQuota: true)
-          try? await Task.sleep(nanoseconds: 1_200_000_000)
-        }
+        await self.refreshAllAccounts(includeCold: true)
       }
     }
   }
@@ -1120,16 +1304,46 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       notice = "已清理「\(store.accounts[idx].alias)」会话数据，请重新登录"
       return try toJsonObj(persistAndEmit())
 
+    case "reorderAccounts":
+      let orderedIds = (args.first as? [String]) ?? []
+      guard !orderedIds.isEmpty else { return try toJsonObj(makeSnapshot()) }
+      var byId: [String: MuseAccountRecord] = [:]
+      for acc in store.accounts { byId[acc.id] = acc }
+      var next: [MuseAccountRecord] = []
+      var seen: Set<String> = []
+      for id in orderedIds {
+        if let acc = byId[id], !seen.contains(id) {
+          next.append(acc)
+          seen.insert(id)
+        }
+      }
+      for acc in store.accounts where !seen.contains(acc.id) {
+        next.append(acc)
+      }
+      store.accounts = next
+      return try toJsonObj(persistAndEmit())
+
     case "refreshAccountQuota":
       if let id = args.first as? String, !id.isEmpty {
+        syncingAccountIds.insert(id)
+        emitSnapshot()
         _ = try await ensureAccountView(id, foreground: id == activeAccountId)
         await probeAccountView(id, forceQuota: true)
-        notice = "已触发额度与状态同步"
+        syncingAccountIds.remove(id)
+        notice = "已同步当前账号额度、头像与状态"
+        return try toJsonObj(persistAndEmit())
       } else {
-        for id in Array(warmPool.keys) { await probeAccountView(id, forceQuota: true) }
-        notice = "已刷新 \(warmPool.count) 个在线账号的额度与状态"
+        notice = "正在逐个同步所有账号的额度、邮箱与状态…"
+        let snap = makeSnapshot()
+        emitSnapshot(snap)
+        Task { @MainActor [weak self] in
+          guard let self else { return }
+          await self.refreshAllAccounts(includeCold: true)
+          self.notice = "已完成全部 \(self.store.accounts.count) 个账号的额度与状态同步"
+          self.persistAndEmit()
+        }
+        return try toJsonObj(snap)
       }
-      return try toJsonObj(persistAndEmit())
 
     case "copyAccountCookies":
       guard let id = args.first as? String else { throw AppError("缺少账号 ID") }

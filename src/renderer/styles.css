@@ -718,6 +718,34 @@ html, body, #app {
 .acc-status-ring.ok { background: var(--online); }
 .acc-status-ring.warn { background: var(--warn); }
 .acc-status-ring.err { background: var(--danger); }
+.acc-status-ring.working { background: var(--primary); }
+
+@keyframes statusPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(0, 100, 224, 0.55); }
+  50% { box-shadow: 0 0 0 4px rgba(0, 100, 224, 0); }
+}
+
+.acc-status-ring.pulse {
+  animation: statusPulse 1.5s ease-in-out infinite;
+}
+
+@keyframes syncSlide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(240%); }
+}
+
+.quota-fill.syncing {
+  animation: syncSlide 1.4s ease-in-out infinite;
+}
+
+.acc-card.dragging {
+  opacity: 0.45;
+}
+
+.acc-card.drag-over {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px var(--primary-soft);
+}
 
 .acc-main {
   flex: 1;
