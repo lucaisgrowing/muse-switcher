@@ -24,10 +24,12 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate {
   let webView: WKWebView
   let dataStore: WKWebsiteDataStore
   var ready: Bool = false
+  var isForeground: Bool = false
   var mediaSuspended: Bool = false
   var bgSuspended: Bool = false
   var suspendTask: Task<Void, Never>?
   var lastUsedMs: Int64 = nowMs()
+  var failRetryCount: Int = 0
   weak var controller: AppController?
 
   init(accountId: String, account: MuseAccountRecord, frame: NSRect, controller: AppController) {
@@ -65,7 +67,9 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate {
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
     ready = true
+    failRetryCount = 0
     let accId = self.accountId
+    controller?.emitSnapshot()
     Task { @MainActor [weak self] in
       guard let self, let ctrl = self.controller else { return }
       await ctrl.syncPluginsToView(self)
@@ -78,9 +82,48 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate {
         if !needsQuota && !ctrl.isActiveAccount(accId) { break }
         await ctrl.probeAccountView(accId, forceQuota: needsQuota)
       }
-      if ctrl.isWarmViewCurrent(accId, view: self) && self.webView.isHidden {
+      if ctrl.isWarmViewCurrent(accId, view: self) && !self.isForeground {
         ctrl.scheduleBackgroundHibernate(for: self, delaySeconds: 2.0)
       }
+    }
+  }
+
+  func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+    handleNavigationError(error)
+  }
+
+  func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+    handleNavigationError(error)
+  }
+
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    ready = false
+    guard let ctrl = controller else { return }
+    if isForeground || ctrl.isActiveAccount(accountId) {
+      webView.load(URLRequest(url: URL(string: "https://muse.ai/")!))
+    } else {
+      ctrl.evictBrokenWarmView(accountId, view: self)
+    }
+  }
+
+  private func handleNavigationError(_ error: Error) {
+    let nsErr = error as NSError
+    if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled { return }
+    ready = false
+    guard let ctrl = controller else { return }
+    if isForeground || ctrl.isActiveAccount(accountId) {
+      if failRetryCount < 1 {
+        failRetryCount += 1
+        let accId = self.accountId
+        Task { @MainActor [weak self] in
+          try? await Task.sleep(nanoseconds: 1_200_000_000)
+          guard let self, let c = self.controller, c.isWarmViewCurrent(accId, view: self), !self.ready else { return }
+          self.webView.load(URLRequest(url: URL(string: "https://muse.ai/")!))
+        }
+      }
+    } else {
+      // Discard failed background prewarm so clicking the account starts a clean fresh load instead of showing blank
+      ctrl.evictBrokenWarmView(accountId, view: self)
     }
   }
 
@@ -526,6 +569,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     window.delegate = self
 
     containerView = NSView(frame: rect)
+    containerView.wantsLayer = true
     containerView.autoresizingMask = [.width, .height]
     window.contentView = containerView
 
@@ -581,6 +625,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     entry.webView.evaluateJavaScript(js, completionHandler: nil)
   }
 
+  func evictBrokenWarmView(_ accountId: String, view: WarmMuseView) {
+    guard warmPool[accountId] === view else { return }
+    removeWarmEntry(accountId)
+    emitSnapshot()
+  }
+
   func scheduleBackgroundHibernate(for entry: WarmMuseView, delaySeconds: Double) {
     entry.suspendTask?.cancel()
     entry.suspendTask = nil
@@ -596,7 +646,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       entry.suspendTask = nil
       guard self.store.settings.pauseBackgroundConnections,
             self.warmPool[accId] === entry,
-            entry.webView.isHidden,
+            !entry.isForeground,
             !self.busyMembers.contains("muse:\(accId)"),
             !self.syncingAccountIds.contains(accId),
             self.accountBotStates[accId] != "working" else { return }
@@ -604,8 +654,31 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     }
   }
 
+  /// Ensures a freshly revealed warm view actually has painted content; if blank/stalled, auto-heals via reload.
+  private func verifyForegroundHealth(_ accountId: String, entry: WarmMuseView) {
+    Task { @MainActor [weak self, weak entry] in
+      try? await Task.sleep(nanoseconds: 450_000_000)
+      guard let self, let entry, !self.isQuitting,
+            self.warmPool[accountId] === entry,
+            entry.isForeground else { return }
+      let urlStr = entry.webView.url?.absoluteString ?? ""
+      if urlStr.isEmpty || urlStr == "about:blank" {
+        entry.ready = false
+        entry.webView.load(URLRequest(url: URL(string: "https://muse.ai/")!))
+        return
+      }
+      if !entry.webView.isLoading {
+        let len = (try? await entry.webView.evaluateJavaScript("(document.body && document.body.innerText || '').trim().length")) as? Int ?? -1
+        if len == 0 {
+          entry.ready = false
+          entry.webView.load(URLRequest(url: URL(string: "https://muse.ai/")!))
+        }
+      }
+    }
+  }
+
   func layoutWebViews() {
-    guard containerView != nil else { return }
+    guard containerView != nil, uiWebView != nil else { return }
     let showStage = activeSection == "accounts" && !modalOpen && activeAccountId != nil
     let visibleFrame = currentStageFrame()
 
@@ -614,21 +687,37 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       if entry.webView.frame != visibleFrame {
         entry.webView.frame = visibleFrame
       }
-      if entry.webView.isHidden == shouldShow {
-        entry.webView.isHidden = !shouldShow
+      // Critical macOS WKWebView fix: NEVER keep prewarming/background views with isHidden=true,
+      // which stalls WebKit's GPU compositor and causes permanent blank white screens upon reveal!
+      // Instead, stack inactive views `.below` opaque `uiWebView` so they paint fully off-screen.
+      if entry.webView.isHidden {
+        entry.webView.isHidden = false
+      }
+      let becameForeground = shouldShow && !entry.isForeground
+      if shouldShow {
+        if entry.webView.superview == nil || !entry.isForeground {
+          containerView.addSubview(entry.webView, positioned: .above, relativeTo: uiWebView)
+        }
+        entry.isForeground = true
+        setBackgroundSuspended(entry, false)
+        if becameForeground {
+          entry.webView.needsLayout = true
+          entry.webView.needsDisplay = true
+          verifyForegroundHealth(accId, entry: entry)
+        }
+      } else {
+        if entry.webView.superview == nil || entry.isForeground {
+          containerView.addSubview(entry.webView, positioned: .below, relativeTo: uiWebView)
+        }
+        entry.isForeground = false
+        if entry.ready && !entry.bgSuspended && entry.suspendTask == nil && store.settings.pauseBackgroundConnections {
+          scheduleBackgroundHibernate(for: entry, delaySeconds: 2.0)
+        }
       }
       let wantSuspended = !shouldShow
       if entry.mediaSuspended != wantSuspended {
         entry.mediaSuspended = wantSuspended
         entry.webView.setAllMediaPlaybackSuspended(wantSuspended, completionHandler: nil)
-      }
-      if shouldShow {
-        setBackgroundSuspended(entry, false)
-        if entry.webView.superview == nil {
-          containerView.addSubview(entry.webView)
-        }
-      } else if entry.ready && !entry.bgSuspended && entry.suspendTask == nil && store.settings.pauseBackgroundConnections {
-        scheduleBackgroundHibernate(for: entry, delaySeconds: 2.0)
       }
     }
   }
@@ -654,7 +743,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       activeSection: activeSection,
       accounts: store.accounts,
       activeAccountId: activeAccountId,
-      warmAccountIds: Array(warmPool.keys),
+      warmAccountIds: warmPool.filter { $0.value.ready || $0.key == activeAccountId }.map(\.key),
       accountErrors: errs,
       accountBotStates: botStates,
       syncingAccountIds: Array(syncingAccountIds),
@@ -757,12 +846,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     }
     let entry = WarmMuseView(accountId: accountId, account: acc, frame: currentStageFrame(), controller: self)
     warmPool[accountId] = entry
-    entry.webView.isHidden = true
-    if !foreground {
+    entry.webView.isHidden = false
+    if foreground {
+      entry.isForeground = true
+      containerView.addSubview(entry.webView, positioned: .above, relativeTo: uiWebView)
+    } else {
+      entry.isForeground = false
       entry.mediaSuspended = true
       entry.webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+      containerView.addSubview(entry.webView, positioned: .below, relativeTo: uiWebView)
     }
-    containerView.addSubview(entry.webView)
 
     if clearBeforeImport {
       await entry.dataStore.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
@@ -917,7 +1010,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       setBackgroundSuspended(warmEntryForWake, false)
     }
     defer {
-      if let warmEntryForWake, warmEntryForWake.webView.isHidden, store.settings.pauseBackgroundConnections {
+      if let warmEntryForWake, !warmEntryForWake.isForeground, store.settings.pauseBackgroundConnections {
         scheduleBackgroundHibernate(for: warmEntryForWake, delaySeconds: 2.0)
       }
     }
@@ -2016,7 +2109,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         for (_, entry) in warmPool {
           if !pbg {
             setBackgroundSuspended(entry, false)
-          } else if entry.webView.isHidden && entry.ready {
+          } else if !entry.isForeground && entry.ready {
             scheduleBackgroundHibernate(for: entry, delaySeconds: 0.5)
           }
         }
@@ -2371,7 +2464,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let entry = try await ensureAccountView(member.key.id, foreground: false)
       setBackgroundSuspended(entry, false)
       defer {
-        if entry.webView.isHidden && store.settings.pauseBackgroundConnections {
+        if !entry.isForeground && store.settings.pauseBackgroundConnections {
           scheduleBackgroundHibernate(for: entry, delaySeconds: 2.5)
         }
       }
