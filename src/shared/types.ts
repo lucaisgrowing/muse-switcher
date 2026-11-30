@@ -217,6 +217,8 @@ export interface AppSettings {
   globalShortcut: string;
   autoApprove: boolean;
   isolateSameProxyKeepAlive: boolean;
+  sameProxyWarmLimit?: number;
+  pauseBackgroundConnections?: boolean;
   silentSyncIntervalMins: number;
   skillsWatchDir: string;
   webdav: WebDavConfig;

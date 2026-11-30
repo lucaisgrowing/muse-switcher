@@ -25,6 +25,8 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate {
   let dataStore: WKWebsiteDataStore
   var ready: Bool = false
   var mediaSuspended: Bool = false
+  var bgSuspended: Bool = false
+  var suspendTask: Task<Void, Never>?
   var lastUsedMs: Int64 = nowMs()
   weak var controller: AppController?
 
@@ -48,6 +50,7 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate {
       ucc.addUserScript(WKUserScript(source: MuseScripts.timezoneOverrideJs(tz), injectionTime: .atDocumentStart, forMainFrameOnly: false))
     }
     ucc.addUserScript(WKUserScript(source: MuseScripts.backgroundRafInitJs, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    ucc.addUserScript(WKUserScript(source: MuseScripts.backgroundSuspendInitJs, injectionTime: .atDocumentStart, forMainFrameOnly: true))
     ucc.addUserScript(WKUserScript(source: MuseScripts.netHookInitJs, injectionTime: .atDocumentStart, forMainFrameOnly: true))
     ucc.addUserScript(WKUserScript(source: MuseScripts.runtimeInitJs, injectionTime: .atDocumentStart, forMainFrameOnly: true))
     cfg.userContentController = ucc
@@ -74,6 +77,9 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate {
         let needsQuota = ctrl.accountMissingQuotaOrEmail(accId)
         if !needsQuota && !ctrl.isActiveAccount(accId) { break }
         await ctrl.probeAccountView(accId, forceQuota: needsQuota)
+      }
+      if ctrl.isWarmViewCurrent(accId, view: self) && self.webView.isHidden {
+        ctrl.scheduleBackgroundHibernate(for: self, delaySeconds: 2.0)
       }
     }
   }
@@ -564,6 +570,40 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     return NSRect(x: leftW, y: 0, width: w, height: h)
   }
 
+  func setBackgroundSuspended(_ entry: WarmMuseView, _ suspended: Bool) {
+    if !suspended {
+      entry.suspendTask?.cancel()
+      entry.suspendTask = nil
+    }
+    guard entry.bgSuspended != suspended else { return }
+    entry.bgSuspended = suspended
+    let js = "window.__museSetBgSuspended && window.__museSetBgSuspended(\(suspended ? "true" : "false"));"
+    entry.webView.evaluateJavaScript(js, completionHandler: nil)
+  }
+
+  func scheduleBackgroundHibernate(for entry: WarmMuseView, delaySeconds: Double) {
+    entry.suspendTask?.cancel()
+    entry.suspendTask = nil
+    guard store.settings.pauseBackgroundConnections else {
+      setBackgroundSuspended(entry, false)
+      return
+    }
+    let accId = entry.accountId
+    let delayNs = UInt64(max(0.2, delaySeconds) * 1_000_000_000)
+    entry.suspendTask = Task { @MainActor [weak self, weak entry] in
+      try? await Task.sleep(nanoseconds: delayNs)
+      guard let self, let entry, !Task.isCancelled, !self.isQuitting else { return }
+      entry.suspendTask = nil
+      guard self.store.settings.pauseBackgroundConnections,
+            self.warmPool[accId] === entry,
+            entry.webView.isHidden,
+            !self.busyMembers.contains("muse:\(accId)"),
+            !self.syncingAccountIds.contains(accId),
+            self.accountBotStates[accId] != "working" else { return }
+      self.setBackgroundSuspended(entry, true)
+    }
+  }
+
   func layoutWebViews() {
     guard containerView != nil else { return }
     let showStage = activeSection == "accounts" && !modalOpen && activeAccountId != nil
@@ -582,8 +622,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         entry.mediaSuspended = wantSuspended
         entry.webView.setAllMediaPlaybackSuspended(wantSuspended, completionHandler: nil)
       }
-      if shouldShow && entry.webView.superview == nil {
-        containerView.addSubview(entry.webView)
+      if shouldShow {
+        setBackgroundSuspended(entry, false)
+        if entry.webView.superview == nil {
+          containerView.addSubview(entry.webView)
+        }
+      } else if entry.ready && !entry.bgSuspended && entry.suspendTask == nil && store.settings.pauseBackgroundConnections {
+        scheduleBackgroundHibernate(for: entry, delaySeconds: 2.0)
       }
     }
   }
@@ -647,16 +692,45 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
   // MARK: - WKWebView Isolation & Probing
 
-  private func releaseSameProxyPeers(for target: MuseAccountRecord) {
-    guard store.settings.isolateSameProxyKeepAlive else { return }
-    let tp = (target.proxyUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    for (otherId, entry) in warmPool where otherId != target.id {
-      if busyMembers.contains("muse:\(otherId)") { continue }
-      let op = (store.accounts.first(where: { $0.id == otherId })?.proxyUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-      if op == tp {
-        entry.webView.removeFromSuperview()
-        warmPool.removeValue(forKey: otherId)
-      }
+  private func effectiveSameProxyWarmLimit() -> Int {
+    if store.settings.isolateSameProxyKeepAlive { return 1 }
+    return max(1, min(MAX_WARM_VIEWS, store.settings.sameProxyWarmLimit))
+  }
+
+  private func normalizedProxyKey(for account: MuseAccountRecord) -> String {
+    (account.proxyUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+  }
+
+  private func normalizedProxyKey(forAccountId accountId: String) -> String {
+    guard let acc = store.accounts.first(where: { $0.id == accountId }) else { return "" }
+    return normalizedProxyKey(for: acc)
+  }
+
+  private func removeWarmEntry(_ accountId: String) {
+    if let entry = warmPool.removeValue(forKey: accountId) {
+      entry.suspendTask?.cancel()
+      entry.suspendTask = nil
+      entry.webView.stopLoading()
+      entry.webView.removeFromSuperview()
+    }
+  }
+
+  /// Enforces the per-proxy-group warm cap using LRU eviction (always keeping target, active account, and busy group members).
+  private func releaseSameProxyPeers(for target: MuseAccountRecord, reservingNewSlot: Bool = false) {
+    let limit = effectiveSameProxyWarmLimit()
+    let tp = normalizedProxyKey(for: target)
+    let targetPresent = warmPool[target.id] != nil
+    let extraSlot = (reservingNewSlot && !targetPresent) ? 1 : 0
+
+    while true {
+      let groupIds = warmPool.keys.filter { normalizedProxyKey(forAccountId: $0) == tp }
+      if groupIds.count + extraSlot <= limit { break }
+      let evictable = groupIds
+        .filter { $0 != target.id && $0 != activeAccountId && !busyMembers.contains("muse:\($0)") }
+        .compactMap { warmPool[$0] }
+        .min(by: { $0.lastUsedMs < $1.lastUsedMs })
+      guard let victim = evictable else { break }
+      removeWarmEntry(victim.accountId)
     }
   }
 
@@ -669,19 +743,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     guard let acc = store.accounts.first(where: { $0.id == accountId }) else { throw AppError("账号不存在") }
     if let existing = warmPool[accountId], initialCookies == nil {
       existing.lastUsedMs = nowMs()
-      if foreground { releaseSameProxyPeers(for: acc) }
+      if foreground { releaseSameProxyPeers(for: acc, reservingNewSlot: false) }
       return existing
     }
-    if let old = warmPool.removeValue(forKey: accountId) {
-      old.webView.removeFromSuperview()
-    }
-    if foreground { releaseSameProxyPeers(for: acc) }
+    removeWarmEntry(accountId)
+    releaseSameProxyPeers(for: acc, reservingNewSlot: true)
     if warmPool.count >= MAX_WARM_VIEWS {
       if let oldest = warmPool.values
         .filter({ $0.accountId != accountId && $0.accountId != activeAccountId && !busyMembers.contains("muse:\($0.accountId)") })
         .min(by: { $0.lastUsedMs < $1.lastUsedMs }) {
-        oldest.webView.removeFromSuperview()
-        warmPool.removeValue(forKey: oldest.accountId)
+        removeWarmEntry(oldest.accountId)
       }
     }
     let entry = WarmMuseView(accountId: accountId, account: acc, frame: currentStageFrame(), controller: self)
@@ -710,17 +781,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   }
 
   private func hasSameProxyWarmConflict(for account: MuseAccountRecord) -> Bool {
-    guard store.settings.isolateSameProxyKeepAlive else { return false }
-    let tp = (account.proxyUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    for otherId in warmPool.keys where otherId != account.id {
-      let op = (store.accounts.first(where: { $0.id == otherId })?.proxyUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-      if op == tp { return true }
+    let limit = effectiveSameProxyWarmLimit()
+    let tp = normalizedProxyKey(for: account)
+    var count = warmPool.keys.filter { $0 != account.id && normalizedProxyKey(forAccountId: $0) == tp }.count
+    if let activeId = activeAccountId,
+       activeId != account.id,
+       warmPool[activeId] == nil,
+       normalizedProxyKey(forAccountId: activeId) == tp {
+      count += 1
     }
-    if let activeId = activeAccountId, activeId != account.id {
-      let op = (store.accounts.first(where: { $0.id == activeId })?.proxyUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-      if op == tp { return true }
-    }
-    return false
+    return count >= limit
   }
 
   /// Gently prewarms authenticated cold accounts into `warmPool` (hidden, media suspended, real viewport frame)
@@ -841,6 +911,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   func probeAccountView(_ accountId: String, forceQuota: Bool, customWebView: WKWebView? = nil) async {
     guard let targetWv = customWebView ?? warmPool[accountId]?.webView,
           store.accounts.contains(where: { $0.id == accountId }) else { return }
+
+    let warmEntryForWake = (customWebView == nil && forceQuota) ? warmPool[accountId] : nil
+    if let warmEntryForWake, warmEntryForWake.bgSuspended {
+      setBackgroundSuspended(warmEntryForWake, false)
+    }
+    defer {
+      if let warmEntryForWake, warmEntryForWake.webView.isHidden, store.settings.pauseBackgroundConnections {
+        scheduleBackgroundHibernate(for: warmEntryForWake, delaySeconds: 2.0)
+      }
+    }
 
     if forceQuota {
       let triggerJs = """
@@ -1901,20 +1981,43 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         store.settings.autoApprove = a
         if let i = store.plugins.firstIndex(where: { $0.id == "builtin-auto-approve" }) { store.plugins[i].enabled = a }
       }
-      if let iso = p["isolateSameProxyKeepAlive"] as? Bool {
-        let prev = store.settings.isolateSameProxyKeepAlive
-        store.settings.isolateSameProxyKeepAlive = iso
-        if let kIdx = store.plugins.firstIndex(where: { $0.id == "builtin-quota-keepalive" }) {
-          store.plugins[kIdx].config["isolateSameProxy"] = .bool(iso)
+      var warmLimitChanged = false
+      if let lim = p["sameProxyWarmLimit"] as? Int {
+        let clamped = max(1, min(MAX_WARM_VIEWS, lim))
+        if store.settings.sameProxyWarmLimit != clamped {
+          store.settings.sameProxyWarmLimit = clamped
+          store.settings.isolateSameProxyKeepAlive = (clamped <= 1)
+          warmLimitChanged = true
         }
-        if iso && !prev {
-          if let activeId = activeAccountId, let activeAcc = store.accounts.first(where: { $0.id == activeId }) {
-            releaseSameProxyPeers(for: activeAcc)
-          }
-        } else if !iso && prev {
+      } else if let iso = p["isolateSameProxyKeepAlive"] as? Bool {
+        if store.settings.isolateSameProxyKeepAlive != iso {
+          store.settings.isolateSameProxyKeepAlive = iso
+          store.settings.sameProxyWarmLimit = iso ? 1 : max(2, store.settings.sameProxyWarmLimit)
+          warmLimitChanged = true
+        }
+      }
+      if warmLimitChanged {
+        if let kIdx = store.plugins.firstIndex(where: { $0.id == "builtin-quota-keepalive" }) {
+          store.plugins[kIdx].config["isolateSameProxy"] = .bool(store.settings.isolateSameProxyKeepAlive)
+        }
+        // Enforce new cap across all warm proxy groups
+        for acc in store.accounts where warmPool[acc.id] != nil {
+          releaseSameProxyPeers(for: acc, reservingNewSlot: false)
+        }
+        if effectiveSameProxyWarmLimit() > 1 {
           Task { @MainActor [weak self] in
             guard let self, !self.isQuitting else { return }
             await self.prewarmEligibleColdAccounts()
+          }
+        }
+      }
+      if let pbg = p["pauseBackgroundConnections"] as? Bool {
+        store.settings.pauseBackgroundConnections = pbg
+        for (_, entry) in warmPool {
+          if !pbg {
+            setBackgroundSuspended(entry, false)
+          } else if entry.webView.isHidden && entry.ready {
+            scheduleBackgroundHibernate(for: entry, delaySeconds: 0.5)
           }
         }
       }
@@ -2266,6 +2369,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       }
 
       let entry = try await ensureAccountView(member.key.id, foreground: false)
+      setBackgroundSuspended(entry, false)
+      defer {
+        if entry.webView.isHidden && store.settings.pauseBackgroundConnections {
+          scheduleBackgroundHibernate(for: entry, delaySeconds: 2.5)
+        }
+      }
       for _ in 0..<40 where !entry.ready { try? await Task.sleep(nanoseconds: 350_000_000) }
       let host = entry.webView.url?.host ?? "muse.ai"
       let adapter = resolveAdapterForHost(store.siteAdapterOverrides, host: host)

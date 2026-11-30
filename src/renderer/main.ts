@@ -638,7 +638,7 @@ function renderAccountsStage(): string {
                 <button class="btn" id="btn-empty-legacy">${ICO.upload} 迁移旧版扩展备份</button>
               </div>
               <div class="hint-text" style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                <span>当前版本 v${esc(snapshot?.appVersion || "1.2.5")}</span>
+                <span>当前版本 v${esc(snapshot?.appVersion || "1.2.6")}</span>
                 <span>·</span>
                 <button class="btn xs ghost" id="btn-empty-check-update" style="padding:1px 6px">检查更新</button>
                 <span>·</span>
@@ -1158,10 +1158,30 @@ function renderSettingsStage(): string {
             </div>
             <div class="toggle-row">
               <div>
-                <strong>同代理仅保留单账号窗口（关闭可多号预热秒切）</strong>
-                <small>默认关闭：启动后后台预热最多 8 个已登录账号的独立容器，切号无需重新加载页面（隐藏窗口会自动暂停媒体播放且不轮询）。仅在严格需要同 IP 单活防限流时开启。</small>
+                <strong>同网络最大预热账号数</strong>
+                <small>未单独配置代理的账号共用同一网络出口；默认最多预热 2 个最近使用的账号，兼顾秒切与账号安全。配置了独立代理的账号不受此上限限制。</small>
               </div>
-              <input type="checkbox" class="switch" id="set-isolate-proxy" ${st.isolateSameProxyKeepAlive ? "checked" : ""} />
+              <select id="set-same-proxy-limit" class="select" style="width:168px">
+                ${[
+                  { v: 1, label: "仅当前 1 个（最稳妥）" },
+                  { v: 2, label: "最多 2 个（推荐）" },
+                  { v: 3, label: "最多 3 个（更流畅）" },
+                  { v: 8, label: "最多 8 个（全预热）" },
+                ]
+                  .map((opt) => {
+                    const cur = st.isolateSameProxyKeepAlive ? 1 : (st.sameProxyWarmLimit ?? 2);
+                    const matched = cur === opt.v || (opt.v === 8 && cur > 3);
+                    return `<option value="${opt.v}" ${matched ? "selected" : ""}>${opt.label}</option>`;
+                  })
+                  .join("")}
+              </select>
+            </div>
+            <div class="toggle-row">
+              <div>
+                <strong>后台账号静默休眠（降低同 IP 风控）</strong>
+                <small>切走后自动暂停隐藏账号的后台长连接与心跳请求，减少同网络下的并发活动并节省内存与电量；切回时自动无感恢复。</small>
+              </div>
+              <input type="checkbox" class="switch" id="set-pause-bg-conns" ${st.pauseBackgroundConnections !== false ? "checked" : ""} />
             </div>
             <div class="toggle-row">
               <div>
@@ -2298,9 +2318,18 @@ function bindEvents(): void {
   document.getElementById("set-auto-approve")?.addEventListener("change", (e) => {
     void runAction(() => api.updateSettings({ autoApprove: (e.target as HTMLInputElement).checked }));
   });
-  document.getElementById("set-isolate-proxy")?.addEventListener("change", (e) => {
+  document.getElementById("set-same-proxy-limit")?.addEventListener("change", (e) => {
+    const val = Number((e.target as HTMLSelectElement).value);
     void runAction(() =>
-      api.updateSettings({ isolateSameProxyKeepAlive: (e.target as HTMLInputElement).checked })
+      api.updateSettings({
+        sameProxyWarmLimit: val,
+        isolateSameProxyKeepAlive: val <= 1,
+      })
+    );
+  });
+  document.getElementById("set-pause-bg-conns")?.addEventListener("change", (e) => {
+    void runAction(() =>
+      api.updateSettings({ pauseBackgroundConnections: (e.target as HTMLInputElement).checked })
     );
   });
   document.getElementById("set-tray")?.addEventListener("change", (e) => {

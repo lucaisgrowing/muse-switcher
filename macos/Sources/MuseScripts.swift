@@ -66,6 +66,178 @@ enum MuseScripts {
   })();
   """#
 
+  /// Pauses idle WebSocket / EventSource long connections & noisy background heartbeats while a warm view
+  /// is hidden in background, then wakes them cleanly when the user switches back (reducing same-IP concurrency).
+  static let backgroundSuspendInitJs: String = #"""
+  (() => {
+    try {
+      if (window.__museBgSuspendInstalled) return;
+      window.__museBgSuspendInstalled = true;
+      window.__museBgSuspended = false;
+
+      const OrigWS = window.WebSocket;
+      const OrigES = window.EventSource;
+      const liveWS = new Set();
+      const pausedWS = new Set();
+      const liveES = new Set();
+      const BG_NOISE_FETCH_RE = /google-analytics|googletagmanager|\/_mp\/|\/cdn-cgi\/rum|\/otlp\/|\/pixel\/|\/unread-count|\/consent\/status|\/client-ip|\/heartbeat|\/ping\b|\/telemetry/i;
+
+      if (typeof OrigWS === 'function') {
+        const WrappedWS = function(url, protocols) {
+          if (window.__museBgSuspended) {
+            // Defer opening a real socket while hidden; will trigger normal reconnect on wake
+            const stub = {
+              url: String(url || ''),
+              protocol: '',
+              extensions: '',
+              bufferedAmount: 0,
+              binaryType: 'blob',
+              readyState: OrigWS.CONNECTING,
+              onopen: null, onmessage: null, onerror: null, onclose: null,
+              _listeners: {},
+              addEventListener(type, fn) { (this._listeners[type] ||= []).push(fn); },
+              removeEventListener(type, fn) { this._listeners[type] = (this._listeners[type] || []).filter((f) => f !== fn); },
+              dispatchEvent(ev) {
+                const h = this['on' + ev.type];
+                if (typeof h === 'function') { try { h.call(this, ev); } catch (_) {} }
+                for (const fn of (this._listeners[ev.type] || [])) { try { fn.call(this, ev); } catch (_) {} }
+                return true;
+              },
+              send() {},
+              close() { this.readyState = OrigWS.CLOSED; pausedWS.delete(this); }
+            };
+            pausedWS.add(stub);
+            return stub;
+          }
+
+          const ws = protocols !== undefined ? new OrigWS(url, protocols) : new OrigWS(url);
+          liveWS.add(ws);
+          ws.__museSuppressedClose = false;
+          const origAdd = ws.addEventListener.bind(ws);
+          const origRemove = ws.removeEventListener.bind(ws);
+          const closeHandlers = new Set();
+          ws.addEventListener = function(type, listener, opts) {
+            if (type === 'close' && typeof listener === 'function') {
+              const wrapped = function(ev) {
+                if (ws.__museSuppressedClose && window.__museBgSuspended) return;
+                return listener.call(this, ev);
+              };
+              listener.__museWrap = wrapped;
+              closeHandlers.add(listener);
+              return origAdd(type, wrapped, opts);
+            }
+            return origAdd(type, listener, opts);
+          };
+          ws.removeEventListener = function(type, listener, opts) {
+            if (type === 'close' && listener && listener.__museWrap) {
+              closeHandlers.delete(listener);
+              return origRemove(type, listener.__museWrap, opts);
+            }
+            return origRemove(type, listener, opts);
+          };
+          ws.__museNotifyWakeClose = () => {
+            try {
+              const ev = typeof CloseEvent === 'function'
+                ? new CloseEvent('close', { code: 1006, reason: 'wake-reconnect', wasClean: false })
+                : new Event('close');
+              if (typeof ws.__museSavedOnClose === 'function') {
+                try { ws.__museSavedOnClose.call(ws, ev); } catch (_) {}
+              } else if (typeof ws.onclose === 'function') {
+                try { ws.onclose.call(ws, ev); } catch (_) {}
+              }
+              for (const fn of Array.from(closeHandlers)) {
+                try { fn.call(ws, ev); } catch (_) {}
+              }
+            } catch (_) {}
+          };
+          origAdd('close', () => { liveWS.delete(ws); });
+          return ws;
+        };
+        WrappedWS.prototype = OrigWS.prototype;
+        WrappedWS.CONNECTING = OrigWS.CONNECTING;
+        WrappedWS.OPEN = OrigWS.OPEN;
+        WrappedWS.CLOSING = OrigWS.CLOSING;
+        WrappedWS.CLOSED = OrigWS.CLOSED;
+        window.WebSocket = WrappedWS;
+      }
+
+      if (typeof OrigES === 'function') {
+        const WrappedES = function(url, init) {
+          const es = init !== undefined ? new OrigES(url, init) : new OrigES(url);
+          liveES.add(es);
+          const origClose = es.close.bind(es);
+          es.close = function() { liveES.delete(es); return origClose(); };
+          return es;
+        };
+        WrappedES.prototype = OrigES.prototype;
+        WrappedES.CONNECTING = OrigES.CONNECTING;
+        WrappedES.OPEN = OrigES.OPEN;
+        WrappedES.CLOSED = OrigES.CLOSED;
+        window.EventSource = WrappedES;
+      }
+
+      if (typeof window.fetch === 'function') {
+        const prevFetch = window.fetch.bind(window);
+        window.fetch = function(input, init) {
+          try {
+            if (window.__museBgSuspended) {
+              const url = typeof input === 'string' ? input : (input && input.url ? String(input.url) : '');
+              if (url && BG_NOISE_FETCH_RE.test(url)) {
+                return Promise.resolve(new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }));
+              }
+            }
+          } catch (_) {}
+          return prevFetch(input, init);
+        };
+      }
+
+      window.__museSetBgSuspended = (suspend) => {
+        const next = Boolean(suspend);
+        if (next === window.__museBgSuspended) return;
+        window.__museBgSuspended = next;
+        if (next) {
+          for (const ws of Array.from(liveWS)) {
+            try {
+              if (ws.readyState === OrigWS.OPEN || ws.readyState === OrigWS.CONNECTING) {
+                ws.__museSuppressedClose = true;
+                if (typeof ws.onclose === 'function') {
+                  ws.__museSavedOnClose = ws.onclose;
+                  ws.onclose = null;
+                }
+                pausedWS.add(ws);
+                ws.close(1000, 'bg-hibernate');
+              }
+            } catch (_) {}
+          }
+          for (const es of Array.from(liveES)) {
+            try { es.close(); } catch (_) {}
+          }
+          liveES.clear();
+        } else {
+          const toWake = Array.from(pausedWS);
+          pausedWS.clear();
+          for (const ws of toWake) {
+            try {
+              ws.__museSuppressedClose = false;
+              if (typeof ws.__museNotifyWakeClose === 'function') {
+                ws.__museNotifyWakeClose();
+              } else if (typeof ws.dispatchEvent === 'function') {
+                ws.readyState = OrigWS.CLOSED;
+                const ev = typeof CloseEvent === 'function'
+                  ? new CloseEvent('close', { code: 1006, reason: 'wake-reconnect', wasClean: false })
+                  : new Event('close');
+                ws.dispatchEvent(ev);
+              }
+            } catch (_) {}
+          }
+          try { window.dispatchEvent(new Event('online')); } catch (_) {}
+          try { document.dispatchEvent(new Event('visibilitychange')); } catch (_) {}
+        }
+      };
+    } catch (_) {}
+  })();
+  """#
+
   static let netHookInitJs: String = #"""
   (() => {
     try {

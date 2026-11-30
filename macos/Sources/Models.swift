@@ -255,6 +255,8 @@ struct AppSettings: Codable, Equatable {
   var globalShortcut: String
   var autoApprove: Bool
   var isolateSameProxyKeepAlive: Bool
+  var sameProxyWarmLimit: Int = 2
+  var pauseBackgroundConnections: Bool = true
   var silentSyncIntervalMins: Int
   var skillsWatchDir: String
   var webdav: WebDavConfig
@@ -262,6 +264,7 @@ struct AppSettings: Codable, Equatable {
 
   enum CodingKeys: String, CodingKey {
     case theme, minimizeToTray, globalShortcut, autoApprove, isolateSameProxyKeepAlive
+    case sameProxyWarmLimit, pauseBackgroundConnections
     case silentSyncIntervalMins, skillsWatchDir, webdav, autoCheckUpdates
   }
 
@@ -271,6 +274,8 @@ struct AppSettings: Codable, Equatable {
     globalShortcut: String,
     autoApprove: Bool,
     isolateSameProxyKeepAlive: Bool,
+    sameProxyWarmLimit: Int = 2,
+    pauseBackgroundConnections: Bool = true,
     silentSyncIntervalMins: Int,
     skillsWatchDir: String,
     webdav: WebDavConfig,
@@ -281,6 +286,8 @@ struct AppSettings: Codable, Equatable {
     self.globalShortcut = globalShortcut
     self.autoApprove = autoApprove
     self.isolateSameProxyKeepAlive = isolateSameProxyKeepAlive
+    self.sameProxyWarmLimit = sameProxyWarmLimit
+    self.pauseBackgroundConnections = pauseBackgroundConnections
     self.silentSyncIntervalMins = silentSyncIntervalMins
     self.skillsWatchDir = skillsWatchDir
     self.webdav = webdav
@@ -293,7 +300,10 @@ struct AppSettings: Codable, Equatable {
     minimizeToTray = try c.decodeIfPresent(Bool.self, forKey: .minimizeToTray) ?? true
     globalShortcut = try c.decodeIfPresent(String.self, forKey: .globalShortcut) ?? "CommandOrControl+Shift+M"
     autoApprove = try c.decodeIfPresent(Bool.self, forKey: .autoApprove) ?? false
-    isolateSameProxyKeepAlive = try c.decodeIfPresent(Bool.self, forKey: .isolateSameProxyKeepAlive) ?? false
+    let iso = try c.decodeIfPresent(Bool.self, forKey: .isolateSameProxyKeepAlive) ?? false
+    isolateSameProxyKeepAlive = iso
+    sameProxyWarmLimit = try c.decodeIfPresent(Int.self, forKey: .sameProxyWarmLimit) ?? (iso ? 1 : 2)
+    pauseBackgroundConnections = try c.decodeIfPresent(Bool.self, forKey: .pauseBackgroundConnections) ?? true
     silentSyncIntervalMins = try c.decodeIfPresent(Int.self, forKey: .silentSyncIntervalMins) ?? 15
     skillsWatchDir = try c.decodeIfPresent(String.self, forKey: .skillsWatchDir) ?? ""
     webdav = try c.decodeIfPresent(WebDavConfig.self, forKey: .webdav) ?? WebDavConfig(url: "", username: "", password: "", filename: "muse-switcher-sync.musebackup")
@@ -446,6 +456,8 @@ func defaultSettings() -> AppSettings {
     globalShortcut: "CommandOrControl+Shift+M",
     autoApprove: false,
     isolateSameProxyKeepAlive: false,
+    sameProxyWarmLimit: 2,
+    pauseBackgroundConnections: true,
     silentSyncIntervalMins: 15,
     skillsWatchDir: "",
     webdav: WebDavConfig(url: "", username: "", password: "", filename: "muse-switcher-sync.musebackup")
@@ -727,7 +739,7 @@ enum StorePersistence {
   static func createDefaultStore() -> MuseStoreFile {
     let ts = nowMs()
     return MuseStoreFile(
-      version: 2,
+      version: 3,
       accounts: [],
       lastActiveAccountId: nil,
       groupChats: [],
@@ -753,6 +765,12 @@ enum StorePersistence {
       if let kIdx = parsed.plugins.firstIndex(where: { $0.id == "builtin-quota-keepalive" }) {
         parsed.plugins[kIdx].config["isolateSameProxy"] = .bool(false)
       }
+      migrated = true
+    }
+    if parsed.version < 3 {
+      parsed.version = 3
+      parsed.settings.sameProxyWarmLimit = parsed.settings.isolateSameProxyKeepAlive ? 1 : 2
+      parsed.settings.pauseBackgroundConnections = true
       migrated = true
     }
     if let idx = parsed.plugins.firstIndex(where: { $0.id == "builtin-auto-approve" }) {
