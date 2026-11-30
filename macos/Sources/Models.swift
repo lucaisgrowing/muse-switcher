@@ -293,7 +293,7 @@ struct AppSettings: Codable, Equatable {
     minimizeToTray = try c.decodeIfPresent(Bool.self, forKey: .minimizeToTray) ?? true
     globalShortcut = try c.decodeIfPresent(String.self, forKey: .globalShortcut) ?? "CommandOrControl+Shift+M"
     autoApprove = try c.decodeIfPresent(Bool.self, forKey: .autoApprove) ?? false
-    isolateSameProxyKeepAlive = try c.decodeIfPresent(Bool.self, forKey: .isolateSameProxyKeepAlive) ?? true
+    isolateSameProxyKeepAlive = try c.decodeIfPresent(Bool.self, forKey: .isolateSameProxyKeepAlive) ?? false
     silentSyncIntervalMins = try c.decodeIfPresent(Int.self, forKey: .silentSyncIntervalMins) ?? 15
     skillsWatchDir = try c.decodeIfPresent(String.self, forKey: .skillsWatchDir) ?? ""
     webdav = try c.decodeIfPresent(WebDavConfig.self, forKey: .webdav) ?? WebDavConfig(url: "", username: "", password: "", filename: "muse-switcher-sync.musebackup")
@@ -445,7 +445,7 @@ func defaultSettings() -> AppSettings {
     minimizeToTray: true,
     globalShortcut: "CommandOrControl+Shift+M",
     autoApprove: false,
-    isolateSameProxyKeepAlive: true,
+    isolateSameProxyKeepAlive: false,
     silentSyncIntervalMins: 15,
     skillsWatchDir: "",
     webdav: WebDavConfig(url: "", username: "", password: "", filename: "muse-switcher-sync.musebackup")
@@ -609,12 +609,12 @@ func defaultBuiltinPlugins(_ ts: Int64 = nowMs()) -> [PluginRecord] {
       id: "builtin-quota-keepalive",
       name: "后台保活与额度自动巡检",
       version: "1.0.0",
-      description: "定时检测已登录 Muse 账号的会话有效性与订阅/额外额度，支持同代理防限流隔离。",
+      description: "定时检测已登录 Muse 账号的会话有效性与订阅/额外额度，支持后台预热秒切与可选同代理隔离。",
       author: "Muse Switcher",
       builtin: true,
       enabled: true,
       category: "automation",
-      config: ["intervalMins": .int(15), "isolateSameProxy": .bool(true)],
+      config: ["intervalMins": .int(15), "isolateSameProxy": .bool(false)],
       customCss: nil,
       slashCommands: nil,
       webhooks: nil,
@@ -727,7 +727,7 @@ enum StorePersistence {
   static func createDefaultStore() -> MuseStoreFile {
     let ts = nowMs()
     return MuseStoreFile(
-      version: 1,
+      version: 2,
       accounts: [],
       lastActiveAccountId: nil,
       groupChats: [],
@@ -746,6 +746,15 @@ enum StorePersistence {
     }
     parsed.plugins = ensureBuiltinPlugins(parsed.plugins)
     if parsed.skills.isEmpty { parsed.skills = defaultSkills() }
+    var migrated = false
+    if parsed.version < 2 {
+      parsed.version = 2
+      parsed.settings.isolateSameProxyKeepAlive = false
+      if let kIdx = parsed.plugins.firstIndex(where: { $0.id == "builtin-quota-keepalive" }) {
+        parsed.plugins[kIdx].config["isolateSameProxy"] = .bool(false)
+      }
+      migrated = true
+    }
     if let idx = parsed.plugins.firstIndex(where: { $0.id == "builtin-auto-approve" }) {
       parsed.plugins[idx].enabled = parsed.settings.autoApprove
     }
@@ -755,6 +764,9 @@ enum StorePersistence {
         parsed.accounts[i].alias = parsed.accounts[i].email ?? parsed.accounts[i].displayName ?? fallback
         parsed.accounts[i].autoAlias = true
       }
+    }
+    if migrated {
+      saveAtomic(parsed, to: url)
     }
     return parsed
   }

@@ -27,6 +27,45 @@ enum MuseScripts {
     """
   }
 
+  static let backgroundRafInitJs: String = #"""
+  (() => {
+    try {
+      if (window.__museRafInstalled) return;
+      window.__museRafInstalled = true;
+      const origRaf = window.requestAnimationFrame ? window.requestAnimationFrame.bind(window) : null;
+      const origCancel = window.cancelAnimationFrame ? window.cancelAnimationFrame.bind(window) : null;
+      if (!origRaf) return;
+      let nextId = 1;
+      const timers = new Map();
+      const natives = new Map();
+      window.requestAnimationFrame = (cb) => {
+        if (typeof cb !== 'function') return 0;
+        const id = nextId++;
+        if (document.visibilityState !== 'hidden') {
+          const nid = origRaf((ts) => { natives.delete(id); cb(ts); });
+          natives.set(id, nid);
+          return id;
+        }
+        const tid = setTimeout(() => { timers.delete(id); cb(performance.now()); }, 32);
+        timers.set(id, tid);
+        return id;
+      };
+      window.cancelAnimationFrame = (id) => {
+        if (timers.has(id)) {
+          clearTimeout(timers.get(id));
+          timers.delete(id);
+        } else if (natives.has(id)) {
+          const nid = natives.get(id);
+          natives.delete(id);
+          if (origCancel) origCancel(nid);
+        } else if (origCancel) {
+          origCancel(id);
+        }
+      };
+    } catch (_) {}
+  })();
+  """#
+
   static let netHookInitJs: String = #"""
   (() => {
     try {

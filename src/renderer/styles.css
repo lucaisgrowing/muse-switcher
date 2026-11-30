@@ -846,6 +846,27 @@ html, body, #app {
   color: var(--danger);
 }
 
+.compact-warm-pill {
+  font-size: 9.5px;
+  font-weight: 650;
+  padding: 1px 5px;
+  border-radius: 99px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.compact-warm-pill.working {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.compact-warm-pill.warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
 .compact-quota-row {
   display: flex;
   align-items: center;

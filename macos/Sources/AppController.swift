@@ -24,10 +24,11 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate {
   let webView: WKWebView
   let dataStore: WKWebsiteDataStore
   var ready: Bool = false
+  var mediaSuspended: Bool = false
   var lastUsedMs: Int64 = nowMs()
   weak var controller: AppController?
 
-  init(accountId: String, account: MuseAccountRecord, controller: AppController) {
+  init(accountId: String, account: MuseAccountRecord, frame: NSRect, controller: AppController) {
     self.accountId = accountId
     self.controller = controller
     let uuid = UUID(uuidString: accountId) ?? UUID()
@@ -46,11 +47,12 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate {
     if let tz = account.timezone, !tz.isEmpty {
       ucc.addUserScript(WKUserScript(source: MuseScripts.timezoneOverrideJs(tz), injectionTime: .atDocumentStart, forMainFrameOnly: false))
     }
+    ucc.addUserScript(WKUserScript(source: MuseScripts.backgroundRafInitJs, injectionTime: .atDocumentStart, forMainFrameOnly: true))
     ucc.addUserScript(WKUserScript(source: MuseScripts.netHookInitJs, injectionTime: .atDocumentStart, forMainFrameOnly: true))
     ucc.addUserScript(WKUserScript(source: MuseScripts.runtimeInitJs, injectionTime: .atDocumentStart, forMainFrameOnly: true))
     cfg.userContentController = ucc
 
-    self.webView = WKWebView(frame: .zero, configuration: cfg)
+    self.webView = WKWebView(frame: frame, configuration: cfg)
     super.init()
     self.webView.navigationDelegate = self
     self.webView.uiDelegate = self
@@ -70,6 +72,7 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate {
         try? await Task.sleep(nanoseconds: delayNs)
         guard ctrl.isWarmViewCurrent(accId, view: self) else { break }
         let needsQuota = ctrl.accountMissingQuotaOrEmail(accId)
+        if !needsQuota && !ctrl.isActiveAccount(accId) { break }
         await ctrl.probeAccountView(accId, forceQuota: needsQuota)
       }
     }
@@ -126,6 +129,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   private var metaEmailProbedAtMs: [String: Int64] = [:]
   private var metaEmailProbeInflight: Set<String> = []
   private var coldSyncInflight: Bool = false
+  private var prewarmInflight: Bool = false
   private var mouseDownMonitor: Any?
   private var lastWindowMouseDown: NSEvent?
   private var isQuitting = false
@@ -160,11 +164,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       }
     }
 
-    // Startup: refresh cookie expiry for all accounts immediately & silently fill missing quota/email/avatar for cold accounts
+    // Startup: refresh cookie expiry for all accounts immediately, then prewarm remaining authenticated accounts
+    // in warmPool for instant (<50ms) switching, and finally sync any remaining cold accounts.
     Task { @MainActor [weak self] in
       guard let self else { return }
       await self.refreshAllCookieExpiries()
-      try? await Task.sleep(nanoseconds: 2_800_000_000)
+      try? await Task.sleep(nanoseconds: 1_500_000_000)
+      guard !self.isQuitting else { return }
+      await self.prewarmEligibleColdAccounts()
       guard !self.isQuitting else { return }
       await self.syncMissingColdAccounts()
     }
@@ -545,20 +552,36 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     }
   }
 
-  func layoutWebViews() {
-    guard let bounds = containerView?.bounds else { return }
-    let showStage = activeSection == "accounts" && !modalOpen && activeAccountId != nil
+  private func currentStageFrame() -> NSRect {
+    guard let bounds = containerView?.bounds else {
+      return NSRect(x: SIDEBAR_WIDTH, y: 0, width: 1000, height: 760)
+    }
     let leftW: CGFloat = sidebarCollapsed ? 0 : SIDEBAR_WIDTH
     let topInset: CGFloat = TOP_BAR_HEIGHT + ACCOUNT_SUBBAR_HEIGHT
     let w = max(200, bounds.width - leftW)
     let h = max(200, bounds.height - topInset)
     // AppKit origin is bottom-left: y = 0, height = bounds.height - topInset
-    let visibleFrame = NSRect(x: leftW, y: 0, width: w, height: h)
+    return NSRect(x: leftW, y: 0, width: w, height: h)
+  }
+
+  func layoutWebViews() {
+    guard containerView != nil else { return }
+    let showStage = activeSection == "accounts" && !modalOpen && activeAccountId != nil
+    let visibleFrame = currentStageFrame()
 
     for (accId, entry) in warmPool {
       let shouldShow = showStage && accId == activeAccountId
-      entry.webView.frame = visibleFrame
-      entry.webView.isHidden = !shouldShow
+      if entry.webView.frame != visibleFrame {
+        entry.webView.frame = visibleFrame
+      }
+      if entry.webView.isHidden == shouldShow {
+        entry.webView.isHidden = !shouldShow
+      }
+      let wantSuspended = !shouldShow
+      if entry.mediaSuspended != wantSuspended {
+        entry.mediaSuspended = wantSuspended
+        entry.webView.setAllMediaPlaybackSuspended(wantSuspended, completionHandler: nil)
+      }
       if shouldShow && entry.webView.superview == nil {
         containerView.addSubview(entry.webView)
       }
@@ -661,9 +684,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         warmPool.removeValue(forKey: oldest.accountId)
       }
     }
-    let entry = WarmMuseView(accountId: accountId, account: acc, controller: self)
+    let entry = WarmMuseView(accountId: accountId, account: acc, frame: currentStageFrame(), controller: self)
     warmPool[accountId] = entry
     entry.webView.isHidden = true
+    if !foreground {
+      entry.mediaSuspended = true
+      entry.webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+    }
     containerView.addSubview(entry.webView)
 
     if clearBeforeImport {
@@ -680,6 +707,40 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     entry.webView.load(URLRequest(url: URL(string: "https://muse.ai/")!))
     layoutWebViews()
     return entry
+  }
+
+  private func hasSameProxyWarmConflict(for account: MuseAccountRecord) -> Bool {
+    guard store.settings.isolateSameProxyKeepAlive else { return false }
+    let tp = (account.proxyUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    for otherId in warmPool.keys where otherId != account.id {
+      let op = (store.accounts.first(where: { $0.id == otherId })?.proxyUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      if op == tp { return true }
+    }
+    if let activeId = activeAccountId, activeId != account.id {
+      let op = (store.accounts.first(where: { $0.id == activeId })?.proxyUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      if op == tp { return true }
+    }
+    return false
+  }
+
+  /// Gently prewarms authenticated cold accounts into `warmPool` (hidden, media suspended, real viewport frame)
+  /// so switching between accounts takes <50ms with zero page reload.
+  private func prewarmEligibleColdAccounts() async {
+    guard !prewarmInflight && !isQuitting else { return }
+    prewarmInflight = true
+    defer { prewarmInflight = false }
+
+    let candidates = store.accounts.filter { acc in
+      acc.authState != "logged_out" && warmPool[acc.id] == nil
+    }
+    for acc in candidates {
+      if isQuitting || warmPool.count >= MAX_WARM_VIEWS { break }
+      if warmPool[acc.id] != nil { continue }
+      if hasSameProxyWarmConflict(for: acc) { continue }
+      _ = try? await ensureAccountView(acc.id, foreground: false)
+      emitSnapshot()
+      try? await Task.sleep(nanoseconds: 1_200_000_000)
+    }
   }
 
   func syncPluginsToView(_ entry: WarmMuseView) async {
@@ -743,6 +804,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
   func isWarmViewCurrent(_ accountId: String, view: WarmMuseView) -> Bool {
     warmPool[accountId] === view
+  }
+
+  func isActiveAccount(_ accountId: String) -> Bool {
+    activeAccountId == accountId
   }
 
   func accountMissingQuotaOrEmail(_ accountId: String) -> Bool {
@@ -998,11 +1063,23 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     if includeCold && !coldSyncInflight {
       coldSyncInflight = true
       defer { coldSyncInflight = false }
-      let coldIds = store.accounts.filter { $0.authState != "logged_out" && warmPool[$0.id] == nil }.map(\.id)
-      for id in coldIds {
+      let coldAccounts = store.accounts.filter { $0.authState != "logged_out" && warmPool[$0.id] == nil }
+      for acc in coldAccounts {
         if isQuitting { break }
-        await syncColdAccountInBackground(id)
-        try? await Task.sleep(nanoseconds: 800_000_000)
+        if !hasSameProxyWarmConflict(for: acc) && warmPool.count < MAX_WARM_VIEWS {
+          syncingAccountIds.insert(acc.id)
+          emitSnapshot()
+          _ = try? await ensureAccountView(acc.id, foreground: false)
+          try? await Task.sleep(nanoseconds: 2_200_000_000)
+          if !isQuitting {
+            await probeAccountView(acc.id, forceQuota: true)
+          }
+          syncingAccountIds.remove(acc.id)
+          emitSnapshot()
+        } else {
+          await syncColdAccountInBackground(acc.id)
+        }
+        try? await Task.sleep(nanoseconds: 600_000_000)
       }
     }
   }
@@ -1089,14 +1166,37 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   // MARK: - Account Operations
 
   func selectAccount(_ accountId: String) async throws -> ManagerSnapshot {
-    guard store.accounts.contains(where: { $0.id == accountId }) else { throw AppError("账号不存在") }
+    guard let acc = store.accounts.first(where: { $0.id == accountId }) else { throw AppError("账号不存在") }
     activeAccountId = accountId
     store.lastActiveAccountId = accountId
     activeSection = "accounts"
     notice = nil
+
+    // Instant warm-hit path: flip visibility & resume media synchronously (<50ms, zero page reload!)
+    if let existing = warmPool[accountId] {
+      existing.lastUsedMs = nowMs()
+      releaseSameProxyPeers(for: acc)
+      layoutWebViews()
+      let snap = makeSnapshot()
+      emitSnapshot(snap)
+      StorePersistence.saveAtomic(store, to: storeUrl)
+      Task { @MainActor [weak self] in
+        guard let self, !self.isQuitting else { return }
+        await self.probeAccountView(accountId, forceQuota: false)
+      }
+      return snap
+    }
+
+    // Cold miss path: spin up account view and immediately update UI, then gently prewarm peers in background
     _ = try await ensureAccountView(accountId, foreground: true)
     layoutWebViews()
-    return persistAndEmit()
+    let snap = persistAndEmit()
+    Task { @MainActor [weak self] in
+      try? await Task.sleep(nanoseconds: 1_500_000_000)
+      guard let self, !self.isQuitting else { return }
+      await self.prewarmEligibleColdAccounts()
+    }
+    return snap
   }
 
   // MARK: - Bridge Router (WKScriptMessageHandlerWithReply)
@@ -1680,9 +1780,23 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         }
       }
       if args.count > 2, let css = args[2] as? String { store.plugins[idx].customCss = css }
-      if pid == "builtin-quota-keepalive", let iv = store.plugins[idx].config["intervalMins"]?.intValue {
-        store.settings.silentSyncIntervalMins = max(0, min(120, iv))
-        restartSilentSyncTimer()
+      if pid == "builtin-quota-keepalive" {
+        if let iv = store.plugins[idx].config["intervalMins"]?.intValue {
+          store.settings.silentSyncIntervalMins = max(0, min(120, iv))
+          restartSilentSyncTimer()
+        }
+        if let iso = store.plugins[idx].config["isolateSameProxy"]?.boolValue {
+          let prev = store.settings.isolateSameProxyKeepAlive
+          store.settings.isolateSameProxyKeepAlive = iso
+          if iso && !prev, let activeId = activeAccountId, let activeAcc = store.accounts.first(where: { $0.id == activeId }) {
+            releaseSameProxyPeers(for: activeAcc)
+          } else if !iso && prev {
+            Task { @MainActor [weak self] in
+              guard let self, !self.isQuitting else { return }
+              await self.prewarmEligibleColdAccounts()
+            }
+          }
+        }
       }
       await syncPluginsToAllViews()
       notice = "已保存插件「\(store.plugins[idx].name)」配置"
@@ -1787,7 +1901,23 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         store.settings.autoApprove = a
         if let i = store.plugins.firstIndex(where: { $0.id == "builtin-auto-approve" }) { store.plugins[i].enabled = a }
       }
-      if let iso = p["isolateSameProxyKeepAlive"] as? Bool { store.settings.isolateSameProxyKeepAlive = iso }
+      if let iso = p["isolateSameProxyKeepAlive"] as? Bool {
+        let prev = store.settings.isolateSameProxyKeepAlive
+        store.settings.isolateSameProxyKeepAlive = iso
+        if let kIdx = store.plugins.firstIndex(where: { $0.id == "builtin-quota-keepalive" }) {
+          store.plugins[kIdx].config["isolateSameProxy"] = .bool(iso)
+        }
+        if iso && !prev {
+          if let activeId = activeAccountId, let activeAcc = store.accounts.first(where: { $0.id == activeId }) {
+            releaseSameProxyPeers(for: activeAcc)
+          }
+        } else if !iso && prev {
+          Task { @MainActor [weak self] in
+            guard let self, !self.isQuitting else { return }
+            await self.prewarmEligibleColdAccounts()
+          }
+        }
+      }
       if let iv = p["silentSyncIntervalMins"] as? Int { store.settings.silentSyncIntervalMins = max(0, min(120, iv)) }
       if let acu = p["autoCheckUpdates"] as? Bool { store.settings.autoCheckUpdates = acu }
       restartSilentSyncTimer()
@@ -1825,7 +1955,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         let payload = try decryptBackupEnvelope(raw, passphrase: pass)
         let summary = await mergeBackupPayload(payload)
         notice = "增量导入完成：新增 \(summary.addedAccounts) 个账号、\(summary.mergedSkills) 个技能"
-        return ["snapshot": try toJsonObj(persistAndEmit()), "summary": try toJsonObj(summary)]
+        let snap = persistAndEmit()
+        Task { @MainActor [weak self] in
+          try? await Task.sleep(nanoseconds: 1_000_000_000)
+          await self?.prewarmEligibleColdAccounts()
+        }
+        return ["snapshot": try toJsonObj(snap), "summary": try toJsonObj(summary)]
       }
       return ["snapshot": try toJsonObj(makeSnapshot()), "summary": NSNull()]
 
@@ -1849,7 +1984,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         }
         if activeAccountId == nil { activeAccountId = store.accounts.first?.id }
         notice = "已从旧版 Chrome 扩展迁移 \(accounts.count) 个 Muse 账号"
-        return ["snapshot": try toJsonObj(persistAndEmit()), "imported": accounts.count]
+        let snap = persistAndEmit()
+        Task { @MainActor [weak self] in
+          try? await Task.sleep(nanoseconds: 1_000_000_000)
+          await self?.prewarmEligibleColdAccounts()
+        }
+        return ["snapshot": try toJsonObj(snap), "imported": accounts.count]
       }
       return ["snapshot": try toJsonObj(makeSnapshot()), "imported": 0]
 

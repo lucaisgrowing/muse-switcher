@@ -334,7 +334,8 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
     quotaHtml = `<div class="quota-box"><div class="quota-row"><span style="color:var(--text-muted)">正在同步额度与状态…</span></div><div class="quota-bar"><div class="quota-fill syncing" style="width:45%"></div></div></div>`;
   }
 
-  const isExpanded = isActive || isWarm;
+  // Only the currently active account is expanded; prewarmed background accounts stay cleanly collapsed
+  const isExpanded = isActive;
   const subText =
     acc.email ||
     acc.note ||
@@ -380,8 +381,18 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
         ? expiry.text.replace(/^剩余\s*/, "")
         : "未登录";
 
+    const compactTitle = `${acc.email || acc.alias}${isWarm ? " · 已后台预热，点击秒切" : ""}`;
+    const warmPill =
+      botState === "working"
+        ? `<span class="compact-warm-pill working">工作中</span>`
+        : botState === "needs_auth"
+          ? `<span class="compact-warm-pill warn">待授权</span>`
+          : isWarm
+            ? `<span class="compact-warm-pill" title="已后台预热，点击即可秒切">秒切</span>`
+            : "";
+
     return `
-      <div class="acc-card compact" data-select-account="${esc(acc.id)}" draggable="true" title="${esc(acc.email || acc.alias)}">
+      <div class="acc-card compact ${isWarm ? "warm-ready" : ""}" data-select-account="${esc(acc.id)}" draggable="true" title="${esc(compactTitle)}">
         <div class="acc-head">
           <div class="acc-avatar-wrap">
             <div class="acc-avatar compact ${acc.avatarUrl ? "has-photo" : ""}" style="${acc.avatarUrl ? "" : `background:${grad}`}">
@@ -392,6 +403,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
           <div class="acc-main">
             <div class="acc-name-row">
               <span class="acc-name">${esc(acc.alias)}</span>
+              ${warmPill}
               <span class="compact-expiry ${expiry.tone}">${esc(compactExpiry)}</span>
               ${idx < 9 ? `<span class="kbd">⌘${idx + 1}</span>` : ""}
             </div>
@@ -517,7 +529,7 @@ function renderSidebar(): string {
         <div class="sidebar-body">${cards}</div>
         ${renderSidebarCommunityBanner()}
         <div class="sidebar-foot">
-          <span>${snapshot.accounts.length} 账号 · ${snapshot.warmAccountIds.length} 在线</span>
+          <span>${snapshot.accounts.length} 账号 · ${snapshot.warmAccountIds.length} 已预热</span>
           <span class="kbd">⌘1-9 切号</span>
         </div>
       </aside>
@@ -626,7 +638,7 @@ function renderAccountsStage(): string {
                 <button class="btn" id="btn-empty-legacy">${ICO.upload} 迁移旧版扩展备份</button>
               </div>
               <div class="hint-text" style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                <span>当前版本 v${esc(snapshot?.appVersion || "1.2.3")}</span>
+                <span>当前版本 v${esc(snapshot?.appVersion || "1.2.5")}</span>
                 <span>·</span>
                 <button class="btn xs ghost" id="btn-empty-check-update" style="padding:1px 6px">检查更新</button>
                 <span>·</span>
@@ -1146,8 +1158,8 @@ function renderSettingsStage(): string {
             </div>
             <div class="toggle-row">
               <div>
-                <strong>同代理仅保活当前账号（防多号同 IP 限流）</strong>
-                <small>共用同一代理或均走系统默认代理的 Muse 账号，切号时自动释放旧窗口；配置独立代理后可关闭。</small>
+                <strong>同代理仅保留单账号窗口（关闭可多号预热秒切）</strong>
+                <small>默认关闭：启动后后台预热最多 8 个已登录账号的独立容器，切号无需重新加载页面（隐藏窗口会自动暂停媒体播放且不轮询）。仅在严格需要同 IP 单活防限流时开启。</small>
               </div>
               <input type="checkbox" class="switch" id="set-isolate-proxy" ${st.isolateSameProxyKeepAlive ? "checked" : ""} />
             </div>
