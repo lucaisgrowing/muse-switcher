@@ -37,6 +37,14 @@ export interface MuseAccountRecord {
   cookieExpiresAtMs: number | null;
   cookieSessionOnly: boolean;
   lastSyncedAtMs: number | null;
+  pinned?: boolean;
+  tags?: string[];
+}
+
+export interface QuickPromptRecord {
+  id: string;
+  label: string;
+  content: string;
 }
 
 export interface AccountPageError {
@@ -219,6 +227,7 @@ export interface AppSettings {
   isolateSameProxyKeepAlive: boolean;
   sameProxyWarmLimit?: number;
   pauseBackgroundConnections?: boolean;
+  desktopNotifications?: boolean;
   silentSyncIntervalMins: number;
   skillsWatchDir: string;
   webdav: WebDavConfig;
@@ -329,6 +338,7 @@ export interface ManagerSnapshot {
   externalAgents: ExternalAgentRecord[];
   skills: SkillRecord[];
   plugins: PluginRecord[];
+  quickPrompts?: QuickPromptRecord[];
   siteAdapters: SiteAdaptersSnapshot;
   settings: AppSettings;
   globalShortcutActive: boolean;

@@ -27,6 +27,7 @@ swiftc -O \
   -framework Network \
   -framework CryptoKit \
   -framework UniformTypeIdentifiers \
+  -framework UserNotifications \
   "$ROOT_DIR/macos/Sources/Models.swift" \
   "$ROOT_DIR/macos/Sources/CookieAndCrypto.swift" \
   "$ROOT_DIR/macos/Sources/MuseScripts.swift" \

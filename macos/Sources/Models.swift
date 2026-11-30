@@ -36,6 +36,59 @@ struct MuseAccountRecord: Codable, Equatable {
   var cookieExpiresAtMs: Int64?
   var cookieSessionOnly: Bool
   var lastSyncedAtMs: Int64?
+  var pinned: Bool = false
+  var tags: [String] = []
+
+  enum CodingKeys: String, CodingKey {
+    case id, alias, email, displayName, note, createdAtMs, autoAlias, proxyUrl, timezone
+    case avatarUrl, quotaText, quotaPercent, quotaDetail, authState, cookieExpiresAtMs
+    case cookieSessionOnly, lastSyncedAtMs, pinned, tags
+  }
+
+  init(
+    id: String, alias: String, email: String?, displayName: String?, note: String,
+    createdAtMs: Int64, autoAlias: Bool, proxyUrl: String?, timezone: String?,
+    avatarUrl: String?, quotaText: String?, quotaPercent: Int?, quotaDetail: QuotaDetail?,
+    authState: String, cookieExpiresAtMs: Int64?, cookieSessionOnly: Bool, lastSyncedAtMs: Int64?,
+    pinned: Bool = false, tags: [String] = []
+  ) {
+    self.id = id; self.alias = alias; self.email = email; self.displayName = displayName
+    self.note = note; self.createdAtMs = createdAtMs; self.autoAlias = autoAlias
+    self.proxyUrl = proxyUrl; self.timezone = timezone; self.avatarUrl = avatarUrl
+    self.quotaText = quotaText; self.quotaPercent = quotaPercent; self.quotaDetail = quotaDetail
+    self.authState = authState; self.cookieExpiresAtMs = cookieExpiresAtMs
+    self.cookieSessionOnly = cookieSessionOnly; self.lastSyncedAtMs = lastSyncedAtMs
+    self.pinned = pinned; self.tags = tags
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(String.self, forKey: .id)
+    alias = try c.decode(String.self, forKey: .alias)
+    email = try c.decodeIfPresent(String.self, forKey: .email)
+    displayName = try c.decodeIfPresent(String.self, forKey: .displayName)
+    note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
+    createdAtMs = try c.decodeIfPresent(Int64.self, forKey: .createdAtMs) ?? nowMs()
+    autoAlias = try c.decodeIfPresent(Bool.self, forKey: .autoAlias) ?? false
+    proxyUrl = try c.decodeIfPresent(String.self, forKey: .proxyUrl)
+    timezone = try c.decodeIfPresent(String.self, forKey: .timezone)
+    avatarUrl = try c.decodeIfPresent(String.self, forKey: .avatarUrl)
+    quotaText = try c.decodeIfPresent(String.self, forKey: .quotaText)
+    quotaPercent = try c.decodeIfPresent(Int.self, forKey: .quotaPercent)
+    quotaDetail = try c.decodeIfPresent(QuotaDetail.self, forKey: .quotaDetail)
+    authState = try c.decodeIfPresent(String.self, forKey: .authState) ?? "unknown"
+    cookieExpiresAtMs = try c.decodeIfPresent(Int64.self, forKey: .cookieExpiresAtMs)
+    cookieSessionOnly = try c.decodeIfPresent(Bool.self, forKey: .cookieSessionOnly) ?? false
+    lastSyncedAtMs = try c.decodeIfPresent(Int64.self, forKey: .lastSyncedAtMs)
+    pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
+    tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
+  }
+}
+
+struct QuickPromptRecord: Codable, Equatable {
+  var id: String
+  var label: String
+  var content: String
 }
 
 struct AccountPageError: Codable, Equatable {
@@ -257,6 +310,7 @@ struct AppSettings: Codable, Equatable {
   var isolateSameProxyKeepAlive: Bool
   var sameProxyWarmLimit: Int = 2
   var pauseBackgroundConnections: Bool = true
+  var desktopNotifications: Bool = true
   var silentSyncIntervalMins: Int
   var skillsWatchDir: String
   var webdav: WebDavConfig
@@ -264,7 +318,7 @@ struct AppSettings: Codable, Equatable {
 
   enum CodingKeys: String, CodingKey {
     case theme, minimizeToTray, globalShortcut, autoApprove, isolateSameProxyKeepAlive
-    case sameProxyWarmLimit, pauseBackgroundConnections
+    case sameProxyWarmLimit, pauseBackgroundConnections, desktopNotifications
     case silentSyncIntervalMins, skillsWatchDir, webdav, autoCheckUpdates
   }
 
@@ -276,6 +330,7 @@ struct AppSettings: Codable, Equatable {
     isolateSameProxyKeepAlive: Bool,
     sameProxyWarmLimit: Int = 2,
     pauseBackgroundConnections: Bool = true,
+    desktopNotifications: Bool = true,
     silentSyncIntervalMins: Int,
     skillsWatchDir: String,
     webdav: WebDavConfig,
@@ -288,6 +343,7 @@ struct AppSettings: Codable, Equatable {
     self.isolateSameProxyKeepAlive = isolateSameProxyKeepAlive
     self.sameProxyWarmLimit = sameProxyWarmLimit
     self.pauseBackgroundConnections = pauseBackgroundConnections
+    self.desktopNotifications = desktopNotifications
     self.silentSyncIntervalMins = silentSyncIntervalMins
     self.skillsWatchDir = skillsWatchDir
     self.webdav = webdav
@@ -304,6 +360,7 @@ struct AppSettings: Codable, Equatable {
     isolateSameProxyKeepAlive = iso
     sameProxyWarmLimit = try c.decodeIfPresent(Int.self, forKey: .sameProxyWarmLimit) ?? (iso ? 1 : 2)
     pauseBackgroundConnections = try c.decodeIfPresent(Bool.self, forKey: .pauseBackgroundConnections) ?? true
+    desktopNotifications = try c.decodeIfPresent(Bool.self, forKey: .desktopNotifications) ?? true
     silentSyncIntervalMins = try c.decodeIfPresent(Int.self, forKey: .silentSyncIntervalMins) ?? 15
     skillsWatchDir = try c.decodeIfPresent(String.self, forKey: .skillsWatchDir) ?? ""
     webdav = try c.decodeIfPresent(WebDavConfig.self, forKey: .webdav) ?? WebDavConfig(url: "", username: "", password: "", filename: "muse-switcher-sync.musebackup")
@@ -406,8 +463,40 @@ struct MuseStoreFile: Codable {
   var externalAgents: [ExternalAgentRecord]
   var skills: [SkillRecord]
   var plugins: [PluginRecord]
+  var quickPrompts: [QuickPromptRecord]
   var siteAdapterOverrides: [SiteAdapterConfig]
   var settings: AppSettings
+
+  enum CodingKeys: String, CodingKey {
+    case version, accounts, lastActiveAccountId, groupChats, externalAgents
+    case skills, plugins, quickPrompts, siteAdapterOverrides, settings
+  }
+
+  init(
+    version: Int, accounts: [MuseAccountRecord], lastActiveAccountId: String?,
+    groupChats: [GroupChatRecord], externalAgents: [ExternalAgentRecord],
+    skills: [SkillRecord], plugins: [PluginRecord], quickPrompts: [QuickPromptRecord] = defaultQuickPrompts(),
+    siteAdapterOverrides: [SiteAdapterConfig], settings: AppSettings
+  ) {
+    self.version = version; self.accounts = accounts; self.lastActiveAccountId = lastActiveAccountId
+    self.groupChats = groupChats; self.externalAgents = externalAgents
+    self.skills = skills; self.plugins = plugins; self.quickPrompts = quickPrompts
+    self.siteAdapterOverrides = siteAdapterOverrides; self.settings = settings
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+    accounts = try c.decodeIfPresent([MuseAccountRecord].self, forKey: .accounts) ?? []
+    lastActiveAccountId = try c.decodeIfPresent(String.self, forKey: .lastActiveAccountId)
+    groupChats = try c.decodeIfPresent([GroupChatRecord].self, forKey: .groupChats) ?? []
+    externalAgents = try c.decodeIfPresent([ExternalAgentRecord].self, forKey: .externalAgents) ?? []
+    skills = try c.decodeIfPresent([SkillRecord].self, forKey: .skills) ?? []
+    plugins = try c.decodeIfPresent([PluginRecord].self, forKey: .plugins) ?? []
+    quickPrompts = try c.decodeIfPresent([QuickPromptRecord].self, forKey: .quickPrompts) ?? defaultQuickPrompts()
+    siteAdapterOverrides = try c.decodeIfPresent([SiteAdapterConfig].self, forKey: .siteAdapterOverrides) ?? []
+    settings = try c.decodeIfPresent(AppSettings.self, forKey: .settings) ?? defaultSettings()
+  }
 }
 
 struct ManagerSnapshot: Codable {
@@ -425,6 +514,7 @@ struct ManagerSnapshot: Codable {
   var externalAgents: [ExternalAgentRecord]
   var skills: [SkillRecord]
   var plugins: [PluginRecord]
+  var quickPrompts: [QuickPromptRecord]
   var siteAdapters: SiteAdaptersSnapshot
   var settings: AppSettings
   var globalShortcutActive: Bool
@@ -433,6 +523,15 @@ struct ManagerSnapshot: Codable {
   var userDataDir: String
   var skillsDir: String
   var updateState: UpdateState
+}
+
+func defaultQuickPrompts() -> [QuickPromptRecord] {
+  [
+    QuickPromptRecord(id: "qp-summary", label: "总结要点", content: "请将以上内容提炼为 3~5 条核心结论，并列出下一步行动建议。"),
+    QuickPromptRecord(id: "qp-verify", label: "核查来源", content: "请核查上述结论的关键事实、数据与原始来源，标注存疑之处。"),
+    QuickPromptRecord(id: "qp-table", label: "转成表格", content: "请将以上信息整理成结构清晰的 Markdown 对比表格，突出核心差异。"),
+    QuickPromptRecord(id: "qp-deep", label: "继续深入", content: "请基于刚才的结论继续深入分析底层原因、潜在风险与可执行方案。"),
+  ]
 }
 
 func nowMs() -> Int64 {

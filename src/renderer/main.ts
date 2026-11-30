@@ -24,6 +24,7 @@ let toastTimer: number | null = null;
 // Local UI state
 let sidebarCollapsed = false;
 let accountSearch = "";
+let selectedAccountTag = "";
 let skillsTab: "skills" | "plugins" = "skills";
 let skillSearch = "";
 let selectedGroupTargets: MemberKey[] = [];
@@ -55,10 +56,17 @@ type ModalState =
       editingId: string | null;
       alias: string;
       note: string;
+      tags: string;
       proxyUrl: string;
       timezone: string;
       cookieText: string;
       proxyTestMsg: string;
+    }
+  | {
+      kind: "quick_prompts";
+      editingId: string | null;
+      label: string;
+      content: string;
     }
   | {
       kind: "group";
@@ -390,9 +398,14 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
           : isWarm
             ? `<span class="compact-warm-pill" title="已后台预热，点击即可秒切">秒切</span>`
             : "";
+    const pinBadge = acc.pinned ? `<span class="acc-pin-badge" title="已置顶">${ICO.pin}</span>` : "";
+    const tagPills =
+      acc.tags && acc.tags.length > 0
+        ? `<div class="acc-tag-row compact">${acc.tags.slice(0, 3).map((t) => `<span class="acc-tag-pill">${esc(t)}</span>`).join("")}</div>`
+        : "";
 
     return `
-      <div class="acc-card compact ${isWarm ? "warm-ready" : ""}" data-select-account="${esc(acc.id)}" draggable="true" title="${esc(compactTitle)}">
+      <div class="acc-card compact ${isWarm ? "warm-ready" : ""} ${acc.pinned ? "pinned" : ""}" data-select-account="${esc(acc.id)}" draggable="true" title="${esc(compactTitle)}">
         <div class="acc-head">
           <div class="acc-avatar-wrap">
             <div class="acc-avatar compact ${acc.avatarUrl ? "has-photo" : ""}" style="${acc.avatarUrl ? "" : `background:${grad}`}">
@@ -402,6 +415,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
           </div>
           <div class="acc-main">
             <div class="acc-name-row">
+              ${pinBadge}
               <span class="acc-name">${esc(acc.alias)}</span>
               ${warmPill}
               <span class="compact-expiry ${expiry.tone}">${esc(compactExpiry)}</span>
@@ -417,8 +431,10 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
               }
               <span class="compact-quota-text ${pageErr || acc.authState === "logged_out" ? "danger" : ""}">${esc(compactQuotaLabel)}</span>
             </div>
+            ${tagPills}
           </div>
           <div class="compact-hover-ops" data-stop-prop="1">
+            <button class="icon-op ${acc.pinned ? "active" : ""}" data-pin-account="${esc(acc.id)}" title="${acc.pinned ? "取消置顶" : "置顶账号"}">${ICO.pin}</button>
             <button class="icon-op" data-edit-account="${esc(acc.id)}" title="配置账号">${ICO.sliders}</button>
             <button class="icon-op danger" data-delete-account="${esc(acc.id)}" title="删除账号">${ICO.trash}</button>
           </div>
@@ -428,7 +444,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
   }
 
   return `
-    <div class="acc-card ${isActive ? "active" : ""}" data-select-account="${esc(acc.id)}" draggable="true">
+    <div class="acc-card ${isActive ? "active" : ""} ${acc.pinned ? "pinned" : ""}" data-select-account="${esc(acc.id)}" draggable="true">
       <div class="acc-head">
         <div class="acc-avatar-wrap">
           <div class="acc-avatar ${acc.avatarUrl ? "has-photo" : ""}" style="${acc.avatarUrl ? "" : `background:${grad}`}">
@@ -438,6 +454,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
         </div>
         <div class="acc-main">
           <div class="acc-name-row">
+            ${acc.pinned ? `<span class="acc-pin-badge" title="已置顶">${ICO.pin}</span>` : ""}
             <span class="acc-name">${esc(acc.alias)}</span>
             ${idx < 9 ? `<span class="kbd">⌘${idx + 1}</span>` : ""}
           </div>
@@ -453,11 +470,13 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
         ${acc.proxyUrl ? `<span class="badge muted" title="${esc(acc.proxyUrl)}">独立代理</span>` : ""}
         ${botState === "working" ? `<span class="badge">工作中</span>` : botState === "needs_auth" ? `<span class="badge warn">待授权</span>` : isWarm ? `<span class="badge ok">在线</span>` : ""}
         ${isSyncing ? `<span class="badge muted">同步中</span>` : ""}
+        ${(acc.tags || []).map((t) => `<span class="acc-tag-pill">${esc(t)}</span>`).join("")}
       </div>
 
       <div class="acc-ops" data-stop-prop="1">
-        <button class="btn xs ghost" data-edit-account="${esc(acc.id)}" title="账号设置 / 代理 / Cookie 导入">${ICO.sliders} 配置</button>
+        <button class="btn xs ghost" data-edit-account="${esc(acc.id)}" title="账号设置 / 标签 / 代理 / Cookie">${ICO.sliders} 配置</button>
         <div class="spacer"></div>
+        <button class="icon-op ${acc.pinned ? "active" : ""}" data-pin-account="${esc(acc.id)}" title="${acc.pinned ? "取消置顶" : "置顶账号"}">${ICO.pin}</button>
         <button class="icon-op" data-copy-cookie="${esc(acc.id)}" title="复制 Cookie (Netscape)">${ICO.cookie}</button>
         <button class="icon-op" data-meta-center="${esc(acc.id)}" title="打开 Meta 账户中心识别邮箱">${ICO.mail}</button>
         <button class="icon-op" data-clear-account="${esc(acc.id)}" title="清理容器并重新登录">${ICO.logout}</button>
@@ -499,15 +518,33 @@ function renderSidebar(): string {
 
   if (snapshot.activeSection === "accounts") {
     const q = accountSearch.trim().toLowerCase();
+    const allTags = Array.from(
+      new Set(snapshot.accounts.flatMap((a) => a.tags || []).map((t) => t.trim()).filter(Boolean))
+    );
+    if (selectedAccountTag && !allTags.includes(selectedAccountTag)) {
+      selectedAccountTag = "";
+    }
     const filtered = snapshot.accounts
       .map((acc, idx) => ({ acc, idx }))
-      .filter(
-        ({ acc }) =>
-          !q ||
+      .filter(({ acc }) => {
+        if (selectedAccountTag && !(acc.tags || []).includes(selectedAccountTag)) return false;
+        if (!q) return true;
+        return (
           acc.alias.toLowerCase().includes(q) ||
           (acc.email || "").toLowerCase().includes(q) ||
-          (acc.note || "").toLowerCase().includes(q)
-      );
+          (acc.note || "").toLowerCase().includes(q) ||
+          (acc.tags || []).some((t) => t.toLowerCase().includes(q))
+        );
+      })
+      .sort((a, b) => Number(Boolean(b.acc.pinned)) - Number(Boolean(a.acc.pinned)) || a.idx - b.idx);
+
+    const tagBarHtml =
+      allTags.length > 0
+        ? `<div class="tag-filter-row">
+            <button class="tag-chip ${selectedAccountTag === "" ? "active" : ""}" data-filter-tag="">全部</button>
+            ${allTags.map((t) => `<button class="tag-chip ${selectedAccountTag === t ? "active" : ""}" data-filter-tag="${esc(t)}">${esc(t)}</button>`).join("")}
+          </div>`
+        : "";
 
     const cards =
       snapshot.accounts.length === 0
@@ -521,10 +558,11 @@ function renderSidebar(): string {
         <div class="sidebar-top">
           <div class="search-box">
             <span class="search-box-ico">${ICO.search}</span>
-            <input class="search-input" id="account-search-input" placeholder="筛选账号 / 邮箱…" value="${esc(accountSearch)}" />
+            <input class="search-input" id="account-search-input" placeholder="筛选账号 / 邮箱 / 标签…" value="${esc(accountSearch)}" />
           </div>
-          <button class="icon-op" id="btn-refresh-all" title="刷新所有在线账号额度">${ICO.refresh}</button>
+          <button class="icon-op" id="btn-refresh-all" title="刷新所有账号额度">${ICO.refresh}</button>
         </div>
+        ${tagBarHtml}
         ${noticeHtml}
         <div class="sidebar-body">${cards}</div>
         ${renderSidebarCommunityBanner()}
@@ -638,7 +676,7 @@ function renderAccountsStage(): string {
                 <button class="btn" id="btn-empty-legacy">${ICO.upload} 迁移旧版扩展备份</button>
               </div>
               <div class="hint-text" style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                <span>当前版本 v${esc(snapshot?.appVersion || "1.2.8")}</span>
+                <span>当前版本 v${esc(snapshot?.appVersion || "1.3.0")}</span>
                 <span>·</span>
                 <button class="btn xs ghost" id="btn-empty-check-update" style="padding:1px 6px">检查更新</button>
                 <span>·</span>
@@ -689,25 +727,52 @@ function renderAccountsStage(): string {
     .join("");
   const grad = avatarGradientFor(acc.id || acc.alias);
   const initial = (acc.alias || "M").slice(0, 1).toUpperCase();
+  const hasMultipleAccounts = snapshot.accounts.length > 1;
+  const planPct = acc.quotaDetail?.planUsedPercent ?? null;
+  const isQuotaTight = planPct !== null && planPct >= 90;
+  const quickPrompts = snapshot.quickPrompts || [];
 
   return `
     <main class="stage">
       <div class="subbar">
-        <div class="acc-avatar ${acc.avatarUrl ? "has-photo" : ""}" style="width:24px;height:24px;border-radius:7px;font-size:11px;${acc.avatarUrl ? "" : `background:${grad}`}">
+        <div class="nav-icon-group">
+          <button class="icon-op" id="btn-muse-back" title="后退">${ICO.arrowLeft}</button>
+          <button class="icon-op" id="btn-muse-forward" title="前进">${ICO.arrowRight}</button>
+          <button class="icon-op" id="btn-muse-home" title="新建对话 / 回到 Muse 首页">${ICO.home}</button>
+        </div>
+        <div class="acc-avatar ${acc.avatarUrl ? "has-photo" : ""}" style="width:22px;height:22px;border-radius:6px;font-size:10.5px;${acc.avatarUrl ? "" : `background:${grad}`}">
           ${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" draggable="false" />` : esc(initial)}
         </div>
         <span class="subbar-title">${esc(acc.alias)}</span>
-        ${acc.email ? `<span class="hint-text" style="font-size:11.5px">${esc(acc.email)}</span>` : ""}
         ${acc.proxyUrl ? `<span class="badge muted">${esc(acc.proxyUrl)}</span>` : ""}
         <div class="spacer"></div>
-        <select class="select" id="quick-inject-skill" style="width:185px;padding:4px 9px;font-size:12px;border-radius:8px">
-          <option value="">快捷注入 Skill…</option>
-          ${skillOptions}
-        </select>
+        ${
+          hasMultipleAccounts
+            ? `<button class="btn sm ${isQuotaTight ? "warn-soft" : ""}" id="btn-switch-best-quota" title="自动切换到剩余额度最充裕的账号">${ICO.zap} ${isQuotaTight ? "额度将满 · 切充裕号" : "最充裕号"}</button>
+               <button class="btn sm" id="btn-continue-best" title="提取当前对话上下文，切到额度最充裕账号继续聊">${ICO.cornerUpRight} 续聊</button>`
+            : ""
+        }
         <button class="btn sm" id="btn-open-spaces" title="打开 Muse Spaces">${ICO.layout} Spaces</button>
         <button class="btn sm" id="btn-export-md" title="导出当前 Muse 对话为 Markdown">${ICO.download} 导出</button>
         <button class="btn sm" id="btn-refresh-cur-quota" title="同步当前账号额度">${ICO.zap} 额度</button>
+        <button class="icon-op" id="btn-muse-copy-url" title="复制当前页面链接">${ICO.link}</button>
         <button class="icon-op" id="btn-reload-muse" title="刷新当前页面">${ICO.refresh}</button>
+      </div>
+      <div class="prompt-bar">
+        <span class="prompt-bar-label">${ICO.sparkles} 常用指令</span>
+        <div class="prompt-pills">
+          ${quickPrompts
+            .map(
+              (qp) =>
+                `<button class="prompt-pill" data-run-prompt="${esc(qp.id)}" title="${esc(qp.content)}（点击填入，Shift+点击直接发送）">${esc(qp.label)}</button>`
+            )
+            .join("")}
+          <button class="prompt-pill manage" id="btn-manage-prompts" title="管理自定义常用指令">${ICO.plus} 管理</button>
+        </div>
+        <select class="select prompt-skill-select" id="quick-inject-skill">
+          <option value="">快捷注入 Skill…</option>
+          ${skillOptions}
+        </select>
       </div>
       <div class="stage-empty-simple" style="opacity:0.42;pointer-events:none">
         <p>正在呈现「${esc(acc.alias)}」的独立 Muse 会话容器…</p>
@@ -1185,6 +1250,13 @@ function renderSettingsStage(): string {
             </div>
             <div class="toggle-row">
               <div>
+                <strong>后台任务完成与授权提醒（macOS 系统通知）</strong>
+                <small>当后台或最小化的 Muse 账号完成回复，或等待授权确认时，发送系统通知，点击直达对应账号。</small>
+              </div>
+              <input type="checkbox" class="switch" id="set-desktop-notify" ${st.desktopNotifications !== false ? "checked" : ""} />
+            </div>
+            <div class="toggle-row">
+              <div>
                 <strong>关闭窗口时最小化到系统托盘</strong>
                 <small>保留菜单栏快捷入口与后台保活状态。</small>
               </div>
@@ -1329,6 +1401,10 @@ function renderModal(): string {
               <input id="m-acc-note" class="input" placeholder="如：Plus 订阅 / 备用号" value="${esc(modal.note)}" />
             </div>
             <div class="field">
+              <label>分组标签（选填，多个标签用逗号分隔）</label>
+              <input id="m-acc-tags" class="input" placeholder="例如：主力, 调研, 免费备用" value="${esc(modal.tags)}" />
+            </div>
+            <div class="field">
               <label>独立代理（选填，支持 HTTP / SOCKS5，如 http://127.0.0.1:7890）</label>
               <div class="field-row">
                 <input id="m-acc-proxy" class="input" placeholder="留空则跟随系统代理" value="${esc(modal.proxyUrl)}" />
@@ -1349,6 +1425,55 @@ function renderModal(): string {
           <div class="modal-foot">
             <button class="btn" id="btn-cancel-modal">取消</button>
             <button class="btn primary" id="btn-submit-account">${modal.editingId ? "保存修改" : "创建并打开"}</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  if (modal.kind === "quick_prompts") {
+    const prompts = snapshot.quickPrompts || [];
+    return `
+      <div class="modal-backdrop" id="modal-backdrop">
+        <div class="modal-box">
+          <div class="modal-head">
+            <span>管理常用 Prompt 快捷指令</span>
+            <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
+          </div>
+          <div class="modal-body">
+            <div class="prompt-manage-list">
+              ${
+                prompts.length === 0
+                  ? `<div class="hint-text">暂无常用指令，可在下方新增。</div>`
+                  : prompts
+                      .map(
+                        (qp) => `
+                          <div class="prompt-manage-item">
+                            <div style="min-width:0;flex:1">
+                              <strong style="font-size:12.5px">${esc(qp.label)}</strong>
+                              <div class="hint-text" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(qp.content)}</div>
+                            </div>
+                            <button class="icon-op" data-edit-prompt="${esc(qp.id)}" title="编辑">${ICO.edit}</button>
+                            <button class="icon-op danger" data-delete-prompt="${esc(qp.id)}" title="删除">${ICO.trash}</button>
+                          </div>
+                        `
+                      )
+                      .join("")
+              }
+            </div>
+            <div class="divider-h"></div>
+            <div class="field">
+              <label>${modal.editingId ? "编辑指令名称" : "新增指令名称"}</label>
+              <input id="m-qp-label" class="input" placeholder="例如：翻译成英文 / 生成周报" value="${esc(modal.label)}" />
+            </div>
+            <div class="field">
+              <label>指令内容（点击胶囊填入 Muse 输入框，Shift+点击直接发送）</label>
+              <textarea id="m-qp-content" class="textarea" rows="3" placeholder="输入完整提示词…">${esc(modal.content)}</textarea>
+            </div>
+          </div>
+          <div class="modal-foot">
+            <button class="btn" id="btn-cancel-modal">关闭</button>
+            <button class="btn primary" id="btn-submit-prompt">${modal.editingId ? "保存修改" : "添加指令"}</button>
           </div>
         </div>
       </div>
@@ -1761,6 +1886,7 @@ function openAddAccountModal(): Promise<void> {
     editingId: null,
     alias: "",
     note: "",
+    tags: "",
     proxyUrl: "",
     timezone: "",
     cookieText: "",
@@ -1905,6 +2031,19 @@ function bindEvents(): void {
     });
   });
 
+  document.querySelectorAll<HTMLElement>("[data-filter-tag]").forEach((el) => {
+    el.onclick = () => {
+      selectedAccountTag = el.dataset.filterTag || "";
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-pin-account]").forEach((el) => {
+    el.onclick = () => {
+      void runAction(() => api.togglePinAccount(el.dataset.pinAccount!));
+    };
+  });
+
   document.querySelectorAll<HTMLElement>("[data-edit-account]").forEach((el) => {
     el.onclick = () => {
       const acc = snapshot?.accounts.find((a) => a.id === el.dataset.editAccount);
@@ -1914,6 +2053,7 @@ function bindEvents(): void {
         editingId: acc.id,
         alias: acc.alias,
         note: acc.note,
+        tags: (acc.tags || []).join(", "),
         proxyUrl: acc.proxyUrl || "",
         timezone: acc.timezone || "",
         cookieText: "",
@@ -1950,6 +2090,38 @@ function bindEvents(): void {
 
   document.getElementById("btn-reload-muse")?.addEventListener("click", () => {
     void runAction(() => api.reloadActiveMuse());
+  });
+  document.getElementById("btn-muse-back")?.addEventListener("click", () => {
+    void runAction(() => api.navigateActiveMuse("back"));
+  });
+  document.getElementById("btn-muse-forward")?.addEventListener("click", () => {
+    void runAction(() => api.navigateActiveMuse("forward"));
+  });
+  document.getElementById("btn-muse-home")?.addEventListener("click", () => {
+    void runAction(() => api.navigateActiveMuse("home"));
+  });
+  document.getElementById("btn-muse-copy-url")?.addEventListener("click", () => {
+    void runAction(() => api.copyActiveMuseUrl());
+  });
+  document.getElementById("btn-switch-best-quota")?.addEventListener("click", () => {
+    void runAction(() => api.switchToBestQuotaAccount());
+  });
+  document.getElementById("btn-continue-best")?.addEventListener("click", () => {
+    void runAction(() => api.continueConversationOnBestAccount());
+  });
+  document.querySelectorAll<HTMLElement>("[data-run-prompt]").forEach((el) => {
+    el.onclick = (e) => {
+      const qp = (snapshot?.quickPrompts || []).find((p) => p.id === el.dataset.runPrompt);
+      if (!qp) return;
+      const autoSend = (e as MouseEvent).shiftKey;
+      void runAction(async () => {
+        const res = await api.injectTextToActiveMuse(qp.content, autoSend);
+        if (!res.ok) throw new Error(res.error || "注入失败");
+      }, autoSend ? `已发送「${qp.label}」` : `已填入「${qp.label}」到 Muse 输入框`);
+    };
+  });
+  document.getElementById("btn-manage-prompts")?.addEventListener("click", () => {
+    void openModal({ kind: "quick_prompts", editingId: null, label: "", content: "" });
   });
   document.getElementById("btn-refresh-cur-quota")?.addEventListener("click", () => {
     if (snapshot?.activeAccountId) void runAction(() => api.refreshAccountQuota(snapshot!.activeAccountId!));
@@ -2332,6 +2504,11 @@ function bindEvents(): void {
       api.updateSettings({ pauseBackgroundConnections: (e.target as HTMLInputElement).checked })
     );
   });
+  document.getElementById("set-desktop-notify")?.addEventListener("change", (e) => {
+    void runAction(() =>
+      api.updateSettings({ desktopNotifications: (e.target as HTMLInputElement).checked })
+    );
+  });
   document.getElementById("set-tray")?.addEventListener("change", (e) => {
     void runAction(() => api.updateSettings({ minimizeToTray: (e.target as HTMLInputElement).checked }));
   });
@@ -2378,6 +2555,7 @@ function bindEvents(): void {
       const proxy = (document.getElementById("m-acc-proxy") as HTMLInputElement)?.value || "";
       m.alias = (document.getElementById("m-acc-alias") as HTMLInputElement)?.value || "";
       m.note = (document.getElementById("m-acc-note") as HTMLInputElement)?.value || "";
+      m.tags = (document.getElementById("m-acc-tags") as HTMLInputElement)?.value || "";
       m.proxyUrl = proxy;
       m.timezone = (document.getElementById("m-acc-tz") as HTMLInputElement)?.value || "";
       m.cookieText = (document.getElementById("m-acc-cookie") as HTMLTextAreaElement)?.value || "";
@@ -2393,6 +2571,11 @@ function bindEvents(): void {
     document.getElementById("btn-submit-account")?.addEventListener("click", () => {
       const alias = (document.getElementById("m-acc-alias") as HTMLInputElement)?.value || "";
       const note = (document.getElementById("m-acc-note") as HTMLInputElement)?.value || "";
+      const tagsRaw = (document.getElementById("m-acc-tags") as HTMLInputElement)?.value || "";
+      const tags = tagsRaw
+        .split(/[,，、;；]+/)
+        .map((t) => t.trim())
+        .filter(Boolean);
       const proxyUrl = (document.getElementById("m-acc-proxy") as HTMLInputElement)?.value || "";
       const timezone = (document.getElementById("m-acc-tz") as HTMLInputElement)?.value || "";
       const cookieText = (document.getElementById("m-acc-cookie") as HTMLTextAreaElement)?.value || "";
@@ -2402,14 +2585,45 @@ function bindEvents(): void {
             accountId: m.editingId,
             alias,
             note,
+            tags,
             proxyUrl: proxyUrl || null,
             timezone: timezone || null,
             cookieText: cookieText || undefined,
           });
         } else {
-          await api.createAccount({ alias, note, proxyUrl, timezone, cookieText });
+          await api.createAccount({ alias, note, tags, proxyUrl, timezone, cookieText });
         }
         await openModal(null);
+      });
+    });
+  }
+
+  if (modal?.kind === "quick_prompts") {
+    const m = modal;
+    document.querySelectorAll<HTMLElement>("[data-edit-prompt]").forEach((el) => {
+      el.onclick = () => {
+        const qp = (snapshot?.quickPrompts || []).find((p) => p.id === el.dataset.editPrompt);
+        if (!qp) return;
+        m.editingId = qp.id;
+        m.label = qp.label;
+        m.content = qp.content;
+        render();
+      };
+    });
+    document.querySelectorAll<HTMLElement>("[data-delete-prompt]").forEach((el) => {
+      el.onclick = () => {
+        void runAction(() => api.deleteQuickPrompt(el.dataset.deletePrompt!));
+      };
+    });
+    document.getElementById("btn-submit-prompt")?.addEventListener("click", () => {
+      const label = (document.getElementById("m-qp-label") as HTMLInputElement)?.value || "";
+      const content = (document.getElementById("m-qp-content") as HTMLTextAreaElement)?.value || "";
+      void runAction(async () => {
+        await api.upsertQuickPrompt({ id: m.editingId || undefined, label, content });
+        m.editingId = null;
+        m.label = "";
+        m.content = "";
+        render();
       });
     });
   }

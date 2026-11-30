@@ -1,11 +1,12 @@
 import AppKit
 import Foundation
 import UniformTypeIdentifiers
+import UserNotifications
 import WebKit
 
 private let SIDEBAR_WIDTH: CGFloat = 284
 private let TOP_BAR_HEIGHT: CGFloat = 44
-private let ACCOUNT_SUBBAR_HEIGHT: CGFloat = 44
+private let ACCOUNT_SUBBAR_HEIGHT: CGFloat = 78 // 44px main subbar + 34px quick-prompt bar
 private let MAX_WARM_VIEWS = 8
 
 @MainActor
@@ -198,7 +199,7 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate {
 }
 
 @MainActor
-final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandlerWithReply, WKNavigationDelegate, WKUIDelegate {
+final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandlerWithReply, WKNavigationDelegate, WKUIDelegate, UNUserNotificationCenterDelegate {
   private var window: NSWindow!
   private var containerView: NSView!
   private var uiWebView: ShellWebView!
@@ -260,6 +261,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   func applicationDidFinishLaunching(_ notification: Notification) {
     setupMainMenu()
     setupTray()
+    setupNotifications()
     setupMainWindow()
     startTimers()
 
@@ -602,6 +604,51 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     self.statusItem = item
   }
 
+  private func setupNotifications() {
+    guard Bundle.main.bundleURL.pathExtension == "app", Bundle.main.bundleIdentifier != nil else { return }
+    let center = UNUserNotificationCenter.current()
+    center.delegate = self
+    center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+  }
+
+  private func postDesktopNotification(title: String, body: String, accountId: String) {
+    guard store.settings.desktopNotifications,
+          Bundle.main.bundleURL.pathExtension == "app",
+          Bundle.main.bundleIdentifier != nil else { return }
+    let content = UNMutableNotificationContent()
+    content.title = title
+    content.body = body
+    content.sound = .default
+    content.userInfo = ["accountId": accountId]
+    let req = UNNotificationRequest(identifier: "muse-\(accountId)-\(nowMs())", content: content, trigger: nil)
+    UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
+  }
+
+  nonisolated func userNotificationCenter(
+    _ center: UNUserNotificationCenter,
+    willPresent notification: UNNotification,
+    withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+  ) {
+    completionHandler([.banner, .sound])
+  }
+
+  nonisolated func userNotificationCenter(
+    _ center: UNUserNotificationCenter,
+    didReceive response: UNNotificationResponse,
+    withCompletionHandler completionHandler: @escaping () -> Void
+  ) {
+    let accId = response.notification.request.content.userInfo["accountId"] as? String
+    Task { @MainActor [weak self] in
+      guard let self else { return }
+      NSApp.activate(ignoringOtherApps: true)
+      self.window?.makeKeyAndOrderFront(nil)
+      if let accId, self.store.accounts.contains(where: { $0.id == accId }) {
+        _ = try? await self.selectAccount(accId)
+      }
+    }
+    completionHandler()
+  }
+
   @objc private func toggleWindow() {
     if window.isVisible && window.isKeyWindow {
       window.orderOut(nil)
@@ -809,6 +856,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       externalAgents: store.externalAgents,
       skills: store.skills,
       plugins: store.plugins,
+      quickPrompts: store.quickPrompts,
       siteAdapters: SiteAdaptersSnapshot(adapters: adapters, hasOverrides: !store.siteAdapterOverrides.isEmpty, overrideJson: ovJson),
       settings: store.settings,
       globalShortcutActive: true,
@@ -1107,10 +1155,20 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       typedEmailHints[accountId] = typed
     }
 
+    let prevBotStatus = accountBotStates[accountId] ?? "idle"
     let nextBotStatus = (obj["botStatus"] as? String) ?? "idle"
-    if accountBotStates[accountId] != nextBotStatus {
+    if prevBotStatus != nextBotStatus {
       accountBotStates[accountId] = nextBotStatus
       transientChanged = true
+      let isBackgroundOrHidden = (accountId != activeAccountId) || !NSApp.isActive || !(window?.isVisible ?? true)
+      if isBackgroundOrHidden && customWebView == nil {
+        let alias = store.accounts[idx].alias
+        if prevBotStatus == "working" && nextBotStatus == "idle" {
+          postDesktopNotification(title: "Muse 任务已完成", body: "「\(alias)」已完成回复，点击前往查看", accountId: accountId)
+        } else if nextBotStatus == "needs_auth" {
+          postDesktopNotification(title: "Muse 等待授权确认", body: "「\(alias)」正在等待点击允许执行，点击前往处理", accountId: accountId)
+        }
+      }
     }
 
     if (obj["loggedOut"] as? Bool) == true {
@@ -1370,11 +1428,64 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     probeTimer?.invalidate()
     probeTimer = Timer.scheduledTimer(withTimeInterval: 6.0, repeats: true) { [weak self] _ in
       Task { @MainActor in
-        guard let self, let id = self.activeAccountId, self.warmPool[id] != nil else { return }
-        await self.probeAccountView(id, forceQuota: false)
+        guard let self else { return }
+        if let id = self.activeAccountId, self.warmPool[id] != nil {
+          await self.probeAccountView(id, forceQuota: false)
+        }
+        // Also gently check any background warm account that is actively "working" so completion/auth notifications fire promptly
+        for (bgId, status) in self.accountBotStates where bgId != self.activeAccountId && status == "working" && self.warmPool[bgId] != nil {
+          await self.probeAccountView(bgId, forceQuota: false)
+        }
       }
     }
     restartSilentSyncTimer()
+  }
+
+  /// Picks the authenticated Muse account with the most remaining quota (base quota preferred, extra quota fallback).
+  private func bestQuotaAccount(excluding excludedId: String?) -> MuseAccountRecord? {
+    let candidates = store.accounts.filter { acc in
+      acc.id != excludedId && acc.authState != "logged_out" && accountErrors[acc.id] == nil
+    }
+    guard !candidates.isEmpty else { return nil }
+    func score(_ acc: MuseAccountRecord) -> (Int, Int, Int) {
+      // Lower tuple is better: (tier: 0=base available, 1=extra fallback, 2=unknown/depleted, pct, extraPct)
+      if let d = acc.quotaDetail {
+        if d.planValue.contains("无限") { return (0, 0, 0) }
+        if let p = d.planUsedPercent {
+          if p < 100 { return (0, p, d.extraUsedPercent ?? 50) }
+          if let e = d.extraUsedPercent, e < 100 { return (1, e, 100) }
+          return (2, 100, 100)
+        }
+        return (0, 45, 50)
+      }
+      if let pct = acc.quotaPercent {
+        // quotaPercent is remaining%
+        let used = max(0, min(100, 100 - pct))
+        return (used < 100 ? 0 : 2, used, 50)
+      }
+      return (1, 50, 50)
+    }
+    return candidates.min { a, b in score(a) < score(b) }
+  }
+
+  private func normalizeTags(_ raw: Any?) -> [String] {
+    var list: [String] = []
+    if let arr = raw as? [String] {
+      list = arr
+    } else if let str = raw as? String {
+      list = str.components(separatedBy: CharacterSet(charactersIn: ",，、;；"))
+    }
+    var out: [String] = []
+    var seen: Set<String> = []
+    for item in list {
+      let clean = String(item.trimmingCharacters(in: .whitespacesAndNewlines).prefix(16))
+      if !clean.isEmpty && !seen.contains(clean.lowercased()) {
+        seen.insert(clean.lowercased())
+        out.append(clean)
+        if out.count >= 6 { break }
+      }
+    }
+    return out
   }
 
   private func restartSilentSyncTimer() {
@@ -1503,13 +1614,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let autoAlias = rawAlias.isEmpty
       let alias = !rawAlias.isEmpty ? rawAlias : (emailHint ?? (cookies.isEmpty ? "待登录账号 \(store.accounts.count + 1)" : "Muse 账号 \(store.accounts.count + 1)"))
       let exp = cookies.isEmpty ? CookieExpirySummary(expiresAtMs: nil, sessionOnly: false) : summarizeCookieExpiry(cookies)
+      let tags = normalizeTags(p["tags"])
+      let pinned = (p["pinned"] as? Bool) ?? false
       let rec = MuseAccountRecord(
         id: id, alias: alias, email: emailHint, displayName: nil,
         note: String(((p["note"] as? String) ?? "").prefix(120)),
         createdAtMs: nowMs(), autoAlias: autoAlias, proxyUrl: proxy,
         timezone: tz.isEmpty ? nil : tz, avatarUrl: nil, quotaText: nil, quotaPercent: nil, quotaDetail: nil,
         authState: cookies.isEmpty ? "unknown" : "authenticated",
-        cookieExpiresAtMs: exp.expiresAtMs, cookieSessionOnly: exp.sessionOnly, lastSyncedAtMs: nil
+        cookieExpiresAtMs: exp.expiresAtMs, cookieSessionOnly: exp.sessionOnly, lastSyncedAtMs: nil,
+        pinned: pinned, tags: tags
       )
       store.accounts.append(rec)
       activeAccountId = id
@@ -1541,6 +1655,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         }
       }
       if let n = p["note"] as? String { store.accounts[idx].note = String(n.prefix(120)) }
+      if p.keys.contains("tags") { store.accounts[idx].tags = normalizeTags(p["tags"]) }
+      if let pin = p["pinned"] as? Bool { store.accounts[idx].pinned = pin }
       if p.keys.contains("proxyUrl") {
         let np = try normalizeAccountProxy(p["proxyUrl"] as? String)
         if store.accounts[idx].proxyUrl != np { store.accounts[idx].proxyUrl = np; needsRecreate = true }
@@ -1697,9 +1813,109 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let res = try await testAccountProxy(args.first as? String)
       return try toJsonObj(res)
 
+    case "togglePinAccount":
+      guard let id = args.first as? String,
+            let idx = store.accounts.firstIndex(where: { $0.id == id }) else { throw AppError("账号不存在") }
+      store.accounts[idx].pinned.toggle()
+      notice = store.accounts[idx].pinned ? "已置顶账号「\(store.accounts[idx].alias)」" : "已取消置顶「\(store.accounts[idx].alias)」"
+      return try toJsonObj(persistAndEmit())
+
     case "reloadActiveMuse":
       if let id = activeAccountId { warmPool[id]?.webView.reload() }
       return true
+
+    case "navigateActiveMuse":
+      let action = (args.first as? String) ?? "home"
+      guard let id = activeAccountId, let wv = warmPool[id]?.webView else { return false }
+      if action == "back" {
+        if wv.canGoBack { wv.goBack() }
+      } else if action == "forward" {
+        if wv.canGoForward { wv.goForward() }
+      } else {
+        wv.load(URLRequest(url: URL(string: "https://muse.ai/")!))
+      }
+      return true
+
+    case "copyActiveMuseUrl":
+      guard let id = activeAccountId, let wv = warmPool[id]?.webView else { throw AppError("请先选中一个 Muse 账号") }
+      let url = wv.url?.absoluteString ?? "https://muse.ai/"
+      NSPasteboard.general.clearContents()
+      NSPasteboard.general.setString(url, forType: .string)
+      notice = "已复制当前 Muse 页面链接"
+      emitSnapshot()
+      return ["url": url]
+
+    case "switchToBestQuotaAccount":
+      guard let best = bestQuotaAccount(excluding: activeAccountId) else {
+        throw AppError("暂无其他可用的已登录账号")
+      }
+      _ = try await selectAccount(best.id)
+      notice = "已切换至额度最充裕的「\(best.alias)」"
+      return try toJsonObj(persistAndEmit())
+
+    case "continueConversationOnBestAccount":
+      guard let curId = activeAccountId, let curEntry = warmPool[curId] else {
+        throw AppError("请先打开正在聊天的 Muse 账号")
+      }
+      guard let best = bestQuotaAccount(excluding: curId) else {
+        throw AppError("暂无其他可用的已登录账号可接力续聊")
+      }
+      let raw = (try? await curEntry.webView.evaluateJavaScript(MuseScripts.exportConversationJs)) as? String ?? "{}"
+      let obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
+      let msgs = (obj["messages"] as? [[String: Any]]) ?? []
+      guard !msgs.isEmpty else {
+        throw AppError("当前页面未提取到对话记录，请先在对话页使用续聊")
+      }
+      let recent = msgs.suffix(8)
+      var chunks: [String] = []
+      for m in recent {
+        let role = ((m["role"] as? String) ?? "message").uppercased()
+        let content = ((m["content"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if content.isEmpty { continue }
+        chunks.append("[\(role)]: \(String(content.prefix(900)))")
+      }
+      let joined = String(chunks.joined(separator: "\n\n").prefix(3600))
+      let handoff = """
+      以下是我在上一个会话中正在进行的上下文，请直接承接并继续协助（无需重复总结背景）：
+
+      \(joined)
+
+      ---
+      请确认已了解以上背景，接下来我继续提问：
+      """
+      NSPasteboard.general.clearContents()
+      NSPasteboard.general.setString(handoff, forType: .string)
+
+      _ = try await selectAccount(best.id)
+      if let targetEntry = warmPool[best.id] {
+        for _ in 0..<24 where !targetEntry.ready {
+          try? await Task.sleep(nanoseconds: 250_000_000)
+        }
+        try? await Task.sleep(nanoseconds: 450_000_000)
+        _ = try? await targetEntry.webView.evaluateJavaScript(MuseScripts.buildInjectComposerJs(text: handoff, autoSubmit: false))
+      }
+      notice = "已切至「\(best.alias)」并将最近对话上下文填入输入框（同时已备份到剪贴板）"
+      return try toJsonObj(persistAndEmit())
+
+    case "upsertQuickPrompt":
+      let p = (args.first as? [String: Any]) ?? [:]
+      let label = ((p["label"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let content = ((p["content"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !label.isEmpty, !content.isEmpty else { throw AppError("指令名称与内容不能为空") }
+      if let eid = p["id"] as? String, !eid.isEmpty, let idx = store.quickPrompts.firstIndex(where: { $0.id == eid }) {
+        store.quickPrompts[idx].label = String(label.prefix(20))
+        store.quickPrompts[idx].content = String(content.prefix(2000))
+      } else {
+        store.quickPrompts.append(QuickPromptRecord(id: "qp-\(UUID().uuidString.prefix(8).lowercased())", label: String(label.prefix(20)), content: String(content.prefix(2000))))
+      }
+      notice = "已保存常用指令「\(label)」"
+      return try toJsonObj(persistAndEmit())
+
+    case "deleteQuickPrompt":
+      guard let id = args.first as? String else { throw AppError("缺少指令 ID") }
+      store.quickPrompts.removeAll { $0.id == id }
+      notice = "已删除常用指令"
+      return try toJsonObj(persistAndEmit())
 
     case "openMetaAccountCenter":
       guard let id = args.first as? String else { throw AppError("缺少账号 ID") }
@@ -2169,6 +2385,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           }
         }
       }
+      if let dn = p["desktopNotifications"] as? Bool { store.settings.desktopNotifications = dn }
       if let iv = p["silentSyncIntervalMins"] as? Int { store.settings.silentSyncIntervalMins = max(0, min(120, iv)) }
       if let acu = p["autoCheckUpdates"] as? Bool { store.settings.autoCheckUpdates = acu }
       restartSilentSyncTimer()

@@ -31,6 +31,8 @@ export interface MuseDesktopApi {
     proxyUrl?: string;
     timezone?: string;
     cookieText?: string;
+    tags?: string[];
+    pinned?: boolean;
   }) => Promise<ManagerSnapshot>;
   selectAccount: (accountId: string) => Promise<ManagerSnapshot>;
   updateAccount: (payload: {
@@ -40,7 +42,10 @@ export interface MuseDesktopApi {
     proxyUrl?: string | null;
     timezone?: string | null;
     cookieText?: string;
+    tags?: string[];
+    pinned?: boolean;
   }) => Promise<ManagerSnapshot>;
+  togglePinAccount: (accountId: string) => Promise<ManagerSnapshot>;
   deleteAccount: (accountId: string) => Promise<ManagerSnapshot>;
   reorderAccounts: (orderedIds: string[]) => Promise<ManagerSnapshot>;
   clearAccountSession: (accountId: string) => Promise<ManagerSnapshot>;
@@ -51,6 +56,12 @@ export interface MuseDesktopApi {
   ) => Promise<{ count: number; format: string }>;
   testProxy: (proxyUrl: string) => Promise<ProxyTestResult>;
   reloadActiveMuse: () => Promise<void>;
+  navigateActiveMuse: (action: "back" | "forward" | "home") => Promise<void>;
+  copyActiveMuseUrl: () => Promise<{ url: string }>;
+  switchToBestQuotaAccount: () => Promise<ManagerSnapshot>;
+  continueConversationOnBestAccount: () => Promise<ManagerSnapshot>;
+  upsertQuickPrompt: (payload: { id?: string; label: string; content: string }) => Promise<ManagerSnapshot>;
+  deleteQuickPrompt: (id: string) => Promise<ManagerSnapshot>;
   openMetaAccountCenter: (accountId: string) => Promise<ManagerSnapshot>;
   openMuseSpaces: (accountId: string) => Promise<ManagerSnapshot>;
   openExternalUrl: (url: string) => Promise<void>;
@@ -194,6 +205,7 @@ export function createNativeMuseApi(): MuseDesktopApi {
     createAccount: (payload) => invoke("createAccount", payload),
     selectAccount: (accountId) => invoke("selectAccount", accountId),
     updateAccount: (payload) => invoke("updateAccount", payload),
+    togglePinAccount: (accountId) => invoke("togglePinAccount", accountId),
     deleteAccount: (accountId) => invoke("deleteAccount", accountId),
     reorderAccounts: (orderedIds) => invoke("reorderAccounts", orderedIds),
     clearAccountSession: (accountId) => invoke("clearAccountSession", accountId),
@@ -201,6 +213,12 @@ export function createNativeMuseApi(): MuseDesktopApi {
     copyAccountCookies: (accountId, format) => invoke("copyAccountCookies", accountId, format),
     testProxy: (proxyUrl) => invoke("testProxy", proxyUrl),
     reloadActiveMuse: () => invoke("reloadActiveMuse"),
+    navigateActiveMuse: (action) => invoke("navigateActiveMuse", action),
+    copyActiveMuseUrl: () => invoke("copyActiveMuseUrl"),
+    switchToBestQuotaAccount: () => invoke("switchToBestQuotaAccount"),
+    continueConversationOnBestAccount: () => invoke("continueConversationOnBestAccount"),
+    upsertQuickPrompt: (payload) => invoke("upsertQuickPrompt", payload),
+    deleteQuickPrompt: (id) => invoke("deleteQuickPrompt", id),
     openMetaAccountCenter: (accountId) => invoke("openMetaAccountCenter", accountId),
     openMuseSpaces: (accountId) => invoke("openMuseSpaces", accountId),
     openExternalUrl: (url) => invoke("openExternalUrl", url),
