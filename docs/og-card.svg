@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f7f5f0"/>
+      <stop offset="100%" stop-color="#eae6dc"/>
+    </linearGradient>
+    <linearGradient id="cardBack" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0d6efd"/>
+      <stop offset="100%" stop-color="#3b82f6"/>
+    </linearGradient>
+    <linearGradient id="mBlue" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0055e8"/>
+      <stop offset="100%" stop-color="#1680ff"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="630" fill="url(#bg)"/>
+  <g transform="translate(135 205) scale(3.4)">
+    <g transform="translate(36 27) rotate(6)">
+      <rect x="-20" y="-20" width="40" height="40" rx="10" fill="url(#cardBack)"/>
+    </g>
+    <g transform="translate(32.5 30.5) rotate(2.5)">
+      <rect x="-21" y="-21" width="42" height="42" rx="10.5" fill="#eaf2ff" stroke="#bfd9fe" stroke-width="1"/>
+    </g>
+    <g transform="translate(29 35)">
+      <rect x="-22" y="-22" width="44" height="44" rx="11" fill="#fffefc" stroke="#e4dfd4" stroke-width="1"/>
+      <path d="M-12.5 2 C-10.5 -2, -8 -7, -6.5 -7 C-5 -7, -8.5 7, -7.5 9 C-6 6, -0.5 -5, 1.5 -5 C3 -5, 0 7.5, 1 9 C2.5 6, 7 -2.5, 8.5 -2.5 C10 -2.5, 7 7, 8 8.5 C9 9.5, 12 6, 14 3"
+            fill="none" stroke="url(#mBlue)" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+  </g>
+  <text x="410" y="255" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif" font-size="64" font-weight="800" fill="#14171f">Muse Switcher</text>
+  <text x="410" y="325" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif" font-size="30" font-weight="500" fill="#475569">Native macOS Multi-Account Client for Meta Muse</text>
+  <text x="410" y="388" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif" font-size="23" fill="#0058d6">2.7 MB Swift 6 · Isolated Containers · Quota Handoff · Group Chat · SKILL.md</text>
+  <text x="410" y="452" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif" font-size="20" fill="#64748b">github.com/lucaisgrowing/muse-switcher · Open Source (MIT)</text>
+</svg>

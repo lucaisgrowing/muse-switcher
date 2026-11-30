@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Muse Switcher — Meta Muse (muse.ai) 原生 macOS 多账号客户端</title>
+  <meta name="description" content="Muse Switcher 是专为 Meta Muse (muse.ai) 打造的超轻量（仅 2.7 MB）原生 macOS 14+ 桌面客户端：OS 级多账号隔离切换、独立代理、额度追踪与跨号续聊、多号群聊协作、SKILL.md 插件中心与 AES-256-GCM 加密 WebDAV 同步。" />
+  <meta name="keywords" content="Muse Switcher, muse-switcher, Meta Muse, muse.ai, macOS 多账号切换, Muse 客户端, Muse 额度监控, Muse 多号群聊, SKILL.md, 独立代理, WebDAV 加密同步" />
+  <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large" />
+  <link rel="canonical" href="https://lucaisgrowing.github.io/muse-switcher/zh.html" />
+  <link rel="alternate" hreflang="en" href="https://lucaisgrowing.github.io/muse-switcher/" />
+  <link rel="alternate" hreflang="zh-Hans" href="https://lucaisgrowing.github.io/muse-switcher/zh.html" />
+  <link rel="alternate" hreflang="x-default" href="https://lucaisgrowing.github.io/muse-switcher/" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='8' y='8' width='48' height='48' rx='13' fill='%230058d6'/%3E%3Cpath d='M16 37 C19 31,22 25,24 25 C26 25,22 41,24 43 C26 39,33 27,36 27 C38 27,34 41,36 43 C38 39,43 30,45 30 C47 30,44 41,46 42 C47 43,50 39,52 36' fill='none' stroke='%23fff' stroke-width='4.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Muse Switcher — Meta Muse (muse.ai) 原生 macOS 多账号客户端" />
+  <meta property="og:description" content="仅 2.7 MB 的 Swift 6 原生 macOS 客户端：独立容器多号秒切、每号独立代理、额度追踪与跨号续聊、多号群聊与 SKILL.md 管理。" />
+  <meta property="og:url" content="https://lucaisgrowing.github.io/muse-switcher/zh.html" />
+  <meta property="og:image" content="https://lucaisgrowing.github.io/muse-switcher/og-card.svg" />
+  <meta property="og:site_name" content="Muse Switcher" />
+
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Muse Switcher — Meta Muse (muse.ai) 原生 macOS 多账号客户端" />
+  <meta name="twitter:description" content="仅 2.7 MB 原生 macOS 客户端：Meta Muse 多账号隔离秒切、独立代理、跨号续聊、多号群聊与加密同步。" />
+  <meta name="twitter:image" content="https://lucaisgrowing.github.io/muse-switcher/og-card.svg" />
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "SoftwareApplication",
+        "name": "Muse Switcher",
+        "alternateName": ["muse-switcher", "Muse 多账号切换器"],
+        "description": "专为 Meta Muse (muse.ai) 打造的超轻量（约 2.7 MB）原生 macOS 14+ 桌面客户端，提供 OS 级 WKWebsiteDataStore 多账号容器隔离、独立 HTTP/SOCKS5 代理、实时额度追踪与跨号续聊、多号群聊协作、SKILL.md 插件中心与 AES-256-GCM 加密 WebDAV 同步。",
+        "applicationCategory": "UtilitiesApplication",
+        "operatingSystem": "macOS 14.0+ (Apple Silicon)",
+        "softwareVersion": "1.3.0",
+        "fileSize": "2.7MB",
+        "url": "https://lucaisgrowing.github.io/muse-switcher/zh.html",
+        "downloadUrl": "https://github.com/lucaisgrowing/muse-switcher/releases/latest",
+        "codeRepository": "https://github.com/lucaisgrowing/muse-switcher",
+        "license": "https://opensource.org/licenses/MIT",
+        "inLanguage": "zh-Hans",
+        "author": {
+          "@type": "Person",
+          "name": "lucaisgrowing",
+          "url": "https://github.com/lucaisgrowing"
+        },
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        }
+      },
+      {
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "如何在 macOS 上同时使用多个 Meta Muse (muse.ai) 账号且不串号？",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Muse Switcher 为每个账号分配独立 UUID 的 macOS 原生 WKWebsiteDataStore 容器，彻底隔离 Cookie、localStorage 与 IndexedDB，支持 ⌘1–9 快捷键瞬时切换。"
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Muse Switcher 为什么只有约 2.7 MB？",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "应用完全使用 Swift 6 + AppKit 与 macOS 系统原生 WebKit 构建，不含 Electron 或内置 Chromium，内存占用更低、启动更快。"
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "同一网络下多账号切换会有风控风险吗？支持独立代理吗？",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "支持为每个账号单独绑定 HTTP CONNECT 或 SOCKS5 代理与自定义时区；若共用同一网络，默认限制最多预热 2 个最近使用账号并开启后台静默，兼顾流畅秒切与账号安全。"
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "当前 Muse 账号额度用完了怎么继续聊？",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "点击顶栏「续聊」按钮即可自动提取当前对话的最近上下文，切换到剩余额度最充裕的账号并自动填入输入框，无缝接力。"
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+
+  <style>
+    :root {
+      --bg: #f6f4ef;
+      --surface: #fffefc;
+      --surface-subtle: #f1eee7;
+      --border: #e5e0d5;
+      --text: #14171f;
+      --text-sub: #475569;
+      --text-muted: #64748b;
+      --primary: #0058d6;
+      --primary-soft: rgba(0, 88, 214, 0.09);
+      --ok: #059669;
+      --shadow: 0 10px 30px rgba(20, 23, 31, 0.06);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #111319;
+        --surface: #181c24;
+        --surface-subtle: #1e2430;
+        --border: #2a3140;
+        --text: #f3f4f6;
+        --text-sub: #cbd5e1;
+        --text-muted: #94a3b8;
+        --primary: #3b82f6;
+        --primary-soft: rgba(59, 130, 246, 0.15);
+        --ok: #34d399;
+        --shadow: 0 14px 36px rgba(0, 0, 0, 0.35);
+      }
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "SF Pro Display", "Helvetica Neue", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--primary); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .wrap { max-width: 1020px; margin: 0 auto; padding: 0 22px; }
+    header {
+      position: sticky; top: 0; z-index: 20;
+      backdrop-filter: blur(14px);
+      background: color-mix(in srgb, var(--bg) 86%, transparent);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav { height: 60px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 16px; color: var(--text); }
+    .brand:hover { text-decoration: none; }
+    .nav-links { display: flex; align-items: center; gap: 16px; font-size: 13.5px; font-weight: 550; }
+    .nav-links a { color: var(--text-sub); }
+    .nav-links a:hover { color: var(--primary); text-decoration: none; }
+    .lang-pill {
+      padding: 4px 10px; border-radius: 99px; border: 1px solid var(--border);
+      background: var(--surface); color: var(--text) !important; font-size: 12.5px;
+    }
+    .hero { padding: 62px 0 40px; text-align: center; }
+    .kicker {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 5px 12px; border-radius: 99px;
+      background: var(--primary-soft); color: var(--primary);
+      font-size: 12px; font-weight: 700; letter-spacing: 0.04em;
+      margin-bottom: 18px;
+    }
+    h1 {
+      font-size: clamp(30px, 4.6vw, 46px); font-weight: 850; letter-spacing: -0.025em;
+      line-height: 1.18; max-width: 820px; margin: 0 auto 16px;
+    }
+    .lead {
+      font-size: clamp(15px, 1.9vw, 17.5px); color: var(--text-sub);
+      max-width: 720px; margin: 0 auto 28px;
+    }
+    .cta-row { display: flex; justify-content: center; flex-wrap: wrap; gap: 12px; margin-bottom: 24px; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 8px;
+      height: 44px; padding: 0 20px; border-radius: 11px;
+      font-weight: 650; font-size: 14.5px; border: 1px solid var(--border);
+      background: var(--surface); color: var(--text); transition: transform .12s ease, border-color .15s ease;
+    }
+    .btn:hover { text-decoration: none; transform: translateY(-1px); border-color: var(--primary); }
+    .btn.primary {
+      background: linear-gradient(135deg, #0058d6, #1d7bff);
+      border-color: transparent; color: #fff; box-shadow: 0 8px 20px rgba(0, 88, 214, 0.28);
+    }
+    .btn.primary:hover { background: linear-gradient(135deg, #0047b3, #156be0); color: #fff; }
+    .metrics {
+      display: flex; justify-content: center; flex-wrap: wrap; gap: 10px 22px;
+      font-size: 13px; color: var(--text-muted);
+    }
+    .metrics strong { color: var(--text); }
+    .tldr {
+      margin: 26px auto 0; max-width: 860px; text-align: left;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+      padding: 20px 24px; box-shadow: var(--shadow);
+    }
+    .tldr-title { font-size: 12px; font-weight: 800; letter-spacing: 0.05em; color: var(--primary); margin-bottom: 6px; }
+    .tldr p { font-size: 14.5px; color: var(--text-sub); }
+    section { padding: 38px 0; }
+    h2 { font-size: 25px; font-weight: 800; letter-spacing: -0.02em; margin-bottom: 8px; }
+    .sec-sub { color: var(--text-muted); font-size: 14.5px; margin-bottom: 22px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 16px; }
+    .card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 15px;
+      padding: 20px; box-shadow: var(--shadow);
+    }
+    .card h3 { font-size: 16px; font-weight: 750; margin-bottom: 8px; }
+    .card p { font-size: 13.8px; color: var(--text-sub); }
+    .tag {
+      display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 8px;
+      border-radius: 99px; background: var(--primary-soft); color: var(--primary); margin-bottom: 10px;
+    }
+    .table-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 15px; box-shadow: var(--shadow); }
+    table { width: 100%; border-collapse: collapse; font-size: 13.8px; }
+    th, td { padding: 13px 16px; text-align: left; border-bottom: 1px solid var(--border); }
+    th { background: var(--surface-subtle); font-weight: 700; font-size: 13px; }
+    tr:last-child td { border-bottom: none; }
+    .yes { color: var(--ok); font-weight: 700; }
+    .faq-list { display: grid; gap: 12px; }
+    details {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 13px; padding: 15px 18px;
+    }
+    summary { font-weight: 700; font-size: 14.8px; cursor: pointer; list-style: none; }
+    summary::-webkit-details-marker { display: none; }
+    details p { margin-top: 9px; font-size: 13.8px; color: var(--text-sub); }
+    footer {
+      margin-top: 28px; padding: 28px 0 44px; border-top: 1px solid var(--border);
+      font-size: 13px; color: var(--text-muted);
+    }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em;
+      padding: 1px 5px; border-radius: 5px; background: var(--surface-subtle);
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap nav">
+      <a class="brand" href="https://lucaisgrowing.github.io/muse-switcher/zh.html">
+        <svg width="28" height="28" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <rect x="16" y="8" width="40" height="40" rx="10" transform="rotate(6 36 28)" fill="#1d7bff"/>
+          <rect x="8" y="13" width="44" height="44" rx="11" fill="#fffefc" stroke="#cbd5e1" stroke-width="1.5"/>
+          <path d="M16 37 C18.5 32.5,21 27.5,22.5 27.5 C24 27.5,20.5 41.5,21.5 43.5 C23 40.5,28.5 29.5,30.5 29.5 C32 29.5,29 42,30 43.5 C31.5 40.5,36 32,37.5 32 C39 32,36 41.5,37 43 C38 44,41 40.5,43 37.5" stroke="#0058d6" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span>Muse Switcher</span>
+      </a>
+      <nav class="nav-links" aria-label="主导航">
+        <a href="#features">核心功能</a>
+        <a href="#compare">对比优势</a>
+        <a href="#faq">常见问题</a>
+        <a href="https://github.com/lucaisgrowing/muse-switcher" target="_blank" rel="noopener">GitHub</a>
+        <a class="lang-pill" href="index.html">English</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="hero">
+      <div class="kicker">Swift 6 原生 · 仅 2.7 MB · 无 Electron · macOS 14+</div>
+      <h1>在一个原生桌面里，并行驾驭多个 Meta Muse</h1>
+      <p class="lead">
+        <strong>Muse Switcher</strong> 是专为 <strong>Meta Muse（muse.ai）</strong> 打造的超轻量开源 macOS 客户端。独立容器彻底防串号、每号独立代理、额度实时监控与跨号无缝续聊、多号群聊协作及 <code>SKILL.md</code> 插件管理一应俱全。
+      </p>
+      <div class="cta-row">
+        <a class="btn primary" href="https://github.com/lucaisgrowing/muse-switcher/releases/latest" target="_blank" rel="noopener">下载 macOS 安装包 v1.3.0 (.dmg)</a>
+        <a class="btn" href="https://github.com/lucaisgrowing/muse-switcher" target="_blank" rel="noopener">查看 GitHub 开源仓库</a>
+      </div>
+      <div class="metrics">
+        <span><strong>2.7 MB</strong> 原生轻量体积</span>
+        <span><strong>macOS 14+</strong> Apple Silicon</span>
+        <span><strong>AES-256-GCM</strong> 端到端加密</span>
+        <span><strong>MIT</strong> 开源免费</span>
+      </div>
+
+      <aside class="tldr" aria-label="产品简介">
+        <div class="tldr-title">一句话了解 Muse Switcher</div>
+        <p>
+          告别在浏览器里反复切配置、清 Cookie 与串号。Muse Switcher 基于 macOS 14+ 原生 <code>WKWebsiteDataStore(forIdentifier:)</code> 为每个 Meta Muse 账号提供独立隔离容器、独立 HTTP/SOCKS5 代理与时区，并内置实时额度监控、一键切最充裕号、跨号带上下文续聊、后台任务完成系统通知与多账号群聊协作。
+        </p>
+      </aside>
+    </section>
+
+    <section id="features">
+      <h2>专为 Meta Muse 重度用户打磨</h2>
+      <p class="sec-sub">从多号隔离、额度接力到快捷指令与多 Agent 群聊，一切围绕真实高频工作流设计。</p>
+      <div class="grid">
+        <article class="card">
+          <span class="tag">隔离与秒切</span>
+          <h3>OS 级独立容器 &amp; 低风控预热秒切</h3>
+          <p>每个账号独占独立 Cookie 与存储容器，支持 <code>⌘1–9</code> 秒切、账号分组标签与置顶；支持自定义同网络预热上限（默认 2 个）与独立代理，兼顾流畅度与账号安全。</p>
+        </article>
+        <article class="card">
+          <span class="tag">额度与续聊</span>
+          <h3>实时额度追踪 &amp; 一键跨号续聊</h3>
+          <p>自动同步基础套餐进度、重置日期与额外额度。额度将满时一键切到余量最充裕的账号，或点击「续聊」自动提取当前对话上下文并无缝接入新号继续任务。</p>
+        </article>
+        <article class="card">
+          <span class="tag">Muse 效率工具栏</span>
+          <h3>快捷导航、Spaces 与常用指令胶囊</h3>
+          <p>顶栏集成后退、前进、回到首页、直达 <strong>Muse Spaces</strong> 与复制页面链接；内置可自定义常用 Prompt 胶囊栏（点击填入，Shift+点击直接发送）。</p>
+        </article>
+        <article class="card">
+          <span class="tag">原生系统通知</span>
+          <h3>后台任务完成与授权确认提醒</h3>
+          <p>Muse 跑长调研或操作云端浏览器时可切号或最小化到托盘，回复完成或弹出「允许执行」授权时发送 macOS 原生系统通知，点击直达对应账号。</p>
+        </article>
+        <article class="card">
+          <span class="tag">多号协同</span>
+          <h3>多账号群聊编排（含外部 API / CLI）</h3>
+          <p>把多个 Muse 账号与 OpenAI 兼容 API（OpenAI / DeepSeek / Ollama）及本地 CLI（Claude Code / Codex CLI）拉进同一群聊，支持并行、评审流与 A2A 接力及 <code>@Muse</code> 自动选号。</p>
+        </article>
+        <article class="card">
+          <span class="tag">扩展与同步</span>
+          <h3>SKILL.md、插件中心与 WebDAV 加密同步</h3>
+          <p>兼容标准 <code>SKILL.md</code> 与页内 <code>/slash</code> 补全、安全自动审批、Markdown 对话导出；支持 <code>.musebackup</code> 与坚果云 / Nextcloud / NAS WebDAV 端到端加密同步及应用内一键更新。</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="compare">
+      <h2>方案对比</h2>
+      <p class="sec-sub">相比浏览器多开或 Electron 壳，原生 Swift 6 架构更轻、更快、更省电。</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>能力对比</th>
+              <th>Muse Switcher (v1.3.0)</th>
+              <th>浏览器多配置</th>
+              <th>Electron 套壳客户端</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>安装包体积</td>
+              <td class="yes">约 2.7 MB（原生 Swift 6）</td>
+              <td>500+ MB</td>
+              <td>180–350 MB</td>
+            </tr>
+            <tr>
+              <td>单账号独立代理与时区</td>
+              <td class="yes">原生支持 HTTP / SOCKS5</td>
+              <td>需额外装插件</td>
+              <td>通常仅全局代理</td>
+            </tr>
+            <tr>
+              <td>额度追踪与跨号带上下文续聊</td>
+              <td class="yes">自动同步 + 一键续聊</td>
+              <td>需手动逐个查看</td>
+              <td>不支持</td>
+            </tr>
+            <tr>
+              <td>多账号群聊与 SKILL.md 扩展</td>
+              <td class="yes">内置完整编排与插件中心</td>
+              <td>不支持</td>
+              <td>不支持</td>
+            </tr>
+            <tr>
+              <td>端到端加密 WebDAV 备份同步</td>
+              <td class="yes">内置 AES-256-GCM 加密</td>
+              <td>绑定浏览器厂商云</td>
+              <td>极少支持</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="faq">
+      <h2>常见问题</h2>
+      <p class="sec-sub">关于多账号隔离、代理防风控、续聊与数据安全。</p>
+      <div class="faq-list">
+        <details open>
+          <summary>如何在 macOS 上同时使用多个 Meta Muse (muse.ai) 账号且不串号？</summary>
+          <p>Muse Switcher 为每个账号分配独立 UUID 的 macOS 原生 <code>WKWebsiteDataStore</code> 容器，Cookie、localStorage 与 IndexedDB 彻底物理隔离，支持 <code>⌘1–9</code> 快捷键瞬时切号。</p>
+        </details>
+        <details>
+          <summary>Muse Switcher 为什么只有约 2.7 MB？</summary>
+          <p>完全采用 Swift 6 + AppKit 与 macOS 系统 WebKit 引擎编译，零 Electron / Chromium 冗余，内存占用远低于多开浏览器。</p>
+        </details>
+        <details>
+          <summary>同一网络下多账号切换会有风控风险吗？支持独立代理吗？</summary>
+          <p>最稳妥的方式是在账号配置里为不同号填入独立 HTTP/SOCKS5 代理端口；若未配置独立代理，默认最多只预热最近使用的 2 个账号并开启后台静默，可在偏好设置中自由调整为单号或更多。</p>
+        </details>
+        <details>
+          <summary>当前 Muse 账号额度用完了怎么继续聊？</summary>
+          <p>点击顶栏「续聊」按钮，软件会自动提取当前对话的最近上下文，切换到剩余额度最充裕的账号并自动填入输入框（同时备份到剪贴板），直接接着聊即可。</p>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap" style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px;width:100%">
+      <span>Muse Switcher · MIT 开源协议 · 面向 Meta Muse (muse.ai) 的独立开源 macOS 客户端</span>
+      <span>
+        <a href="https://github.com/lucaisgrowing/muse-switcher" target="_blank" rel="noopener">GitHub</a> ·
+        <a href="https://github.com/lucaisgrowing/muse-switcher/releases" target="_blank" rel="noopener">下载全部版本</a> ·
+        <a href="llms.txt">llms.txt</a> ·
+        <a href="index.html">English</a>
+      </span>
+    </div>
+  </footer>
+</body>
+</html>
