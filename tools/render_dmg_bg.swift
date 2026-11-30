@@ -65,7 +65,7 @@ if let rGrad = CGGradient(colorsSpace: cs, colors: glowColors, locations: [0.0, 
   ctx.drawRadialGradient(
     rGrad,
     startCenter: CGPoint(x: widthPt * 0.5, y: 205),
-    startRadius: 10,
+    startRadius: 0,
     endCenter: CGPoint(x: widthPt * 0.5, y: 205),
     endRadius: 230,
     options: []
@@ -118,12 +118,16 @@ ctx.setLineCap(.round)
 ctx.setLineJoin(.round)
 ctx.strokePath()
 
-// Helper for drawing text in flipped coordinates
+// Helper for drawing upright text inside our top-left flipped CGContext
 func drawCenteredText(_ text: String, at center: CGPoint, font: NSFont, color: NSColor) {
   let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
   let str = NSAttributedString(string: text, attributes: attrs)
   let sz = str.size()
-  str.draw(at: NSPoint(x: center.x - sz.width / 2, y: center.y - sz.height / 2))
+  ctx.saveGState()
+  ctx.translateBy(x: center.x, y: center.y)
+  ctx.scaleBy(x: 1, y: -1)
+  str.draw(at: NSPoint(x: -sz.width / 2, y: -sz.height / 2))
+  ctx.restoreGState()
 }
 
 let titleText = versionLabel.isEmpty ? "Muse Switcher · macOS" : "Muse Switcher  v\(versionLabel)"
