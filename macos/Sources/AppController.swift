@@ -24,12 +24,13 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate {
   let webView: WKWebView
   let dataStore: WKWebsiteDataStore
   var ready: Bool = false
+  var hasPaintedOnce: Bool = false
   var isForeground: Bool = false
-  var mediaSuspended: Bool = false
   var bgSuspended: Bool = false
   var suspendTask: Task<Void, Never>?
   var lastUsedMs: Int64 = nowMs()
   var failRetryCount: Int = 0
+  private var popupWindows: [NSWindow] = []
   weak var controller: AppController?
 
   init(accountId: String, account: MuseAccountRecord, frame: NSRect, controller: AppController) {
@@ -47,6 +48,8 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate {
     let cfg = WKWebViewConfiguration()
     cfg.websiteDataStore = store
     cfg.preferences.javaScriptCanOpenWindowsAutomatically = true
+    cfg.preferences.isElementFullscreenEnabled = true
+    cfg.mediaTypesRequiringUserActionForPlayback = []
     let ucc = WKUserContentController()
     if let tz = account.timezone, !tz.isEmpty {
       ucc.addUserScript(WKUserScript(source: MuseScripts.timezoneOverrideJs(tz), injectionTime: .atDocumentStart, forMainFrameOnly: false))
@@ -74,16 +77,19 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate {
       guard let self, let ctrl = self.controller else { return }
       await ctrl.syncPluginsToView(self)
       await ctrl.probeAccountView(accId, forceQuota: false)
-      // Staged hydration probes so Turbopack quota & identity populate immediately after load
-      for delayNs: UInt64 in [1_400_000_000, 2_400_000_000] {
-        try? await Task.sleep(nanoseconds: delayNs)
-        guard ctrl.isWarmViewCurrent(accId, view: self) else { break }
-        let needsQuota = ctrl.accountMissingQuotaOrEmail(accId)
-        if !needsQuota && !ctrl.isActiveAccount(accId) { break }
-        await ctrl.probeAccountView(accId, forceQuota: needsQuota)
+      // Give WebKit ~1.4s to paint its real first frame behind uiWebView, then mark hasPaintedOnce
+      // so background views can safely hide (0% GPU burn in background, instant reveal on switch!)
+      try? await Task.sleep(nanoseconds: 1_400_000_000)
+      guard ctrl.isWarmViewCurrent(accId, view: self) else { return }
+      self.hasPaintedOnce = true
+      if !self.isForeground {
+        ctrl.layoutWebViews()
+      }
+      if ctrl.accountMissingQuotaOrEmail(accId) || ctrl.isActiveAccount(accId) {
+        await ctrl.probeAccountView(accId, forceQuota: ctrl.accountMissingQuotaOrEmail(accId))
       }
       if ctrl.isWarmViewCurrent(accId, view: self) && !self.isForeground {
-        ctrl.scheduleBackgroundHibernate(for: self, delaySeconds: 2.0)
+        ctrl.scheduleBackgroundHibernate(for: self, delaySeconds: 1.5)
       }
     }
   }
@@ -98,6 +104,7 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate {
 
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
     ready = false
+    hasPaintedOnce = false
     guard let ctrl = controller else { return }
     if isForeground || ctrl.isActiveAccount(accountId) {
       webView.load(URLRequest(url: URL(string: "https://muse.ai/")!))
@@ -110,6 +117,7 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate {
     let nsErr = error as NSError
     if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled { return }
     ready = false
+    hasPaintedOnce = false
     guard let ctrl = controller else { return }
     if isForeground || ctrl.isActiveAccount(accountId) {
       if failRetryCount < 1 {
@@ -122,21 +130,70 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
       }
     } else {
-      // Discard failed background prewarm so clicking the account starts a clean fresh load instead of showing blank
       ctrl.evictBrokenWarmView(accountId, view: self)
     }
   }
 
-  func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-    if let url = navigationAction.request.url {
-      let host = (url.host ?? "").lowercased()
-      if host == "muse.ai" || host.hasSuffix(".muse.ai") || host == "meta.com" || host.hasSuffix(".meta.com") || host == "facebook.com" || host.hasSuffix(".facebook.com") {
-        webView.load(URLRequest(url: url))
-      } else {
-        NSWorkspace.shared.open(url)
-      }
+  func webView(
+    _ webView: WKWebView,
+    requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+    initiatedByFrame frame: WKFrameInfo,
+    type: WKMediaCaptureType,
+    decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void
+  ) {
+    let host = origin.host.lowercased()
+    if host == "muse.ai" || host.hasSuffix(".muse.ai") || host == "meta.com" || host.hasSuffix(".meta.com") {
+      decisionHandler(.grant)
+    } else {
+      decisionHandler(.prompt)
     }
-    return nil
+  }
+
+  func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+    let url = navigationAction.request.url
+    let host = (url?.host ?? "").lowercased()
+    let isMuseOrAuth = url == nil
+      || url?.absoluteString == "about:blank"
+      || host == "muse.ai" || host.hasSuffix(".muse.ai")
+      || host == "meta.com" || host.hasSuffix(".meta.com")
+      || host == "facebook.com" || host.hasSuffix(".facebook.com")
+      || host.contains("google.com") || host.contains("apple.com")
+
+    if !isMuseOrAuth, let externalUrl = url {
+      NSWorkspace.shared.open(externalUrl)
+      return nil
+    }
+
+    // Open Muse cloud browser / OAuth / sub-window in a real isolated popup window sharing this account's dataStore & proxy
+    configuration.mediaTypesRequiringUserActionForPlayback = []
+    configuration.preferences.isElementFullscreenEnabled = true
+    let w = max(640, CGFloat(windowFeatures.width?.doubleValue ?? 1080))
+    let h = max(520, CGFloat(windowFeatures.height?.doubleValue ?? 740))
+    let popWin = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: w, height: h),
+      styleMask: [.titled, .closable, .miniaturizable, .resizable],
+      backing: .buffered,
+      defer: false
+    )
+    popWin.title = "Muse · 独立窗口"
+    popWin.center()
+    popWin.isReleasedWhenClosed = false
+    let popWv = WKWebView(frame: popWin.contentView?.bounds ?? NSRect(x: 0, y: 0, width: w, height: h), configuration: configuration)
+    popWv.autoresizingMask = [.width, .height]
+    popWv.customUserAgent = webView.customUserAgent
+    popWv.uiDelegate = self
+    popWin.contentView = popWv
+    popWin.makeKeyAndOrderFront(nil)
+    popupWindows.removeAll { !$0.isVisible }
+    popupWindows.append(popWin)
+    return popWv
+  }
+
+  func webViewDidClose(_ webView: WKWebView) {
+    if let win = popupWindows.first(where: { $0.contentView === webView }) {
+      win.close()
+      popupWindows.removeAll { $0 === win }
+    }
   }
 }
 
@@ -213,14 +270,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       }
     }
 
-    // Startup: refresh cookie expiry for all accounts immediately, then prewarm remaining authenticated accounts
-    // in warmPool for instant (<50ms) switching, and finally sync any remaining cold accounts.
+    // Startup: refresh cookie expiry immediately; give the foreground account 4s of full network/CPU priority
+    // before gently prewarming eligible peers and syncing any remaining missing cold metadata.
     Task { @MainActor [weak self] in
       guard let self else { return }
       await self.refreshAllCookieExpiries()
-      try? await Task.sleep(nanoseconds: 1_500_000_000)
+      try? await Task.sleep(nanoseconds: 4_000_000_000)
       guard !self.isQuitting else { return }
       await self.prewarmEligibleColdAccounts()
+      try? await Task.sleep(nanoseconds: 5_000_000_000)
       guard !self.isQuitting else { return }
       await self.syncMissingColdAccounts()
     }
@@ -654,25 +712,26 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     }
   }
 
-  /// Ensures a freshly revealed warm view actually has painted content; if blank/stalled, auto-heals via reload.
+  /// Only reloads if a foreground view is genuinely stuck on about:blank or empty after settling (never interrupts active hydration).
   private func verifyForegroundHealth(_ accountId: String, entry: WarmMuseView) {
     Task { @MainActor [weak self, weak entry] in
-      try? await Task.sleep(nanoseconds: 450_000_000)
+      try? await Task.sleep(nanoseconds: 4_500_000_000)
       guard let self, let entry, !self.isQuitting,
             self.warmPool[accountId] === entry,
-            entry.isForeground else { return }
+            entry.isForeground,
+            !entry.webView.isLoading else { return }
       let urlStr = entry.webView.url?.absoluteString ?? ""
       if urlStr.isEmpty || urlStr == "about:blank" {
         entry.ready = false
+        entry.hasPaintedOnce = false
         entry.webView.load(URLRequest(url: URL(string: "https://muse.ai/")!))
         return
       }
-      if !entry.webView.isLoading {
-        let len = (try? await entry.webView.evaluateJavaScript("(document.body && document.body.innerText || '').trim().length")) as? Int ?? -1
-        if len == 0 {
-          entry.ready = false
-          entry.webView.load(URLRequest(url: URL(string: "https://muse.ai/")!))
-        }
+      let len = (try? await entry.webView.evaluateJavaScript("(document.body && document.body.innerText || '').trim().length")) as? Int ?? -1
+      if len == 0 {
+        entry.ready = false
+        entry.hasPaintedOnce = false
+        entry.webView.load(URLRequest(url: URL(string: "https://muse.ai/")!))
       }
     }
   }
@@ -687,14 +746,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       if entry.webView.frame != visibleFrame {
         entry.webView.frame = visibleFrame
       }
-      // Critical macOS WKWebView fix: NEVER keep prewarming/background views with isHidden=true,
-      // which stalls WebKit's GPU compositor and causes permanent blank white screens upon reveal!
-      // Instead, stack inactive views `.below` opaque `uiWebView` so they paint fully off-screen.
-      if entry.webView.isHidden {
-        entry.webView.isHidden = false
-      }
       let becameForeground = shouldShow && !entry.isForeground
       if shouldShow {
+        if entry.webView.isHidden {
+          entry.webView.isHidden = false
+        }
         if entry.webView.superview == nil || !entry.isForeground {
           containerView.addSubview(entry.webView, positioned: .above, relativeTo: uiWebView)
         }
@@ -710,14 +766,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           containerView.addSubview(entry.webView, positioned: .below, relativeTo: uiWebView)
         }
         entry.isForeground = false
+        // Keep isHidden = false ONLY during initial off-screen paint so WebKit allocates its GPU surface;
+        // once hasPaintedOnce == true, hide it to drop background GPU/CPU usage to ~0% (instant reveal on switch!).
+        let shouldHide = entry.hasPaintedOnce
+        if entry.webView.isHidden != shouldHide {
+          entry.webView.isHidden = shouldHide
+        }
         if entry.ready && !entry.bgSuspended && entry.suspendTask == nil && store.settings.pauseBackgroundConnections {
           scheduleBackgroundHibernate(for: entry, delaySeconds: 2.0)
         }
-      }
-      let wantSuspended = !shouldShow
-      if entry.mediaSuspended != wantSuspended {
-        entry.mediaSuspended = wantSuspended
-        entry.webView.setAllMediaPlaybackSuspended(wantSuspended, completionHandler: nil)
       }
     }
   }
@@ -852,8 +909,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       containerView.addSubview(entry.webView, positioned: .above, relativeTo: uiWebView)
     } else {
       entry.isForeground = false
-      entry.mediaSuspended = true
-      entry.webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
       containerView.addSubview(entry.webView, positioned: .below, relativeTo: uiWebView)
     }
 
@@ -1313,7 +1368,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
   private func startTimers() {
     probeTimer?.invalidate()
-    probeTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
+    probeTimer = Timer.scheduledTimer(withTimeInterval: 6.0, repeats: true) { [weak self] _ in
       Task { @MainActor in
         guard let self, let id = self.activeAccountId, self.warmPool[id] != nil else { return }
         await self.probeAccountView(id, forceQuota: false)

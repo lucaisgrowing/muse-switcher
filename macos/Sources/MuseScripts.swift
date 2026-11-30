@@ -66,8 +66,8 @@ enum MuseScripts {
   })();
   """#
 
-  /// Safe background quiet mode: suppresses noisy background analytics/telemetry/heartbeat fetch calls
-  /// while a warm view sits behind the UI, without ever touching WebSocket/EventSource prototypes or breaking rendering.
+  /// Ultra-safe background quiet mode: ONLY suppresses pure third-party analytics/telemetry beacons
+  /// while a warm view is hidden; never touches first-party muse.ai APIs, heartbeats, WebSockets, or EventSource.
   static let backgroundSuspendInitJs: String = #"""
   (() => {
     try {
@@ -75,7 +75,7 @@ enum MuseScripts {
       window.__museBgSuspendInstalled = true;
       window.__museBgSuspended = false;
 
-      const BG_NOISE_FETCH_RE = /google-analytics|googletagmanager|\/_mp\/|\/cdn-cgi\/rum|\/otlp\/|\/pixel\/|\/unread-count|\/consent\/status|\/client-ip|\/api\/falco|\/heartbeat|\/ping\b|\/telemetry/i;
+      const BG_NOISE_FETCH_RE = /google-analytics|googletagmanager|\/cdn-cgi\/rum|\/otlp\/|\/pixel\//i;
 
       if (typeof window.fetch === 'function') {
         const prevFetch = window.fetch.bind(window);
@@ -96,9 +96,6 @@ enum MuseScripts {
         const next = Boolean(suspend);
         if (next === window.__museBgSuspended) return;
         window.__museBgSuspended = next;
-        if (!next) {
-          try { window.dispatchEvent(new Event('resize')); } catch (_) {}
-        }
       };
     } catch (_) {}
   })();
@@ -816,8 +813,11 @@ enum MuseScripts {
         }
         if (!target) return window.__museApiAvatar || window.__museAvatarData || '';
         const isVideo = target.tagName === 'VIDEO';
-        const srcKey = (target.currentSrc || target.src || target.poster || '') + (isVideo ? ('@' + Math.floor((target.currentTime || 0) * 2)) : '');
-        if (!isVideo && srcKey && window.__museAvatarKey === srcKey && window.__museAvatarData) return window.__museAvatarData;
+        const baseSrc = target.currentSrc || target.src || target.poster || (isVideo ? 'live-video' : '');
+        const nowTs = Date.now();
+        if (window.__museAvatarData && window.__museAvatarKey === baseSrc && (!isVideo || (nowTs - (window.__museAvatarAt || 0) < 300000))) {
+          return window.__museAvatarData;
+        }
         try {
           const sw = isVideo ? target.videoWidth : target.naturalWidth;
           const sh = isVideo ? target.videoHeight : target.naturalHeight;
@@ -836,7 +836,8 @@ enum MuseScripts {
           let dataUrl = canvas.toDataURL('image/webp', 0.85);
           if (!dataUrl || !dataUrl.startsWith('data:image/') || dataUrl.length < 32) dataUrl = canvas.toDataURL('image/png');
           if (dataUrl && dataUrl.startsWith('data:image/') && dataUrl.length < 60000) {
-            window.__museAvatarKey = srcKey;
+            window.__museAvatarKey = baseSrc;
+            window.__museAvatarAt = nowTs;
             window.__museAvatarData = dataUrl;
             return dataUrl;
           }
