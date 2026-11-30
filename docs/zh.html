@@ -146,12 +146,12 @@
                 <span class="mac-tag">调研</span>
                 <span class="mac-tag">备用</span>
               </div>
-              <div class="mock-card active" data-mock="misa">
+              <div class="mock-card active" data-mock="muse1">
                 <div class="mock-card-head">
-                  <div class="mock-av" style="background:linear-gradient(135deg,#0058d6,#2589ff)">M</div>
+                  <div class="mock-av" style="background:linear-gradient(135deg,#0058d6,#2589ff)">1</div>
                   <div style="flex:1;min-width:0">
-                    <div class="mock-name-row"><span>Misa</span><span class="mock-pill ok">在线</span><span class="mock-kbd">⌘1</span></div>
-                    <div class="mock-sub">misa@gmail.com · 主力</div>
+                    <div class="mock-name-row"><span>Muse 1</span><span class="mock-pill ok">在线</span><span class="mock-kbd">⌘1</span></div>
+                    <div class="mock-sub">muse1@example.com · 主力</div>
                   </div>
                 </div>
                 <div class="mock-quota">
@@ -160,12 +160,12 @@
                 </div>
                 <div class="mock-compact-bar"><div class="mock-q-bar"><div class="mock-q-fill" style="width:42%"></div></div><span>免费版 42%</span></div>
               </div>
-              <div class="mock-card" data-mock="jenny">
+              <div class="mock-card" data-mock="muse2">
                 <div class="mock-card-head">
-                  <div class="mock-av" style="background:linear-gradient(135deg,#059669,#10b981)">J</div>
+                  <div class="mock-av" style="background:linear-gradient(135deg,#059669,#10b981)">2</div>
                   <div style="flex:1;min-width:0">
-                    <div class="mock-name-row"><span>Jenny</span><span class="mock-pill">秒切</span><span class="mock-kbd">⌘2</span></div>
-                    <div class="mock-sub">jenny@gmail.com · 调研</div>
+                    <div class="mock-name-row"><span>Muse 2</span><span class="mock-pill">秒切</span><span class="mock-kbd">⌘2</span></div>
+                    <div class="mock-sub">muse2@example.com · 调研</div>
                   </div>
                 </div>
                 <div class="mock-quota">
@@ -174,12 +174,12 @@
                 </div>
                 <div class="mock-compact-bar"><div class="mock-q-bar"><div class="mock-q-fill" style="width:8%"></div></div><span>基础已满 · 额外 8%</span></div>
               </div>
-              <div class="mock-card" data-mock="zelda">
+              <div class="mock-card" data-mock="muse3">
                 <div class="mock-card-head">
-                  <div class="mock-av" style="background:linear-gradient(135deg,#4f46e5,#6366f1)">Z</div>
+                  <div class="mock-av" style="background:linear-gradient(135deg,#4f46e5,#6366f1)">3</div>
                   <div style="flex:1;min-width:0">
-                    <div class="mock-name-row"><span>Zelda</span><span class="mock-pill ok">独立代理</span><span class="mock-kbd">⌘3</span></div>
-                    <div class="mock-sub">zelda@gmail.com · 备用</div>
+                    <div class="mock-name-row"><span>Muse 3</span><span class="mock-pill ok">独立代理</span><span class="mock-kbd">⌘3</span></div>
+                    <div class="mock-sub">muse3@example.com · 备用</div>
                   </div>
                 </div>
                 <div class="mock-quota">
@@ -198,7 +198,7 @@
                 <span class="mac-sub-btn">←</span>
                 <span class="mac-sub-btn">→</span>
                 <span class="mac-sub-btn">首页</span>
-                <strong id="mock-stage-title" style="margin-left:4px">Misa</strong>
+                <strong id="mock-stage-title" style="margin-left:4px">Muse 1</strong>
                 <span style="flex:1"></span>
                 <span class="mac-sub-btn highlight" id="mock-best-btn">⚡ 最充裕号</span>
                 <span class="mac-sub-btn">↪ 续聊</span>
@@ -216,8 +216,8 @@
                 <div style="display:flex;flex-direction:column;gap:12px">
                   <div class="mock-msg user" id="mock-q">帮我把今天调研的 3 个方案整理成对比表格，并给出落地优先级建议。</div>
                   <div class="mock-msg bot">
-                    <div class="mock-msg-meta"><span id="mock-bot-label">Misa · 独立容器已隔离</span></div>
-                    <div id="mock-a">已整理完毕！当前账号剩余基础额度 58%，若稍后额度用尽可直接点击顶栏「↪ 续聊」自动带上下文切换至余量最充裕的 Zelda 继续任务。</div>
+                    <div class="mock-msg-meta"><span id="mock-bot-label">Muse 1 · 独立容器已隔离</span></div>
+                    <div id="mock-a">已整理完毕！当前账号剩余基础额度 58%，若稍后额度用尽可直接点击顶栏「↪ 续聊」自动带上下文切换至余量最充裕的 Muse 3 继续任务。</div>
                   </div>
                 </div>
                 <div class="mock-composer">
@@ -228,7 +228,7 @@
             </div>
           </div>
         </div>
-        <div class="showcase-caption">试着点击左侧 Misa / Jenny / Zelda 卡片，体验原生叠卡切换交互</div>
+        <div class="showcase-caption">试着点击左侧 Muse 1 / Muse 2 / Muse 3 卡片，体验原生叠卡切换交互</div>
       </div>
     </section>
 
@@ -370,23 +370,23 @@
 
   <script>
     const MOCK = {
-      misa: {
-        title: "Misa",
-        bot: "Misa · 独立容器已隔离",
+      muse1: {
+        title: "Muse 1",
+        bot: "Muse 1 · 独立容器已隔离",
         best: "⚡ 最充裕号",
         q: "帮我把今天调研的 3 个方案整理成对比表格，并给出落地优先级建议。",
-        a: "已整理完毕！当前账号剩余基础额度 58%，若稍后额度用尽可直接点击顶栏「↪ 续聊」自动带上下文切换至余量最充裕的 Zelda 继续任务。"
+        a: "已整理完毕！当前账号剩余基础额度 58%，若稍后额度用尽可直接点击顶栏「↪ 续聊」自动带上下文切换至余量最充裕的 Muse 3 继续任务。"
       },
-      jenny: {
-        title: "Jenny",
-        bot: "Jenny · 预热容器秒切 (<50ms)",
+      muse2: {
+        title: "Muse 2",
+        bot: "Muse 2 · 预热容器秒切 (<50ms)",
         best: "⚡ 额度将满 · 切充裕号",
         q: "继续分析竞品在 macOS 原生客户端上的核心差异点。",
-        a: "检测到 Jenny 基础额度已达 100%（当前正在消耗额外额度 8%）。点一下上方高亮的「切充裕号」或「↪ 续聊」即可无缝切到 Zelda。"
+        a: "检测到 Muse 2 基础额度已达 100%（当前正在消耗额外额度 8%）。点一下上方高亮的「切充裕号」或「↪ 续聊」即可无缝切到 Muse 3。"
       },
-      zelda: {
-        title: "Zelda",
-        bot: "Zelda · 独立 SOCKS5 代理已连通",
+      muse3: {
+        title: "Muse 3",
+        bot: "Muse 3 · 独立 SOCKS5 代理已连通",
         best: "⚡ 最充裕号",
         q: "用中文提炼这份技术白皮书的 5 个核心结论，并标注原文出处。",
         a: "已通过独立代理隔离容器完成检索，当前账号剩余基础额度 82%，后台跑完长任务后会自动通过 macOS 系统通知提醒您。"

@@ -151,12 +151,12 @@
                 <span class="mac-tag">Research</span>
                 <span class="mac-tag">Backup</span>
               </div>
-              <div class="mock-card active" data-mock="misa">
+              <div class="mock-card active" data-mock="muse1">
                 <div class="mock-card-head">
-                  <div class="mock-av" style="background:linear-gradient(135deg,#0058d6,#2589ff)">M</div>
+                  <div class="mock-av" style="background:linear-gradient(135deg,#0058d6,#2589ff)">1</div>
                   <div style="flex:1;min-width:0">
-                    <div class="mock-name-row"><span>Misa</span><span class="mock-pill ok">Online</span><span class="mock-kbd">⌘1</span></div>
-                    <div class="mock-sub">misa@gmail.com · Primary</div>
+                    <div class="mock-name-row"><span>Muse 1</span><span class="mock-pill ok">Online</span><span class="mock-kbd">⌘1</span></div>
+                    <div class="mock-sub">muse1@example.com · Primary</div>
                   </div>
                 </div>
                 <div class="mock-quota">
@@ -165,12 +165,12 @@
                 </div>
                 <div class="mock-compact-bar"><div class="mock-q-bar"><div class="mock-q-fill" style="width:42%"></div></div><span>Free 42%</span></div>
               </div>
-              <div class="mock-card" data-mock="jenny">
+              <div class="mock-card" data-mock="muse2">
                 <div class="mock-card-head">
-                  <div class="mock-av" style="background:linear-gradient(135deg,#059669,#10b981)">J</div>
+                  <div class="mock-av" style="background:linear-gradient(135deg,#059669,#10b981)">2</div>
                   <div style="flex:1;min-width:0">
-                    <div class="mock-name-row"><span>Jenny</span><span class="mock-pill">Warm</span><span class="mock-kbd">⌘2</span></div>
-                    <div class="mock-sub">jenny@gmail.com · Research</div>
+                    <div class="mock-name-row"><span>Muse 2</span><span class="mock-pill">Warm</span><span class="mock-kbd">⌘2</span></div>
+                    <div class="mock-sub">muse2@example.com · Research</div>
                   </div>
                 </div>
                 <div class="mock-quota">
@@ -179,12 +179,12 @@
                 </div>
                 <div class="mock-compact-bar"><div class="mock-q-bar"><div class="mock-q-fill" style="width:8%"></div></div><span>Base full · Extra 8%</span></div>
               </div>
-              <div class="mock-card" data-mock="zelda">
+              <div class="mock-card" data-mock="muse3">
                 <div class="mock-card-head">
-                  <div class="mock-av" style="background:linear-gradient(135deg,#4f46e5,#6366f1)">Z</div>
+                  <div class="mock-av" style="background:linear-gradient(135deg,#4f46e5,#6366f1)">3</div>
                   <div style="flex:1;min-width:0">
-                    <div class="mock-name-row"><span>Zelda</span><span class="mock-pill ok">Proxy</span><span class="mock-kbd">⌘3</span></div>
-                    <div class="mock-sub">zelda@gmail.com · Backup</div>
+                    <div class="mock-name-row"><span>Muse 3</span><span class="mock-pill ok">Proxy</span><span class="mock-kbd">⌘3</span></div>
+                    <div class="mock-sub">muse3@example.com · Backup</div>
                   </div>
                 </div>
                 <div class="mock-quota">
@@ -203,7 +203,7 @@
                 <span class="mac-sub-btn">←</span>
                 <span class="mac-sub-btn">→</span>
                 <span class="mac-sub-btn">Home</span>
-                <strong id="mock-stage-title" style="margin-left:4px">Misa</strong>
+                <strong id="mock-stage-title" style="margin-left:4px">Muse 1</strong>
                 <span style="flex:1"></span>
                 <span class="mac-sub-btn highlight" id="mock-best-btn">⚡ Best Quota</span>
                 <span class="mac-sub-btn">↪ Continue</span>
@@ -221,8 +221,8 @@
                 <div style="display:flex;flex-direction:column;gap:12px">
                   <div class="mock-msg user" id="mock-q">Compare the 3 architecture proposals in a concise table and rank rollout priorities.</div>
                   <div class="mock-msg bot">
-                    <div class="mock-msg-meta"><span id="mock-bot-label">Misa · Isolated WKWebsiteDataStore</span></div>
-                    <div id="mock-a">Done! Misa still has 58% base quota left. If you hit the limit mid-task, click ↪ Continue to carry recent context straight into Zelda.</div>
+                    <div class="mock-msg-meta"><span id="mock-bot-label">Muse 1 · Isolated WKWebsiteDataStore</span></div>
+                    <div id="mock-a">Done! Muse 1 still has 58% base quota left. If you hit the limit mid-task, click ↪ Continue to carry recent context straight into Muse 3.</div>
                   </div>
                 </div>
                 <div class="mock-composer">
@@ -233,7 +233,7 @@
             </div>
           </div>
         </div>
-        <div class="showcase-caption">Click Misa, Jenny, or Zelda in the sidebar above to preview instant account switching</div>
+        <div class="showcase-caption">Click Muse 1, Muse 2, or Muse 3 in the sidebar above to preview instant account switching</div>
       </div>
     </section>
 
@@ -375,26 +375,26 @@
 
   <script>
     const MOCK = {
-      misa: {
-        title: "Misa",
-        bot: "Misa · Isolated WKWebsiteDataStore",
+      muse1: {
+        title: "Muse 1",
+        bot: "Muse 1 · Isolated WKWebsiteDataStore",
         best: "⚡ Best Quota",
         q: "Compare the 3 architecture proposals in a concise table and rank rollout priorities.",
-        a: "Done! Misa still has 58% base quota left. If you hit the limit mid-task, click ↪ Continue to carry recent context straight into Zelda."
+        a: "Done! Muse 1 still has 58% base quota left. If you hit the limit mid-task, click ↪ Continue to carry recent context straight into Muse 3."
       },
-      jenny: {
-        title: "Jenny",
-        bot: "Jenny · Warm Container (<50ms switch)",
+      muse2: {
+        title: "Muse 2",
+        bot: "Muse 2 · Warm Container (<50ms switch)",
         best: "⚡ Low Quota · Switch Best",
         q: "Continue analyzing native macOS performance advantages over Electron wrappers.",
-        a: "Jenny's base quota reached 100% (extra balance 8% used). Click Switch Best or ↪ Continue above to seamlessly resume on Zelda."
+        a: "Muse 2's base quota reached 100% (extra balance 8% used). Click Switch Best or ↪ Continue above to seamlessly resume on Muse 3."
       },
-      zelda: {
-        title: "Zelda",
-        bot: "Zelda · Dedicated SOCKS5 Proxy Active",
+      muse3: {
+        title: "Muse 3",
+        bot: "Muse 3 · Dedicated SOCKS5 Proxy Active",
         best: "⚡ Best Quota",
         q: "Distill 5 key takeaways from this paper with exact source citations.",
-        a: "Completed via Zelda's isolated proxy container (82% base quota remaining). Background runs notify you natively via macOS Notification Center."
+        a: "Completed via Muse 3's isolated proxy container (82% base quota remaining). Background runs notify you natively via macOS Notification Center."
       }
     };
     document.querySelectorAll(".mock-card").forEach((el) => {
