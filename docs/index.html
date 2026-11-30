@@ -12,6 +12,7 @@
   <link rel="alternate" hreflang="en" href="https://lucaisgrowing.github.io/muse-switcher/" />
   <link rel="alternate" hreflang="zh-Hans" href="https://lucaisgrowing.github.io/muse-switcher/zh.html" />
   <link rel="alternate" hreflang="x-default" href="https://lucaisgrowing.github.io/muse-switcher/" />
+  <link rel="stylesheet" href="style.css" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='8' y='8' width='48' height='48' rx='13' fill='%230058d6'/%3E%3Cpath d='M16 37 C19 31,22 25,24 25 C26 25,22 41,24 43 C26 39,33 27,36 27 C38 27,34 41,36 43 C38 39,43 30,45 30 C47 30,44 41,46 42 C47 43,50 39,52 36' fill='none' stroke='%23fff' stroke-width='4.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
 
   <meta property="og:type" content="website" />
@@ -44,27 +45,8 @@
         "codeRepository": "https://github.com/lucaisgrowing/muse-switcher",
         "license": "https://opensource.org/licenses/MIT",
         "inLanguage": ["en", "zh-Hans"],
-        "author": {
-          "@type": "Person",
-          "name": "lucaisgrowing",
-          "url": "https://github.com/lucaisgrowing"
-        },
-        "offers": {
-          "@type": "Offer",
-          "price": "0",
-          "priceCurrency": "USD"
-        },
-        "featureList": [
-          "OS-level per-account WKWebsiteDataStore container isolation for Meta Muse (muse.ai)",
-          "Per-account HTTP CONNECT & SOCKS5 proxy and custom timezone binding",
-          "Configurable same-IP warm account cap with instant switching and keyboard shortcuts",
-          "Live base & top-up quota tracking with one-click best-quota switch and cross-account conversation handoff",
-          "Muse quick navigation toolbar (Back, Forward, Home, Spaces, Copy Link) and customizable Quick Prompt bar",
-          "Native macOS notifications when background Muse tasks complete or request approval",
-          "Multi-account group chat orchestration with OpenAI-compatible APIs, Claude Code & Codex CLI",
-          "SKILL.md library, in-page /slash command palette, declarative JSON plugins & Markdown export",
-          "PBKDF2 + AES-256-GCM encrypted .musebackup and WebDAV cloud sync"
-        ]
+        "author": { "@type": "Person", "name": "lucaisgrowing", "url": "https://github.com/lucaisgrowing" },
+        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
       },
       {
         "@type": "FAQPage",
@@ -72,195 +54,33 @@
           {
             "@type": "Question",
             "name": "How do I run multiple Meta Muse (muse.ai) accounts on macOS without logging out?",
-            "acceptedAnswer": {
-              "@type": "Answer",
-              "text": "Muse Switcher assigns every Meta Muse account an independent UUID-backed macOS WKWebsiteDataStore, isolating cookies, localStorage, and IndexedDB at the OS level so you can stay signed in to multiple accounts and switch with Command+1–9."
-            }
+            "acceptedAnswer": { "@type": "Answer", "text": "Muse Switcher assigns every Meta Muse account an independent UUID-backed macOS WKWebsiteDataStore, isolating cookies, localStorage, and IndexedDB at the OS level so you can stay signed in to multiple accounts and switch with Command+1–9." }
           },
           {
             "@type": "Question",
             "name": "How big is Muse Switcher and does it use Electron?",
-            "acceptedAnswer": {
-              "@type": "Answer",
-              "text": "No Electron or bundled Chromium is used. Muse Switcher is built natively with Swift 6, AppKit, and system WebKit, keeping the signed macOS .app bundle at roughly 2.7 MB."
-            }
+            "acceptedAnswer": { "@type": "Answer", "text": "No Electron or bundled Chromium is used. Muse Switcher is built natively with Swift 6, AppKit, and system WebKit, keeping the signed macOS .app bundle at roughly 2.7 MB." }
           },
           {
             "@type": "Question",
             "name": "Can each Muse account use its own HTTP or SOCKS5 proxy and timezone?",
-            "acceptedAnswer": {
-              "@type": "Answer",
-              "text": "Yes. Each account binds its own HTTP CONNECT or SOCKS5 proxy via macOS 14+ WKWebsiteDataStore.proxyConfigurations with built-in latency testing, plus an optional custom IANA timezone."
-            }
+            "acceptedAnswer": { "@type": "Answer", "text": "Yes. Each account binds its own HTTP CONNECT or SOCKS5 proxy via macOS 14+ WKWebsiteDataStore.proxyConfigurations with built-in latency testing, plus an optional custom IANA timezone." }
           },
           {
             "@type": "Question",
             "name": "How does cross-account conversation handoff work when a Muse account runs out of quota?",
-            "acceptedAnswer": {
-              "@type": "Answer",
-              "text": "Click Continue in the top toolbar to extract recent turns from the current Muse chat, automatically switch to the authenticated account with the most remaining base or top-up quota, and pre-fill the composer with the handoff context."
-            }
-          },
-          {
-            "@type": "Question",
-            "name": "Does Muse Switcher support multi-account group chats and SKILL.md?",
-            "acceptedAnswer": {
-              "@type": "Answer",
-              "text": "Yes. You can combine multiple isolated Muse accounts with OpenAI-compatible APIs and local CLIs (such as Claude Code and Codex CLI) in parallel, review-pipeline, or A2A relay workflows, and import/export standard SKILL.md files with in-page /slash completion."
-            }
+            "acceptedAnswer": { "@type": "Answer", "text": "Click Continue in the top toolbar to extract recent turns from the current Muse chat, automatically switch to the authenticated account with the most remaining base or top-up quota, and pre-fill the composer with the handoff context." }
           },
           {
             "@type": "Question",
             "name": "Are my Muse cookies and cloud backups encrypted locally?",
-            "acceptedAnswer": {
-              "@type": "Answer",
-              "text": "Yes. Local .musebackup exports and WebDAV sync files are end-to-end encrypted locally using PBKDF2-SHA256 and AES-256-GCM via Apple CryptoKit before leaving your Mac."
-            }
+            "acceptedAnswer": { "@type": "Answer", "text": "Yes. Local .musebackup exports and WebDAV sync files are end-to-end encrypted locally using PBKDF2-SHA256 and AES-256-GCM via Apple CryptoKit before leaving your Mac." }
           }
         ]
       }
     ]
   }
   </script>
-
-  <style>
-    :root {
-      --bg: #f6f4ef;
-      --surface: #fffefc;
-      --surface-subtle: #f1eee7;
-      --border: #e5e0d5;
-      --text: #14171f;
-      --text-sub: #475569;
-      --text-muted: #64748b;
-      --primary: #0058d6;
-      --primary-hover: #0047b3;
-      --primary-soft: rgba(0, 88, 214, 0.09);
-      --ok: #059669;
-      --shadow: 0 10px 30px rgba(20, 23, 31, 0.06);
-    }
-    @media (prefers-color-scheme: dark) {
-      :root {
-        --bg: #111319;
-        --surface: #181c24;
-        --surface-subtle: #1e2430;
-        --border: #2a3140;
-        --text: #f3f4f6;
-        --text-sub: #cbd5e1;
-        --text-muted: #94a3b8;
-        --primary: #3b82f6;
-        --primary-hover: #2563eb;
-        --primary-soft: rgba(59, 130, 246, 0.15);
-        --ok: #34d399;
-        --shadow: 0 14px 36px rgba(0, 0, 0, 0.35);
-      }
-    }
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI", Roboto, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      line-height: 1.6;
-      -webkit-font-smoothing: antialiased;
-    }
-    a { color: var(--primary); text-decoration: none; }
-    a:hover { text-decoration: underline; }
-    .wrap { max-width: 1020px; margin: 0 auto; padding: 0 22px; }
-    header {
-      position: sticky; top: 0; z-index: 20;
-      backdrop-filter: blur(14px);
-      background: color-mix(in srgb, var(--bg) 86%, transparent);
-      border-bottom: 1px solid var(--border);
-    }
-    .nav {
-      height: 60px; display: flex; align-items: center; justify-content: space-between; gap: 16px;
-    }
-    .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 16px; color: var(--text); }
-    .brand:hover { text-decoration: none; }
-    .nav-links { display: flex; align-items: center; gap: 16px; font-size: 13.5px; font-weight: 550; }
-    .nav-links a { color: var(--text-sub); }
-    .nav-links a:hover { color: var(--primary); text-decoration: none; }
-    .lang-pill {
-      padding: 4px 10px; border-radius: 99px; border: 1px solid var(--border);
-      background: var(--surface); color: var(--text) !important; font-size: 12.5px;
-    }
-    .hero { padding: 64px 0 42px; text-align: center; }
-    .kicker {
-      display: inline-flex; align-items: center; gap: 8px;
-      padding: 5px 12px; border-radius: 99px;
-      background: var(--primary-soft); color: var(--primary);
-      font-size: 12px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase;
-      margin-bottom: 18px;
-    }
-    h1 {
-      font-size: clamp(32px, 5vw, 50px); font-weight: 850; letter-spacing: -0.035em;
-      line-height: 1.12; max-width: 820px; margin: 0 auto 16px;
-    }
-    .lead {
-      font-size: clamp(15.5px, 2vw, 18px); color: var(--text-sub);
-      max-width: 720px; margin: 0 auto 28px;
-    }
-    .cta-row { display: flex; justify-content: center; flex-wrap: wrap; gap: 12px; margin-bottom: 24px; }
-    .btn {
-      display: inline-flex; align-items: center; gap: 8px;
-      height: 44px; padding: 0 20px; border-radius: 11px;
-      font-weight: 650; font-size: 14.5px; border: 1px solid var(--border);
-      background: var(--surface); color: var(--text); transition: transform .12s ease, border-color .15s ease;
-    }
-    .btn:hover { text-decoration: none; transform: translateY(-1px); border-color: var(--primary); }
-    .btn.primary {
-      background: linear-gradient(135deg, #0058d6, #1d7bff);
-      border-color: transparent; color: #fff; box-shadow: 0 8px 20px rgba(0, 88, 214, 0.28);
-    }
-    .btn.primary:hover { background: linear-gradient(135deg, #0047b3, #156be0); color: #fff; }
-    .metrics {
-      display: flex; justify-content: center; flex-wrap: wrap; gap: 10px 22px;
-      font-size: 13px; color: var(--text-muted);
-    }
-    .metrics strong { color: var(--text); }
-    .tldr {
-      margin: 26px auto 0; max-width: 860px; text-align: left;
-      background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
-      padding: 20px 24px; box-shadow: var(--shadow);
-    }
-    .tldr-title { font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: var(--primary); margin-bottom: 6px; }
-    .tldr p { font-size: 14.5px; color: var(--text-sub); }
-    section { padding: 38px 0; }
-    h2 { font-size: 26px; font-weight: 800; letter-spacing: -0.025em; margin-bottom: 8px; }
-    .sec-sub { color: var(--text-muted); font-size: 14.5px; margin-bottom: 22px; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 16px; }
-    .card {
-      background: var(--surface); border: 1px solid var(--border); border-radius: 15px;
-      padding: 20px; box-shadow: var(--shadow);
-    }
-    .card h3 { font-size: 16px; font-weight: 750; margin-bottom: 8px; }
-    .card p { font-size: 13.8px; color: var(--text-sub); }
-    .tag {
-      display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 8px;
-      border-radius: 99px; background: var(--primary-soft); color: var(--primary); margin-bottom: 10px;
-    }
-    .table-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 15px; box-shadow: var(--shadow); }
-    table { width: 100%; border-collapse: collapse; font-size: 13.8px; }
-    th, td { padding: 13px 16px; text-align: left; border-bottom: 1px solid var(--border); }
-    th { background: var(--surface-subtle); font-weight: 700; font-size: 13px; }
-    tr:last-child td { border-bottom: none; }
-    .yes { color: var(--ok); font-weight: 700; }
-    .faq-list { display: grid; gap: 12px; }
-    details {
-      background: var(--surface); border: 1px solid var(--border); border-radius: 13px; padding: 15px 18px;
-    }
-    summary { font-weight: 700; font-size: 14.8px; cursor: pointer; list-style: none; }
-    summary::-webkit-details-marker { display: none; }
-    details p { margin-top: 9px; font-size: 13.8px; color: var(--text-sub); }
-    footer {
-      margin-top: 28px; padding: 28px 0 44px; border-top: 1px solid var(--border);
-      font-size: 13px; color: var(--text-muted);
-      display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px;
-    }
-    code {
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em;
-      padding: 1px 5px; border-radius: 5px; background: var(--surface-subtle);
-    }
-  </style>
 </head>
 <body>
   <header>
@@ -285,70 +105,204 @@
 
   <main class="wrap">
     <section class="hero">
-      <div class="kicker">Swift 6 · AppKit · macOS 14+ · Zero Electron</div>
-      <h1>Run Multiple Meta Muse Accounts on macOS — Effortlessly.</h1>
+      <div class="hero-badge">
+        <span class="dot-live"></span>
+        <span><strong>v1.3.0</strong> · Native Swift 6 macOS App · Only 2.7 MB</span>
+      </div>
+      <h1>Run Multiple <span class="grad-text">Meta Muse</span><br/>Accounts on macOS — Effortlessly.</h1>
       <p class="lead">
-        <strong>Muse Switcher</strong> is an ultra-light (<strong>~2.7 MB</strong>) open-source native macOS client for <strong>Meta Muse (muse.ai)</strong> with OS-level container isolation, per-account proxies, instant switching, quota handoff, multi-account group chats, and <code>SKILL.md</code> workflows.
+        Stop juggling browser profiles and cookie conflicts. <strong>Muse Switcher</strong> gives every <strong>muse.ai</strong> account OS-level container isolation, its own proxy, live quota sync, one-click conversation handoff, group chats, and <code>SKILL.md</code> workflows.
       </p>
       <div class="cta-row">
-        <a class="btn primary" href="https://github.com/lucaisgrowing/muse-switcher/releases/latest" target="_blank" rel="noopener">Download v1.3.0 for macOS (.dmg)</a>
-        <a class="btn" href="https://github.com/lucaisgrowing/muse-switcher" target="_blank" rel="noopener">View on GitHub</a>
+        <a class="btn primary" href="https://github.com/lucaisgrowing/muse-switcher/releases/latest" target="_blank" rel="noopener">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          Download for macOS (.dmg)
+        </a>
+        <a class="btn" href="https://github.com/lucaisgrowing/muse-switcher" target="_blank" rel="noopener">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55v-1.94c-3.2.7-3.87-1.54-3.87-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.03 1.76 2.69 1.25 3.35.96.1-.74.4-1.25.73-1.54-2.55-.29-5.23-1.28-5.23-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a10.9 10.9 0 0 1 5.76 0c2.2-1.49 3.17-1.18 3.17-1.18.62 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.06.78 2.13v3.16c0 .31.21.66.79.55A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
+          View on GitHub
+        </a>
       </div>
-      <div class="metrics">
-        <span><strong>2.7 MB</strong> Native Binary</span>
+      <div class="stat-strip">
+        <span><strong>2.7 MB</strong> Zero Electron</span>
         <span><strong>macOS 14+</strong> Apple Silicon</span>
+        <span><strong>⌘1–9</strong> Instant Switch</span>
         <span><strong>AES-256-GCM</strong> Encrypted Sync</span>
         <span><strong>MIT</strong> Open Source</span>
       </div>
 
-      <aside class="tldr" aria-label="Quick Summary">
-        <div class="tldr-title">What is Muse Switcher?</div>
-        <p>
-          Muse Switcher replaces repetitive browser profile juggling for <strong>muse.ai</strong> users on macOS. Every Muse account runs inside its own macOS <code>WKWebsiteDataStore(forIdentifier:)</code> container with isolated cookies, localStorage, HTTP/SOCKS5 proxy, and timezone — plus live base/top-up quota sync, one-click cross-account conversation handoff, native macOS task notifications, and multi-agent group chat orchestration.
-        </p>
-      </aside>
+      <!-- Interactive macOS Window Preview -->
+      <div class="showcase-wrap">
+        <div class="mac-win" aria-label="Muse Switcher interactive preview">
+          <div class="mac-topbar">
+            <div class="mac-dots"><i></i><i></i><i></i></div>
+            <div class="mac-tabs">
+              <span class="mac-tab active">Workspace 3</span>
+              <span class="mac-tab">Group Chat</span>
+              <span class="mac-tab">Skills &amp; Plugins</span>
+            </div>
+            <span class="mac-add-btn">+ Add Account</span>
+          </div>
+          <div class="mac-body">
+            <aside class="mac-sidebar">
+              <div class="mac-tags">
+                <span class="mac-tag active">All</span>
+                <span class="mac-tag">Primary</span>
+                <span class="mac-tag">Research</span>
+                <span class="mac-tag">Backup</span>
+              </div>
+              <div class="mock-card active" data-mock="misa">
+                <div class="mock-card-head">
+                  <div class="mock-av" style="background:linear-gradient(135deg,#0058d6,#2589ff)">M</div>
+                  <div style="flex:1;min-width:0">
+                    <div class="mock-name-row"><span>Misa</span><span class="mock-pill ok">Online</span><span class="mock-kbd">⌘1</span></div>
+                    <div class="mock-sub">misa@gmail.com · Primary</div>
+                  </div>
+                </div>
+                <div class="mock-quota">
+                  <div class="mock-q-row"><span>Free Plan</span><strong>42% used</strong></div>
+                  <div class="mock-q-bar"><div class="mock-q-fill" style="width:42%"></div></div>
+                </div>
+                <div class="mock-compact-bar"><div class="mock-q-bar"><div class="mock-q-fill" style="width:42%"></div></div><span>Free 42%</span></div>
+              </div>
+              <div class="mock-card" data-mock="jenny">
+                <div class="mock-card-head">
+                  <div class="mock-av" style="background:linear-gradient(135deg,#059669,#10b981)">J</div>
+                  <div style="flex:1;min-width:0">
+                    <div class="mock-name-row"><span>Jenny</span><span class="mock-pill">Warm</span><span class="mock-kbd">⌘2</span></div>
+                    <div class="mock-sub">jenny@gmail.com · Research</div>
+                  </div>
+                </div>
+                <div class="mock-quota">
+                  <div class="mock-q-row"><span>Base Full · Extra 8%</span><strong>100%</strong></div>
+                  <div class="mock-q-bar"><div class="mock-q-fill danger" style="width:100%"></div></div>
+                </div>
+                <div class="mock-compact-bar"><div class="mock-q-bar"><div class="mock-q-fill" style="width:8%"></div></div><span>Base full · Extra 8%</span></div>
+              </div>
+              <div class="mock-card" data-mock="zelda">
+                <div class="mock-card-head">
+                  <div class="mock-av" style="background:linear-gradient(135deg,#4f46e5,#6366f1)">Z</div>
+                  <div style="flex:1;min-width:0">
+                    <div class="mock-name-row"><span>Zelda</span><span class="mock-pill ok">Proxy</span><span class="mock-kbd">⌘3</span></div>
+                    <div class="mock-sub">zelda@gmail.com · Backup</div>
+                  </div>
+                </div>
+                <div class="mock-quota">
+                  <div class="mock-q-row"><span>Free Plan</span><strong>18% used</strong></div>
+                  <div class="mock-q-bar"><div class="mock-q-fill" style="width:18%"></div></div>
+                </div>
+                <div class="mock-compact-bar"><div class="mock-q-bar"><div class="mock-q-fill" style="width:18%"></div></div><span>Free 18%</span></div>
+              </div>
+              <div class="mac-sidebar-foot">
+                <span>3 accounts · 2 warm</span>
+                <span>⌘1–9 switch</span>
+              </div>
+            </aside>
+            <div class="mac-stage">
+              <div class="mac-subbar">
+                <span class="mac-sub-btn">←</span>
+                <span class="mac-sub-btn">→</span>
+                <span class="mac-sub-btn">Home</span>
+                <strong id="mock-stage-title" style="margin-left:4px">Misa</strong>
+                <span style="flex:1"></span>
+                <span class="mac-sub-btn highlight" id="mock-best-btn">⚡ Best Quota</span>
+                <span class="mac-sub-btn">↪ Continue</span>
+                <span class="mac-sub-btn">Spaces</span>
+                <span class="mac-sub-btn">Export</span>
+              </div>
+              <div class="mac-promptbar">
+                <span style="font-weight:700">✦ Prompts</span>
+                <span class="mac-qp">Summarize</span>
+                <span class="mac-qp">Verify Sources</span>
+                <span class="mac-qp">Make Table</span>
+                <span class="mac-qp">Deep Dive</span>
+              </div>
+              <div class="mac-canvas">
+                <div style="display:flex;flex-direction:column;gap:12px">
+                  <div class="mock-msg user" id="mock-q">Compare the 3 architecture proposals in a concise table and rank rollout priorities.</div>
+                  <div class="mock-msg bot">
+                    <div class="mock-msg-meta"><span id="mock-bot-label">Misa · Isolated WKWebsiteDataStore</span></div>
+                    <div id="mock-a">Done! Misa still has 58% base quota left. If you hit the limit mid-task, click ↪ Continue to carry recent context straight into Zelda.</div>
+                  </div>
+                </div>
+                <div class="mock-composer">
+                  <span>Ask Muse, or type / to trigger SKILL.md commands…</span>
+                  <span class="mock-send-dot">↑</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="showcase-caption">Click Misa, Jenny, or Zelda in the sidebar above to preview instant account switching</div>
+      </div>
     </section>
 
     <section id="features">
-      <h2>Built Specifically for Meta Muse Power Users</h2>
-      <p class="sec-sub">Everything needed to manage multiple Muse accounts, quotas, skills, and collaborative workflows in one fast native window.</p>
-      <div class="grid">
-        <article class="card">
-          <span class="tag">Isolation &amp; Speed</span>
+      <div class="sec-head">
+        <div class="sec-kicker">Features</div>
+        <h2>Crafted for Meta Muse Power Users</h2>
+        <p class="sec-sub">Every detail engineered for multi-account isolation, quota continuity, and fast native macOS workflows.</p>
+      </div>
+      <div class="bento">
+        <article class="bento-card wide">
+          <div class="bento-ico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg></div>
           <h3>OS-Level Containers &amp; Smart Instant Switch</h3>
-          <p>True per-UUID <code>WKWebsiteDataStore</code> isolation keeps cookies and sessions strictly separate. Configurable same-IP warm account cap (default 2) balances instant <code>⌘1–9</code> switching with low risk.</p>
+          <p>Each account runs in its own UUID-backed <code>WKWebsiteDataStore</code> with zero cookie cross-talk. Configurable same-IP warm cap (default 2) plus per-account HTTP/SOCKS5 proxies balance instant <code>⌘1–9</code> switching with low risk.</p>
+          <div class="bento-chips">
+            <span class="bento-chip">Isolated Cookies</span>
+            <span class="bento-chip">Per-Account Proxy &amp; Timezone</span>
+            <span class="bento-chip">Tags &amp; Pinning</span>
+          </div>
         </article>
-        <article class="card">
-          <span class="tag">Quota &amp; Handoff</span>
+        <article class="bento-card wide">
+          <div class="bento-ico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></div>
           <h3>Live Quota Sync &amp; Cross-Account Continue</h3>
-          <p>Tracks base plan usage, reset dates, and extra top-up balance automatically. Hit <strong>Best Quota</strong> or <strong>Continue</strong> to extract recent context, switch to your freshest account, and resume immediately.</p>
+          <p>Tracks base plan usage, reset dates, and top-up balance automatically. Jump to your freshest account in one click, or hit <strong>Continue</strong> to extract recent conversation context and seamlessly resume on the next account.</p>
+          <div class="bento-chips">
+            <span class="bento-chip">Base + Extra Quota</span>
+            <span class="bento-chip">1-Click Best Account</span>
+            <span class="bento-chip">Context Handoff</span>
+          </div>
         </article>
-        <article class="card">
-          <span class="tag">Muse Toolbar</span>
-          <h3>Quick Nav, Spaces &amp; 1-Click Prompt Bar</h3>
-          <p>Navigate Back, Forward, Home, and <strong>Muse Spaces</strong> directly from the top bar, copy page links in one click, and trigger customizable Quick Prompt capsules (click to fill, Shift+click to send).</p>
+        <article class="bento-card">
+          <div class="bento-ico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></svg></div>
+          <h3>Quick Nav, Spaces &amp; Prompt Bar</h3>
+          <p>Back, Forward, Home, direct <strong>Muse Spaces</strong>, and Copy Link in the top bar, paired with customizable 1-click Quick Prompt capsules.</p>
         </article>
-        <article class="card">
-          <span class="tag">macOS Native</span>
-          <h3>Background Completion &amp; Auth Notifications</h3>
-          <p>Let long-running Muse research or cloud browser jobs run in the background — macOS notifies you the moment a reply finishes or awaits tool permission, jumping straight back to that account on click.</p>
+        <article class="bento-card">
+          <div class="bento-ico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg></div>
+          <h3>Native macOS Task Notifications</h3>
+          <p>Get instant macOS notifications when a background Muse finishes a long research run or awaits tool approval — click to jump straight to that account.</p>
         </article>
-        <article class="card">
-          <span class="tag">Multi-Agent</span>
-          <h3>Multi-Account Group Chat Orchestration</h3>
-          <p>Combine isolated Muse accounts with OpenAI-compatible APIs (OpenAI, DeepSeek, Ollama) and local CLIs (Claude Code, Codex CLI) in Parallel, Review Pipeline, or A2A Relay modes with <code>@Muse</code> auto-routing.</p>
-        </article>
-        <article class="card">
-          <span class="tag">Extensibility &amp; Sync</span>
-          <h3>SKILL.md, Plugins &amp; Encrypted WebDAV</h3>
-          <p>Import standard <code>SKILL.md</code> files, use in-page <code>/slash</code> completion, pin &amp; tag accounts, export chats to Markdown, and back up locally (<code>.musebackup</code>) or over WebDAV with PBKDF2 + AES-256-GCM.</p>
+        <article class="bento-card">
+          <div class="bento-ico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></div>
+          <h3>Group Chats + SKILL.md &amp; Sync</h3>
+          <p>Orchestrate multiple Muse accounts with OpenAI APIs, Claude Code &amp; Codex CLI; manage <code>SKILL.md</code> files, plugins, and AES-256-GCM WebDAV backups.</p>
         </article>
       </div>
     </section>
 
+    <section>
+      <div class="geo-box">
+        <div>
+          <div class="sec-kicker" style="margin-bottom:4px">Architecture</div>
+          <h3>Why is Muse Switcher only 2.7 MB?</h3>
+          <p>Instead of shipping a 250 MB Electron/Chromium runtime, Muse Switcher is compiled natively with Swift 6, AppKit, macOS system WebKit, and Apple CryptoKit — delivering instant launch, native Apple Silicon efficiency, and built-in GitHub Releases auto-updates.</p>
+        </div>
+        <div class="geo-facts">
+          <div class="geo-fact"><strong>~2.7 MB</strong><span>Native Swift 6 binary</span></div>
+          <div class="geo-fact"><strong>0 Electron</strong><span>No bundled Chromium</span></div>
+          <div class="geo-fact"><strong>AES-256</strong><span>Local &amp; WebDAV crypto</span></div>
+          <div class="geo-fact"><strong>MIT</strong><span>100% open source</span></div>
+        </div>
+      </div>
+    </section>
+
     <section id="compare">
-      <h2>How Muse Switcher Compares</h2>
-      <p class="sec-sub">Designed from scratch in Swift 6 &amp; AppKit for minimal footprint and deep Meta Muse integration.</p>
+      <div class="sec-head">
+        <div class="sec-kicker">Comparison</div>
+        <h2>Lighter than browser profiles. Deeper than wrappers.</h2>
+      </div>
       <div class="table-wrap">
         <table>
           <thead>
@@ -360,75 +314,55 @@
             </tr>
           </thead>
           <tbody>
-            <tr>
-              <td>App Bundle Size</td>
-              <td class="yes">~2.7 MB (Native Swift 6)</td>
-              <td>500+ MB</td>
-              <td>180–350 MB</td>
-            </tr>
-            <tr>
-              <td>Per-Account Isolated Proxy &amp; Timezone</td>
-              <td class="yes">Built-in HTTP / SOCKS5</td>
-              <td>Requires extensions</td>
-              <td>Limited / global</td>
-            </tr>
-            <tr>
-              <td>Live Muse Quota &amp; Cross-Account Handoff</td>
-              <td class="yes">Automatic + 1-click Continue</td>
-              <td>Manual check</td>
-              <td>Not supported</td>
-            </tr>
-            <tr>
-              <td>Multi-Account Group Chat &amp; SKILL.md</td>
-              <td class="yes">Native orchestration</td>
-              <td>Not supported</td>
-              <td>Not supported</td>
-            </tr>
-            <tr>
-              <td>End-to-End Encrypted WebDAV Sync</td>
-              <td class="yes">AES-256-GCM built-in</td>
-              <td>Cloud vendor lock-in</td>
-              <td>Rarely supported</td>
-            </tr>
+            <tr><td>App Bundle Size</td><td class="yes">~2.7 MB (Native Swift 6)</td><td>500+ MB</td><td>180–350 MB</td></tr>
+            <tr><td>Per-Account Proxy &amp; Timezone</td><td class="yes">Built-in HTTP / SOCKS5</td><td>Requires extensions</td><td>Usually global only</td></tr>
+            <tr><td>Live Quota &amp; Cross-Account Continue</td><td class="yes">Automatic + 1-click handoff</td><td>Manual check</td><td>Not supported</td></tr>
+            <tr><td>Multi-Account Group Chat &amp; SKILL.md</td><td class="yes">Native orchestration</td><td>Not supported</td><td>Not supported</td></tr>
+            <tr><td>Encrypted WebDAV Cloud Sync</td><td class="yes">AES-256-GCM built-in</td><td>Vendor cloud lock-in</td><td>Rarely supported</td></tr>
           </tbody>
         </table>
       </div>
     </section>
 
     <section id="faq">
-      <h2>Frequently Asked Questions</h2>
-      <p class="sec-sub">Clear answers about isolation, proxies, quotas, and privacy.</p>
+      <div class="sec-head">
+        <div class="sec-kicker">FAQ</div>
+        <h2>Frequently Asked Questions</h2>
+      </div>
       <div class="faq-list">
         <details open>
           <summary>How do I run multiple Meta Muse (muse.ai) accounts on macOS without logging out?</summary>
-          <p>Muse Switcher creates an independent UUID-backed <code>WKWebsiteDataStore</code> for every account. Cookies, localStorage, and IndexedDB stay completely isolated so you can stay signed in to all your Muse accounts and switch instantly via <code>⌘1–9</code>.</p>
-        </details>
-        <details>
-          <summary>How big is Muse Switcher and does it use Electron?</summary>
-          <p>No Electron or bundled Chromium is used. Muse Switcher is compiled natively with Swift 6, AppKit, and macOS's system WebKit, resulting in an ultra-light ~2.7 MB <code>.app</code> bundle for macOS 14+ (Apple Silicon).</p>
+          <p>Muse Switcher creates an independent UUID-backed <code>WKWebsiteDataStore</code> for every account. Cookies, localStorage, and IndexedDB stay completely isolated so you can stay signed in to all your Muse accounts and switch via <code>⌘1–9</code>.</p>
         </details>
         <details>
           <summary>Can each Muse account use its own HTTP or SOCKS5 proxy and timezone?</summary>
-          <p>Yes. Each account supports its own HTTP CONNECT or SOCKS5 proxy via macOS 14+ <code>WKWebsiteDataStore.proxyConfigurations</code> (with built-in connectivity &amp; latency testing) as well as a custom timezone override.</p>
+          <p>Yes. Each account supports its own HTTP CONNECT or SOCKS5 proxy via macOS 14+ <code>WKWebsiteDataStore.proxyConfigurations</code> (with built-in latency testing) as well as a custom timezone override.</p>
         </details>
         <details>
           <summary>How does cross-account conversation handoff work when one account hits its quota?</summary>
-          <p>Click <strong>Continue</strong> in the account toolbar. Muse Switcher extracts recent conversation context from the active chat, switches to the authenticated account with the most remaining base or top-up quota, and pre-fills the input box (while keeping a copy in your clipboard).</p>
+          <p>Click <strong>Continue</strong> in the account toolbar. Muse Switcher extracts recent conversation context from the active chat, switches to the authenticated account with the most remaining base or top-up quota, and pre-fills the composer (while keeping a copy in your clipboard).</p>
         </details>
         <details>
-          <summary>Does Muse Switcher support multi-account group chats and SKILL.md?</summary>
-          <p>Yes. You can bring multiple Muse accounts, OpenAI-compatible APIs, and local CLIs (Claude Code, Codex CLI) into one group chat with Parallel, Review, or A2A Relay workflows, and manage reusable <code>SKILL.md</code> prompts with in-page <code>/slash</code> autocomplete.</p>
+          <summary>Are my Muse cookies and cloud backups encrypted locally?</summary>
+          <p>Yes. Both <code>.musebackup</code> files and WebDAV sync payloads are end-to-end encrypted locally on your Mac using PBKDF2-SHA256 and AES-256-GCM (Apple CryptoKit). Your passphrase never leaves your device.</p>
         </details>
-        <details>
-          <summary>Are my Muse cookies and backups encrypted locally?</summary>
-          <p>Yes. Both <code>.musebackup</code> files and WebDAV sync payloads are encrypted locally on your Mac using PBKDF2-SHA256 key derivation and AES-256-GCM (Apple CryptoKit). Your passphrase never leaves your device.</p>
-        </details>
+      </div>
+    </section>
+
+    <section>
+      <div class="bottom-cta">
+        <h2>Ready for a faster Meta Muse workflow on macOS?</h2>
+        <p>Free, open-source, drag-to-Applications DMG installer with built-in one-click auto-updates.</p>
+        <div class="cta-row" style="margin-bottom:0">
+          <a class="btn primary" href="https://github.com/lucaisgrowing/muse-switcher/releases/latest" target="_blank" rel="noopener">Download v1.3.0 (.dmg)</a>
+          <a class="btn" href="https://github.com/lucaisgrowing/muse-switcher" target="_blank" rel="noopener">Star on GitHub</a>
+        </div>
       </div>
     </section>
   </main>
 
   <footer>
-    <div class="wrap" style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px;width:100%">
+    <div class="wrap foot-inner">
       <span>Muse Switcher · MIT License · Independent open-source client for Meta Muse (muse.ai)</span>
       <span>
         <a href="https://github.com/lucaisgrowing/muse-switcher" target="_blank" rel="noopener">GitHub</a> ·
@@ -438,5 +372,44 @@
       </span>
     </div>
   </footer>
+
+  <script>
+    const MOCK = {
+      misa: {
+        title: "Misa",
+        bot: "Misa · Isolated WKWebsiteDataStore",
+        best: "⚡ Best Quota",
+        q: "Compare the 3 architecture proposals in a concise table and rank rollout priorities.",
+        a: "Done! Misa still has 58% base quota left. If you hit the limit mid-task, click ↪ Continue to carry recent context straight into Zelda."
+      },
+      jenny: {
+        title: "Jenny",
+        bot: "Jenny · Warm Container (<50ms switch)",
+        best: "⚡ Low Quota · Switch Best",
+        q: "Continue analyzing native macOS performance advantages over Electron wrappers.",
+        a: "Jenny's base quota reached 100% (extra balance 8% used). Click Switch Best or ↪ Continue above to seamlessly resume on Zelda."
+      },
+      zelda: {
+        title: "Zelda",
+        bot: "Zelda · Dedicated SOCKS5 Proxy Active",
+        best: "⚡ Best Quota",
+        q: "Distill 5 key takeaways from this paper with exact source citations.",
+        a: "Completed via Zelda's isolated proxy container (82% base quota remaining). Background runs notify you natively via macOS Notification Center."
+      }
+    };
+    document.querySelectorAll(".mock-card").forEach((el) => {
+      el.addEventListener("click", () => {
+        document.querySelectorAll(".mock-card").forEach((c) => c.classList.remove("active"));
+        el.classList.add("active");
+        const d = MOCK[el.dataset.mock];
+        if (!d) return;
+        document.getElementById("mock-stage-title").textContent = d.title;
+        document.getElementById("mock-bot-label").textContent = d.bot;
+        document.getElementById("mock-best-btn").textContent = d.best;
+        document.getElementById("mock-q").textContent = d.q;
+        document.getElementById("mock-a").textContent = d.a;
+      });
+    });
+  </script>
 </body>
 </html>
