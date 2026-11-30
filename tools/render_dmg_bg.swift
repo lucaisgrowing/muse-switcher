@@ -170,31 +170,35 @@ func drawPedestal(center: CGPoint, dashed: Bool) {
 drawPedestal(center: CGPoint(x: 180, y: 206), dashed: false)
 drawPedestal(center: CGPoint(x: 480, y: 206), dashed: true)
 
-// 5. Sleek cobalt-blue curved arrow between pedestals
-let arrowPath = CGMutablePath()
-arrowPath.move(to: CGPoint(x: 274, y: 204))
-arrowPath.addCurve(
-  to: CGPoint(x: 382, y: 204),
-  control1: CGPoint(x: 306, y: 180),
-  control2: CGPoint(x: 350, y: 180)
-)
-ctx.saveGState()
-ctx.addPath(arrowPath)
-ctx.setStrokeColor(CGColor(colorSpace: cs, components: [0.0, 0.38, 0.89, 0.92])!)
-ctx.setLineWidth(3.2)
-ctx.setLineCap(.round)
-ctx.strokePath()
+// 5. Sleek cobalt-blue curved arrow with mathematically tangent-aligned symmetric arrowhead
+let p0 = CGPoint(x: 276, y: 208)
+let c1 = CGPoint(x: 306, y: 186)
+let c2 = CGPoint(x: 354, y: 186)
+let p3 = CGPoint(x: 384, y: 208)
 
-// Arrowhead
+let arrowPath = CGMutablePath()
+arrowPath.move(to: p0)
+arrowPath.addCurve(to: p3, control1: c1, control2: c2)
+
+let tangent = atan2(p3.y - c2.y, p3.x - c2.x)
+let wingLen: CGFloat = 13.5
+let wingSpread: CGFloat = 2.46 // ~141 deg from forward tangent (39 deg back on each side)
+let w1 = CGPoint(x: p3.x + cos(tangent + wingSpread) * wingLen, y: p3.y + sin(tangent + wingSpread) * wingLen)
+let w2 = CGPoint(x: p3.x + cos(tangent - wingSpread) * wingLen, y: p3.y + sin(tangent - wingSpread) * wingLen)
+
 let head = CGMutablePath()
-head.move(to: CGPoint(x: 371, y: 194))
-head.addLine(to: CGPoint(x: 385, y: 204))
-head.addLine(to: CGPoint(x: 372, y: 215))
-ctx.addPath(head)
-ctx.setStrokeColor(CGColor(colorSpace: cs, components: [0.0, 0.38, 0.89, 0.92])!)
+head.move(to: w1)
+head.addLine(to: p3)
+head.addLine(to: w2)
+
+ctx.saveGState()
+ctx.setStrokeColor(CGColor(colorSpace: cs, components: [0.0, 0.38, 0.89, 0.94])!)
 ctx.setLineWidth(3.2)
 ctx.setLineCap(.round)
 ctx.setLineJoin(.round)
+ctx.addPath(arrowPath)
+ctx.strokePath()
+ctx.addPath(head)
 ctx.strokePath()
 ctx.restoreGState()
 
