@@ -590,9 +590,9 @@ enum MuseScripts {
 
         // Auto-approve watcher
         const BASE_DANGER_RE = /删除|移除|注销|清空|退出登录|退出账户|确认退出|支付|付款|购买|订阅|充值|转账|密码|更改邮箱|停用|封禁|delete|remove|logout|log out|sign out|payment|purchase|billing|checkout|subscribe|charge|transfer|password|deactivate/i;
-        const PROMPT_RE = /授权|审批|权限|批准|请求允许|请求执行|需要你的允许|需要您的允许|需要确认|是否(?:允许|批准|授权|同意)|要允许|你的助手想要|助手想要|approve|approval|authorize|permission|wants to|would like to|needs approval|allow\s+.{0,32}\bto\b/i;
+        const PROMPT_RE = /授权|审批|权限|批准|请求允许|请求执行|需要你的允许|需要您的允许|需要确认|等待确认|待确认|待批准|是否(?:允许|批准|授权|同意|继续)|要允许|你的助手想要|助手想要|approve|approval|authorize|permission|wants to|would like to|needs approval|waiting for (?:your )?(?:approval|confirmation)|confirm|allow\s+.{0,32}\bto\b/i;
         const SINGLE_APPROVE_BTN_RE = /^(?:允许(?!.*(?:始终|总是))[^，。！？]{0,10}|本次允许|仅允许一次|批准(?!.*(?:始终|总是))[^，。！？]{0,10}|同意(?:并继续)?|确认授权|确认允许|继续执行|allow(?!\s+always)(?:\s+(?:once|this\s+time))?|approve(?:\s+once)?|authorize|grant)$/i;
-        const APPROVE_BTN_RE = /^(?:(?:允许|本次允许|仅允许一次|始终允许|总是允许|批准|始终批准)[^，。！？]{0,18}|同意(?:并继续)?|确认授权|确认允许|继续执行|(?:allow|always\s+allow|approve|always\s+approve|authorize|grant)(?:\s+[\w\s'-]{1,28})?)$/i;
+        const APPROVE_BTN_RE = /^(?:(?:允许|本次允许|仅允许一次|始终允许|总是允许|批准|始终批准|确认)[^，。！？]{0,18}|同意(?:并继续)?|确认授权|确认允许|继续执行|(?:allow|always\s+allow|approve|always\s+approve|authorize|grant|confirm)(?:\s+[\w\s'-]{1,28})?)$/i;
         const REJECT_BTN_RE = /^(?:(?:拒绝|不允许|不批准)[^，。！？]{0,12}|取消|暂不|以后再说|(?:deny|decline|reject|don't allow)|cancel|never)$/i;
         const clickedAt = new WeakMap();
         const getLbl = (b) => ((b.innerText || b.textContent || b.getAttribute('aria-label') || '') + '').replace(/\s+/g, ' ').trim();
@@ -600,6 +600,14 @@ enum MuseScripts {
           if (BASE_DANGER_RE.test(txt)) return true;
           const extra = window.__museAutoApproveExtraDanger || '';
           return extra ? extra.split(/[,，\n]+/).map((w) => w.trim()).filter(Boolean).some((w) => txt.toLowerCase().includes(w.toLowerCase())) : false;
+        };
+        const isNotHidden = (el) => {
+          if (!el || !el.isConnected) return false;
+          try {
+            const st = getComputedStyle(el);
+            if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+          } catch (_) {}
+          return true;
         };
         const findApprovalTarget = () => {
           const scopes = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [class*="permission" i], [class*="approval" i]'));
@@ -615,7 +623,43 @@ enum MuseScripts {
           }
           return null;
         };
+        // Broader read-only detector for sidebar / macOS alerts: detects BOTH dialogs AND inline chat approval cards,
+        // including sensitive/dangerous confirmations and background-hidden WebViews.
+        const hasPendingApproval = () => {
+          if (findApprovalTarget()) return true;
+          const scopes = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [class*="permission" i], [class*="approval" i], [class*="confirm" i], [data-testid*="approval" i], [data-testid*="permission" i]'));
+          for (const box of scopes) {
+            if (!isNotHidden(box)) continue;
+            const txt = (box.innerText || box.textContent || '').trim();
+            if (!txt || txt.length > 3000 || !PROMPT_RE.test(txt)) continue;
+            const btns = Array.from(box.querySelectorAll('button, [role="button"]')).filter((b) => !b.disabled && isNotHidden(b));
+            if (btns.some((b) => APPROVE_BTN_RE.test(getLbl(b))) && btns.some((b) => REJECT_BTN_RE.test(getLbl(b)))) {
+              return true;
+            }
+          }
+          // Inline approval card fallback inside main chat stream (e.g. tool call Allow/Deny buttons)
+          const mainEl = document.querySelector('main, [role="main"]');
+          if (mainEl) {
+            const approveBtns = Array.from(mainEl.querySelectorAll('button, [role="button"]'))
+              .filter((b) => !b.disabled && isNotHidden(b) && APPROVE_BTN_RE.test(getLbl(b)));
+            for (const ab of approveBtns) {
+              let parent = ab.parentElement;
+              for (let depth = 0; depth < 4 && parent && parent !== mainEl; depth++) {
+                const siblingBtns = Array.from(parent.querySelectorAll('button, [role="button"]')).filter((b) => !b.disabled && isNotHidden(b));
+                if (siblingBtns.length <= 8 && siblingBtns.some((b) => REJECT_BTN_RE.test(getLbl(b)))) {
+                  const ctxTxt = (parent.innerText || parent.textContent || '').trim();
+                  if (ctxTxt.length > 0 && ctxTxt.length <= 2200 && PROMPT_RE.test(ctxTxt)) {
+                    return true;
+                  }
+                }
+                parent = parent.parentElement;
+              }
+            }
+          }
+          return false;
+        };
         window.__museFindAuthPrompt = findApprovalTarget;
+        window.__museHasPendingApproval = hasPendingApproval;
         window.__museScanAutoApprove = () => {
           if (window.__museAutoApprove !== true) return false;
           const btn = findApprovalTarget();
@@ -848,7 +892,8 @@ enum MuseScripts {
 
       // Live Muse bot status: needs_auth > working > idle
       let botStatus = 'idle';
-      if (typeof window.__museFindAuthPrompt === 'function' && window.__museFindAuthPrompt()) {
+      if ((typeof window.__museHasPendingApproval === 'function' && window.__museHasPendingApproval())
+          || (typeof window.__museFindAuthPrompt === 'function' && window.__museFindAuthPrompt())) {
         botStatus = 'needs_auth';
       } else {
         const stopBtn = Array.from(document.querySelectorAll('button[aria-label*="停止"], button[aria-label*="Stop" i], button[data-testid*="stop" i], [aria-busy="true"]'))
@@ -869,6 +914,29 @@ enum MuseScripts {
       return mk({ auth: true, email: foundEmail, displayName: window.__museApiName || '', avatar, botStatus, quotaText, quotaPct, quotaDetail: detail });
     } catch (_) {
       return JSON.stringify({ auth: false, loggedOut: false, staleSession: false, pageError: '', email: '', emailAuthoritative: false, typed: '', displayName: '', avatar: '', botStatus: 'idle', quotaText: '', quotaPct: null, quotaDetail: null });
+    }
+  })();
+  """#
+
+  /// Ultra-lightweight (<1ms, zero network/canvas) bot status probe for background warm accounts.
+  static let lightBotStatusProbeJs: String = #"""
+  (() => {
+    try {
+      if ((typeof window.__museHasPendingApproval === 'function' && window.__museHasPendingApproval())
+          || (typeof window.__museFindAuthPrompt === 'function' && window.__museFindAuthPrompt())) {
+        return 'needs_auth';
+      }
+      const stopBtn = Array.from(document.querySelectorAll('button[aria-label*="停止"], button[aria-label*="Stop" i], button[data-testid*="stop" i], [aria-busy="true"]'))
+        .some((el) => { try { const st = getComputedStyle(el); return st.display !== 'none' && st.visibility !== 'hidden'; } catch (_) { return false; } });
+      if (stopBtn) return 'working';
+      const hatchBusy = Array.from(document.querySelectorAll('[data-hatch-status], [data-agent-status], [class*="thinking" i], [class*="working" i]'))
+        .some((el) => {
+          const st = ((el.getAttribute('data-hatch-status') || el.getAttribute('data-agent-status') || el.innerText || '') + '').toLowerCase();
+          return /work|think|search|run|generat|stream|busy|思考|工作中|搜索中|生成中|处理中/.test(st);
+        });
+      return hatchBusy ? 'working' : 'idle';
+    } catch (_) {
+      return 'idle';
     }
   })();
   """#

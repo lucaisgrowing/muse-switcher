@@ -779,8 +779,108 @@ html, body, #app {
   50% { box-shadow: 0 0 0 4px rgba(0, 100, 224, 0); }
 }
 
+@keyframes warnPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(217, 119, 6, 0.65); }
+  50% { box-shadow: 0 0 0 5px rgba(217, 119, 6, 0); }
+}
+
 .acc-status-ring.pulse {
   animation: statusPulse 1.5s ease-in-out infinite;
+}
+
+.acc-status-ring.warn.pulse {
+  animation: warnPulse 1.4s ease-in-out infinite;
+}
+
+.acc-card.needs-auth {
+  border-color: rgba(217, 119, 6, 0.55);
+  background: color-mix(in srgb, var(--warn-soft) 42%, var(--card-bg));
+}
+
+.acc-card.needs-auth:hover {
+  border-color: var(--warn);
+}
+
+.compact-auth-hint {
+  margin-top: 3px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--warn);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.auth-alert-banner {
+  margin: 0 11px 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(217, 119, 6, 0.42);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 11.5px;
+  font-weight: 650;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.auth-alert-banner:hover {
+  border-color: var(--warn);
+  background: rgba(217, 119, 6, 0.18);
+}
+
+.auth-alert-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warn);
+  flex-shrink: 0;
+  animation: warnPulse 1.4s ease-in-out infinite;
+}
+
+.auth-alert-text {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.auth-alert-go {
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.nav-alert-pill {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: var(--warn-soft);
+  border: 1px solid rgba(217, 119, 6, 0.38);
+  color: var(--warn);
+  white-space: nowrap;
+}
+
+.top-icon-btn.has-alert-dot {
+  position: relative;
+}
+
+.top-icon-btn.has-alert-dot::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warn);
+  animation: warnPulse 1.4s ease-in-out infinite;
 }
 
 @keyframes syncSlide {

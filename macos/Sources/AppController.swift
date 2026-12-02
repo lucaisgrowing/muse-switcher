@@ -1155,20 +1155,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       typedEmailHints[accountId] = typed
     }
 
-    let prevBotStatus = accountBotStates[accountId] ?? "idle"
     let nextBotStatus = (obj["botStatus"] as? String) ?? "idle"
-    if prevBotStatus != nextBotStatus {
-      accountBotStates[accountId] = nextBotStatus
+    if updateBotStatus(accountId, nextStatus: nextBotStatus, allowNotify: customWebView == nil) {
       transientChanged = true
-      let isBackgroundOrHidden = (accountId != activeAccountId) || !NSApp.isActive || !(window?.isVisible ?? true)
-      if isBackgroundOrHidden && customWebView == nil {
-        let alias = store.accounts[idx].alias
-        if prevBotStatus == "working" && nextBotStatus == "idle" {
-          postDesktopNotification(title: "Muse 任务已完成", body: "「\(alias)」已完成回复，点击前往查看", accountId: accountId)
-        } else if nextBotStatus == "needs_auth" {
-          postDesktopNotification(title: "Muse 等待授权确认", body: "「\(alias)」正在等待点击允许执行，点击前往处理", accountId: accountId)
-        }
-      }
     }
 
     if (obj["loggedOut"] as? Bool) == true {
@@ -1424,17 +1413,48 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     }
   }
 
+  private func updateBotStatus(_ accountId: String, nextStatus: String, allowNotify: Bool) -> Bool {
+    let prev = accountBotStates[accountId] ?? "idle"
+    guard prev != nextStatus else { return false }
+    accountBotStates[accountId] = nextStatus
+    updateTrayTooltip()
+    if allowNotify {
+      let isBackgroundOrHidden = (accountId != activeAccountId) || !NSApp.isActive || !(window?.isVisible ?? true)
+      if isBackgroundOrHidden, let alias = store.accounts.first(where: { $0.id == accountId })?.alias {
+        if prev == "working" && nextStatus == "idle" {
+          postDesktopNotification(title: "Muse 任务已完成", body: "「\(alias)」已完成回复，点击前往查看", accountId: accountId)
+        } else if nextStatus == "needs_auth" {
+          postDesktopNotification(title: "Muse 等待确认 / 批准", body: "「\(alias)」正在等待确认执行，点击前往处理", accountId: accountId)
+        }
+      }
+    }
+    return true
+  }
+
+  private func updateTrayTooltip() {
+    let pendingCount = accountBotStates.values.filter { $0 == "needs_auth" }.count
+    statusItem?.button?.toolTip = pendingCount > 0 ? "Muse Switcher · \(pendingCount) 个账号等待确认" : "Muse Switcher"
+  }
+
+  private func probeBackgroundBotStatus(_ accountId: String) async {
+    guard let entry = warmPool[accountId], entry.ready else { return }
+    guard let st = (try? await entry.webView.evaluateJavaScript(MuseScripts.lightBotStatusProbeJs)) as? String else { return }
+    if updateBotStatus(accountId, nextStatus: st, allowNotify: true) {
+      emitSnapshot()
+    }
+  }
+
   private func startTimers() {
     probeTimer?.invalidate()
-    probeTimer = Timer.scheduledTimer(withTimeInterval: 6.0, repeats: true) { [weak self] _ in
+    probeTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
       Task { @MainActor in
         guard let self else { return }
         if let id = self.activeAccountId, self.warmPool[id] != nil {
           await self.probeAccountView(id, forceQuota: false)
         }
-        // Also gently check any background warm account that is actively "working" so completion/auth notifications fire promptly
-        for (bgId, status) in self.accountBotStates where bgId != self.activeAccountId && status == "working" && self.warmPool[bgId] != nil {
-          await self.probeAccountView(bgId, forceQuota: false)
+        // Lightweight (<1ms, zero network) check on ALL ready background warm views so pending approvals are NEVER missed!
+        for (bgId, entry) in self.warmPool where bgId != self.activeAccountId && entry.ready {
+          await self.probeBackgroundBotStatus(bgId)
         }
       }
     }

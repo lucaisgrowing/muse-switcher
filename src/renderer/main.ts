@@ -237,12 +237,17 @@ function renderTopBar(): string {
     primaryCta = `<button class="btn sm" id="btn-back-workspace" data-no-drag="1">返回工作台</button>`;
   }
 
+  const pendingAuthIds = new Set(
+    (snapshot.accountBotStates || []).filter((b) => b.status === "needs_auth").map((b) => b.accountId)
+  );
+  const pendingAuthCount = snapshot.accounts.filter((a) => pendingAuthIds.has(a.id)).length;
+
   return `
     <header class="topbar" data-window-drag="1">
       <div class="topbar-left">
         ${
           hasSidebar
-            ? `<button class="top-icon-btn ${sidebarCollapsed ? "" : "active"}" id="btn-toggle-sidebar" data-no-drag="1" title="展开 / 收起侧栏 (⌘\\)">${ICO.sidebar}</button>`
+            ? `<button class="top-icon-btn ${sidebarCollapsed ? "" : "active"} ${sidebarCollapsed && pendingAuthCount > 0 ? "has-alert-dot" : ""}" id="btn-toggle-sidebar" data-no-drag="1" title="${pendingAuthCount > 0 ? `有 ${pendingAuthCount} 个账号等待确认，展开侧栏查看` : "展开 / 收起侧栏 (⌘\\)"}">${ICO.sidebar}</button>`
             : ""
         }
         <div class="brand-pill">
@@ -255,7 +260,13 @@ function renderTopBar(): string {
         <button class="nav-pill ${sec === "accounts" ? "active" : ""}" data-nav="accounts">
           ${ICO.layers}
           <span>工作台</span>
-          ${snapshot.accounts.length > 0 ? `<span class="nav-count">${snapshot.accounts.length}</span>` : ""}
+          ${
+            pendingAuthCount > 0
+              ? `<span class="nav-alert-pill" title="${pendingAuthCount} 个账号等待确认/批准">待确认 ${pendingAuthCount}</span>`
+              : snapshot.accounts.length > 0
+                ? `<span class="nav-count">${snapshot.accounts.length}</span>`
+                : ""
+          }
         </button>
         <button class="nav-pill ${sec === "groups" ? "active" : ""}" data-nav="groups">
           ${ICO.groups}
@@ -389,12 +400,13 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
         ? expiry.text.replace(/^剩余\s*/, "")
         : "未登录";
 
-    const compactTitle = `${acc.email || acc.alias}${isWarm ? " · 已后台预热，点击秒切" : ""}`;
+    const needsAuth = botState === "needs_auth";
+    const compactTitle = `${acc.email || acc.alias}${needsAuth ? " · 等待确认 / 批准，点击前往" : isWarm ? " · 已后台预热，点击秒切" : ""}`;
     const warmPill =
-      botState === "working"
-        ? `<span class="compact-warm-pill working">工作中</span>`
-        : botState === "needs_auth"
-          ? `<span class="compact-warm-pill warn">待授权</span>`
+      needsAuth
+        ? `<span class="compact-warm-pill warn pulse-badge">待确认</span>`
+        : botState === "working"
+          ? `<span class="compact-warm-pill working">工作中</span>`
           : isWarm
             ? `<span class="compact-warm-pill" title="已后台预热，点击即可秒切">秒切</span>`
             : "";
@@ -405,7 +417,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
         : "";
 
     return `
-      <div class="acc-card compact ${isWarm ? "warm-ready" : ""} ${acc.pinned ? "pinned" : ""}" data-select-account="${esc(acc.id)}" draggable="true" title="${esc(compactTitle)}">
+      <div class="acc-card compact ${isWarm ? "warm-ready" : ""} ${acc.pinned ? "pinned" : ""} ${needsAuth ? "needs-auth" : ""}" data-select-account="${esc(acc.id)}" draggable="true" title="${esc(compactTitle)}">
         <div class="acc-head">
           <div class="acc-avatar-wrap">
             <div class="acc-avatar compact ${acc.avatarUrl ? "has-photo" : ""}" style="${acc.avatarUrl ? "" : `background:${grad}`}">
@@ -421,16 +433,20 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
               <span class="compact-expiry ${expiry.tone}">${esc(compactExpiry)}</span>
               ${idx < 9 ? `<span class="kbd">⌘${idx + 1}</span>` : ""}
             </div>
-            <div class="compact-quota-row">
-              ${
-                isSyncing && compactBarPct === null
-                  ? `<div class="quota-bar compact"><div class="quota-fill syncing" style="width:45%"></div></div>`
-                  : compactBarPct !== null
-                    ? `<div class="quota-bar compact"><div class="quota-fill ${compactBarCls}" style="width:${compactBarPct}%"></div></div>`
-                    : ""
-              }
-              <span class="compact-quota-text ${pageErr || acc.authState === "logged_out" ? "danger" : ""}">${esc(compactQuotaLabel)}</span>
-            </div>
+            ${
+              needsAuth
+                ? `<div class="compact-auth-hint">等待确认 / 批准 · 点击前往处理</div>`
+                : `<div class="compact-quota-row">
+                    ${
+                      isSyncing && compactBarPct === null
+                        ? `<div class="quota-bar compact"><div class="quota-fill syncing" style="width:45%"></div></div>`
+                        : compactBarPct !== null
+                          ? `<div class="quota-bar compact"><div class="quota-fill ${compactBarCls}" style="width:${compactBarPct}%"></div></div>`
+                          : ""
+                    }
+                    <span class="compact-quota-text ${pageErr || acc.authState === "logged_out" ? "danger" : ""}">${esc(compactQuotaLabel)}</span>
+                  </div>`
+            }
             ${tagPills}
           </div>
           <div class="compact-hover-ops" data-stop-prop="1">
@@ -444,7 +460,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
   }
 
   return `
-    <div class="acc-card ${isActive ? "active" : ""} ${acc.pinned ? "pinned" : ""}" data-select-account="${esc(acc.id)}" draggable="true">
+    <div class="acc-card ${isActive ? "active" : ""} ${acc.pinned ? "pinned" : ""} ${botState === "needs_auth" ? "needs-auth" : ""}" data-select-account="${esc(acc.id)}" draggable="true">
       <div class="acc-head">
         <div class="acc-avatar-wrap">
           <div class="acc-avatar ${acc.avatarUrl ? "has-photo" : ""}" style="${acc.avatarUrl ? "" : `background:${grad}`}">
@@ -553,6 +569,24 @@ function renderSidebar(): string {
           ? `<div class="hint-text" style="padding:16px 8px;text-align:center">未找到匹配的账号。</div>`
           : filtered.map(({ acc, idx }) => renderAccountCard(acc, idx)).join("");
 
+    const bgPendingAuth = snapshot.accounts.filter(
+      (a) =>
+        a.id !== snapshot!.activeAccountId &&
+        (snapshot!.accountBotStates || []).some((b) => b.accountId === a.id && b.status === "needs_auth")
+    );
+    const pendingAuthBanner =
+      bgPendingAuth.length > 0
+        ? `<button class="auth-alert-banner" data-select-account="${esc(bgPendingAuth[0].id)}" title="点击立即切换到该账号处理确认">
+            <span class="auth-alert-dot"></span>
+            <span class="auth-alert-text">${
+              bgPendingAuth.length === 1
+                ? `「${esc(bgPendingAuth[0].alias)}」等待确认 / 批准`
+                : `${bgPendingAuth.length} 个账号等待确认：${bgPendingAuth.slice(0, 2).map((a) => esc(a.alias)).join("、")}`
+            }</span>
+            <span class="auth-alert-go">前往 →</span>
+          </button>`
+        : "";
+
     return `
       <aside class="sidebar ${collapsedCls}">
         <div class="sidebar-top">
@@ -563,6 +597,7 @@ function renderSidebar(): string {
           <button class="icon-op" id="btn-refresh-all" title="刷新所有账号额度">${ICO.refresh}</button>
         </div>
         ${tagBarHtml}
+        ${pendingAuthBanner}
         ${noticeHtml}
         <div class="sidebar-body">${cards}</div>
         ${renderSidebarCommunityBanner()}
@@ -676,7 +711,7 @@ function renderAccountsStage(): string {
                 <button class="btn" id="btn-empty-legacy">${ICO.upload} 迁移旧版扩展备份</button>
               </div>
               <div class="hint-text" style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                <span>当前版本 v${esc(snapshot?.appVersion || "1.3.0")}</span>
+                <span>当前版本 v${esc(snapshot?.appVersion || "1.3.1")}</span>
                 <span>·</span>
                 <button class="btn xs ghost" id="btn-empty-check-update" style="padding:1px 6px">检查更新</button>
                 <span>·</span>
