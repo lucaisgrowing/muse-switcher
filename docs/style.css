@@ -784,10 +784,71 @@ footer {
 }
 
 /* ==================== Responsive ==================== */
+.mac-win,
+.mac-body > *,
+.mac-sidebar,
+.mac-stage,
+.mac-canvas {
+  min-width: 0;
+}
+.mac-tab,
+.mac-add-btn,
+.mac-sub-btn,
+.mac-qp {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 @media (max-width: 860px) {
-  .mac-body { grid-template-columns: 1fr; }
-  .mac-sidebar { border-right: none; border-bottom: 1px solid var(--border); }
-  .bento-card, .bento-card.wide { grid-column: span 6; }
-  .geo-box { grid-template-columns: 1fr; }
+  .wrap { padding: 0 16px; }
+  .hero { padding: 44px 0 28px; }
+  .mac-body { grid-template-columns: minmax(0, 1fr); }
+  .mac-sidebar { border-right: none; border-bottom: 1px solid var(--border); padding: 10px; }
+  .mac-topbar { height: auto; min-height: 42px; padding: 8px 10px; gap: 8px; }
+  .mac-tabs {
+    font-size: 11px;
+    padding: 2px;
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .mac-tabs::-webkit-scrollbar { display: none; }
+  .mac-tab { padding: 3px 8px; }
+  .mac-add-btn { font-size: 11px; padding: 4px 8px; }
+  .mac-tags { overflow-x: auto; scrollbar-width: none; }
+  .mac-tags::-webkit-scrollbar { display: none; }
+  .mac-subbar {
+    height: auto;
+    min-height: 38px;
+    padding: 7px 10px;
+    gap: 5px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .mac-subbar::-webkit-scrollbar { display: none; }
+  .mac-subbar strong { white-space: nowrap; flex-shrink: 0; }
+  .mac-promptbar {
+    padding: 0 10px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .mac-promptbar::-webkit-scrollbar { display: none; }
+  .mac-promptbar > span:first-child { white-space: nowrap; flex-shrink: 0; }
+  .mac-canvas { padding: 14px; }
+  .mock-msg { max-width: 100%; font-size: 12.5px; padding: 11px 13px; }
+  .mock-composer { height: 40px; padding: 0 10px; font-size: 11.5px; gap: 8px; }
+  .mock-composer > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bento-card, .bento-card.wide { grid-column: span 6; padding: 20px; }
+  .geo-box { grid-template-columns: 1fr; padding: 20px; }
   .nav-links a:not(.lang-pill) { display: none; }
+}
+
+@media (max-width: 520px) {
+  .mac-add-btn { display: none; }
+  .mac-dots { gap: 5px; }
+  .mac-dots i { width: 9px; height: 9px; }
+  .stat-strip span + span::before { display: none; }
+  .stat-strip { gap: 6px 14px; }
+  .btn { width: 100%; }
+  .cta-row { flex-direction: column; }
 }
