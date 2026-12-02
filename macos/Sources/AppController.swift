@@ -333,6 +333,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   private var syncingAccountIds: Set<String> = []
   private var typedEmailHints: [String: String] = [:]
   private var busyMembers: Set<String> = []
+  private var inFlightGroupCounts: [String: Int] = [:]
+  private var activeMemberTurns: Set<String> = []
   private var cooldownUntilMs: [String: Int64] = [:]
   private var lastAssignedMs: [String: Int64] = [:]
   private var stickyChannelAccount: [String: MemberKey] = [:]
@@ -946,13 +948,17 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           containerView.addSubview(entry.webView, positioned: .below, relativeTo: uiWebView)
         }
         entry.isForeground = false
-        // Keep isHidden = false ONLY during initial off-screen paint so WebKit allocates its GPU surface;
-        // once hasPaintedOnce == true, hide it to drop background GPU/CPU usage to ~0% (instant reveal on switch!).
-        let shouldHide = entry.hasPaintedOnce
+        let isGroupWorking = busyMembers.contains("muse:\(accId)")
+        // Keep isHidden = false ONLY during initial off-screen paint OR while actively executing a group-chat turn
+        // behind uiWebView (so macOS WebKit does not throttle JS timers / React DOM / network during group chat!).
+        // Once idle & painted, hide it to drop background GPU/CPU usage to ~0% (instant reveal on switch!).
+        let shouldHide = entry.hasPaintedOnce && !isGroupWorking
         if entry.webView.isHidden != shouldHide {
           entry.webView.isHidden = shouldHide
         }
-        if entry.ready && !entry.bgSuspended && entry.suspendTask == nil && store.settings.pauseBackgroundConnections {
+        if isGroupWorking {
+          setBackgroundSuspended(entry, false)
+        } else if entry.ready && !entry.bgSuspended && entry.suspendTask == nil && store.settings.pauseBackgroundConnections {
           scheduleBackgroundHibernate(for: entry, delaySeconds: 2.0)
         }
       }
@@ -2748,12 +2754,27 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       Task { @MainActor in await runReviewPipeline(groupId: groupId, rawContent: content, jobs: jobs) }
     } else if g.workflowMode == "a2a_relay" {
       let visited = jobs.map(\.member.key)
+      for job in jobs where job.member.key.kind == "muse" {
+        retainGroupMember(job.member.key.keyId)
+      }
+      layoutWebViews()
       for job in jobs {
-        Task { @MainActor in await runA2aChain(groupId: groupId, member: job.member, msgId: job.msgId, rawContent: content, hopDepth: 0, visited: visited, autoCh: job.autoCh) }
+        Task { @MainActor in
+          defer { if job.member.key.kind == "muse" { releaseGroupMember(job.member.key.keyId) } }
+          await runA2aChain(groupId: groupId, member: job.member, msgId: job.msgId, rawContent: content, hopDepth: 0, visited: visited, autoCh: job.autoCh)
+        }
       }
     } else {
+      // Reserve all parallel Muse members upfront so sameProxyWarmLimit never evicts a peer mid-flight
+      for job in jobs where job.member.key.kind == "muse" {
+        retainGroupMember(job.member.key.keyId)
+      }
+      layoutWebViews()
       for job in jobs {
-        Task { @MainActor in _ = await runMemberTurnWithFailover(groupId: groupId, member: job.member, msgId: job.msgId, rawContent: content, stageInstr: nil, hopDepth: 0, autoCh: job.autoCh) }
+        Task { @MainActor in
+          defer { if job.member.key.kind == "muse" { releaseGroupMember(job.member.key.keyId) } }
+          _ = await runMemberTurnWithFailover(groupId: groupId, member: job.member, msgId: job.msgId, rawContent: content, stageInstr: nil, hopDepth: 0, autoCh: job.autoCh)
+        }
       }
     }
     return snap
@@ -2852,11 +2873,51 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     return nil
   }
 
+  private func retainGroupMember(_ busyKey: String) {
+    inFlightGroupCounts[busyKey, default: 0] += 1
+    busyMembers.insert(busyKey)
+  }
+
+  private func releaseGroupMember(_ busyKey: String) {
+    let next = (inFlightGroupCounts[busyKey] ?? 1) - 1
+    if next <= 0 {
+      inFlightGroupCounts.removeValue(forKey: busyKey)
+      busyMembers.remove(busyKey)
+    } else {
+      inFlightGroupCounts[busyKey] = next
+    }
+    layoutWebViews()
+  }
+
+  private func wakeAndSettleGroupWebView(_ entry: WarmMuseView) async {
+    let evalWake: () async -> Bool = {
+      guard let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.wakeGroupWebViewJs)) as? String,
+            let obj = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any] else { return false }
+      return (obj["connecting"] as? Bool) == true
+    }
+    let connecting = await evalWake()
+    try? await Task.sleep(nanoseconds: 380_000_000)
+    if connecting {
+      for _ in 0..<7 {
+        try? await Task.sleep(nanoseconds: 450_000_000)
+        if !(await evalWake()) { break }
+      }
+    }
+  }
+
   private func runSingleMemberTurn(groupId: String, member: EligibleMember, msgId: String, rawContent: String, stageInstr: String?, hopDepth: Int) async -> String? {
     guard let g = store.groupChats.first(where: { $0.id == groupId }) else { return nil }
     let busyKey = member.key.keyId
-    busyMembers.insert(busyKey)
-    defer { busyMembers.remove(busyKey) }
+    retainGroupMember(busyKey)
+    layoutWebViews()
+    defer { releaseGroupMember(busyKey) }
+
+    // Serialize turns targeting the exact same account so two prompts never collide in one tab
+    while activeMemberTurns.contains(busyKey) {
+      try? await Task.sleep(nanoseconds: 250_000_000)
+    }
+    activeMemberTurns.insert(busyKey)
+    defer { activeMemberTurns.remove(busyKey) }
 
     let eligible = eligibleMembers(for: g)
     let fp = "\(g.sharedContext)|\(g.sharedSkills.filter(\.enabled).map(\.name).joined(separator: ","))|\(g.memberRoles.first(where: { $0.member == member.key })?.role ?? "")"
@@ -2888,42 +2949,106 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
       let entry = try await ensureAccountView(member.key.id, foreground: false)
       setBackgroundSuspended(entry, false)
+      layoutWebViews() // Keep active group-chat WKWebView unhidden behind uiWebView so macOS WebKit does not throttle JS/DOM!
       defer {
+        entry.lastUsedMs = nowMs()
         if !entry.isForeground && store.settings.pauseBackgroundConnections {
           scheduleBackgroundHibernate(for: entry, delaySeconds: 2.5)
         }
       }
-      for _ in 0..<40 where !entry.ready { try? await Task.sleep(nanoseconds: 350_000_000) }
-      let host = entry.webView.url?.host ?? "muse.ai"
-      let adapter = resolveAdapterForHost(store.siteAdapterOverrides, host: host)
-      let jobId = "job_\(UUID().uuidString.prefix(8))"
-      let sendRaw = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildGroupSendJs(adapter: adapter, jobId: jobId, promptText: prompts.combinedWebPrompt))) as? String ?? "{}"
-      let sendObj = (try? JSONSerialization.jsonObject(with: Data(sendRaw.utf8)) as? [String: Any]) ?? [:]
-      guard (sendObj["ok"] as? Bool) == true else {
-        let st = (sendObj["status"] as? String) == "needs_auth" ? "needs_auth" : "error"
-        updateMsg(groupId: groupId, msgId: msgId, status: st, error: .some((sendObj["error"] as? String) ?? "发送失败"), persist: true)
-        return nil
+      for _ in 0..<60 where !entry.ready {
+        try? await Task.sleep(nanoseconds: 350_000_000)
       }
-      groupContextSynced[syncKey] = fp
-      updateMsg(groupId: groupId, msgId: msgId, status: "streaming")
 
-      for _ in 0..<150 {
-        try? await Task.sleep(nanoseconds: 700_000_000)
-        guard let pollRaw = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildGroupPollJs(adapter: adapter, jobId: jobId))) as? String,
-              let pObj = try? JSONSerialization.jsonObject(with: Data(pollRaw.utf8)) as? [String: Any] else { continue }
-        let state = (pObj["state"] as? String) ?? "streaming"
-        let txt = (pObj["text"] as? String) ?? ""
-        if state == "streaming" {
-          if !txt.isEmpty { updateMsg(groupId: groupId, msgId: msgId, status: "streaming", content: txt) }
-        } else if state == "done" {
-          updateMsg(groupId: groupId, msgId: msgId, status: "done", content: txt, error: .some(nil), persist: true)
-          return txt
-        } else {
-          updateMsg(groupId: groupId, msgId: msgId, status: state == "needs_auth" ? "needs_auth" : "error", error: .some((pObj["error"] as? String) ?? "回复异常"), persist: true)
+      for retryRound in 0..<2 {
+        await wakeAndSettleGroupWebView(entry)
+        let host = entry.webView.url?.host ?? "muse.ai"
+        let adapter = resolveAdapterForHost(store.siteAdapterOverrides, host: host)
+        let jobId = "job_\(UUID().uuidString.prefix(8))"
+        let sendJs = MuseScripts.buildGroupSendJs(adapter: adapter, jobId: jobId, promptText: prompts.combinedWebPrompt)
+
+        var sendObj: [String: Any] = [:]
+        for attempt in 0..<20 {
+          if let sendRaw = (try? await entry.webView.evaluateJavaScript(sendJs)) as? String,
+             let parsed = try? JSONSerialization.jsonObject(with: Data(sendRaw.utf8)) as? [String: Any] {
+            sendObj = parsed
+            let ok = (parsed["ok"] as? Bool) == true
+            let st = (parsed["status"] as? String) ?? "error"
+            if ok || (st != "no_composer" && st != "retry_soon") || attempt == 19 {
+              break
+            }
+          }
+          try? await Task.sleep(nanoseconds: 500_000_000)
+        }
+
+        guard (sendObj["ok"] as? Bool) == true else {
+          let st = (sendObj["status"] as? String) ?? "error"
+          let finalStatus = (st == "needs_auth" || st == "logged_out") ? "needs_auth" : "error"
+          updateMsg(groupId: groupId, msgId: msgId, status: finalStatus, error: .some((sendObj["error"] as? String) ?? "发送失败"), persist: true)
           return nil
         }
+
+        groupContextSynced[syncKey] = fp
+        updateMsg(groupId: groupId, msgId: msgId, status: "streaming", content: "", error: .some(nil))
+
+        let pollJs = MuseScripts.buildGroupPollJs(adapter: adapter, jobId: jobId, memberAlias: member.alias)
+        var lastRealText = ""
+        var lastDisplayed = ""
+        var triggerReloadRetry = false
+
+        for _ in 0..<400 {
+          try? await Task.sleep(nanoseconds: 450_000_000)
+          guard let pollRaw = (try? await entry.webView.evaluateJavaScript(pollJs)) as? String,
+                let pObj = try? JSONSerialization.jsonObject(with: Data(pollRaw.utf8)) as? [String: Any] else { continue }
+          let state = (pObj["state"] as? String) ?? "streaming"
+          let isTransient = (pObj["transient"] as? Bool) ?? false
+          let txt = ((pObj["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+          if state == "stalled_retry" {
+            if retryRound == 0 {
+              triggerReloadRetry = true
+              break
+            }
+            updateMsg(groupId: groupId, msgId: msgId, status: "error", content: "", error: .some("消息发送后长时间卡在发送中，请前往该账号页面检查网络后重试"), persist: true)
+            return nil
+          } else if state == "streaming" {
+            if !isTransient && !txt.isEmpty {
+              lastRealText = txt
+              if txt != lastDisplayed {
+                lastDisplayed = txt
+                updateMsg(groupId: groupId, msgId: msgId, status: "streaming", content: txt)
+              }
+            } else if isTransient && lastRealText.isEmpty && !txt.isEmpty && txt != lastDisplayed {
+              lastDisplayed = txt
+              updateMsg(groupId: groupId, msgId: msgId, status: "streaming", content: txt)
+            }
+          } else if state == "done" {
+            let finalReply = !txt.isEmpty ? txt : lastRealText
+            updateMsg(groupId: groupId, msgId: msgId, status: "done", content: finalReply, error: .some(nil), persist: true)
+            return finalReply
+          } else {
+            let finalSt = state == "needs_auth" ? "needs_auth" : "error"
+            updateMsg(groupId: groupId, msgId: msgId, status: finalSt, content: lastRealText, error: .some((pObj["error"] as? String) ?? "回复异常"), persist: true)
+            return nil
+          }
+        }
+
+        if triggerReloadRetry {
+          entry.ready = false
+          entry.webView.reload()
+          for _ in 0..<40 where !entry.ready {
+            try? await Task.sleep(nanoseconds: 350_000_000)
+          }
+          continue
+        }
+
+        if !lastRealText.isEmpty {
+          updateMsg(groupId: groupId, msgId: msgId, status: "done", content: lastRealText, error: .some(nil), persist: true)
+          return lastRealText
+        }
+        updateMsg(groupId: groupId, msgId: msgId, status: "error", content: "", error: .some("等待回复超时"), persist: true)
+        return nil
       }
-      updateMsg(groupId: groupId, msgId: msgId, status: "error", error: .some("等待回复超时"), persist: true)
       return nil
     } catch {
       updateMsg(groupId: groupId, msgId: msgId, status: "error", error: .some(error.localizedDescription), persist: true)
