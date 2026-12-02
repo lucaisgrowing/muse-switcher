@@ -711,7 +711,7 @@ function renderAccountsStage(): string {
                 <button class="btn" id="btn-empty-legacy">${ICO.upload} 迁移旧版扩展备份</button>
               </div>
               <div class="hint-text" style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                <span>当前版本 v${esc(snapshot?.appVersion || "1.3.1")}</span>
+                <span>当前版本 v${esc(snapshot?.appVersion || "1.3.2")}</span>
                 <span>·</span>
                 <button class="btn xs ghost" id="btn-empty-check-update" style="padding:1px 6px">检查更新</button>
                 <span>·</span>

@@ -20,7 +20,7 @@ final class ShellWebView: WKWebView {
 }
 
 @MainActor
-final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate {
+final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
   let accountId: String
   let webView: WKWebView
   let dataStore: WKWebsiteDataStore
@@ -32,6 +32,7 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate {
   var lastUsedMs: Int64 = nowMs()
   var failRetryCount: Int = 0
   private var popupWindows: [NSWindow] = []
+  private var activeDownloads: [ObjectIdentifier: URL] = [:]
   weak var controller: AppController?
 
   init(accountId: String, account: MuseAccountRecord, frame: NSRect, controller: AppController) {
@@ -182,6 +183,7 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate {
     let popWv = WKWebView(frame: popWin.contentView?.bounds ?? NSRect(x: 0, y: 0, width: w, height: h), configuration: configuration)
     popWv.autoresizingMask = [.width, .height]
     popWv.customUserAgent = webView.customUserAgent
+    popWv.navigationDelegate = self
     popWv.uiDelegate = self
     popWin.contentView = popWv
     popWin.makeKeyAndOrderFront(nil)
@@ -195,6 +197,111 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate {
       win.close()
       popupWindows.removeAll { $0 === win }
     }
+  }
+
+  // MARK: - Native File Upload Picker (<input type="file">)
+
+  func webView(
+    _ webView: WKWebView,
+    runOpenPanelWith parameters: WKOpenPanelParameters,
+    initiatedByFrame frame: WKFrameInfo,
+    completionHandler: @escaping @MainActor ([URL]?) -> Void
+  ) {
+    let panel = NSOpenPanel()
+    panel.canChooseFiles = true
+    panel.canChooseDirectories = parameters.allowsDirectories
+    panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+    panel.begin { resp in
+      completionHandler(resp == .OK ? panel.urls : nil)
+    }
+  }
+
+  // MARK: - Native File / Media / Image Downloads (Saves to ~/Downloads)
+
+  func webView(
+    _ webView: WKWebView,
+    decidePolicyFor navigationAction: WKNavigationAction,
+    decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
+  ) {
+    if navigationAction.shouldPerformDownload {
+      decisionHandler(.download)
+      return
+    }
+    decisionHandler(.allow)
+  }
+
+  func webView(
+    _ webView: WKWebView,
+    decidePolicyFor navigationResponse: WKNavigationResponse,
+    decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void
+  ) {
+    if let http = navigationResponse.response as? HTTPURLResponse,
+       let cd = http.value(forHTTPHeaderField: "Content-Disposition")?.lowercased(),
+       cd.contains("attachment") {
+      decisionHandler(.download)
+      return
+    }
+    if !navigationResponse.canShowMIMEType {
+      decisionHandler(.download)
+      return
+    }
+    decisionHandler(.allow)
+  }
+
+  func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+    download.delegate = self
+  }
+
+  func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+    download.delegate = self
+  }
+
+  private func uniqueDownloadsDestination(suggestedFilename: String) -> URL {
+    let downloadsDir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+      ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads", isDirectory: true)
+    try? FileManager.default.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
+
+    let raw = suggestedFilename.trimmingCharacters(in: .whitespacesAndNewlines)
+    let safeName = (raw.isEmpty ? "muse-file-\(nowMs())" : raw)
+      .replacingOccurrences(of: "/", with: "_")
+      .replacingOccurrences(of: ":", with: "_")
+
+    var candidate = downloadsDir.appendingPathComponent(safeName)
+    if !FileManager.default.fileExists(atPath: candidate.path) {
+      return candidate
+    }
+    let ext = candidate.pathExtension
+    let base = ext.isEmpty ? safeName : String(safeName.dropLast(ext.count + 1))
+    var n = 1
+    while FileManager.default.fileExists(atPath: candidate.path) && n < 999 {
+      let nextName = ext.isEmpty ? "\(base) (\(n))" : "\(base) (\(n)).\(ext)"
+      candidate = downloadsDir.appendingPathComponent(nextName)
+      n += 1
+    }
+    return candidate
+  }
+
+  func download(
+    _ download: WKDownload,
+    decideDestinationUsing response: URLResponse,
+    suggestedFilename: String,
+    completionHandler: @escaping @MainActor (URL?) -> Void
+  ) {
+    let dest = uniqueDownloadsDestination(suggestedFilename: suggestedFilename)
+    activeDownloads[ObjectIdentifier(download)] = dest
+    completionHandler(dest)
+  }
+
+  func downloadDidFinish(_ download: WKDownload) {
+    let key = ObjectIdentifier(download)
+    guard let dest = activeDownloads.removeValue(forKey: key) else { return }
+    controller?.handleDownloadSaved(url: dest)
+  }
+
+  func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+    let key = ObjectIdentifier(download)
+    activeDownloads.removeValue(forKey: key)
+    controller?.handleDownloadFailed(message: error.localizedDescription)
   }
 }
 
@@ -632,13 +739,39 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     completionHandler([.banner, .sound])
   }
 
+  func handleDownloadSaved(url: URL) {
+    let name = url.lastPathComponent
+    notice = "已保存到「下载」文件夹：\(name)"
+    emitSnapshot()
+    guard Bundle.main.bundleURL.pathExtension == "app",
+          Bundle.main.bundleIdentifier != nil else { return }
+    let content = UNMutableNotificationContent()
+    content.title = "文件已保存"
+    content.body = "已保存至「下载」：\(name)（点击在访达中显示）"
+    content.sound = .default
+    content.userInfo = ["revealFile": url.path]
+    let req = UNNotificationRequest(identifier: "muse-dl-\(nowMs())", content: content, trigger: nil)
+    UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
+  }
+
+  func handleDownloadFailed(message: String) {
+    notice = "文件保存失败：\(message)"
+    emitSnapshot()
+  }
+
   nonisolated func userNotificationCenter(
     _ center: UNUserNotificationCenter,
     didReceive response: UNNotificationResponse,
     withCompletionHandler completionHandler: @escaping () -> Void
   ) {
-    let accId = response.notification.request.content.userInfo["accountId"] as? String
+    let userInfo = response.notification.request.content.userInfo
+    let revealPath = userInfo["revealFile"] as? String
+    let accId = userInfo["accountId"] as? String
     Task { @MainActor [weak self] in
+      if let revealPath, FileManager.default.fileExists(atPath: revealPath) {
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: revealPath)])
+        return
+      }
       guard let self else { return }
       NSApp.activate(ignoringOtherApps: true)
       self.window?.makeKeyAndOrderFront(nil)
