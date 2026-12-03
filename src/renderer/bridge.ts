@@ -38,6 +38,7 @@ export interface MuseDesktopApi {
   updateAccount: (payload: {
     accountId: string;
     alias?: string;
+    email?: string | null;
     note?: string;
     proxyUrl?: string | null;
     timezone?: string | null;

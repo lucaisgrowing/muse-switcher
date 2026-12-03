@@ -1327,18 +1327,21 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     }
 
     let emailAuthoritative = (obj["emailAuthoritative"] as? Bool) == true
-    let detectedEmail = (obj["email"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-      ?? ((obj["auth"] as? Bool) == true ? typedEmailHints[accountId] : nil)
+    let typedEmail = ((obj["auth"] as? Bool) == true) ? typedEmailHints[accountId] : nil
+    let detectedEmail = (obj["email"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? typedEmail
+    let isAuthoritative = emailAuthoritative || (typedEmail != nil && detectedEmail == typedEmail)
     if let email = detectedEmail {
-      if emailAuthoritative || store.accounts[idx].email == nil || store.accounts[idx].email != email {
-        if store.accounts[idx].email != email {
-          store.accounts[idx].email = email
-          if store.accounts[idx].autoAlias || store.accounts[idx].alias.hasPrefix("待登录账号") || store.accounts[idx].alias.hasPrefix("Muse 账号") {
-            store.accounts[idx].alias = email
-            store.accounts[idx].autoAlias = true
-          }
-          changed = true
+      // Never let a non-authoritative scrape from muse.ai overwrite an already-known account email!
+      // Only fill when email is missing, OR when the source is truly authoritative (Meta Accounts Center / login form)
+      // and the user has not manually locked a custom email in account settings.
+      let canUpdate = (store.accounts[idx].email == nil) || (isAuthoritative && !store.accounts[idx].emailLocked)
+      if canUpdate && store.accounts[idx].email != email {
+        store.accounts[idx].email = email
+        if store.accounts[idx].autoAlias || store.accounts[idx].alias.hasPrefix("待登录账号") || store.accounts[idx].alias.hasPrefix("Muse 账号") {
+          store.accounts[idx].alias = email
+          store.accounts[idx].autoAlias = true
         }
+        changed = true
       }
     }
     if let dn = obj["displayName"] as? String, !dn.isEmpty, store.accounts[idx].displayName != dn {
@@ -1814,6 +1817,17 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         }
       }
       if let n = p["note"] as? String { store.accounts[idx].note = String(n.prefix(120)) }
+      if p.keys.contains("email") {
+        let rawEmail = ((p["email"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if rawEmail.isEmpty {
+          store.accounts[idx].email = nil
+          store.accounts[idx].emailLocked = false
+          metaEmailProbedAtMs.removeValue(forKey: id)
+        } else if rawEmail != store.accounts[idx].email {
+          store.accounts[idx].email = String(rawEmail.prefix(120))
+          store.accounts[idx].emailLocked = true
+        }
+      }
       if p.keys.contains("tags") { store.accounts[idx].tags = normalizeTags(p["tags"]) }
       if let pin = p["pinned"] as? Bool { store.accounts[idx].pinned = pin }
       if p.keys.contains("proxyUrl") {
@@ -1895,6 +1909,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       await ds.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
       store.accounts[idx].authState = "logged_out"
       store.accounts[idx].email = nil
+      store.accounts[idx].emailLocked = false
       store.accounts[idx].displayName = nil
       store.accounts[idx].avatarUrl = nil
       store.accounts[idx].quotaText = nil
@@ -2078,12 +2093,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
     case "openMetaAccountCenter":
       guard let id = args.first as? String else { throw AppError("缺少账号 ID") }
+      if let idx = store.accounts.firstIndex(where: { $0.id == id }) {
+        store.accounts[idx].emailLocked = false
+      }
       activeAccountId = id
       activeSection = "accounts"
       let entry = try await ensureAccountView(id, foreground: true)
       entry.webView.load(URLRequest(url: URL(string: "https://accountscenter.meta.com/")!))
       layoutWebViews()
-      notice = "已打开 Meta 账户中心（可用于自动识别真实邮箱）"
+      notice = "已打开 Meta 账户中心（将自动同步真实登录邮箱）"
       return try toJsonObj(persistAndEmit())
 
     case "openMuseSpaces":

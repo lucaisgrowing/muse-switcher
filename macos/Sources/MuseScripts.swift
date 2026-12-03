@@ -255,31 +255,50 @@ enum MuseScripts {
         return { planLabel, planValue, planSubtext, planUsedPercent, extraLabel, extraValue, extraSubtext, extraUsedPercent };
       };
 
-      const SKIP_INSPECT_KEYS = new Set(['messages', 'message', 'conversation', 'conversations', 'turns', 'history', 'content', 'contents', 'prompt', 'prompts', 'choices', 'parts', 'examples', 'samples', 'suggestions', 'tool_calls', 'toolCalls', 'delta', 'deltas']);
+      const SKIP_INSPECT_KEYS = new Set([
+        'messages', 'message', 'conversation', 'conversations', 'turns', 'history', 'content', 'contents',
+        'prompt', 'prompts', 'choices', 'parts', 'examples', 'samples', 'suggestions', 'tool_calls', 'toolCalls', 'delta', 'deltas',
+        // Never inspect third-party connected mailboxes / OAuth integrations / MCP connectors as the Meta login email
+        'integrations', 'integration', 'connectors', 'connector', 'connected_accounts', 'connectedAccounts',
+        'linked_accounts', 'linkedAccounts', 'third_party_accounts', 'thirdPartyAccounts',
+        'oauth_accounts', 'oauthAccounts', 'external_accounts', 'externalAccounts',
+        'mailboxes', 'mailbox', 'mail_accounts', 'mailAccounts', 'gmail', 'smtp', 'imap',
+        'connections', 'connection', 'apps', 'tools', 'plugins', 'mcp', 'mcp_servers', 'mcpServers',
+        'channels', 'channel', 'webhooks', 'recipients', 'senders', 'emails', 'from', 'to', 'cc', 'bcc'
+      ]);
+      const INTEGRATION_VAL_RE = /gmail|outlook|imap|smtp|oauth|connector|integration|mcp|calendar|drive|slack|notion|github|discord|telegram|whatsapp|mailbox|mail_account|email_tool/i;
+      const isIntegrationObj = (node) => {
+        if ('provider' in node || 'provider_id' in node || 'providerId' in node || 'connector_id' in node || 'connectorId' in node ||
+            'integration_id' in node || 'integrationId' in node || 'oauth_provider' in node || 'oauthProvider' in node ||
+            'scopes' in node || 'smtp_host' in node || 'imap_host' in node || 'mailbox_id' in node || 'mailboxId' in node ||
+            'mcp_server' in node || 'mcpServer' in node || 'connection_id' in node || 'connectionId' in node) return true;
+        for (const k of ['type', 'kind', 'service', 'app', 'source', 'tool', 'tool_name', 'toolName', 'connector', 'integration']) {
+          if (typeof node[k] === 'string' && INTEGRATION_VAL_RE.test(node[k])) return true;
+        }
+        return false;
+      };
       const EXPLICIT_EMAIL_KEYS = [
-        'user_email', 'userEmail', 'contact_email', 'contactEmail',
-        'primary_email', 'primaryEmail', 'email_address', 'emailAddress',
+        'user_email', 'userEmail', 'primary_email', 'primaryEmail',
         'billing_email', 'billingEmail', 'customer_email', 'customerEmail',
         'login_email', 'loginEmail', 'account_email', 'accountEmail',
-        'verified_email', 'verifiedEmail', 'display_label', 'displayLabel',
-        'contact_point', 'contactPoint'
+        'verified_email', 'verifiedEmail'
       ];
       const inspectNode = (node, depth, skipSub) => {
         if (!node || typeof node !== 'object' || depth > 10) return;
         if (Array.isArray(node)) { for (let i = 0; i < node.length && i < 30; i++) inspectNode(node[i], depth + 1, skipSub); return; }
-        const looksLikeUserObj = (
+        const integrationNode = isIntegrationObj(node);
+        const looksLikeUserObj = !integrationNode && (
           'user_id' in node || 'userId' in node || 'viewer_id' in node || 'viewerId' in node ||
-          'account_id' in node || 'accountId' in node || 'subscription' in node ||
-          'subscriptionType' in node || 'subscription_type' in node ||
-          'linked_accounts' in node || 'linkedAccounts' in node ||
-          'is_authenticated' in node || 'authenticated' in node || 'is_verified' in node ||
-          'profile_pic_url' in node || 'profilePictureUrl' in node || 'avatar_url' in node || 'avatarUrl' in node
+          'subscription' in node || 'subscriptionType' in node || 'subscription_type' in node ||
+          'is_authenticated' in node || 'authenticated' in node
         );
-        for (const ek of EXPLICIT_EMAIL_KEYS) {
-          if (typeof node[ek] === 'string' && node[ek].includes('@')) recordApiEmail(node[ek]);
-        }
-        if (looksLikeUserObj && typeof node.email === 'string' && node.email.includes('@')) {
-          recordApiEmail(node.email);
+        if (!integrationNode) {
+          for (const ek of EXPLICIT_EMAIL_KEYS) {
+            if (typeof node[ek] === 'string' && node[ek].includes('@')) recordApiEmail(node[ek]);
+          }
+          if (looksLikeUserObj && typeof node.email === 'string' && node.email.includes('@')) {
+            recordApiEmail(node.email);
+          }
         }
         if (looksLikeUserObj) {
           for (const nk of ['display_name', 'displayName', 'full_name', 'fullName', 'username', 'user_name', 'userName', 'preferred_username']) {
@@ -314,13 +333,14 @@ enum MuseScripts {
 
       const inspectText = (txt) => {
         if (typeof txt !== 'string' || txt.length < 2 || txt.length > 600000) return;
-        if (txt.includes('@')) {
-          const keyedEmailRe = /\\?"(?:user_email|userEmail|contact_email|contactEmail|primary_email|primaryEmail|email_address|emailAddress|billing_email|billingEmail|customer_email|customerEmail|login_email|loginEmail|account_email|accountEmail|verified_email|verifiedEmail|display_label|displayLabel|contact_point|contactPoint)\\?"\s*:\s*\\?"([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\\?"/g;
+        if (!/percent_used|percentUsed|quota_status|quotaStatus|usage_row_value_label|usageRowValueLabel|topup_balance|topupBalance|remaining_credits|credit_balance|out_of_credits|UNLIMITED|email|credits|allowance|balance|usage|tokens|billing|subscription|displayName|display_name/i.test(txt)) return;
+        try { inspectNode(JSON.parse(txt), 0, false); return; } catch (_) {}
+        const looksLikeConnectorPayload = /gmail|outlook|imap|smtp|oauth|connector|integration|connected_account|connectedAccount|mailbox|mcp_server|mcpServer/i.test(txt);
+        if (txt.includes('@') && !looksLikeConnectorPayload) {
+          const keyedEmailRe = /\\?"(?:user_email|userEmail|primary_email|primaryEmail|billing_email|billingEmail|customer_email|customerEmail|login_email|loginEmail|account_email|accountEmail|verified_email|verifiedEmail)\\?"\s*:\s*\\?"([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\\?"/g;
           let km;
           while ((km = keyedEmailRe.exec(txt)) !== null) recordApiEmail(km[1]);
         }
-        if (!/percent_used|percentUsed|quota_status|quotaStatus|usage_row_value_label|usageRowValueLabel|topup_balance|topupBalance|remaining_credits|credit_balance|out_of_credits|UNLIMITED|email|credits|allowance|balance|usage|tokens|billing|subscription|displayName|display_name/i.test(txt)) return;
-        try { inspectNode(JSON.parse(txt), 0, false); return; } catch (_) {}
         const lines = txt.split('\n');
         for (let i = 0; i < lines.length && i < 400; i++) {
           const idx = lines[i].indexOf(':');
@@ -794,18 +814,19 @@ enum MuseScripts {
 
       if (window.__museApiEmail) cands.push(window.__museApiEmail);
 
-      // Extract ONLY explicitly keyed user-profile email fields from __next_f (never unkeyed chat/demo strings!)
+      // Extract ONLY explicitly keyed Meta/Muse login-identity email fields from __next_f
+      // (never unkeyed chat strings, and never connected mailbox / integration / settings DOM text!)
       try {
         if (Array.isArray(self.__next_f)) {
           const nfLen = self.__next_f.length;
           if (window.__museNextFLen !== nfLen) {
             window.__museNextFLen = nfLen;
             const nfEmails = [];
-            const keyedEmailRe = /\\?"(?:user_email|userEmail|contact_email|contactEmail|primary_email|primaryEmail|email_address|emailAddress|billing_email|billingEmail|customer_email|customerEmail|login_email|loginEmail|account_email|accountEmail|verified_email|verifiedEmail|display_label|displayLabel|contact_point|contactPoint)\\?"\s*:\s*\\?"([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\\?"/g;
+            const keyedEmailRe = /\\?"(?:user_email|userEmail|primary_email|primaryEmail|billing_email|billingEmail|customer_email|customerEmail|login_email|loginEmail|account_email|accountEmail|verified_email|verifiedEmail)\\?"\s*:\s*\\?"([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\\?"/g;
             for (let i = 0; i < nfLen; i++) {
               const entry = self.__next_f[i];
               const s = Array.isArray(entry) && typeof entry[1] === 'string' ? entry[1] : (typeof entry === 'string' ? entry : '');
-              if (s && s.includes('@') && s.length < 180000) {
+              if (s && s.includes('@') && s.length < 180000 && !/gmail|outlook|imap|smtp|connector|integration|connected_account|mailbox|mcp_server/i.test(s)) {
                 let km;
                 while ((km = keyedEmailRe.exec(s)) !== null) nfEmails.push(km[1]);
               }
@@ -815,8 +836,6 @@ enum MuseScripts {
           if (Array.isArray(window.__museNextFEmails)) cands.push(...window.__museNextFEmails);
         }
       } catch (_) {}
-
-      if (/^\/(settings|profile|account)\b/.test(path)) push(bodyText);
 
       const valid = [...new Set(cands.map((c) => c.toLowerCase()))].filter((c) => !bad.test(c) && !c.endsWith('@example.com') && !c.endsWith('@sentry.io'));
       const foundEmail = valid.find((e) => !prov.test(e)) || valid[0] || '';

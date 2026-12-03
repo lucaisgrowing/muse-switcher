@@ -38,11 +38,12 @@ struct MuseAccountRecord: Codable, Equatable {
   var lastSyncedAtMs: Int64?
   var pinned: Bool = false
   var tags: [String] = []
+  var emailLocked: Bool = false
 
   enum CodingKeys: String, CodingKey {
     case id, alias, email, displayName, note, createdAtMs, autoAlias, proxyUrl, timezone
     case avatarUrl, quotaText, quotaPercent, quotaDetail, authState, cookieExpiresAtMs
-    case cookieSessionOnly, lastSyncedAtMs, pinned, tags
+    case cookieSessionOnly, lastSyncedAtMs, pinned, tags, emailLocked
   }
 
   init(
@@ -50,7 +51,7 @@ struct MuseAccountRecord: Codable, Equatable {
     createdAtMs: Int64, autoAlias: Bool, proxyUrl: String?, timezone: String?,
     avatarUrl: String?, quotaText: String?, quotaPercent: Int?, quotaDetail: QuotaDetail?,
     authState: String, cookieExpiresAtMs: Int64?, cookieSessionOnly: Bool, lastSyncedAtMs: Int64?,
-    pinned: Bool = false, tags: [String] = []
+    pinned: Bool = false, tags: [String] = [], emailLocked: Bool = false
   ) {
     self.id = id; self.alias = alias; self.email = email; self.displayName = displayName
     self.note = note; self.createdAtMs = createdAtMs; self.autoAlias = autoAlias
@@ -58,7 +59,7 @@ struct MuseAccountRecord: Codable, Equatable {
     self.quotaText = quotaText; self.quotaPercent = quotaPercent; self.quotaDetail = quotaDetail
     self.authState = authState; self.cookieExpiresAtMs = cookieExpiresAtMs
     self.cookieSessionOnly = cookieSessionOnly; self.lastSyncedAtMs = lastSyncedAtMs
-    self.pinned = pinned; self.tags = tags
+    self.pinned = pinned; self.tags = tags; self.emailLocked = emailLocked
   }
 
   init(from decoder: Decoder) throws {
@@ -82,6 +83,7 @@ struct MuseAccountRecord: Codable, Equatable {
     lastSyncedAtMs = try c.decodeIfPresent(Int64.self, forKey: .lastSyncedAtMs)
     pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
     tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
+    emailLocked = try c.decodeIfPresent(Bool.self, forKey: .emailLocked) ?? false
   }
 }
 

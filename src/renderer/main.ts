@@ -55,6 +55,7 @@ type ModalState =
       kind: "account";
       editingId: string | null;
       alias: string;
+      email: string;
       note: string;
       tags: string;
       proxyUrl: string;
@@ -711,7 +712,7 @@ function renderAccountsStage(): string {
                 <button class="btn" id="btn-empty-legacy">${ICO.upload} 迁移旧版扩展备份</button>
               </div>
               <div class="hint-text" style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                <span>当前版本 v${esc(snapshot?.appVersion || "1.3.3")}</span>
+                <span>当前版本 v${esc(snapshot?.appVersion || "1.3.4")}</span>
                 <span>·</span>
                 <button class="btn xs ghost" id="btn-empty-check-update" style="padding:1px 6px">检查更新</button>
                 <span>·</span>
@@ -1431,6 +1432,11 @@ function renderModal(): string {
               <label>账号名称 / 备注名（留空则自动识别邮箱）</label>
               <input id="m-acc-alias" class="input" placeholder="例如 Muse 主号 / work@gmail.com" value="${esc(modal.alias)}" />
             </div>
+            ${modal.editingId ? `
+            <div class="field">
+              <label>登录关联邮箱（修改后自动锁定，不会被 Muse 内绑定的收发信邮箱覆盖）</label>
+              <input id="m-acc-email" class="input" placeholder="留空则重新从 Meta 账户中心自动识别" value="${esc(modal.email)}" />
+            </div>` : ""}
             <div class="field">
               <label>备注说明（选填）</label>
               <input id="m-acc-note" class="input" placeholder="如：Plus 订阅 / 备用号" value="${esc(modal.note)}" />
@@ -1920,6 +1926,7 @@ function openAddAccountModal(): Promise<void> {
     kind: "account",
     editingId: null,
     alias: "",
+    email: "",
     note: "",
     tags: "",
     proxyUrl: "",
@@ -2087,6 +2094,7 @@ function bindEvents(): void {
         kind: "account",
         editingId: acc.id,
         alias: acc.alias,
+        email: acc.email || "",
         note: acc.note,
         tags: (acc.tags || []).join(", "),
         proxyUrl: acc.proxyUrl || "",
@@ -2589,6 +2597,7 @@ function bindEvents(): void {
     document.getElementById("btn-test-proxy")?.addEventListener("click", () => {
       const proxy = (document.getElementById("m-acc-proxy") as HTMLInputElement)?.value || "";
       m.alias = (document.getElementById("m-acc-alias") as HTMLInputElement)?.value || "";
+      m.email = (document.getElementById("m-acc-email") as HTMLInputElement)?.value || m.email || "";
       m.note = (document.getElementById("m-acc-note") as HTMLInputElement)?.value || "";
       m.tags = (document.getElementById("m-acc-tags") as HTMLInputElement)?.value || "";
       m.proxyUrl = proxy;
@@ -2605,6 +2614,8 @@ function bindEvents(): void {
 
     document.getElementById("btn-submit-account")?.addEventListener("click", () => {
       const alias = (document.getElementById("m-acc-alias") as HTMLInputElement)?.value || "";
+      const emailEl = document.getElementById("m-acc-email") as HTMLInputElement | null;
+      const email = emailEl ? emailEl.value.trim() : undefined;
       const note = (document.getElementById("m-acc-note") as HTMLInputElement)?.value || "";
       const tagsRaw = (document.getElementById("m-acc-tags") as HTMLInputElement)?.value || "";
       const tags = tagsRaw
@@ -2619,6 +2630,7 @@ function bindEvents(): void {
           await api.updateAccount({
             accountId: m.editingId,
             alias,
+            email: emailEl ? (email || null) : undefined,
             note,
             tags,
             proxyUrl: proxyUrl || null,
