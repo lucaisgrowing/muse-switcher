@@ -342,6 +342,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
   private var probeTimer: Timer?
   private var silentSyncTimer: Timer?
+  private var updateCheckTimer: Timer?
   private var metaEmailProbedAtMs: [String: Int64] = [:]
   private var metaEmailProbeInflight: Set<String> = []
   private var coldSyncInflight: Bool = false
@@ -416,6 +417,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     isQuitting = true
     probeTimer?.invalidate()
     silentSyncTimer?.invalidate()
+    updateCheckTimer?.invalidate()
     if let mon = mouseDownMonitor {
       NSEvent.removeMonitor(mon)
       mouseDownMonitor = nil
@@ -564,6 +566,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
   @discardableResult
   func performUpdateCheck(silent: Bool) async -> ManagerSnapshot {
+    if updateState.status == "downloading" || updateState.status == "installing" {
+      return makeSnapshot()
+    }
     let ver = currentAppVersion()
     updateState.status = "checking"
     updateState.currentVersion = ver
@@ -1601,6 +1606,20 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       }
     }
     restartSilentSyncTimer()
+    restartUpdateCheckTimer()
+  }
+
+  private func restartUpdateCheckTimer() {
+    updateCheckTimer?.invalidate()
+    updateCheckTimer = nil
+    guard store.settings.autoCheckUpdates else { return }
+    // Poll silently every 30 minutes so long-running sessions notice new releases within half an hour
+    updateCheckTimer = Timer.scheduledTimer(withTimeInterval: 1800.0, repeats: true) { [weak self] _ in
+      Task { @MainActor [weak self] in
+        guard let self, !self.isQuitting, self.store.settings.autoCheckUpdates else { return }
+        await self.performUpdateCheck(silent: true)
+      }
+    }
   }
 
   /// Picks the authenticated Muse account with the most remaining quota (base quota preferred, extra quota fallback).
@@ -2566,6 +2585,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       if let iv = p["silentSyncIntervalMins"] as? Int { store.settings.silentSyncIntervalMins = max(0, min(120, iv)) }
       if let acu = p["autoCheckUpdates"] as? Bool { store.settings.autoCheckUpdates = acu }
       restartSilentSyncTimer()
+      restartUpdateCheckTimer()
       await syncPluginsToAllViews()
       return try toJsonObj(persistAndEmit())
 

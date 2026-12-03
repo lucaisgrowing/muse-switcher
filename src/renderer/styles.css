@@ -265,6 +265,20 @@ html, body, #app {
   background: var(--primary);
   color: #ffffff;
   border-color: transparent;
+  animation: none;
+}
+
+@keyframes updatePillPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(29, 111, 224, 0.28);
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgba(29, 111, 224, 0);
+  }
+}
+
+.update-pill.pulse {
+  animation: updatePillPulse 2.8s ease-in-out infinite;
 }
 
 .top-icon-btn {

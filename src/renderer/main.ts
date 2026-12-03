@@ -123,6 +123,35 @@ type ModalState =
 
 let modal: ModalState = null;
 let modalNeedsAnim = false;
+const DISMISSED_UPDATE_KEY = "muse_dismissed_update_ver_v1";
+let autoPromptedUpdateVer: string | null = null;
+
+function getDismissedUpdateVersion(): string {
+  try {
+    return localStorage.getItem(DISMISSED_UPDATE_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+function rememberDismissedUpdateVersion(ver?: string | null): void {
+  if (!ver) return;
+  try {
+    localStorage.setItem(DISMISSED_UPDATE_KEY, ver);
+  } catch {
+    // ignore
+  }
+}
+
+function maybeAutoPromptUpdate(snap: ManagerSnapshot | null): void {
+  const upd = snap?.updateState;
+  if (!upd?.hasUpdate || !upd.latestVersion || upd.status !== "available") return;
+  if (modal !== null) return;
+  const ver = upd.latestVersion;
+  if (autoPromptedUpdateVer === ver || getDismissedUpdateVersion() === ver) return;
+  autoPromptedUpdateVer = ver;
+  void openModal({ kind: "update" });
+}
 
 function esc(s: unknown): string {
   return String(s ?? "")
@@ -223,7 +252,7 @@ function renderTopBar(): string {
     const pct = Math.round((upd.progress || 0) * 100);
     updateBtnHtml = `<button class="update-pill" id="btn-open-update-modal" data-no-drag="1">${ICO.download} 更新中 ${pct}%</button>`;
   } else if (upd?.hasUpdate && upd.latestVersion) {
-    updateBtnHtml = `<button class="update-pill" id="btn-open-update-modal" data-no-drag="1" title="发现新版本，点击查看并自动更新">${ICO.sparkles} 新版 v${esc(upd.latestVersion)}</button>`;
+    updateBtnHtml = `<button class="update-pill pulse" id="btn-open-update-modal" data-no-drag="1" title="发现新版本，点击查看并自动更新">${ICO.sparkles} 更新 v${esc(upd.latestVersion)}</button>`;
   }
 
   let primaryCta = `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.plus} 添加账号</button>`;
@@ -712,7 +741,7 @@ function renderAccountsStage(): string {
                 <button class="btn" id="btn-empty-legacy">${ICO.upload} 迁移旧版扩展备份</button>
               </div>
               <div class="hint-text" style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                <span>当前版本 v${esc(snapshot?.appVersion || "1.3.4")}</span>
+                <span>当前版本 v${esc(snapshot?.appVersion || "1.3.5")}</span>
                 <span>·</span>
                 <button class="btn xs ghost" id="btn-empty-check-update" style="padding:1px 6px">检查更新</button>
                 <span>·</span>
@@ -1404,14 +1433,15 @@ function renderModal(): string {
           <div class="modal-foot">
             ${
               upd?.releaseUrl
-                ? `<button class="btn" id="btn-open-release-url">前往 GitHub 下载</button>`
+                ? `<button class="btn" id="btn-open-release-url">前往 GitHub</button>`
                 : ""
             }
-            <button class="btn" id="btn-modal-recheck" ${isBusy ? "disabled" : ""}>${ICO.refresh} 重新检查</button>
             ${
               upd?.hasUpdate && upd.downloadUrl
-                ? `<button class="btn primary" id="btn-install-update-now" ${isBusy ? "disabled" : ""}>${ICO.download} ${isBusy ? "正在更新…" : "立即自动更新并重启"}</button>`
-                : `<button class="btn primary" id="btn-cancel-modal">知道了</button>`
+                ? `<button class="btn" id="btn-dismiss-update-later" ${isBusy ? "disabled" : ""}>稍后再说</button>
+                   <button class="btn primary" id="btn-install-update-now" ${isBusy ? "disabled" : ""}>${ICO.download} ${isBusy ? "正在更新…" : "立即自动更新并重启"}</button>`
+                : `<button class="btn" id="btn-modal-recheck" ${isBusy ? "disabled" : ""}>${ICO.refresh} 重新检查</button>
+                   <button class="btn primary" id="btn-cancel-modal">知道了</button>`
             }
           </div>
         </div>
@@ -2573,13 +2603,20 @@ function bindEvents(): void {
     void runAction(() => api.resetSiteAdapterOverrides());
   });
 
-  document.getElementById("btn-close-modal")?.addEventListener("click", () => void openModal(null));
-  document.getElementById("btn-cancel-modal")?.addEventListener("click", () => void openModal(null));
+  const closeCurrentModal = () => {
+    if (modal?.kind === "update" && snapshot?.updateState?.hasUpdate && snapshot.updateState.latestVersion) {
+      rememberDismissedUpdateVersion(snapshot.updateState.latestVersion);
+    }
+    void openModal(null);
+  };
+  document.getElementById("btn-close-modal")?.addEventListener("click", closeCurrentModal);
+  document.getElementById("btn-cancel-modal")?.addEventListener("click", closeCurrentModal);
   document.getElementById("modal-backdrop")?.addEventListener("click", (e) => {
-    if (e.target === e.currentTarget) void openModal(null);
+    if (e.target === e.currentTarget) closeCurrentModal();
   });
 
   if (modal?.kind === "update") {
+    document.getElementById("btn-dismiss-update-later")?.addEventListener("click", closeCurrentModal);
     document.getElementById("btn-modal-recheck")?.addEventListener("click", () => {
       void runAction(() => api.checkForUpdates(false));
     });
@@ -2928,9 +2965,11 @@ async function init(): Promise<void> {
     }
     snapshot = next;
     render();
+    maybeAutoPromptUpdate(next);
   });
   snapshot = await api.getSnapshot();
   render();
+  maybeAutoPromptUpdate(snapshot);
 }
 
 void init();
