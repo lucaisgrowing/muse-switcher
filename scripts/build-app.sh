@@ -34,6 +34,7 @@ swiftc -O \
   "$ROOT_DIR/macos/Sources/ExternalTransport.swift" \
   "$ROOT_DIR/macos/Sources/GroupEngine.swift" \
   "$ROOT_DIR/macos/Sources/Updater.swift" \
+  "$ROOT_DIR/macos/Sources/NativeHudToast.swift" \
   "$ROOT_DIR/macos/Sources/AppController.swift" \
   "$ROOT_DIR/macos/Sources/main.swift" \
   -o "$MACOS_DIR/MuseSwitcher"

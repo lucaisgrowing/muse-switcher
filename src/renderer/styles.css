@@ -32,8 +32,10 @@
   --seg-track: #eae7df;
   --card-shadow: 0 1px 2px rgba(20, 23, 31, 0.04), 0 3px 10px rgba(20, 23, 31, 0.025);
   --card-shadow-hover: 0 2px 6px rgba(20, 23, 31, 0.06), 0 8px 18px rgba(0, 100, 224, 0.06);
-  --deck-active-shadow: 0 2px 0 -1px #eaf2ff, 0 5px 0 -2px rgba(0, 100, 224, 0.18), 0 8px 20px rgba(0, 100, 224, 0.12);
+  --deck-active-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8), 0 2px 0 -1px #eaf2ff, 0 5px 0 -2px rgba(0, 100, 224, 0.16), 0 8px 20px rgba(0, 100, 224, 0.11);
   --modal-shadow: 0 24px 64px rgba(15, 23, 42, 0.22), 0 4px 16px rgba(15, 23, 42, 0.08);
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
   --topbar-h: 44px;
   --subbar-h: 44px;
   --sidebar-w: 284px;
@@ -76,7 +78,7 @@
   --seg-track: #1e222d;
   --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
   --card-shadow-hover: 0 6px 20px rgba(0, 0, 0, 0.36);
-  --deck-active-shadow: 0 2px 0 -1px rgba(59, 130, 246, 0.25), 0 5px 0 -2px rgba(59, 130, 246, 0.16), 0 10px 24px rgba(0, 0, 0, 0.36);
+  --deck-active-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 2px 0 -1px rgba(59, 130, 246, 0.25), 0 5px 0 -2px rgba(59, 130, 246, 0.16), 0 10px 24px rgba(0, 0, 0, 0.36);
   --modal-shadow: 0 28px 72px rgba(0, 0, 0, 0.65);
 }
 
@@ -110,13 +112,18 @@ html, body, #app {
 }
 
 @keyframes modalIn {
-  from { opacity: 0; transform: translateY(8px) scale(0.985); }
+  from { opacity: 0; transform: translateY(6px) scale(0.96); }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
+@keyframes backdropIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
 @keyframes toastIn {
-  from { opacity: 0; transform: translateY(4px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; transform: translateY(-4px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
 /* ==================== App Frame (Top Unified Chrome + 2-Pane Workspace) ==================== */
@@ -201,7 +208,11 @@ html, body, #app {
   font-size: 12.5px;
   font-weight: 550;
   white-space: nowrap;
-  transition: all 0.16s ease;
+  transition: background-color 160ms var(--ease-out), border-color 160ms var(--ease-out), color 160ms var(--ease-out), box-shadow 160ms var(--ease-out), transform 140ms var(--ease-out);
+}
+
+.nav-pill:active {
+  transform: scale(0.97);
 }
 
 .nav-pill svg {
@@ -257,8 +268,13 @@ html, body, #app {
   color: var(--primary);
   font-size: 11.5px;
   font-weight: 650;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
-  transition: all 0.15s ease;
+  transition: background-color 160ms var(--ease-out), color 160ms var(--ease-out), border-color 160ms var(--ease-out), transform 140ms var(--ease-out);
+}
+
+.update-pill:active {
+  transform: scale(0.96);
 }
 
 .update-pill:hover {
@@ -291,7 +307,11 @@ html, body, #app {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: all 0.14s ease;
+  transition: background-color 150ms var(--ease-out), border-color 150ms var(--ease-out), color 150ms var(--ease-out), transform 140ms var(--ease-out);
+}
+
+.top-icon-btn:active {
+  transform: scale(0.94);
 }
 
 .top-icon-btn:hover {
@@ -414,6 +434,7 @@ html, body, #app {
   align-items: center;
   justify-content: space-between;
   font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
   background: var(--chrome-bg);
 }
@@ -443,7 +464,11 @@ html, body, #app {
   align-items: center;
   justify-content: center;
   gap: 5px;
-  transition: background 0.14s ease, color 0.14s ease;
+  transition: background-color 150ms var(--ease-out), color 150ms var(--ease-out), transform 140ms var(--ease-out);
+}
+
+.gh-dock-btn:active {
+  transform: scale(0.97);
 }
 
 .gh-dock-btn:hover {
@@ -475,7 +500,7 @@ html, body, #app {
 
 .notice-bar {
   margin: 0 11px 8px;
-  padding: 8px 10px;
+  padding: 7px 8px 7px 10px;
   border-radius: 9px;
   background: var(--primary-soft);
   border: 1px solid var(--primary-soft-border);
@@ -483,6 +508,40 @@ html, body, #app {
   font-size: 11.5px;
   font-weight: 550;
   line-height: 1.45;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  animation: toastIn 180ms var(--ease-out);
+}
+
+.notice-bar-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.notice-bar-close {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  opacity: 0.6;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: opacity 140ms var(--ease-out), background-color 140ms var(--ease-out), transform 120ms var(--ease-out);
+}
+
+.notice-bar-close:hover {
+  opacity: 1;
+  background: rgba(0, 0, 0, 0.06);
+}
+
+.notice-bar-close:active {
+  transform: scale(0.92);
 }
 
 .notice-bar.error {
@@ -562,6 +621,7 @@ html, body, #app {
   font-weight: 750;
   letter-spacing: -0.025em;
   color: var(--text-main);
+  text-wrap: balance;
 }
 
 .canvas-header p {
@@ -628,6 +688,7 @@ html, body, #app {
   line-height: 1.24;
   letter-spacing: -0.03em;
   color: var(--text-main);
+  text-wrap: balance;
 }
 
 .atelier-left p {
@@ -720,7 +781,11 @@ html, body, #app {
   flex-direction: column;
   gap: 8px;
   position: relative;
-  transition: transform 0.14s ease, border-color 0.15s ease, box-shadow 0.16s ease;
+  transition: transform 160ms var(--ease-out), border-color 160ms var(--ease-out), box-shadow 180ms var(--ease-out), background-color 160ms var(--ease-out);
+}
+
+.acc-card:active {
+  transform: scale(0.992);
 }
 
 .acc-card:hover {
@@ -937,6 +1002,7 @@ html, body, #app {
 .compact-expiry {
   font-size: 10px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   padding: 1px 5px;
   border-radius: 99px;
   background: var(--panel-subtle);
@@ -1034,8 +1100,11 @@ html, body, #app {
   display: flex;
   align-items: center;
   gap: 6px;
+  padding-right: 14px;
   overflow-x: auto;
   scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent);
 }
 
 .prompt-pills::-webkit-scrollbar {
@@ -1057,7 +1126,11 @@ html, body, #app {
   align-items: center;
   gap: 3px;
   cursor: pointer;
-  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  transition: background-color 150ms var(--ease-out), border-color 150ms var(--ease-out), color 150ms var(--ease-out), transform 140ms var(--ease-out);
+}
+
+.prompt-pill:active {
+  transform: scale(0.96);
 }
 
 .prompt-pill:hover {
@@ -1123,7 +1196,11 @@ html, body, #app {
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
-  transition: all 0.14s ease;
+  transition: background-color 150ms var(--ease-out), border-color 150ms var(--ease-out), color 150ms var(--ease-out), transform 140ms var(--ease-out);
+}
+
+.tag-chip:active {
+  transform: scale(0.96);
 }
 
 .tag-chip:hover {
@@ -1342,7 +1419,7 @@ button {
   justify-content: center;
   gap: 5px;
   white-space: nowrap;
-  transition: all 0.14s ease;
+  transition: background-color 150ms var(--ease-out), border-color 150ms var(--ease-out), color 150ms var(--ease-out), box-shadow 150ms var(--ease-out), filter 150ms var(--ease-out), transform 140ms var(--ease-out);
 }
 
 .btn:hover:not(:disabled) {
@@ -1351,7 +1428,7 @@ button {
 }
 
 .btn:active:not(:disabled) {
-  transform: scale(0.98);
+  transform: scale(0.97);
 }
 
 .btn:disabled {
@@ -1409,7 +1486,11 @@ button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: all 0.14s ease;
+  transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out), transform 130ms var(--ease-out);
+}
+
+.icon-op:active {
+  transform: scale(0.93);
 }
 
 .icon-op:hover {
@@ -1749,7 +1830,11 @@ button {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  transition: all 0.14s ease;
+  transition: background-color 150ms var(--ease-out), border-color 150ms var(--ease-out), color 150ms var(--ease-out), transform 140ms var(--ease-out);
+}
+
+.sidebar-nav-item:active {
+  transform: scale(0.98);
 }
 
 .sidebar-nav-item:hover {
@@ -1856,7 +1941,7 @@ button {
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(15, 23, 42, 0.48);
+  background: rgba(15, 23, 42, 0.44);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
   display: flex;
@@ -1864,6 +1949,7 @@ button {
   justify-content: center;
   z-index: 999;
   padding: 20px;
+  animation: backdropIn 150ms var(--ease-out);
 }
 
 .modal-box {
@@ -1876,10 +1962,11 @@ button {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  transform-origin: center;
 }
 
 .modal-box.animate-in {
-  animation: modalIn 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: modalIn 200ms var(--ease-out);
 }
 
 .modal-head {
@@ -1964,4 +2051,12 @@ code {
   border-radius: 5px;
   background: var(--panel-subtle);
   border: 1px solid var(--border);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

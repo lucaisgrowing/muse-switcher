@@ -32,6 +32,7 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
   var lastUsedMs: Int64 = nowMs()
   var failRetryCount: Int = 0
   private var popupWindows: [NSWindow] = []
+  private var pendingPopupWindows: Set<ObjectIdentifier> = []
   private var activeDownloads: [ObjectIdentifier: URL] = [:]
   weak var controller: AppController?
 
@@ -70,7 +71,26 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
     self.webView.allowsBackForwardNavigationGestures = true
   }
 
+  func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+    // Reveal deferred popup window ONLY when it actually commits a real web page (never for download-only popups!)
+    if webView !== self.webView,
+       let win = popupWindows.first(where: { $0.contentView === webView }),
+       pendingPopupWindows.remove(ObjectIdentifier(win)) != nil {
+      win.makeKeyAndOrderFront(nil)
+    }
+  }
+
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    if webView !== self.webView {
+      if let win = popupWindows.first(where: { $0.contentView === webView }) {
+        if pendingPopupWindows.remove(ObjectIdentifier(win)) != nil {
+          win.makeKeyAndOrderFront(nil)
+        }
+        let title = (webView.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !title.isEmpty { win.title = "\(title) · Muse" }
+      }
+      return
+    }
     ready = true
     failRetryCount = 0
     let accId = self.accountId
@@ -185,15 +205,44 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
     popWv.customUserAgent = webView.customUserAgent
     popWv.navigationDelegate = self
     popWv.uiDelegate = self
+    // Keep popup hidden until didCommit proves it's a real webpage (not a target="_blank" file download!)
+    // so downloading files NEVER flashes or leaves behind a blank white "Muse · 独立窗口"!
     popWin.contentView = popWv
-    popWin.makeKeyAndOrderFront(nil)
-    popupWindows.removeAll { !$0.isVisible }
+    popupWindows.removeAll { !$0.isVisible && !pendingPopupWindows.contains(ObjectIdentifier($0)) }
     popupWindows.append(popWin)
+    pendingPopupWindows.insert(ObjectIdentifier(popWin))
+    // If opened with about:blank or JS window.open() without an immediate URL, reveal after a brief check
+    // only if it wasn't immediately converted into a download.
+    if url == nil || url?.absoluteString == "about:blank" {
+      Task { @MainActor [weak self, weak popWin, weak popWv] in
+        try? await Task.sleep(nanoseconds: 450_000_000)
+        guard let self, let popWin, let popWv else { return }
+        if self.pendingPopupWindows.contains(ObjectIdentifier(popWin)) && !popWv.isLoading {
+          let cur = popWv.url?.absoluteString ?? ""
+          if !cur.isEmpty && cur != "about:blank" {
+            self.pendingPopupWindows.remove(ObjectIdentifier(popWin))
+            popWin.makeKeyAndOrderFront(nil)
+          }
+        }
+      }
+    }
     return popWv
+  }
+
+  private func closeDownloadOnlyPopupIfNeeded(_ webView: WKWebView) {
+    guard webView !== self.webView,
+          let win = popupWindows.first(where: { $0.contentView === webView }) else { return }
+    let key = ObjectIdentifier(win)
+    if pendingPopupWindows.remove(key) != nil || (webView.url?.absoluteString ?? "").isEmpty || webView.url?.absoluteString == "about:blank" {
+      win.orderOut(nil)
+      win.close()
+      popupWindows.removeAll { $0 === win }
+    }
   }
 
   func webViewDidClose(_ webView: WKWebView) {
     if let win = popupWindows.first(where: { $0.contentView === webView }) {
+      pendingPopupWindows.remove(ObjectIdentifier(win))
       win.close()
       popupWindows.removeAll { $0 === win }
     }
@@ -250,10 +299,12 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
 
   func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
     download.delegate = self
+    closeDownloadOnlyPopupIfNeeded(webView)
   }
 
   func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
     download.delegate = self
+    closeDownloadOnlyPopupIfNeeded(webView)
   }
 
   private func uniqueDownloadsDestination(suggestedFilename: String) -> URL {
@@ -289,6 +340,7 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
   ) {
     let dest = uniqueDownloadsDestination(suggestedFilename: suggestedFilename)
     activeDownloads[ObjectIdentifier(download)] = dest
+    controller?.handleDownloadStarted(filename: dest.lastPathComponent)
     completionHandler(dest)
   }
 
@@ -310,6 +362,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   private var window: NSWindow!
   private var containerView: NSView!
   private var uiWebView: ShellWebView!
+  private var hudToast = NativeHudToastView(frame: .zero)
   private var statusItem: NSStatusItem?
 
   private let userDataDir: URL
@@ -746,10 +799,30 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     completionHandler([.banner, .sound])
   }
 
+  func handleDownloadStarted(filename: String) {
+    guard let containerView else { return }
+    hudToast.show(
+      kind: .downloading,
+      title: "正在下载文件…",
+      subtitle: filename,
+      revealURL: nil,
+      autoDismissSeconds: nil,
+      in: containerView
+    )
+  }
+
   func handleDownloadSaved(url: URL) {
     let name = url.lastPathComponent
-    notice = "已保存到「下载」文件夹：\(name)"
-    emitSnapshot()
+    if let containerView {
+      hudToast.show(
+        kind: .saved,
+        title: "已保存至「下载」文件夹",
+        subtitle: name,
+        revealURL: url,
+        autoDismissSeconds: 6.5,
+        in: containerView
+      )
+    }
     guard Bundle.main.bundleURL.pathExtension == "app",
           Bundle.main.bundleIdentifier != nil else { return }
     let content = UNMutableNotificationContent()
@@ -762,8 +835,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   }
 
   func handleDownloadFailed(message: String) {
-    notice = "文件保存失败：\(message)"
-    emitSnapshot()
+    if let containerView {
+      hudToast.show(
+        kind: .error,
+        title: "文件保存失败",
+        subtitle: message,
+        revealURL: nil,
+        autoDismissSeconds: 6.0,
+        in: containerView
+      )
+    }
   }
 
   nonisolated func userNotificationCenter(
@@ -968,6 +1049,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         }
       }
     }
+    hudToast.reposition(in: containerView)
   }
 
   // MARK: - Snapshot & Push to UI

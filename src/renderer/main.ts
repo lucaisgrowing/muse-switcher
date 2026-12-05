@@ -19,6 +19,7 @@ import { BRAND_LOGO_SVG, ICO } from "./icons";
 const api: MuseDesktopApi = createNativeMuseApi();
 let snapshot: ManagerSnapshot | null = null;
 let localToast: { text: string; isError: boolean } | null = null;
+let dismissedSnapshotNotice: string | null = null;
 let toastTimer: number | null = null;
 
 // Local UI state
@@ -554,10 +555,17 @@ function renderSidebarCommunityBanner(): string {
 function renderSidebar(): string {
   if (!snapshot || !sectionHasSidebar(snapshot.activeSection)) return "";
 
+  const showSnapshotNotice = snapshot.notice && snapshot.notice !== dismissedSnapshotNotice;
   const noticeHtml = localToast
-    ? `<div class="notice-bar ${localToast.isError ? "error" : ""}">${esc(localToast.text)}</div>`
-    : snapshot.notice
-      ? `<div class="notice-bar">${esc(snapshot.notice)}</div>`
+    ? `<div class="notice-bar ${localToast.isError ? "error" : ""}">
+        <span class="notice-bar-text">${esc(localToast.text)}</span>
+        <button class="notice-bar-close" id="btn-dismiss-notice" title="关闭提示">${ICO.close}</button>
+      </div>`
+    : showSnapshotNotice
+      ? `<div class="notice-bar">
+          <span class="notice-bar-text">${esc(snapshot.notice!)}</span>
+          <button class="notice-bar-close" id="btn-dismiss-notice" title="关闭提示">${ICO.close}</button>
+        </div>`
       : "";
 
   const collapsedCls = sidebarCollapsed ? "collapsed" : "";
@@ -741,7 +749,7 @@ function renderAccountsStage(): string {
                 <button class="btn" id="btn-empty-legacy">${ICO.upload} 迁移旧版扩展备份</button>
               </div>
               <div class="hint-text" style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                <span>当前版本 v${esc(snapshot?.appVersion || "1.3.5")}</span>
+                <span>当前版本 v${esc(snapshot?.appVersion || "1.4.0")}</span>
                 <span>·</span>
                 <button class="btn xs ghost" id="btn-empty-check-update" style="padding:1px 6px">检查更新</button>
                 <span>·</span>
@@ -2057,6 +2065,15 @@ function bindEvents(): void {
   document.getElementById("btn-empty-legacy")?.addEventListener("click", () => {
     void runAction(() => api.importLegacyChromeExport());
   });
+  document.getElementById("btn-dismiss-notice")?.addEventListener("click", () => {
+    if (localToast) {
+      localToast = null;
+    } else if (snapshot?.notice) {
+      dismissedSnapshotNotice = snapshot.notice;
+    }
+    render();
+  });
+
   document.getElementById("btn-refresh-all")?.addEventListener("click", () => {
     void runAction(() => api.refreshAccountQuota());
   });
