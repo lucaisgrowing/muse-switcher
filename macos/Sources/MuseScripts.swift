@@ -580,7 +580,7 @@ enum MuseScripts {
                     markAuthOk();
                   }
                 }
-                if (!ct.includes('event-stream') && !ct.includes('ndjson') && (ct.includes('json') || ct.includes('text'))) {
+                if (res.status !== 204 && !ct.includes('event-stream') && !ct.includes('ndjson') && !ct.includes('text/x-component') && (ct.includes('json') || ct.includes('text/plain'))) {
                   res.clone().text().then(inspectText).catch(() => {});
                 }
                 if (reqUrl.includes('/api/chat') || reqUrl.includes('/api/messages')) {
@@ -957,6 +957,24 @@ enum MuseScripts {
     } catch (_) {
       return 'idle';
     }
+  })();
+  """#
+
+  /// Lightweight (<0.5ms) reflow & visibility nudge when a hidden warm WKWebView returns
+  /// to foreground or closes a file upload panel, preventing WebKit / ResizeObserver / composer
+  /// quote & attachment preview strips from staying stuck collapsed.
+  static let foregroundResumeReflowJs: String = #"""
+  (() => {
+    try {
+      requestAnimationFrame(() => {
+        try {
+          void document.documentElement.offsetHeight;
+          document.dispatchEvent(new Event('visibilitychange'));
+          window.dispatchEvent(new Event('focus'));
+          window.dispatchEvent(new Event('resize'));
+        } catch (_) {}
+      });
+    } catch (_) {}
   })();
   """#
 

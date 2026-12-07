@@ -260,8 +260,35 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
     panel.canChooseFiles = true
     panel.canChooseDirectories = parameters.allowsDirectories
     panel.allowsMultipleSelection = parameters.allowsMultipleSelection
-    panel.begin { resp in
-      completionHandler(resp == .OK ? panel.urls : nil)
+    panel.resolvesAliases = true
+
+    let finish: @MainActor (NSApplication.ModalResponse) -> Void = { [weak webView] resp in
+      let urls = resp == .OK ? panel.urls : nil
+      completionHandler(urls)
+      guard let webView else { return }
+      if let win = webView.window {
+        win.makeKeyAndOrderFront(nil)
+        win.makeFirstResponder(webView)
+      }
+      if urls != nil {
+        Task { @MainActor [weak webView] in
+          try? await Task.sleep(nanoseconds: 120_000_000)
+          guard let webView else { return }
+          webView.needsLayout = true
+          webView.needsDisplay = true
+          _ = try? await webView.evaluateJavaScript(MuseScripts.foregroundResumeReflowJs)
+        }
+      }
+    }
+
+    if let win = webView.window ?? controller?.mainWindow {
+      panel.beginSheetModal(for: win) { resp in
+        Task { @MainActor in finish(resp) }
+      }
+    } else {
+      panel.begin { resp in
+        Task { @MainActor in finish(resp) }
+      }
     }
   }
 
@@ -360,6 +387,7 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
 @MainActor
 final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandlerWithReply, WKNavigationDelegate, WKUIDelegate, UNUserNotificationCenterDelegate {
   private var window: NSWindow!
+  var mainWindow: NSWindow? { window }
   private var containerView: NSView!
   private var uiWebView: ShellWebView!
   private var hudToast = NativeHudToastView(frame: .zero)
@@ -1027,6 +1055,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         if becameForeground {
           entry.webView.needsLayout = true
           entry.webView.needsDisplay = true
+          if entry.ready {
+            entry.webView.evaluateJavaScript(MuseScripts.foregroundResumeReflowJs, completionHandler: nil)
+          }
           verifyForegroundHealth(accId, entry: entry)
         }
       } else {
