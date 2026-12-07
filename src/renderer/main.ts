@@ -2,6 +2,7 @@ import { formatRemainingExpiry } from "../shared/quota";
 import { BUILTIN_SKILL_PRESETS, SAMPLE_CUSTOM_PLUGIN_MANIFEST } from "../shared/skills-plugins";
 import type {
   AppSection,
+  DownloadItemRecord,
   ExternalAgentKind,
   GroupChatRecord,
   GroupSharedSkill,
@@ -120,6 +121,9 @@ type ModalState =
     }
   | {
       kind: "update";
+    }
+  | {
+      kind: "downloads";
     };
 
 let modal: ModalState = null;
@@ -233,6 +237,66 @@ function getActiveAccount(): MuseAccountRecord | null {
 function formatBytes(bytes?: number | null): string {
   if (!bytes || bytes <= 0) return "";
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatDownloadSize(bytes?: number | null): string {
+  const n = Number(bytes || 0);
+  if (!Number.isFinite(n) || n <= 0) return "0 KB";
+  if (n >= 1024 * 1024 * 1024) return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(n / 1024))} KB`;
+}
+
+function summarizeDownloads(items: DownloadItemRecord[] | undefined) {
+  const list = items || [];
+  const active = list.filter((d) => d.status === "downloading");
+  const done = list.filter((d) => d.status === "done");
+  const received = active.reduce((acc, d) => acc + Math.max(0, d.receivedBytes || 0), 0);
+  const total = active.reduce((acc, d) => acc + Math.max(0, d.totalBytes || 0), 0);
+  const hasKnownTotal = active.length > 0 && active.every((d) => (d.totalBytes || 0) > 0) && total > 0;
+  const pct = hasKnownTotal ? Math.max(2, Math.min(100, (received / total) * 100)) : 0;
+  const metaText = hasKnownTotal
+    ? `${formatDownloadSize(received)} / ${formatDownloadSize(total)}`
+    : received > 0
+      ? `${formatDownloadSize(received)}`
+      : "准备中…";
+  return { list, active, done, received, total, hasKnownTotal, pct, metaText };
+}
+
+function renderSidebarDownloadPill(): string {
+  const summary = summarizeDownloads(snapshot?.downloads);
+  if (summary.active.length > 0) {
+    const label = `${summary.active.length} 个文件`;
+    return `
+      <button class="dl-pill" id="btn-open-downloads-modal" title="查看下载进度与文件">
+        <span class="dl-pill-count">${esc(label)}</span>
+        <span class="dl-pill-meta" data-dl-pill-meta="1">${esc(summary.metaText)}</span>
+        <span class="dl-pill-chev" aria-hidden="true">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+        </span>
+        <span class="dl-pill-track">
+          <span class="dl-pill-fill ${summary.hasKnownTotal ? "" : "indeterminate"}" data-dl-pill-bar="1" style="width:${summary.hasKnownTotal ? summary.pct.toFixed(1) : "38"}%"></span>
+        </span>
+      </button>
+    `;
+  }
+  if (summary.done.length > 0) {
+    const latest = summary.done[0];
+    return `
+      <button class="dl-pill done" id="btn-open-downloads-modal" title="查看最近下载的文件">
+        <span class="dl-pill-dot"></span>
+        <span class="dl-pill-count">已保存 ${summary.done.length} 个</span>
+        <span class="dl-pill-meta">${esc(latest.filename)}</span>
+        <span class="dl-pill-chev" aria-hidden="true">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+        </span>
+        <span class="dl-pill-track">
+          <span class="dl-pill-fill done" style="width:100%"></span>
+        </span>
+      </button>
+    `;
+  }
+  return "";
 }
 
 function sectionHasSidebar(sec: AppSection): boolean {
@@ -638,6 +702,7 @@ function renderSidebar(): string {
         ${pendingAuthBanner}
         ${noticeHtml}
         <div class="sidebar-body">${cards}</div>
+        ${renderSidebarDownloadPill()}
         ${renderSidebarCommunityBanner()}
         <div class="sidebar-foot">
           <span>${snapshot.accounts.length} 账号 · ${snapshot.warmAccountIds.length} 已预热</span>
@@ -686,6 +751,7 @@ function renderSidebar(): string {
         </div>
         ${noticeHtml}
         <div class="sidebar-body">${groupCards}</div>
+        ${renderSidebarDownloadPill()}
         <div class="sidebar-foot">
           <span>${snapshot.groupChats.length} 群聊 · ${snapshot.externalAgents.length} 外部成员</span>
         </div>
@@ -749,7 +815,7 @@ function renderAccountsStage(): string {
                 <button class="btn" id="btn-empty-legacy">${ICO.upload} 迁移旧版扩展备份</button>
               </div>
               <div class="hint-text" style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                <span>当前版本 v${esc(snapshot?.appVersion || "1.4.1")}</span>
+                <span>当前版本 v${esc(snapshot?.appVersion || "1.4.2")}</span>
                 <span>·</span>
                 <button class="btn xs ghost" id="btn-empty-check-update" style="padding:1px 6px">检查更新</button>
                 <span>·</span>
@@ -1401,6 +1467,75 @@ function renderModal(): string {
   if (!modal || !snapshot) return "";
 
   const modalBoxCls = modalNeedsAnim ? "modal-box animate-in" : "modal-box";
+
+  if (modal.kind === "downloads") {
+    const items = snapshot.downloads || [];
+    const hasFinished = items.some((d) => d.status !== "downloading");
+    const rowsHtml =
+      items.length === 0
+        ? `<div class="hint-text" style="padding:20px 0;text-align:center">当前没有下载记录</div>`
+        : items
+            .map((d) => {
+              const isDl = d.status === "downloading";
+              const isDone = d.status === "done";
+              const isErr = d.status === "error";
+              const hasTot = (d.totalBytes || 0) > 0;
+              const pct = hasTot ? Math.min(100, Math.round((d.receivedBytes / d.totalBytes) * 100)) : 0;
+              const meta = isDl
+                ? hasTot
+                  ? `${formatDownloadSize(d.receivedBytes)} / ${formatDownloadSize(d.totalBytes)} (${pct}%)`
+                  : `${formatDownloadSize(d.receivedBytes)} · 下载中…`
+                : isDone
+                  ? `已保存 · ${formatDownloadSize(d.totalBytes || d.receivedBytes)}`
+                  : isErr
+                    ? `下载失败：${d.error || "未知错误"}`
+                    : "已取消";
+              return `
+                <div class="dl-modal-item" data-dl-item-id="${esc(d.id)}">
+                  <div class="dl-modal-item-top">
+                    <div class="dl-modal-item-info">
+                      <div class="dl-modal-item-name" title="${esc(d.filename)}">${esc(d.filename)}</div>
+                      <div class="dl-modal-item-meta ${isErr ? "danger" : ""}" data-dl-item-meta="${esc(d.id)}">${esc(meta)}</div>
+                    </div>
+                    <div class="dl-modal-item-ops">
+                      ${
+                        isDl
+                          ? `<button class="btn xs" data-cancel-download="${esc(d.id)}">取消</button>`
+                          : isDone
+                            ? `<button class="btn xs primary" data-reveal-download="${esc(d.path)}">在访达中显示</button>`
+                            : ""
+                      }
+                    </div>
+                  </div>
+                  ${
+                    isDl
+                      ? `<div class="quota-bar"><div class="quota-fill ${hasTot ? "" : "syncing"}" data-dl-item-bar="${esc(d.id)}" style="width:${hasTot ? pct : 36}%"></div></div>`
+                      : ""
+                  }
+                </div>
+              `;
+            })
+            .join("");
+
+    return `
+      <div class="modal-backdrop" id="modal-backdrop">
+        <div class="${modalBoxCls}">
+          <div class="modal-head">
+            <span>下载管理 · 保存至「下载」文件夹</span>
+            <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
+          </div>
+          <div class="modal-body">
+            <div class="dl-modal-list">${rowsHtml}</div>
+          </div>
+          <div class="modal-foot">
+            ${hasFinished ? `<button class="btn" id="btn-clear-downloads">清空已完成</button>` : ""}
+            <button class="btn" id="btn-open-downloads-dir">打开下载文件夹</button>
+            <button class="btn primary" id="btn-cancel-modal">关闭</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
 
   if (modal.kind === "update") {
     const upd = snapshot.updateState;
@@ -2065,6 +2200,10 @@ function bindEvents(): void {
   document.getElementById("btn-empty-legacy")?.addEventListener("click", () => {
     void runAction(() => api.importLegacyChromeExport());
   });
+  document.getElementById("btn-open-downloads-modal")?.addEventListener("click", () => {
+    void openModal({ kind: "downloads" });
+  });
+
   document.getElementById("btn-dismiss-notice")?.addEventListener("click", () => {
     if (localToast) {
       localToast = null;
@@ -2632,6 +2771,24 @@ function bindEvents(): void {
     if (e.target === e.currentTarget) closeCurrentModal();
   });
 
+  if (modal?.kind === "downloads") {
+    document.querySelectorAll<HTMLElement>("[data-cancel-download]").forEach((el) => {
+      el.onclick = () => void runAction(() => api.cancelDownload(el.dataset.cancelDownload!));
+    });
+    document.querySelectorAll<HTMLElement>("[data-reveal-download]").forEach((el) => {
+      el.onclick = () => void runAction(() => api.revealDownload(el.dataset.revealDownload!));
+    });
+    document.getElementById("btn-open-downloads-dir")?.addEventListener("click", () => {
+      void runAction(() => api.revealDownload(""));
+    });
+    document.getElementById("btn-clear-downloads")?.addEventListener("click", () => {
+      void runAction(async () => {
+        await api.clearFinishedDownloads();
+        if ((snapshot?.downloads || []).length === 0) await openModal(null);
+      });
+    });
+  }
+
   if (modal?.kind === "update") {
     document.getElementById("btn-dismiss-update-later")?.addEventListener("click", closeCurrentModal);
     document.getElementById("btn-modal-recheck")?.addEventListener("click", () => {
@@ -2973,10 +3130,50 @@ function patchUpdateProgressInPlace(next: ManagerSnapshot): boolean {
   return true;
 }
 
+function patchDownloadProgressInPlace(next: ManagerSnapshot): boolean {
+  const prevDls = snapshot?.downloads || [];
+  const nextDls = next.downloads || [];
+  if (prevDls.length === 0 || prevDls.length !== nextDls.length) return false;
+  if (snapshot?.activeSection !== next.activeSection) return false;
+  if (snapshot?.notice !== next.notice) return false;
+  if (snapshot?.activeAccountId !== next.activeAccountId) return false;
+  const sameShape = prevDls.every((d, i) => d.id === nextDls[i].id && d.status === nextDls[i].status);
+  if (!sameShape) return false;
+  const hasActive = nextDls.some((d) => d.status === "downloading");
+  if (!hasActive) return false;
+
+  const summary = summarizeDownloads(nextDls);
+  const metaEl = document.querySelector<HTMLElement>("[data-dl-pill-meta]");
+  const barEl = document.querySelector<HTMLElement>("[data-dl-pill-bar]");
+  if (metaEl) metaEl.textContent = summary.metaText;
+  if (barEl) {
+    barEl.classList.toggle("indeterminate", !summary.hasKnownTotal);
+    barEl.style.width = `${summary.hasKnownTotal ? summary.pct.toFixed(1) : "38"}%`;
+  }
+
+  for (const d of nextDls) {
+    if (d.status !== "downloading") continue;
+    const hasTot = (d.totalBytes || 0) > 0;
+    const pct = hasTot ? Math.min(100, Math.round((d.receivedBytes / d.totalBytes) * 100)) : 0;
+    const itemMeta = document.querySelector<HTMLElement>(`[data-dl-item-meta="${d.id}"]`);
+    if (itemMeta) {
+      itemMeta.textContent = hasTot
+        ? `${formatDownloadSize(d.receivedBytes)} / ${formatDownloadSize(d.totalBytes)} (${pct}%)`
+        : `${formatDownloadSize(d.receivedBytes)} · 下载中…`;
+    }
+    const itemBar = document.querySelector<HTMLElement>(`[data-dl-item-bar="${d.id}"]`);
+    if (itemBar) {
+      itemBar.classList.toggle("syncing", !hasTot);
+      itemBar.style.width = `${hasTot ? pct : 36}%`;
+    }
+  }
+  return Boolean(metaEl || modal?.kind === "downloads");
+}
+
 async function init(): Promise<void> {
   setupNativeWindowInteractions();
   api.onSnapshot((next) => {
-    if (patchUpdateProgressInPlace(next)) {
+    if (patchUpdateProgressInPlace(next) || patchDownloadProgressInPlace(next)) {
       snapshot = next;
       return;
     }

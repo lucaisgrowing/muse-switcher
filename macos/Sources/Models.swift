@@ -103,6 +103,17 @@ struct AccountBotState: Codable, Equatable {
   var status: String // "idle" | "working" | "needs_auth"
 }
 
+struct DownloadItemRecord: Codable, Equatable {
+  var id: String
+  var filename: String
+  var path: String
+  var receivedBytes: Int64
+  var totalBytes: Int64
+  var status: String // "downloading" | "done" | "error" | "canceled"
+  var error: String?
+  var updatedAtMs: Int64
+}
+
 struct ExternalAgentRecord: Codable, Equatable {
   var id: String
   var kind: String // "openai_api" | "local_cli"
@@ -525,6 +536,7 @@ struct ManagerSnapshot: Codable {
   var userDataDir: String
   var skillsDir: String
   var updateState: UpdateState
+  var downloads: [DownloadItemRecord]
 }
 
 func defaultQuickPrompts() -> [QuickPromptRecord] {

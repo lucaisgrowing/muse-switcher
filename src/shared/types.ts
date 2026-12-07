@@ -57,6 +57,17 @@ export interface AccountBotState {
   status: "idle" | "working" | "needs_auth";
 }
 
+export interface DownloadItemRecord {
+  id: string;
+  filename: string;
+  path: string;
+  receivedBytes: number;
+  totalBytes: number;
+  status: "downloading" | "done" | "error" | "canceled";
+  error?: string | null;
+  updatedAtMs: number;
+}
+
 export type ExternalAgentKind = "openai_api" | "local_cli";
 
 export interface ExternalAgentRecord {
@@ -347,4 +358,5 @@ export interface ManagerSnapshot {
   userDataDir: string;
   skillsDir: string;
   updateState?: UpdateState;
+  downloads?: DownloadItemRecord[];
 }

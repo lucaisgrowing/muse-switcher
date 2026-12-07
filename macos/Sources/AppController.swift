@@ -33,7 +33,7 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
   var failRetryCount: Int = 0
   private var popupWindows: [NSWindow] = []
   private var pendingPopupWindows: Set<ObjectIdentifier> = []
-  private var activeDownloads: [ObjectIdentifier: URL] = [:]
+  private var activeDownloads: [ObjectIdentifier: (id: String, url: URL)] = [:]
   weak var controller: AppController?
 
   init(accountId: String, account: MuseAccountRecord, frame: NSRect, controller: AppController) {
@@ -366,21 +366,32 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
     completionHandler: @escaping @MainActor (URL?) -> Void
   ) {
     let dest = uniqueDownloadsDestination(suggestedFilename: suggestedFilename)
-    activeDownloads[ObjectIdentifier(download)] = dest
-    controller?.handleDownloadStarted(filename: dest.lastPathComponent)
+    let dlId = UUID().uuidString.lowercased()
+    activeDownloads[ObjectIdentifier(download)] = (id: dlId, url: dest)
+    let expected = max(response.expectedContentLength, download.progress.totalUnitCount)
+    controller?.registerDownload(
+      id: dlId,
+      download: download,
+      filename: dest.lastPathComponent,
+      path: dest.path,
+      totalBytes: expected > 0 ? expected : 0
+    )
     completionHandler(dest)
   }
 
   func downloadDidFinish(_ download: WKDownload) {
     let key = ObjectIdentifier(download)
-    guard let dest = activeDownloads.removeValue(forKey: key) else { return }
-    controller?.handleDownloadSaved(url: dest)
+    guard let info = activeDownloads.removeValue(forKey: key) else { return }
+    controller?.completeDownload(id: info.id, url: info.url)
   }
 
   func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
     let key = ObjectIdentifier(download)
-    activeDownloads.removeValue(forKey: key)
-    controller?.handleDownloadFailed(message: error.localizedDescription)
+    guard let info = activeDownloads.removeValue(forKey: key) else {
+      controller?.handleDownloadFailed(message: error.localizedDescription)
+      return
+    }
+    controller?.failDownload(id: info.id, message: error.localizedDescription)
   }
 }
 
@@ -424,6 +435,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   private var probeTimer: Timer?
   private var silentSyncTimer: Timer?
   private var updateCheckTimer: Timer?
+  private var downloadProgressTimer: Timer?
+  private var downloadItems: [DownloadItemRecord] = []
+  private var liveDownloads: [String: WKDownload] = [:]
   private var metaEmailProbedAtMs: [String: Int64] = [:]
   private var metaEmailProbeInflight: Set<String> = []
   private var coldSyncInflight: Bool = false
@@ -499,6 +513,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     probeTimer?.invalidate()
     silentSyncTimer?.invalidate()
     updateCheckTimer?.invalidate()
+    downloadProgressTimer?.invalidate()
     if let mon = mouseDownMonitor {
       NSEvent.removeMonitor(mon)
       mouseDownMonitor = nil
@@ -827,6 +842,101 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     completionHandler([.banner, .sound])
   }
 
+  func registerDownload(id: String, download: WKDownload, filename: String, path: String, totalBytes: Int64) {
+    liveDownloads[id] = download
+    let item = DownloadItemRecord(
+      id: id,
+      filename: filename,
+      path: path,
+      receivedBytes: max(0, download.progress.completedUnitCount),
+      totalBytes: max(0, totalBytes),
+      status: "downloading",
+      error: nil,
+      updatedAtMs: nowMs()
+    )
+    downloadItems.insert(item, at: 0)
+    if downloadItems.count > 12 {
+      downloadItems = Array(downloadItems.prefix(12))
+    }
+    startDownloadProgressTimerIfNeeded()
+    emitSnapshot()
+    // When sidebar is visible, the Telegram-style bottom-left pill cleanly shows live progress without
+    // overlapping Muse's composer; when sidebar is collapsed, show the floating HUD indicator instead.
+    if sidebarCollapsed {
+      handleDownloadStarted(filename: filename)
+    }
+  }
+
+  func completeDownload(id: String, url: URL) {
+    liveDownloads.removeValue(forKey: id)
+    if liveDownloads.isEmpty {
+      downloadProgressTimer?.invalidate()
+      downloadProgressTimer = nil
+    }
+    let finalSize = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
+    if let idx = downloadItems.firstIndex(where: { $0.id == id }) {
+      let knownTotal = max(downloadItems[idx].totalBytes, finalSize)
+      downloadItems[idx].receivedBytes = knownTotal > 0 ? knownTotal : downloadItems[idx].receivedBytes
+      downloadItems[idx].totalBytes = knownTotal
+      downloadItems[idx].status = "done"
+      downloadItems[idx].error = nil
+      downloadItems[idx].updatedAtMs = nowMs()
+    }
+    emitSnapshot()
+    handleDownloadSaved(url: url)
+  }
+
+  func failDownload(id: String, message: String) {
+    liveDownloads.removeValue(forKey: id)
+    if liveDownloads.isEmpty {
+      downloadProgressTimer?.invalidate()
+      downloadProgressTimer = nil
+    }
+    if let idx = downloadItems.firstIndex(where: { $0.id == id }) {
+      if downloadItems[idx].status != "canceled" {
+        downloadItems[idx].status = "error"
+        downloadItems[idx].error = message
+        downloadItems[idx].updatedAtMs = nowMs()
+      }
+    }
+    emitSnapshot()
+    handleDownloadFailed(message: message)
+  }
+
+  private func startDownloadProgressTimerIfNeeded() {
+    guard downloadProgressTimer == nil, !liveDownloads.isEmpty else { return }
+    downloadProgressTimer = Timer.scheduledTimer(withTimeInterval: 0.16, repeats: true) { [weak self] _ in
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        if self.liveDownloads.isEmpty {
+          self.downloadProgressTimer?.invalidate()
+          self.downloadProgressTimer = nil
+          return
+        }
+        var changed = false
+        for (id, dl) in self.liveDownloads {
+          guard let idx = self.downloadItems.firstIndex(where: { $0.id == id }) else { continue }
+          var rec = max(0, dl.progress.completedUnitCount)
+          let tot = max(self.downloadItems[idx].totalBytes, max(0, dl.progress.totalUnitCount))
+          if rec == 0, let attrs = try? FileManager.default.attributesOfItem(atPath: self.downloadItems[idx].path),
+             let sz = (attrs[.size] as? NSNumber)?.int64Value, sz > 0 {
+            rec = sz
+          }
+          if tot > 0 && rec > tot { rec = tot }
+          if self.downloadItems[idx].receivedBytes != rec || self.downloadItems[idx].totalBytes != tot {
+            self.downloadItems[idx].receivedBytes = rec
+            self.downloadItems[idx].totalBytes = tot
+            self.downloadItems[idx].updatedAtMs = nowMs()
+            changed = true
+          }
+        }
+        if changed {
+          self.emitSnapshot()
+        }
+      }
+    }
+  }
+
   func handleDownloadStarted(filename: String) {
     guard let containerView else { return }
     hudToast.show(
@@ -1121,7 +1231,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       notice: notice,
       userDataDir: userDataDir.path,
       skillsDir: skillsDir.path,
-      updateState: updateState
+      updateState: updateState,
+      downloads: downloadItems
     )
   }
 
@@ -2248,6 +2359,36 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     case "openExternalUrl":
       if let s = args.first as? String, let u = URL(string: s) { NSWorkspace.shared.open(u) }
       return true
+
+    case "revealDownload":
+      let p = ((args.first as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      if !p.isEmpty && FileManager.default.fileExists(atPath: p) {
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: p)])
+      } else {
+        let dlDir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+          ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads", isDirectory: true)
+        NSWorkspace.shared.open(dlDir)
+      }
+      return true
+
+    case "cancelDownload":
+      guard let id = args.first as? String else { return try toJsonObj(makeSnapshot()) }
+      if let idx = downloadItems.firstIndex(where: { $0.id == id }) {
+        downloadItems[idx].status = "canceled"
+        downloadItems[idx].updatedAtMs = nowMs()
+      }
+      if let dl = liveDownloads.removeValue(forKey: id) {
+        _ = await dl.cancel()
+      }
+      if liveDownloads.isEmpty {
+        downloadProgressTimer?.invalidate()
+        downloadProgressTimer = nil
+      }
+      return try toJsonObj(makeSnapshot())
+
+    case "clearFinishedDownloads":
+      downloadItems.removeAll { $0.status != "downloading" }
+      return try toJsonObj(makeSnapshot())
 
     case "injectTextToActiveMuse":
       guard let id = activeAccountId else { return ["ok": false, "error": "未选中 Muse 账号"] }

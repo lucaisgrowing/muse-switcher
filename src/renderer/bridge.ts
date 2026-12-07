@@ -66,6 +66,9 @@ export interface MuseDesktopApi {
   openMetaAccountCenter: (accountId: string) => Promise<ManagerSnapshot>;
   openMuseSpaces: (accountId: string) => Promise<ManagerSnapshot>;
   openExternalUrl: (url: string) => Promise<void>;
+  revealDownload: (path?: string) => Promise<boolean>;
+  cancelDownload: (id: string) => Promise<ManagerSnapshot>;
+  clearFinishedDownloads: () => Promise<ManagerSnapshot>;
   injectTextToActiveMuse: (
     text: string,
     autoSubmit?: boolean
@@ -223,6 +226,9 @@ export function createNativeMuseApi(): MuseDesktopApi {
     openMetaAccountCenter: (accountId) => invoke("openMetaAccountCenter", accountId),
     openMuseSpaces: (accountId) => invoke("openMuseSpaces", accountId),
     openExternalUrl: (url) => invoke("openExternalUrl", url),
+    revealDownload: (path) => invoke("revealDownload", path ?? ""),
+    cancelDownload: (id) => invoke("cancelDownload", id),
+    clearFinishedDownloads: () => invoke("clearFinishedDownloads"),
     injectTextToActiveMuse: (text, autoSubmit) => invoke("injectTextToActiveMuse", text, Boolean(autoSubmit)),
     exportActiveConversation: () => invoke("exportActiveConversation"),
 
