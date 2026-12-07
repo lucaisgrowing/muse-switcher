@@ -57,3 +57,15 @@ npm test
 ## License
 
 MIT
+
+---
+
+## Star History
+
+<a href="https://star-history.com/#lucaisgrowing/muse-switcher&Date">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=lucaisgrowing/muse-switcher&type=Date&theme=dark" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=lucaisgrowing/muse-switcher&type=Date" />
+   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=lucaisgrowing/muse-switcher&type=Date" />
+ </picture>
+</a>
