@@ -12,12 +12,13 @@ use crate::group_engine::{
   EligibleMember,
 };
 use crate::models::{
-  ensure_builtin_plugins, load_store, merge_site_adapters, now_ms, resolve_adapter_for_host,
-  save_store_atomic, AccountBotState, AccountPageError, BackupPayload, CookieSpec,
-  DownloadItemRecord, ExternalAgentRecord, GroupChatMessage, GroupChatRecord, GroupMemberRole,
-  GroupSharedSkill, ManagerSnapshot, MemberKey, MuseAccountRecord, MuseStoreFile,
-  PluginSlashCommand, QuickPromptRecord, QuotaDetail, SiteAdapterConfig, SiteAdaptersSnapshot,
-  SkillRecord, SyncImportSummary, UpdateState, WebDavConfig,
+  ensure_builtin_plugins, generate_random_hex, generate_relay_e2ee_key, load_store,
+  merge_site_adapters, now_ms, resolve_adapter_for_host, save_store_atomic, AccountBotState,
+  AccountPageError, BackupPayload, CookieSpec, DownloadItemRecord, ExternalAgentRecord,
+  GroupChatMessage, GroupChatRecord, GroupMemberRole, GroupSharedSkill, ManagerSnapshot, MemberKey,
+  MuseAccountRecord, MuseStoreFile, PluginSlashCommand, QuickPromptRecord, QuotaDetail, RelayState,
+  SiteAdapterConfig, SiteAdaptersSnapshot, SkillRecord, SyncImportSummary, UpdateState,
+  WebDavConfig,
 };
 use crate::muse_scripts;
 use crate::updater::{download_and_launch_windows_installer, fetch_latest_github_release};
