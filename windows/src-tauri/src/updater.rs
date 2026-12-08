@@ -131,41 +131,89 @@ pub async fn download_and_launch_windows_installer<F>(
 where
   F: FnMut(f64, String),
 {
-  let client = reqwest::Client::builder()
-    .timeout(Duration::from_secs(300))
-    .user_agent("Muse-Switcher-Windows")
-    .build()
-    .map_err(|e| e.to_string())?;
-  let resp = client
-    .get(download_url)
-    .send()
-    .await
-    .map_err(|e| format!("下载更新包失败：{e}"))?;
-  if !resp.status().is_success() {
-    return Err(format!("下载返回 HTTP {}", resp.status().as_u16()));
-  }
-  let total = resp
-    .content_length()
-    .map(|v| v as i64)
-    .or(expected_size)
-    .unwrap_or(0);
   let out_path = std::env::temp_dir().join(format!("Muse-Switcher-Update-{}.exe", now_ms()));
-  let mut file = File::create(&out_path).map_err(|e| format!("创建临时安装文件失败：{e}"))?;
-  let mut downloaded: i64 = 0;
-  let mut stream = resp.bytes_stream();
-  while let Some(chunk) = stream.next().await {
-    let bytes = chunk.map_err(|e| format!("下载中断：{e}"))?;
-    file.write_all(&bytes).map_err(|e| e.to_string())?;
-    downloaded += bytes.len() as i64;
-    let prog = if total > 0 {
-      (downloaded as f64 / total as f64).clamp(0.05, 0.98)
-    } else {
-      0.5
+  let mut last_err = String::from("下载更新包失败");
+  let mut downloaded_ok = false;
+
+  for attempt in 1..=3 {
+    if attempt > 1 {
+      on_progress(0.05, format!("网络波动，正在第 {attempt} 次重试下载…"));
+      tokio::time::sleep(Duration::from_millis(900)).await;
+    }
+    let _ = std::fs::remove_file(&out_path);
+    let client = match reqwest::Client::builder()
+      .timeout(Duration::from_secs(300))
+      .http1_only()
+      .user_agent("Muse-Switcher-Windows")
+      .build()
+    {
+      Ok(c) => c,
+      Err(e) => {
+        last_err = e.to_string();
+        continue;
+      }
     };
-    let mb = (downloaded as f64) / (1024.0 * 1024.0);
-    on_progress(prog, format!("正在下载 Windows 安装包（{mb:.1} MB）…"));
+    let resp = match client.get(download_url).send().await {
+      Ok(r) => r,
+      Err(e) => {
+        last_err = format!("下载更新包失败：{e}");
+        continue;
+      }
+    };
+    if !resp.status().is_success() {
+      last_err = format!("下载返回 HTTP {}", resp.status().as_u16());
+      continue;
+    }
+    let total = resp
+      .content_length()
+      .map(|v| v as i64)
+      .or(expected_size)
+      .unwrap_or(0);
+    let mut file = match File::create(&out_path) {
+      Ok(f) => f,
+      Err(e) => return Err(format!("创建临时安装文件失败：{e}")),
+    };
+    let mut downloaded: i64 = 0;
+    let mut stream = resp.bytes_stream();
+    let mut stream_err: Option<String> = None;
+    while let Some(chunk) = stream.next().await {
+      match chunk {
+        Ok(bytes) => {
+          if let Err(e) = file.write_all(&bytes) {
+            stream_err = Some(e.to_string());
+            break;
+          }
+          downloaded += bytes.len() as i64;
+          let prog = if total > 0 {
+            (downloaded as f64 / total as f64).clamp(0.05, 0.98)
+          } else {
+            0.5
+          };
+          let mb = (downloaded as f64) / (1024.0 * 1024.0);
+          on_progress(prog, format!("正在下载 Windows 安装包（{mb:.1} MB）…"));
+        }
+        Err(e) => {
+          stream_err = Some(format!("下载中断：{e}"));
+          break;
+        }
+      }
+    }
+    let _ = file.flush();
+    if let Some(e) = stream_err {
+      last_err = e;
+      continue;
+    }
+    if downloaded >= 100_000 {
+      downloaded_ok = true;
+      break;
+    }
+    last_err = format!("下载文件不完整（仅 {downloaded} 字节）");
   }
-  let _ = file.flush();
+
+  if !downloaded_ok {
+    let _ = std::fs::remove_file(&out_path);
+    return Err(last_err);
+  }
   on_progress(1.0, "正在启动安装程序…".into());
   Command::new(&out_path)
     .spawn()

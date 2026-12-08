@@ -23,6 +23,40 @@ func compareSemver(_ a: String, _ b: String) -> Int {
   return 0
 }
 
+private func makeUpdaterSession(timeout: TimeInterval) -> URLSession {
+  let cfg = URLSessionConfiguration.ephemeral
+  cfg.timeoutIntervalForRequest = timeout
+  cfg.timeoutIntervalForResource = max(timeout, 180)
+  cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+  cfg.urlCache = nil
+  return URLSession(configuration: cfg)
+}
+
+private func curlFetchData(url: String, headers: [String: String], timeoutSec: Int = 20) throws -> Data {
+  let proc = Process()
+  proc.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
+  var args = ["-fsSL", "--http1.1", "--retry", "2", "--retry-delay", "1", "--connect-timeout", "\(timeoutSec)", "--max-time", "\(timeoutSec + 15)"]
+  for (k, v) in headers {
+    args.append("-H")
+    args.append("\(k): \(v)")
+  }
+  args.append(url)
+  proc.arguments = args
+  let outPipe = Pipe()
+  let errPipe = Pipe()
+  proc.standardOutput = outPipe
+  proc.standardError = errPipe
+  try proc.run()
+  let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+  let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+  proc.waitUntilExit()
+  guard proc.terminationStatus == 0 else {
+    let errTxt = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    throw AppError(errTxt.isEmpty ? "curl 请求失败（退出码 \(proc.terminationStatus)）" : errTxt)
+  }
+  return data
+}
+
 func fetchLatestGithubRelease(currentVersion: String) async -> UpdateState {
   var state = UpdateState.initial(currentVersion: currentVersion)
   state.checkedAtMs = nowMs()
@@ -37,14 +71,53 @@ func fetchLatestGithubRelease(currentVersion: String) async -> UpdateState {
   req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
   req.setValue("MuseSwitcher/\(currentVersion)", forHTTPHeaderField: "User-Agent")
 
-  do {
-    let (data, resp) = try await URLSession.shared.data(for: req)
-    let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-    guard (200..<300).contains(code) else {
-      state.status = "error"
-      state.message = code == 404 ? "仓库暂未发布任何 Release" : "检查更新失败（HTTP \(code)）"
-      return state
+  var releaseData: Data?
+  var lastErrMsg: String?
+
+  let session = makeUpdaterSession(timeout: 15)
+  defer { session.invalidateAndCancel() }
+  for attempt in 1...2 {
+    do {
+      let (data, resp) = try await session.data(for: req)
+      let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+      if (200..<300).contains(code) {
+        releaseData = data
+        break
+      }
+      lastErrMsg = code == 404 ? "仓库暂未发布任何 Release" : "检查更新失败（HTTP \(code)）"
+      if code == 404 { break }
+    } catch {
+      lastErrMsg = error.localizedDescription
     }
+    if attempt < 2 {
+      try? await Task.sleep(nanoseconds: 500_000_000)
+    }
+  }
+
+  if releaseData == nil {
+    do {
+      releaseData = try await Task.detached(priority: .utility) {
+        try curlFetchData(
+          url: GITHUB_LATEST_RELEASE_URL,
+          headers: [
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "MuseSwitcher/\(currentVersion)",
+          ],
+          timeoutSec: 15
+        )
+      }.value
+    } catch {
+      if lastErrMsg == nil { lastErrMsg = error.localizedDescription }
+    }
+  }
+
+  guard let data = releaseData else {
+    state.status = "error"
+    state.message = "检查更新网络失败：\(lastErrMsg ?? "未知错误")"
+    return state
+  }
+
+  do {
     guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
           let tagName = obj["tag_name"] as? String else {
       state.status = "error"
@@ -98,43 +171,31 @@ func fetchLatestGithubRelease(currentVersion: String) async -> UpdateState {
     return state
   } catch {
     state.status = "error"
-    state.message = "检查更新网络失败：\(error.localizedDescription)"
+    state.message = "解析更新信息失败：\(error.localizedDescription)"
     return state
   }
 }
 
-func downloadAndPrepareAutoUpdate(
-  downloadUrl: String,
+private func downloadViaURLSession(
+  url: URL,
+  zipFile: URL,
   expectedSize: Int64?,
   currentVersion: String,
   onProgress: @escaping @Sendable (String, Double, String) -> Void
-) async throws -> (scriptArgs: [String], targetAppPath: String) {
-  guard let url = URL(string: downloadUrl) else {
-    throw AppError("下载地址无效")
-  }
-  guard downloadUrl.lowercased().hasSuffix(".zip") else {
-    throw AppError("当前 Release 仅提供非 ZIP 安装包，请点击「前往 GitHub 下载」手动安装")
-  }
-
-  let workDir = FileManager.default.temporaryDirectory
-    .appendingPathComponent("muse-switcher-update-\(UUID().uuidString.prefix(8))", isDirectory: true)
-  try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
-  let zipFile = workDir.appendingPathComponent("update.zip")
-  let extractDir = workDir.appendingPathComponent("extracted", isDirectory: true)
-  try FileManager.default.createDirectory(at: extractDir, withIntermediateDirectories: true)
-
-  onProgress("downloading", 0.05, "正在连接 GitHub 下载更新包…")
-
+) async throws -> Int64 {
+  let session = makeUpdaterSession(timeout: 45)
+  defer { session.invalidateAndCancel() }
   var req = URLRequest(url: url, timeoutInterval: 180)
   req.setValue("MuseSwitcher/\(currentVersion)", forHTTPHeaderField: "User-Agent")
 
-  let (bytes, resp) = try await URLSession.shared.bytes(for: req)
+  let (bytes, resp) = try await session.bytes(for: req)
   let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
   guard (200..<300).contains(code) else {
     throw AppError("下载更新包失败（HTTP \(code)）")
   }
 
   let totalBytes = max(expectedSize ?? 0, resp.expectedContentLength)
+  try? FileManager.default.removeItem(at: zipFile)
   FileManager.default.createFile(atPath: zipFile.path, contents: nil)
   let fh = try FileHandle(forWritingTo: zipFile)
   var received: Int64 = 0
@@ -165,8 +226,130 @@ func downloadAndPrepareAutoUpdate(
     try fh.close()
   } catch {
     try? fh.close()
-    try? FileManager.default.removeItem(at: workDir)
     throw error
+  }
+  return received
+}
+
+private func downloadViaCurlFallback(
+  downloadUrl: String,
+  zipFile: URL,
+  expectedSize: Int64?,
+  currentVersion: String,
+  onProgress: @escaping @Sendable (String, Double, String) -> Void
+) async throws -> Int64 {
+  try? FileManager.default.removeItem(at: zipFile)
+  let totalBytes = expectedSize ?? 0
+  return try await Task.detached(priority: .userInitiated) {
+    let proc = Process()
+    proc.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
+    proc.arguments = [
+      "-fL",
+      "--http1.1",
+      "--retry", "3",
+      "--retry-delay", "1",
+      "--connect-timeout", "20",
+      "--max-time", "240",
+      "-A", "MuseSwitcher/\(currentVersion)",
+      "-o", zipFile.path,
+      downloadUrl,
+    ]
+    let errPipe = Pipe()
+    proc.standardOutput = FileHandle.nullDevice
+    proc.standardError = errPipe
+    try proc.run()
+
+    while proc.isRunning {
+      try? await Task.sleep(nanoseconds: 220_000_000)
+      if let attrs = try? FileManager.default.attributesOfItem(atPath: zipFile.path),
+         let sz = (attrs[.size] as? NSNumber)?.int64Value, sz > 0 {
+        let frac = totalBytes > 0 ? min(0.82, Double(sz) / Double(totalBytes) * 0.82) : 0.45
+        let mb = String(format: "%.1f MB", Double(sz) / 1_048_576.0)
+        onProgress("downloading", frac, "正在通过兼容通道下载更新包（\(mb)）…")
+      }
+    }
+    proc.waitUntilExit()
+    let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+    guard proc.terminationStatus == 0 else {
+      let errTxt = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      let lastLine = errTxt.split(whereSeparator: \.isNewline).last.map(String.init) ?? ""
+      throw AppError(lastLine.isEmpty ? "兼容通道下载失败（退出码 \(proc.terminationStatus)）" : "兼容通道下载失败：\(lastLine)")
+    }
+    let attrs = try FileManager.default.attributesOfItem(atPath: zipFile.path)
+    return (attrs[.size] as? NSNumber)?.int64Value ?? 0
+  }.value
+}
+
+func downloadAndPrepareAutoUpdate(
+  downloadUrl: String,
+  expectedSize: Int64?,
+  currentVersion: String,
+  onProgress: @escaping @Sendable (String, Double, String) -> Void
+) async throws -> (scriptArgs: [String], targetAppPath: String) {
+  guard let url = URL(string: downloadUrl) else {
+    throw AppError("下载地址无效")
+  }
+  guard downloadUrl.lowercased().hasSuffix(".zip") else {
+    throw AppError("当前 Release 仅提供非 ZIP 安装包，请点击「前往 GitHub 下载」手动安装")
+  }
+
+  let workDir = FileManager.default.temporaryDirectory
+    .appendingPathComponent("muse-switcher-update-\(UUID().uuidString.prefix(8))", isDirectory: true)
+  try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
+  let zipFile = workDir.appendingPathComponent("update.zip")
+  let extractDir = workDir.appendingPathComponent("extracted", isDirectory: true)
+  try FileManager.default.createDirectory(at: extractDir, withIntermediateDirectories: true)
+
+  onProgress("downloading", 0.05, "正在连接 GitHub 下载更新包…")
+
+  var downloadedBytes: Int64 = 0
+  var lastDownloadErr: Error?
+
+  for attempt in 1...2 {
+    do {
+      if attempt > 1 {
+        onProgress("downloading", 0.08, "网络连接波动，正在第 \(attempt) 次重试下载…")
+      }
+      let sz = try await downloadViaURLSession(
+        url: url,
+        zipFile: zipFile,
+        expectedSize: expectedSize,
+        currentVersion: currentVersion,
+        onProgress: onProgress
+      )
+      if sz >= 100_000 {
+        downloadedBytes = sz
+        break
+      }
+      lastDownloadErr = AppError("下载文件不完整（仅 \(sz) 字节）")
+    } catch {
+      lastDownloadErr = error
+      try? await Task.sleep(nanoseconds: 700_000_000)
+    }
+  }
+
+  // Fallback to macOS /usr/bin/curl (--http1.1 + auto-retry) when URLSession hits proxy/TLS issues
+  if downloadedBytes < 100_000 {
+    onProgress("downloading", 0.12, "TLS 直连波动，正在自动切换 HTTP/1.1 兼容通道重试…")
+    do {
+      let sz = try await downloadViaCurlFallback(
+        downloadUrl: downloadUrl,
+        zipFile: zipFile,
+        expectedSize: expectedSize,
+        currentVersion: currentVersion,
+        onProgress: onProgress
+      )
+      if sz >= 100_000 {
+        downloadedBytes = sz
+      } else {
+        throw AppError("兼容通道下载不完整（仅 \(sz) 字节）")
+      }
+    } catch {
+      try? FileManager.default.removeItem(at: workDir)
+      let firstMsg = lastDownloadErr?.localizedDescription ?? ""
+      let msg = firstMsg.isEmpty ? error.localizedDescription : "\(firstMsg)（兼容通道：\(error.localizedDescription)）"
+      throw AppError(msg)
+    }
   }
 
   onProgress("installing", 0.86, "正在解压更新包…")
@@ -217,34 +400,51 @@ func downloadAndPrepareAutoUpdate(
 }
 
 func spawnSwapAndRelaunchHelper(scriptArgs: [String]) throws {
-  let script = """
+  let innerScript = """
   PID="$1"
   NEW_APP="$2"
   TARGET_APP="$3"
   WORK_DIR="$4"
-  for _ in $(seq 1 100); do
+  echo "[updater] start pid=$PID target=$TARGET_APP"
+  for _ in $(seq 1 120); do
     if ! kill -0 "$PID" 2>/dev/null; then break; fi
     sleep 0.15
   done
+  sleep 0.25
   BACKUP="${TARGET_APP}.old.$$"
   if [ -e "$TARGET_APP" ]; then
-    mv "$TARGET_APP" "$BACKUP" || exit 1
+    mv "$TARGET_APP" "$BACKUP" || { echo "[updater] mv target->backup failed"; exit 1; }
   fi
   if mv "$NEW_APP" "$TARGET_APP"; then
     rm -rf "$BACKUP"
   else
+    echo "[updater] mv new->target failed, restoring"
     if [ -e "$BACKUP" ]; then mv "$BACKUP" "$TARGET_APP"; fi
     exit 1
   fi
   /usr/bin/xattr -dr com.apple.quarantine "$TARGET_APP" 2>/dev/null || true
   rm -rf "$WORK_DIR"
-  /usr/bin/open -n "$TARGET_APP"
+  sleep 0.35
+  /usr/bin/open -n "$TARGET_APP" || /usr/bin/open "$TARGET_APP"
+  echo "[updater] relaunched $TARGET_APP"
   """
-  let proc = Process()
-  proc.executableURL = URL(fileURLWithPath: "/bin/sh")
-  proc.arguments = ["-c", script, "muse-updater"] + scriptArgs
-  proc.standardInput = FileHandle.nullDevice
-  proc.standardOutput = FileHandle.nullDevice
-  proc.standardError = FileHandle.nullDevice
-  try proc.run()
+  let helperScript = URL(fileURLWithPath: NSTemporaryDirectory())
+    .appendingPathComponent("muse-updater-\(UUID().uuidString.prefix(8)).sh")
+  try innerScript.write(to: helperScript, atomically: true, encoding: .utf8)
+  try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helperScript.path)
+
+  // Launch truly detached via nohup so parent app termination never interrupts the swap/relaunch
+  let launcher = Process()
+  launcher.executableURL = URL(fileURLWithPath: "/bin/sh")
+  launcher.arguments = [
+    "-c",
+    "nohup /bin/sh \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" </dev/null >/tmp/muse-switcher-updater.log 2>&1 &",
+    "muse-updater-launcher",
+    helperScript.path,
+  ] + scriptArgs
+  launcher.standardInput = FileHandle.nullDevice
+  launcher.standardOutput = FileHandle.nullDevice
+  launcher.standardError = FileHandle.nullDevice
+  try launcher.run()
+  launcher.waitUntilExit()
 }

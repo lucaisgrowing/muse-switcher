@@ -966,7 +966,7 @@ function renderAccountsStage(): string {
                 <button class="btn" id="btn-empty-legacy">${ICO.upload} 迁移旧版扩展备份</button>
               </div>
               <div class="hint-text" style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                <span>当前版本 v${esc(snapshot?.appVersion || "1.6.2")}</span>
+                <span>当前版本 v${esc(snapshot?.appVersion || "1.6.3")}</span>
                 <span>·</span>
                 <button class="btn xs ghost" id="btn-empty-check-update" style="padding:1px 6px">检查更新</button>
                 <span>·</span>
@@ -1919,7 +1919,13 @@ function renderModal(): string {
                     <div class="quota-row"><strong data-upd-progress-msg="1">${esc(upd.message || "正在自动更新…")}</strong><span data-upd-progress-pct="1">${pct}%</span></div>
                     <div class="quota-bar"><div class="quota-fill" data-upd-progress-bar="1" style="width:${pct}%"></div></div>
                   </div>`
-                : `<div class="hint-text">${esc(upd?.message || "")}</div>`
+                : upd?.status === "error"
+                  ? `<div class="update-error-banner">
+                      <strong>⚠️ 自动更新失败（未重启）</strong>
+                      <div>${esc(upd.message || "网络连接中断，下载未完成")}</div>
+                      <div class="err-tip">点击下方「重试自动更新」将自动启用兼容通道重试；若网络仍受限，可点「前往 GitHub」手动下载安装包覆盖安装。</div>
+                    </div>`
+                  : `<div class="hint-text">${esc(upd?.message || "")}</div>`
             }
             ${
               upd?.releaseNotes
@@ -1936,7 +1942,7 @@ function renderModal(): string {
             ${
               upd?.hasUpdate && upd.downloadUrl
                 ? `<button class="btn" id="btn-dismiss-update-later" ${isBusy ? "disabled" : ""}>稍后再说</button>
-                   <button class="btn primary" id="btn-install-update-now" ${isBusy ? "disabled" : ""}>${ICO.download} ${isBusy ? "正在更新…" : "立即自动更新并重启"}</button>`
+                   <button class="btn primary" id="btn-install-update-now" ${isBusy ? "disabled" : ""}>${ICO.download} ${isBusy ? "正在更新…" : upd.status === "error" ? "重试自动更新" : "立即自动更新并重启"}</button>`
                 : `<button class="btn" id="btn-modal-recheck" ${isBusy ? "disabled" : ""}>${ICO.refresh} 重新检查</button>
                    <button class="btn primary" id="btn-cancel-modal">知道了</button>`
             }
