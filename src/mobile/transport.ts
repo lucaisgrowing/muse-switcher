@@ -91,12 +91,55 @@ export function loadSavedConnection(): ConnectionConfig | null {
   return null;
 }
 
+export function buildPairingHash(cfg: ConnectionConfig): string {
+  if (cfg.mode === "relay") {
+    return `#relay=${encodeURIComponent(cfg.relayUrl)}&room=${encodeURIComponent(cfg.roomId)}&key=${encodeURIComponent(cfg.e2eeKey)}`;
+  }
+  const sameOrigin = typeof window !== "undefined" && window.location.origin === cfg.hostUrl;
+  return sameOrigin
+    ? `#pair=${encodeURIComponent(cfg.token)}`
+    : `#host=${encodeURIComponent(cfg.hostUrl)}&pair=${encodeURIComponent(cfg.token)}`;
+}
+
+export function buildPairingShareUrl(cfg: ConnectionConfig): string {
+  const base =
+    typeof window !== "undefined"
+      ? `${window.location.origin}${window.location.pathname}`
+      : "https://lucaisgrowing.github.io/muse-switcher/mobile/";
+  return `${base}${buildPairingHash(cfg)}`;
+}
+
+export function syncUrlHash(cfg: ConnectionConfig): void {
+  try {
+    const nextHash = buildPairingHash(cfg);
+    if (window.location.hash !== nextHash) {
+      window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}${nextHash}`);
+    }
+  } catch {
+    // ignore
+  }
+}
+
 export function saveConnection(cfg: ConnectionConfig): void {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
+  } catch {
+    // ignore private mode storage failures
+  }
+  syncUrlHash(cfg);
 }
 
 export function clearConnection(): void {
-  localStorage.removeItem(STORAGE_KEY);
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+  try {
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  } catch {
+    // ignore
+  }
 }
 
 export function consumeUrlPairing(): ConnectionConfig | null {
@@ -104,12 +147,9 @@ export function consumeUrlPairing(): ConnectionConfig | null {
   if (!hash || hash.length < 4) return null;
   const parsed = parsePairingInput(window.location.href, window.location.origin);
   if (parsed) {
+    // Keep the URL #fragment intact (never sent to servers) so iOS Code Scanner
+    // "Open in Safari" and Safari "Add to Home Screen" preserve pairing seamlessly.
     saveConnection(parsed);
-    try {
-      window.history.replaceState(null, "", window.location.pathname + window.location.search);
-    } catch {
-      // ignore
-    }
   }
   return parsed;
 }

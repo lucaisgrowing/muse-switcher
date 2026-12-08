@@ -1,10 +1,12 @@
 import {
+  buildPairingShareUrl,
   clearConnection,
   consumeUrlPairing,
   loadSavedConnection,
   parsePairingInput,
   RelayTransport,
   saveConnection,
+  syncUrlHash,
   type ConnectionConfig,
   type TransportStatus,
 } from "./transport";
@@ -227,8 +229,8 @@ function renderPairingScreen(): string {
         <h2>扫码或粘贴配对链接</h2>
         <p>在电脑端 Muse Switcher 打开顶栏「手机互联」开启服务，直接用手机相机扫描二维码即可自动连接；也可以复制配对链接粘贴在下方：</p>
         <div class="field">
-          <label for="pair-url-input">配对链接（局域网或公网加密 Relay）</label>
-          <textarea id="pair-url-input" rows="3" autocapitalize="none" autocorrect="off" placeholder="粘贴 http://192.168.x.x:17420/#pair=... 或 https://.../mobile/#relay=..."></textarea>
+          <label for="pair-url-input">完整配对链接（请从电脑端点「复制配对链接」）</label>
+          <textarea id="pair-url-input" rows="3" autocapitalize="none" autocorrect="off" placeholder="粘贴电脑端复制的完整链接（必须包含 #pair=... 或 #relay=...&room=...&key=...）"></textarea>
         </div>
         <button id="btn-pair-submit" class="btn primary" style="width:100%">连接电脑端</button>
       </div>
@@ -535,7 +537,8 @@ function renderConnectionTab(): string {
         <div class="kv-row"><span>电脑端主机</span><span>${esc(snapshot?.hostName || "-")} (${esc(snapshot?.platform || "-")})</span></div>
         <div class="kv-row"><span>桌面端版本</span><span>${snapshot?.appVersion ? `v${esc(snapshot.appVersion)}` : "-"}</span></div>
         <div class="kv-row"><span>往返延迟</span><span>${transportStatus.latencyMs != null ? `${transportStatus.latencyMs} ms` : "-"}</span></div>
-        <div style="display:flex;gap:10px;margin-top:14px">
+        <div style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap">
+          <button id="btn-copy-pair-url" class="btn" style="flex:1">复制配对链接</button>
           <button id="btn-reconnect" class="btn primary" style="flex:1">重新连接</button>
           <button id="btn-unpair" class="btn danger" style="flex:1">解除配对</button>
         </div>
@@ -643,6 +646,7 @@ function schedulePolling(): void {
 }
 
 async function initConnection(cfg: ConnectionConfig): Promise<void> {
+  syncUrlHash(cfg);
   transport?.destroy();
   transport = new RelayTransport(cfg, (s) => {
     transportStatus = s;
@@ -664,7 +668,11 @@ function bindEvents(): void {
     const raw = (document.getElementById("pair-url-input") as HTMLTextAreaElement | null)?.value || "";
     const parsed = parsePairingInput(raw, window.location.origin);
     if (!parsed) {
-      showToast("无法识别配对链接，请从电脑端重新复制");
+      if (/^wss?:\/\//i.test(raw.trim()) || raw.includes(".workers.dev")) {
+        showToast("这是裸中继地址，请回到电脑端点击「复制外网配对链接」（含房间号与密钥）再粘贴", 4000);
+      } else {
+        showToast("无法识别配对链接，请从电脑端点击「复制配对链接」粘贴完整链接", 3200);
+      }
       return;
     }
     saveConnection(parsed);
@@ -864,6 +872,17 @@ function bindEvents(): void {
     if (ev.key === "Enter" && !ev.shiftKey && !(ev as KeyboardEvent).isComposing) {
       ev.preventDefault();
       void sendGroupNow();
+    }
+  });
+
+  document.getElementById("btn-copy-pair-url")?.addEventListener("click", async () => {
+    if (!transport) return;
+    const url = buildPairingShareUrl(transport.config);
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast("已复制完整配对链接，可在 Safari 直接打开");
+    } catch {
+      showToast("请直接复制浏览器地址栏链接即可", 2800);
     }
   });
 
