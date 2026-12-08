@@ -2593,19 +2593,36 @@ pub const RELAY_OPEN_SPACES_JS: &str = r####"(() => {
       return true;
     };
     const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
-    const SPACE_BTN_RE = /^(?:空间|空间总入口|全部空间|我的空间|Spaces|Workspace|工作空间|电脑|Computer)$/i;
+    const MAIN_OR_FEED_RE = /^(?:主聊|主聊天|主对话|Main\s*chat|动态|Feed|Activity)$/i;
+    const SPACE_TAB_RE = /^(?:空间|全部空间|我的空间|Spaces|Workspace|工作空间)$/i;
+    const SIDEBAR_BTN_RE = /(?:侧边栏|展开|菜单|sidebar|drawer|menu|navigation|nav)/i;
     const clickables = Array.from(document.querySelectorAll('a, button, [role="button"], [role="tab"], [role="menuitem"], summary, div[tabindex="0"]'))
       .filter((el) => isVis(el, 16, 16));
-    const hit = clickables.find((el) => {
+    const leftRailVisible = clickables.some((el) => {
+      const r = el.getBoundingClientRect();
+      const txt = clean((el.innerText || '').split(/\r?\n/)[0] || '');
+      return r.left < 280 && MAIN_OR_FEED_RE.test(txt);
+    });
+    if (leftRailVisible) return JSON.stringify({ ok: true, clicked: false, alreadyOpen: true, kind: 'left_rail' });
+    const spaceTab = clickables.find((el) => {
       const href = (el.getAttribute('href') || '').toLowerCase();
       const txt = clean((el.innerText || '').split(/\r?\n/)[0] || '');
       const aria = clean(el.getAttribute('aria-label') || el.getAttribute('title') || '');
-      return href === '/spaces' || href.endsWith('/spaces') || SPACE_BTN_RE.test(txt) || SPACE_BTN_RE.test(aria);
+      return href === '/spaces' || href.endsWith('/spaces') || SPACE_TAB_RE.test(txt) || SPACE_TAB_RE.test(aria);
     });
-    if (hit) {
-      if (hit.getAttribute('aria-expanded') === 'true') return JSON.stringify({ ok: true, clicked: false, alreadyOpen: true });
-      hit.click();
-      return JSON.stringify({ ok: true, clicked: true, label: clean(hit.innerText || hit.getAttribute('aria-label') || '空间') });
+    if (spaceTab) {
+      if (spaceTab.getAttribute('aria-expanded') === 'true') return JSON.stringify({ ok: true, clicked: false, alreadyOpen: true });
+      spaceTab.click();
+      return JSON.stringify({ ok: true, clicked: true, kind: 'space_tab', label: clean(spaceTab.innerText || spaceTab.getAttribute('aria-label') || '空间') });
+    }
+    const topLeftBtns = clickables.filter((b) => {
+      const r = b.getBoundingClientRect();
+      return r.width >= 20 && r.width <= 110 && r.height >= 20 && r.height <= 64 && r.left < 130 && r.top < 110;
+    });
+    const toggleBtn = topLeftBtns.find((b) => SIDEBAR_BTN_RE.test(clean((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.innerText || '')))) || topLeftBtns[0];
+    if (toggleBtn) {
+      toggleBtn.click();
+      return JSON.stringify({ ok: true, clicked: true, kind: 'sidebar_toggle' });
     }
     return JSON.stringify({ ok: true, clicked: false });
   } catch (err) {
@@ -2696,16 +2713,16 @@ pub const RELAY_LIST_THREADS_JS: &str = r####"(() => {
 
     const containerSet = new Set();
     for (const sel of ['[role="dialog"]', '[aria-modal="true"]', '[role="menu"]', '[role="listbox"]', '[role="tree"]', 'aside', 'nav', '[role="navigation"]']) {
-      for (const c of document.querySelectorAll(sel)) if (isVis(c, 120, 80)) containerSet.add(c);
+      for (const c of document.querySelectorAll(sel)) if (isVis(c, 80, 80)) containerSet.add(c);
     }
     for (const el of document.querySelectorAll('div, section, ul')) {
-      if (!isVis(el, 140, 120)) continue;
+      if (!isVis(el, 100, 120)) continue;
       if (chatMainCol && (el === chatMainCol || chatMainCol.contains(el))) continue;
       const r = el.getBoundingClientRect();
       if (r.width <= 480 && r.left < winW * 0.55 && r.height >= 140) {
         try {
           const st = getComputedStyle(el);
-          if (/(auto|scroll|overlay)/.test(st.overflowY || '') || st.position === 'fixed' || st.position === 'absolute') containerSet.add(el);
+          if (/(auto|scroll|overlay)/.test(st.overflowY || '') || st.position === 'fixed' || st.position === 'absolute' || (r.left <= 36 && r.width <= 320 && r.height >= winH * 0.45)) containerSet.add(el);
         } catch (_) {}
       }
     }
@@ -2713,7 +2730,7 @@ pub const RELAY_LIST_THREADS_JS: &str = r####"(() => {
     const rowCandidates = [];
     const seenEls = new Set();
     const considerEl = (el, inDialogOrDrawer) => {
-      if (!el || seenEls.has(el) || !isVis(el, 48, 24)) return;
+      if (!el || seenEls.has(el) || !isVis(el, 44, 24)) return;
       if (chatMainCol && chatMainCol.contains(el) && !el.closest('[role="dialog"], [aria-modal="true"], [role="menu"], aside, nav')) return;
       const r = el.getBoundingClientRect();
       if (r.height < 24 || r.height > 136 || r.width > 520) return;
@@ -2728,11 +2745,17 @@ pub const RELAY_LIST_THREADS_JS: &str = r####"(() => {
         considerEl(el, inDialog);
       }
       for (const el of container.querySelectorAll('div')) {
-        if (seenEls.has(el) || !isVis(el, 100, 28)) continue;
+        if (seenEls.has(el) || !isVis(el, 84, 28)) continue;
         const r = el.getBoundingClientRect();
         if (r.height < 28 || r.height > 116 || r.width > 460) continue;
         try { if (getComputedStyle(el).cursor === 'pointer') considerEl(el, inDialog); } catch (_) {}
       }
+    }
+    const leftRailLimit = Math.min(340, winW * 0.42);
+    for (const el of document.querySelectorAll('a[href], button, [role="button"], [role="listitem"], [role="menuitem"], [role="treeitem"], [tabindex="0"]')) {
+      if (seenEls.has(el) || !isVis(el, 44, 24)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.left < leftRailLimit && r.right <= leftRailLimit + 100 && r.height >= 24 && r.height <= 96) considerEl(el, false);
     }
     for (const a of document.querySelectorAll('a[href*="/c/"], a[href*="/chat/"], a[href*="/thread"], a[href*="/side"], a[href*="/conversation"], a[href*="/space"], a[href*="/spaces/"]')) {
       considerEl(a, true);
@@ -2766,7 +2789,8 @@ pub const RELAY_LIST_THREADS_JS: &str = r####"(() => {
     };
 
     const parsedRows = [];
-    for (const { el, r } of leafCandidates) {
+    let mainRailLeft = null;
+    for (const { el, r, inDialogOrDrawer } of leafCandidates) {
       const { fullHref, pathname } = parseHref(el);
       const aria = cleanLine(el.getAttribute('aria-label') || el.getAttribute('title') || '');
       const textLines = (el.innerText || '').split(/\r?\n/).map(cleanLine).filter(Boolean);
@@ -2776,7 +2800,11 @@ pub const RELAY_LIST_THREADS_JS: &str = r####"(() => {
       if (NEW_THREAD_RE.test(title) || NEW_THREAD_RE.test(aria)) { if (!newSideChatLabel) newSideChatLabel = title || aria; continue; }
       if (NEW_SPACE_RE.test(title) || NEW_SPACE_RE.test(aria)) { if (!newSpaceLabel) newSpaceLabel = title || aria; continue; }
       if (TRIGGER_OR_CHROME_RE.test(title)) continue;
-      if (FEED_RE.test(title) || /^\/(?:feed|activity|updates|discover)$/i.test(pathname)) { addNavTab(title, fullHref, pathname, pathname === curPath, false); continue; }
+      if (FEED_RE.test(title) || /^\/(?:feed|activity|updates|discover)$/i.test(pathname)) {
+        if (mainRailLeft === null && r.left < 240) mainRailLeft = r.left;
+        addNavTab(title, fullHref, pathname, pathname === curPath, false);
+        continue;
+      }
       if (/^\/(?:settings|inbox|mail|media|apps|tools|computer|profile|account)$/i.test(pathname)) continue;
       if (NAV_SECTION_RE.test(title) && !MAIN_CHAT_RE.test(title)) continue;
 
@@ -2784,16 +2812,18 @@ pub const RELAY_LIST_THREADS_JS: &str = r####"(() => {
       const hasUnread = Boolean(el.querySelector('[class*="unread" i], [class*="dot" i], [class*="badge" i], [data-unread="true"]') || /未读|unread/i.test(aria + ' ' + preview));
 
       let kind = '';
-      if (MAIN_CHAT_RE.test(title) || pathname === '/') kind = 'main';
-      else if (/^\/(?:spaces?|canvas|docs?|notes?|boards?|workspaces?|projects?)(?:\/|$)/i.test(pathname)) kind = 'space';
+      if (MAIN_CHAT_RE.test(title) || pathname === '/') {
+        kind = 'main';
+        if (r.left < 240) mainRailLeft = r.left;
+      } else if (/^\/(?:spaces?|canvas|docs?|notes?|boards?|workspaces?|projects?)(?:\/|$)/i.test(pathname)) kind = 'space';
       else if (/^\/(?:c|chat|chats|side|side-chat|sidechat|thread|threads|conversation|conversations|dm)\//i.test(pathname)) kind = 'side_chat';
+      else if (/未读更新|unread/i.test(preview)) kind = 'side_chat';
       else kind = findSectionHint(el);
       if (!kind) {
         if (/空间/.test(title) || /^(?:点子|目标|备忘|待办|日程|Ideas|Goals|Notes|Tasks)$/i.test(title)) kind = 'space';
-        else if (/未读更新|unread/i.test(preview)) kind = 'side_chat';
       }
       parsedRows.push({
-        el, r, colBucket: Math.round(r.left / 70), kind,
+        el, r, colBucket: Math.round(r.left / 70), inDialogOrDrawer, kind,
         item: { id: pathname || ('item_' + parsedRows.length), title, preview, href: fullHref, active: Boolean(isActive), unread: Boolean(hasUnread) },
       });
     }
@@ -2807,6 +2837,10 @@ pub const RELAY_LIST_THREADS_JS: &str = r####"(() => {
     }
     for (const row of parsedRows) {
       if (row.kind) continue;
+      if (mainRailLeft !== null) {
+        if (Math.abs(row.r.left - mainRailLeft) <= 44 && !row.inDialogOrDrawer) { row.kind = 'space'; continue; }
+        if (row.r.left > mainRailLeft + 56) { row.kind = 'side_chat'; continue; }
+      }
       const st = colStats.get(row.colBucket);
       if (st && st.space > 0 && st.side_chat === 0) row.kind = 'space';
       else if (st && st.side_chat > 0 && st.space === 0) row.kind = 'side_chat';
@@ -3079,7 +3113,61 @@ pub const RELAY_READ_SECTION_VIEW_JS: &str = r####"(() => {
       if (navTabs.length >= 10) break;
     }
 
-    const summaryText = (root.innerText || '').split(/\r?\n/).map(clean).filter((l) => l.length >= 2).slice(0, 28).join('\n').slice(0, 1600);
+    const summaryParts = [];
+    const mainSummary = (root.innerText || '').split(/\r?\n/).map(clean).filter((l) => l.length >= 2).slice(0, 28).join('\n');
+    if (mainSummary) summaryParts.push(mainSummary);
+
+    let hasIframe = false;
+    let hasCrossOriginIframe = false;
+    let primaryIframeRect = null;
+    const winW = window.innerWidth || 1000;
+    for (const f of Array.from(document.querySelectorAll('iframe')).filter((el) => isVis(el, 180, 140))) {
+      hasIframe = true;
+      const fr = f.getBoundingClientRect();
+      if (!primaryIframeRect || (fr.width * fr.height > primaryIframeRect.w * primaryIframeRect.h)) {
+        primaryIframeRect = {
+          x: Math.max(0, Math.round(fr.left)),
+          y: Math.max(0, Math.round(fr.top)),
+          w: Math.max(100, Math.round(Math.min(winW - Math.max(0, fr.left), fr.width))),
+          h: Math.max(100, Math.round(Math.min(winH - Math.max(0, fr.top), fr.height))),
+        };
+      }
+      try {
+        const doc = f.contentDocument;
+        if (!doc || !doc.body) { hasCrossOriginIframe = true; continue; }
+        const iText = (doc.body.innerText || '').split(/\r?\n/).map(clean).filter((l) => l.length >= 2).slice(0, 28).join('\n');
+        if (iText) summaryParts.push(iText);
+        if (items.length < 24) {
+          for (const el of doc.querySelectorAll('a[href], button, [role="button"], [role="listitem"], article, li, h2, h3')) {
+            const r = el.getBoundingClientRect();
+            if (r.width < 36 || r.height < 20 || r.height > 240) continue;
+            const lines = (el.innerText || '').split(/\r?\n/).map(clean).filter(Boolean);
+            if (!lines.length) continue;
+            const title = lines[0].slice(0, 80);
+            if (title.length < 2) continue;
+            const subtitle = lines.slice(1, 4).join(' · ').slice(0, 160);
+            const key = ('iframe|' + title).toLowerCase();
+            if (seen.has(key)) continue;
+            seen.add(key);
+            items.push({ title, subtitle, href: '', isToggle: false, checked: false });
+            if (items.length >= 32) break;
+          }
+        }
+      } catch (_) {
+        hasCrossOriginIframe = true;
+      }
+    }
+
+    let cropRect = { x: 0, y: 0, w: Math.round(winW), h: Math.round(winH) };
+    const mainEl = document.querySelector('main, [role="main"]');
+    const mr = mainEl && isVis(mainEl, 240, 200) ? mainEl.getBoundingClientRect() : null;
+    if (mr && mr.width >= winW * 0.42 && mr.height >= winH * 0.45) {
+      cropRect = { x: Math.max(0, Math.round(mr.left)), y: Math.max(0, Math.round(mr.top)), w: Math.max(200, Math.round(Math.min(winW - Math.max(0, mr.left), mr.width))), h: Math.max(200, Math.round(Math.min(winH - Math.max(0, mr.top), mr.height))) };
+    } else if (primaryIframeRect && primaryIframeRect.w >= winW * 0.38 && primaryIframeRect.h >= winH * 0.38) {
+      cropRect = primaryIframeRect;
+    }
+
+    const summaryText = summaryParts.join('\n\n').slice(0, 1800);
     const headingEl = activeDialog ? activeDialog.querySelector('h1, h2, h3') : document.querySelector('main h1, main h2');
     const viewTitle = clean((headingEl && headingEl.innerText) || document.title || 'Muse').replace(/\s*[-|·]\s*Muse.*$/i, '').trim() || 'Muse';
 
@@ -3093,8 +3181,96 @@ pub const RELAY_READ_SECTION_VIEW_JS: &str = r####"(() => {
       actions,
       navTabs,
       summaryText,
+      hasIframe,
+      hasCrossOriginIframe,
+      cropRect,
+      viewport: { w: Math.round(winW), h: Math.round(winH) },
     });
   } catch (err) {
     return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
   }
 })();"####;
+
+pub fn build_relay_tap_point_js(x: f64, y: f64) -> String {
+  format!(
+    r####"(() => {{
+  try {{
+    const vx = {x};
+    const vy = {y};
+    const hit = document.elementFromPoint(vx, vy);
+    if (!hit) return JSON.stringify({{ ok: false, error: '点击位置超出页面范围' }});
+    if (hit.tagName === 'IFRAME') {{
+      try {{
+        const ir = hit.getBoundingClientRect();
+        const doc = hit.contentDocument;
+        if (doc) {{
+          const inner = doc.elementFromPoint(vx - ir.left, vy - ir.top);
+          if (inner) {{
+            const target = inner.closest('a, button, [role="button"], [role="tab"], input, label, [tabindex]') || inner;
+            target.click();
+            return JSON.stringify({{ ok: true, method: 'iframe_dom_click' }});
+          }}
+        }}
+      }} catch (_) {{}}
+      return JSON.stringify({{ ok: true, hitCrossOriginIframe: true, x: vx, y: vy }});
+    }}
+    const target = hit.closest('a, button, [role="button"], [role="tab"], [role="menuitem"], [role="switch"], input, textarea, label, [tabindex]') || hit;
+    const opts = {{ bubbles: true, cancelable: true, view: window, clientX: vx, clientY: vy }};
+    try {{ target.dispatchEvent(new PointerEvent('pointerdown', opts)); }} catch (_) {{}}
+    try {{ target.dispatchEvent(new MouseEvent('mousedown', opts)); }} catch (_) {{}}
+    try {{ target.dispatchEvent(new PointerEvent('pointerup', opts)); }} catch (_) {{}}
+    try {{ target.dispatchEvent(new MouseEvent('mouseup', opts)); }} catch (_) {{}}
+    if (typeof target.focus === 'function') {{ try {{ target.focus(); }} catch (_) {{}} }}
+    if (typeof target.click === 'function') target.click();
+    return JSON.stringify({{ ok: true, method: 'dom_click' }});
+  }} catch (err) {{
+    return JSON.stringify({{ ok: false, error: String(err && (err.message || err)) }});
+  }}
+}})();"####
+  )
+}
+
+pub fn build_relay_scroll_space_js(x: f64, y: f64, delta_y: f64) -> String {
+  format!(
+    r####"(() => {{
+  try {{
+    const vx = {x};
+    const vy = {y};
+    const dy = {delta_y};
+    const scrollNearest = (startEl, win) => {{
+      let cur = startEl;
+      while (cur && cur !== win.document.documentElement) {{
+        try {{
+          const st = win.getComputedStyle(cur);
+          if (/(auto|scroll|overlay)/.test(st.overflowY || '') && cur.scrollHeight > cur.clientHeight + 24) {{
+            const before = cur.scrollTop;
+            cur.scrollBy({{ top: dy, behavior: 'instant' }});
+            if (Math.abs(cur.scrollTop - before) > 2) return true;
+          }}
+        }} catch (_) {{}}
+        cur = cur.parentElement;
+      }}
+      win.scrollBy(0, dy);
+      return true;
+    }};
+    const hit = document.elementFromPoint(vx, vy);
+    if (hit && hit.tagName === 'IFRAME') {{
+      try {{
+        const ir = hit.getBoundingClientRect();
+        const doc = hit.contentDocument;
+        const iWin = hit.contentWindow;
+        if (doc && iWin) {{
+          scrollNearest(doc.elementFromPoint(vx - ir.left, vy - ir.top) || doc.body, iWin);
+          return JSON.stringify({{ ok: true, method: 'iframe_scroll' }});
+        }}
+      }} catch (_) {{}}
+      return JSON.stringify({{ ok: true, hitCrossOriginIframe: true }});
+    }}
+    scrollNearest(hit || document.querySelector('main, [role="main"]') || document.body, window);
+    return JSON.stringify({{ ok: true, method: 'dom_scroll' }});
+  }} catch (err) {{
+    return JSON.stringify({{ ok: false, error: String(err && (err.message || err)) }});
+  }}
+}})();"####
+  )
+}

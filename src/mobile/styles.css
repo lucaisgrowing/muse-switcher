@@ -1324,6 +1324,112 @@ input, textarea, select {
   animation: fadeIn 140ms var(--ease-out);
 }
 
+.space-mode-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  margin-bottom: 10px;
+}
+.space-mode-pill {
+  border: none;
+  background: transparent;
+  color: var(--text-sub);
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 5px 11px;
+  border-radius: 9px;
+  cursor: pointer;
+  transition: background 140ms, color 140ms;
+}
+.space-mode-pill.active {
+  background: var(--surface);
+  color: var(--primary);
+  box-shadow: var(--shadow-sm);
+}
+
+.space-mirror-card {
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 18px;
+  overflow: hidden;
+  box-shadow: var(--shadow-md);
+  margin-bottom: 12px;
+}
+.space-mirror-stage {
+  position: relative;
+  width: 100%;
+  background: var(--surface-2);
+  overflow: hidden;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
+}
+.space-mirror-img {
+  display: block;
+  width: 100%;
+  height: auto;
+  vertical-align: middle;
+}
+.space-mirror-busy {
+  position: absolute;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.24);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+.space-mirror-busy-pill {
+  background: rgba(15, 23, 42, 0.86);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 12px;
+  border-radius: 999px;
+}
+.space-tap-dot {
+  position: absolute;
+  width: 28px;
+  height: 28px;
+  margin-left: -14px;
+  margin-top: -14px;
+  border-radius: 999px;
+  border: 2.5px solid var(--primary);
+  background: rgba(0, 100, 224, 0.22);
+  pointer-events: none;
+  animation: spaceTapPulse 460ms ease-out forwards;
+}
+@keyframes spaceTapPulse {
+  0% { transform: scale(0.45); opacity: 1; }
+  100% { transform: scale(1.45); opacity: 0; }
+}
+.space-mirror-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+  flex-wrap: wrap;
+}
+.space-mirror-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  padding: 0 2px;
+}
+.space-mirror-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

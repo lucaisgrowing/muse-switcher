@@ -145,6 +145,10 @@ interface RelaySpaceDetailData {
   items: RelaySectionItem[];
   actions: { label: string }[];
   summaryText?: string;
+  hasIframe?: boolean;
+  hasCrossOriginIframe?: boolean;
+  snapshotDataUrl?: string;
+  cropRect?: { x: number; y: number; w: number; h: number } | null;
   hasComposer?: boolean;
   isGenerating?: boolean;
   messages?: ChatMessage[];
@@ -198,6 +202,8 @@ let chatCache = new Map<string, RelayChatData>();
 let threadsCache = new Map<string, RelayThreadsData>();
 let spacesListCache = new Map<string, RelaySpacesListData>();
 let activeSpaceDetail: RelaySpaceDetailData | null = null;
+let spaceViewMode: "mirror" | "cards" = "mirror";
+let spaceInteracting = false;
 let sectionCache = new Map<string, RelaySectionData>();
 let optimisticUserMsg = new Map<string, { text: string; atMs: number }>();
 let groupCache = new Map<string, MobileGroup>();
@@ -841,6 +847,10 @@ function renderSpacesScreen(): string {
     const items = sp.items ?? [];
     const actions = sp.actions ?? [];
     const msgs = sp.messages ?? [];
+    const hasSnapshot = Boolean(sp.snapshotDataUrl);
+    const hasStructured = tabs.length > 0 || items.length > 0 || actions.length > 0 || msgs.length > 0 || Boolean(sp.summaryText);
+    const showMirror = hasSnapshot && (spaceViewMode === "mirror" || !hasStructured);
+
     return `
       <header class="app-header">
         ${renderBrandBar()}
@@ -851,7 +861,7 @@ function renderSpacesScreen(): string {
             </button>
             <div style="min-width:0">
               <div class="header-title">${esc(sp.title)}</div>
-              <div class="header-sub">${esc(acc?.alias || "Muse")} · 空间内容</div>
+              <div class="header-sub">${esc(acc?.alias || "Muse")} · ${showMirror ? "网页实景同步" : "空间内容"}</div>
             </div>
           </div>
           <div class="header-actions">
@@ -864,73 +874,108 @@ function renderSpacesScreen(): string {
       </header>
       <main class="main-scroll">
         ${
-          tabs.length > 0
-            ? `<div class="sub-tabs">
-                ${tabs
-                  .map(
-                    (t) =>
-                      `<button class="sub-tab ${t.active ? "active" : ""}" data-open-space-href="${esc(t.href || "")}" data-open-space-label="${esc(t.label)}">${esc(t.label)}</button>`
-                  )
-                  .join("")}
+          hasSnapshot && hasStructured
+            ? `<div class="space-mode-pills">
+                <button class="space-mode-pill ${showMirror ? "active" : ""}" data-space-mode="mirror">🖥️ 网页实景</button>
+                <button class="space-mode-pill ${!showMirror ? "active" : ""}" data-space-mode="cards">📄 文本卡片</button>
               </div>`
             : ""
         }
         ${
-          actions.length > 0
-            ? `<div class="action-pills">
-                ${actions
-                  .slice(0, 6)
-                  .map((a) => `<button class="chip" data-space-action="${esc(a.label)}">${esc(a.label)}</button>`)
-                  .join("")}
-              </div>`
-            : ""
-        }
-        ${
-          items.length > 0
-            ? `<div class="spaces-list" style="margin-bottom:12px">
-                ${items
-                  .map(
-                    (it) => `
-                  <button class="space-card" data-open-space-href="${esc(it.href || "")}" data-open-space-label="${esc(it.title)}">
-                    <div class="space-card-meta">
-                      <div class="space-card-title">${esc(it.title)}</div>
-                      ${it.subtitle ? `<div class="space-card-sub">${esc(it.subtitle)}</div>` : ""}
-                    </div>
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" stroke-width="2.2"><polyline points="9 18 15 12 9 6"/></svg>
-                  </button>
-                `
-                  )
-                  .join("")}
-              </div>`
-            : ""
-        }
-        ${
-          msgs.length > 0
-            ? `<div class="card">
-                <h2>空间内最近记录</h2>
-                <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
-                  ${msgs
-                    .slice(-8)
-                    .map(
-                      (m) => `
-                    <div class="msg-row ${m.role}" style="max-width:100%">
-                      <div class="msg-sender ${m.role === "user" ? "user-side" : ""}"><span>${m.role === "user" ? "我" : esc(acc?.alias || "Muse")}</span></div>
-                      <div class="bubble">${renderMarkdownLite(m.content)}</div>
-                    </div>
-                  `
-                    )
-                    .join("")}
+          showMirror
+            ? `<div class="space-mirror-card">
+                <div class="space-mirror-stage" id="space-mirror-stage">
+                  <img class="space-mirror-img" id="space-mirror-img" src="${sp.snapshotDataUrl}" alt="${esc(sp.title)}" draggable="false" />
+                  ${
+                    spaceInteracting || sectionLoading
+                      ? `<div class="space-mirror-busy"><span class="space-mirror-busy-pill">正在同步网页画面…</span></div>`
+                      : ""
+                  }
+                </div>
+                <div class="space-mirror-bar">
+                  <span class="space-mirror-hint">直接点画面可同步操作网页</span>
+                  <div class="space-mirror-controls">
+                    <button class="btn sm" id="btn-space-scroll-up" ${spaceInteracting ? "disabled" : ""}>↑ 上翻</button>
+                    <button class="btn sm" id="btn-space-scroll-down" ${spaceInteracting ? "disabled" : ""}>↓ 下翻</button>
+                    <button class="btn sm" id="btn-space-snap-refresh" ${spaceInteracting ? "disabled" : ""}>↻ 刷新</button>
+                  </div>
                 </div>
               </div>`
-            : sp.summaryText
-              ? `<div class="card">
-                  <h2>${esc(sp.title)}</h2>
-                  <div class="summary-pre">${esc(sp.summaryText)}</div>
-                </div>`
-              : `<div class="card">
-                  <h2>${esc(sp.title)}</h2>
-                  <p style="margin-bottom:0">该空间暂无可读文本内容，可点右上角 ↻ 刷新或切换到电脑端查看。</p>
-                </div>`
+            : ""
+        }
+        ${
+          !showMirror
+            ? `${
+                tabs.length > 0
+                  ? `<div class="sub-tabs">
+                      ${tabs
+                        .map(
+                          (t) =>
+                            `<button class="sub-tab ${t.active ? "active" : ""}" data-open-space-href="${esc(t.href || "")}" data-open-space-label="${esc(t.label)}">${esc(t.label)}</button>`
+                        )
+                        .join("")}
+                    </div>`
+                  : ""
+              }
+              ${
+                actions.length > 0
+                  ? `<div class="action-pills">
+                      ${actions
+                        .slice(0, 6)
+                        .map((a) => `<button class="chip" data-space-action="${esc(a.label)}">${esc(a.label)}</button>`)
+                        .join("")}
+                    </div>`
+                  : ""
+              }
+              ${
+                items.length > 0
+                  ? `<div class="spaces-list" style="margin-bottom:12px">
+                      ${items
+                        .map(
+                          (it) => `
+                        <button class="space-card" data-open-space-href="${esc(it.href || "")}" data-open-space-label="${esc(it.title)}">
+                          <div class="space-card-meta">
+                            <div class="space-card-title">${esc(it.title)}</div>
+                            ${it.subtitle ? `<div class="space-card-sub">${esc(it.subtitle)}</div>` : ""}
+                          </div>
+                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" stroke-width="2.2"><polyline points="9 18 15 12 9 6"/></svg>
+                        </button>
+                      `
+                        )
+                        .join("")}
+                    </div>`
+                  : ""
+              }
+              ${
+                msgs.length > 0
+                  ? `<div class="card">
+                      <h2>空间内最近记录</h2>
+                      <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
+                        ${msgs
+                          .slice(-8)
+                          .map(
+                            (m) => `
+                          <div class="msg-row ${m.role}" style="max-width:100%">
+                            <div class="msg-sender ${m.role === "user" ? "user-side" : ""}"><span>${m.role === "user" ? "我" : esc(acc?.alias || "Muse")}</span></div>
+                            <div class="bubble">${renderMarkdownLite(m.content)}</div>
+                          </div>
+                        `
+                          )
+                          .join("")}
+                      </div>
+                    </div>`
+                  : sp.summaryText
+                    ? `<div class="card">
+                        <h2>${esc(sp.title)}</h2>
+                        <div class="summary-pre">${esc(sp.summaryText)}</div>
+                      </div>`
+                    : `<div class="card">
+                        <h2>${esc(sp.title)}</h2>
+                        <p style="margin-bottom:10px">${sp.hasCrossOriginIframe ? "该空间是 Muse 动态生成的交互式小网页（内嵌隔离画布），请在 macOS 桌面端升级至最新版以启用「网页实景同步」，或在电脑端直接查看。" : "该空间暂无可读文本内容，可点右上角 ↻ 刷新或切换到电脑端查看。"}</p>
+                        <button class="btn sm" id="btn-spaces-focus-desktop">🖥️ 在电脑端显示</button>
+                      </div>`
+              }`
+            : ""
         }
       </main>
       ${renderBottomTabBar()}
@@ -941,7 +986,24 @@ function renderSpacesScreen(): string {
   // Spaces list screen
   const spListData = openAccountId ? spacesListCache.get(openAccountId) : null;
   const fallbackSpaces = openAccountId ? threadsCache.get(openAccountId)?.spaces ?? [] : [];
-  const spaces = (spListData?.spaces && spListData.spaces.length > 0 ? spListData.spaces : fallbackSpaces) ?? [];
+  const itemFallbackSpaces: RelayThreadItem[] =
+    spListData?.items && spListData.items.length > 0
+      ? spListData.items
+          .filter((it) => !it.isToggle && it.title && it.title.length >= 2)
+          .slice(0, 24)
+          .map((it, i) => ({
+            id: it.href || `sp_item_${i}`,
+            title: it.title,
+            preview: it.subtitle || "",
+            href: it.href || "",
+          }))
+      : [];
+  const spaces =
+    (spListData?.spaces && spListData.spaces.length > 0
+      ? spListData.spaces
+      : fallbackSpaces.length > 0
+        ? fallbackSpaces
+        : itemFallbackSpaces) ?? [];
   const newSpaceLabel = spListData?.newSpaceLabel || "";
 
   return `
@@ -958,7 +1020,7 @@ function renderSpacesScreen(): string {
               <span class="header-title">空间 · ${esc(acc?.alias || "Muse")}</span>
               <svg class="header-chevron ${switcherOpen ? "open" : ""}" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
             </div>
-            <div class="header-sub">${spaces.length > 0 ? `共 ${spaces.length} 个空间` : "同步当前账号的 Muse 空间"}</div>
+            <div class="header-sub">${spaces.length > 0 ? `共 ${spaces.length} 个空间 · 点击同步网页` : "同步当前账号的 Muse 空间"}</div>
           </div>
         </button>
         <div class="header-actions">
@@ -999,10 +1061,13 @@ function renderSpacesScreen(): string {
               </div>`
             : `<div class="card">
                 <h2>${esc(acc?.alias || "当前账号")} · 空间</h2>
-                <p>暂未扫描到空间条目，可点击下方重新同步，或在电脑端确认该账号已打开侧边栏。</p>
-                <div style="display:flex;gap:8px;margin-top:12px">
-                  <button class="btn primary sm" id="btn-spaces-reload" style="flex:1">↻ 重新同步空间</button>
-                  <button class="btn sm" id="btn-spaces-focus-desktop" style="flex:1">🖥️ 在电脑端显示</button>
+                <p>暂未扫描到左侧空间列表，你可以重新同步，或直接查看电脑端当前打开的网页实景。</p>
+                <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
+                  <button class="btn primary sm" id="btn-spaces-reload" style="flex:1">↻ 重新同步列表</button>
+                  <button class="btn sm" id="btn-spaces-live-current" style="flex:1">🖥️ 看当前网页实景</button>
+                </div>
+                <div style="margin-top:8px">
+                  <button class="btn sm" id="btn-spaces-focus-desktop" style="width:100%">在电脑端切到该账号前台</button>
                 </div>
               </div>`
       }
@@ -1536,14 +1601,16 @@ async function openSpaceNow(href: string, label: string): Promise<void> {
   if (!transport || !openAccountId) return;
   const targetId = openAccountId;
   sectionLoading = true;
-  showToast(`正在打开「${label || "空间"}」…`, 1400);
+  showToast(label ? `正在打开「${label}」…` : "正在同步当前空间网页…", 1600);
+  if (activeSpaceDetail) render(false);
   try {
     const detail = await transport.rpc<RelaySpaceDetailData>(
       "relay.openSpace",
       { accountId: targetId, href: href || undefined, label: label || undefined },
-      24000
+      28000
     );
     activeSpaceDetail = detail;
+    if (detail.snapshotDataUrl) spaceViewMode = "mirror";
     if (detail.messages && detail.messages.length > 0) {
       chatCache.set(targetId, {
         accountId: targetId,
@@ -1558,6 +1625,49 @@ async function openSpaceNow(href: string, label: string): Promise<void> {
     showToast(e instanceof Error ? e.message : "打开空间失败");
   } finally {
     sectionLoading = false;
+    render(false);
+  }
+}
+
+async function interactSpaceNow(
+  action: "tap" | "scroll" | "refresh",
+  extra?: { rx?: number; ry?: number; deltaY?: number }
+): Promise<void> {
+  if (!transport || !openAccountId || !activeSpaceDetail || spaceInteracting) return;
+  const targetId = openAccountId;
+  const prevTitle = activeSpaceDetail.title;
+  const cropRect = activeSpaceDetail.cropRect || undefined;
+  spaceInteracting = true;
+  render(false);
+  try {
+    const detail = await transport.rpc<RelaySpaceDetailData>(
+      "relay.interactSpace",
+      {
+        accountId: targetId,
+        action,
+        title: prevTitle,
+        cropRect,
+        rx: extra?.rx,
+        ry: extra?.ry,
+        deltaY: extra?.deltaY,
+      },
+      24000
+    );
+    activeSpaceDetail = detail;
+    if (detail.messages && detail.messages.length > 0) {
+      chatCache.set(targetId, {
+        accountId: targetId,
+        title: detail.title,
+        url: detail.url,
+        isGenerating: Boolean(detail.isGenerating),
+        hasPendingApproval: false,
+        messages: detail.messages,
+      });
+    }
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "同步网页操作失败");
+  } finally {
+    spaceInteracting = false;
     render(false);
   }
 }
@@ -1811,6 +1921,9 @@ function bindEvents(): void {
   document.getElementById("btn-spaces-reload")?.addEventListener("click", () => {
     if (openAccountId) void fetchSpacesList(openAccountId, false);
   });
+  document.getElementById("btn-spaces-live-current")?.addEventListener("click", () => {
+    void openSpaceNow("", "");
+  });
   document.getElementById("btn-new-space")?.addEventListener("click", (ev) => {
     const lbl = (ev.currentTarget as HTMLElement | null)?.dataset.newSpaceLabel || "新建空间";
     void openSpaceNow("", lbl);
@@ -1821,8 +1934,43 @@ function bindEvents(): void {
   });
   document.getElementById("btn-refresh-space-detail")?.addEventListener("click", () => {
     if (activeSpaceDetail) {
-      void openSpaceNow(activeSpaceDetail.url || "", activeSpaceDetail.title || "");
+      void interactSpaceNow("refresh");
     }
+  });
+  document.getElementById("btn-space-snap-refresh")?.addEventListener("click", () => {
+    void interactSpaceNow("refresh");
+  });
+  document.getElementById("btn-space-scroll-up")?.addEventListener("click", () => {
+    void interactSpaceNow("scroll", { deltaY: -440 });
+  });
+  document.getElementById("btn-space-scroll-down")?.addEventListener("click", () => {
+    void interactSpaceNow("scroll", { deltaY: 440 });
+  });
+  document.querySelectorAll<HTMLElement>("[data-space-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const m = btn.dataset.spaceMode;
+      if (m === "mirror" || m === "cards") {
+        spaceViewMode = m;
+        render(false);
+      }
+    });
+  });
+  document.getElementById("space-mirror-stage")?.addEventListener("click", (ev) => {
+    if (spaceInteracting) return;
+    const stage = ev.currentTarget as HTMLElement | null;
+    const img = document.getElementById("space-mirror-img");
+    if (!stage || !img) return;
+    const rect = img.getBoundingClientRect();
+    if (rect.width < 20 || rect.height < 20) return;
+    const rx = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+    const ry = Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height));
+    const dot = document.createElement("span");
+    dot.className = "space-tap-dot";
+    dot.style.left = `${rx * 100}%`;
+    dot.style.top = `${ry * 100}%`;
+    stage.appendChild(dot);
+    window.setTimeout(() => dot.remove(), 480);
+    void interactSpaceNow("tap", { rx, ry });
   });
   document.getElementById("btn-space-open-chat")?.addEventListener("click", () => {
     viewMode = "account_chat";

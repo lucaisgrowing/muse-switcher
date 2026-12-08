@@ -1,6 +1,6 @@
 {
   "name": "muse-switcher",
-  "version": "1.6.5",
+  "version": "1.6.6",
   "description": "Muse Switcher — macOS & Windows 轻量原生客户端：Meta Muse (muse.ai) 多账号隔离切换、多账号群聊协作与插件/Skill 管理",
   "scripts": {
     "dev:ui": "vite",

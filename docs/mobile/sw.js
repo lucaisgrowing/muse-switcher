@@ -1,4 +1,4 @@
-const CACHE_NAME = "muse-relay-pwa-v8";
+const CACHE_NAME = "muse-relay-pwa-v9";
 self.addEventListener("install", (event) => {
   self.skipWaiting();
   event.waitUntil(
@@ -17,7 +17,12 @@ self.addEventListener("install", (event) => {
   );
 });
 self.addEventListener("activate", (event) => {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(
+    caches
+      .keys()
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim())
+  );
 });
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);

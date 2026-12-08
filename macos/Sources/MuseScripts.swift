@@ -2692,21 +2692,48 @@ enum MuseScripts {
         return true;
       };
       const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
-      const SPACE_BTN_RE = /^(?:空间|空间总入口|全部空间|我的空间|Spaces|Workspace|工作空间|电脑|Computer)$/i;
+      const MAIN_OR_FEED_RE = /^(?:主聊|主聊天|主对话|Main\s*chat|动态|Feed|Activity)$/i;
+      const SPACE_TAB_RE = /^(?:空间|全部空间|我的空间|Spaces|Workspace|工作空间)$/i;
+      const SIDEBAR_BTN_RE = /(?:侧边栏|展开|菜单|sidebar|drawer|menu|navigation|nav)/i;
 
       const clickables = Array.from(document.querySelectorAll('a, button, [role="button"], [role="tab"], [role="menuitem"], summary, div[tabindex="0"]'))
         .filter((el) => isVis(el, 16, 16));
-      const hit = clickables.find((el) => {
+
+      // If left primary rail is already visible (主聊天/动态 visible on left), don't accidentally click a Space item
+      const leftRailVisible = clickables.some((el) => {
+        const r = el.getBoundingClientRect();
+        const txt = clean((el.innerText || '').split(/\r?\n/)[0] || '');
+        return r.left < 280 && MAIN_OR_FEED_RE.test(txt);
+      });
+      if (leftRailVisible) {
+        return JSON.stringify({ ok: true, clicked: false, alreadyOpen: true, kind: 'left_rail' });
+      }
+
+      // 1) Look for an explicit "空间" / "/spaces" top-level nav tab (never a user space like "空间总入口")
+      const spaceTab = clickables.find((el) => {
         const href = (el.getAttribute('href') || '').toLowerCase();
         const txt = clean((el.innerText || '').split(/\r?\n/)[0] || '');
         const aria = clean(el.getAttribute('aria-label') || el.getAttribute('title') || '');
-        return href === '/spaces' || href.endsWith('/spaces') || SPACE_BTN_RE.test(txt) || SPACE_BTN_RE.test(aria);
+        return href === '/spaces' || href.endsWith('/spaces') || SPACE_TAB_RE.test(txt) || SPACE_TAB_RE.test(aria);
       });
-      if (hit) {
-        const expanded = hit.getAttribute('aria-expanded');
-        if (expanded === 'true') return JSON.stringify({ ok: true, clicked: false, alreadyOpen: true });
-        hit.click();
-        return JSON.stringify({ ok: true, clicked: true, label: clean(hit.innerText || hit.getAttribute('aria-label') || '空间') });
+      if (spaceTab) {
+        if (spaceTab.getAttribute('aria-expanded') === 'true') return JSON.stringify({ ok: true, clicked: false, alreadyOpen: true });
+        spaceTab.click();
+        return JSON.stringify({ ok: true, clicked: true, kind: 'space_tab', label: clean(spaceTab.innerText || spaceTab.getAttribute('aria-label') || '空间') });
+      }
+
+      // 2) Otherwise expand collapsed top-left sidebar toggle so the Spaces list appears
+      const topLeftBtns = clickables.filter((b) => {
+        const r = b.getBoundingClientRect();
+        return r.width >= 20 && r.width <= 110 && r.height >= 20 && r.height <= 64 && r.left < 130 && r.top < 110;
+      });
+      const toggleBtn = topLeftBtns.find((b) => {
+        const lbl = clean((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.innerText || ''));
+        return SIDEBAR_BTN_RE.test(lbl);
+      }) || topLeftBtns[0];
+      if (toggleBtn) {
+        toggleBtn.click();
+        return JSON.stringify({ ok: true, clicked: true, kind: 'sidebar_toggle', label: clean(toggleBtn.getAttribute('aria-label') || toggleBtn.innerText || '') });
       }
       return JSON.stringify({ ok: true, clicked: false });
     } catch (err) {
@@ -2798,21 +2825,21 @@ enum MuseScripts {
         }
       }
 
-      // 2) Locate sidebar / drawer / popover / rail containers
+      // 2) Locate sidebar / drawer / popover / rail containers (including non-scrolling flex rails!)
       const containerSet = new Set();
       for (const sel of ['[role="dialog"]', '[aria-modal="true"]', '[role="menu"]', '[role="listbox"]', '[role="tree"]', 'aside', 'nav', '[role="navigation"]']) {
         for (const c of document.querySelectorAll(sel)) {
-          if (isVis(c, 120, 80)) containerSet.add(c);
+          if (isVis(c, 80, 80)) containerSet.add(c);
         }
       }
       for (const el of document.querySelectorAll('div, section, ul')) {
-        if (!isVis(el, 140, 120)) continue;
+        if (!isVis(el, 100, 120)) continue;
         if (chatMainCol && (el === chatMainCol || chatMainCol.contains(el))) continue;
         const r = el.getBoundingClientRect();
         if (r.width <= 480 && r.left < winW * 0.55 && r.height >= 140) {
           try {
             const st = getComputedStyle(el);
-            if (/(auto|scroll|overlay)/.test(st.overflowY || '') || st.position === 'fixed' || st.position === 'absolute') {
+            if (/(auto|scroll|overlay)/.test(st.overflowY || '') || st.position === 'fixed' || st.position === 'absolute' || (r.left <= 36 && r.width <= 320 && r.height >= winH * 0.45)) {
               containerSet.add(el);
             }
           } catch (_) {}
@@ -2822,7 +2849,7 @@ enum MuseScripts {
       const rowCandidates = [];
       const seenEls = new Set();
       const considerEl = (el, inDialogOrDrawer) => {
-        if (!el || seenEls.has(el) || !isVis(el, 48, 24)) return;
+        if (!el || seenEls.has(el) || !isVis(el, 44, 24)) return;
         if (chatMainCol && chatMainCol.contains(el) && !el.closest('[role="dialog"], [aria-modal="true"], [role="menu"], aside, nav')) return;
         const r = el.getBoundingClientRect();
         if (r.height < 24 || r.height > 136 || r.width > 520) return;
@@ -2837,12 +2864,21 @@ enum MuseScripts {
           considerEl(el, inDialog);
         }
         for (const el of container.querySelectorAll('div')) {
-          if (seenEls.has(el) || !isVis(el, 100, 28)) continue;
+          if (seenEls.has(el) || !isVis(el, 84, 28)) continue;
           const r = el.getBoundingClientRect();
           if (r.height < 28 || r.height > 116 || r.width > 460) continue;
           try {
             if (getComputedStyle(el).cursor === 'pointer') considerEl(el, inDialog);
           } catch (_) {}
+        }
+      }
+      // Also sweep left-rail interactive items directly (even if parent container is a plain static flex div)
+      const leftRailLimit = Math.min(340, winW * 0.42);
+      for (const el of document.querySelectorAll('a[href], button, [role="button"], [role="listitem"], [role="menuitem"], [role="treeitem"], [tabindex="0"]')) {
+        if (seenEls.has(el) || !isVis(el, 44, 24)) continue;
+        const r = el.getBoundingClientRect();
+        if (r.left < leftRailLimit && r.right <= leftRailLimit + 100 && r.height >= 24 && r.height <= 96) {
+          considerEl(el, false);
         }
       }
       for (const a of document.querySelectorAll('a[href*="/c/"], a[href*="/chat/"], a[href*="/thread"], a[href*="/side"], a[href*="/conversation"], a[href*="/space"], a[href*="/spaces/"]')) {
@@ -2864,7 +2900,6 @@ enum MuseScripts {
           if (/\b(?:spaces?|workspace|canvas|docs?)\b/i.test(meta)) return 'space';
           if (/\b(?:side[-_]?chats?|threads?|conversations?)\b/i.test(meta)) return 'side_chat';
 
-          // Check preceding siblings (e.g. a section title like "空间" or "旁聊" right above this list/item)
           let sib = cur.previousElementSibling;
           let sibSteps = 0;
           while (sib && sibSteps < 4) {
@@ -2885,7 +2920,8 @@ enum MuseScripts {
       };
 
       const parsedRows = [];
-      for (const { el, r } of leafCandidates) {
+      let mainRailLeft = null;
+      for (const { el, r, inDialogOrDrawer } of leafCandidates) {
         const { fullHref, pathname } = parseHref(el);
         const aria = cleanLine(el.getAttribute('aria-label') || el.getAttribute('title') || '');
         const textLines = (el.innerText || '').split(/\r?\n/).map(cleanLine).filter(Boolean);
@@ -2902,6 +2938,7 @@ enum MuseScripts {
         }
         if (TRIGGER_OR_CHROME_RE.test(title)) continue;
         if (FEED_RE.test(title) || /^\/(?:feed|activity|updates|discover)$/i.test(pathname)) {
+          if (mainRailLeft === null && r.left < 240) mainRailLeft = r.left;
           addNavTab(title, fullHref, pathname, pathname === curPath, false);
           continue;
         }
@@ -2922,9 +2959,12 @@ enum MuseScripts {
         let kind = '';
         if (MAIN_CHAT_RE.test(title) || pathname === '/') {
           kind = 'main';
+          if (r.left < 240) mainRailLeft = r.left;
         } else if (/^\/(?:spaces?|canvas|docs?|notes?|boards?|workspaces?|projects?)(?:\/|$)/i.test(pathname)) {
           kind = 'space';
         } else if (/^\/(?:c|chat|chats|side|side-chat|sidechat|thread|threads|conversation|conversations|dm)\//i.test(pathname)) {
+          kind = 'side_chat';
+        } else if (/未读更新|unread/i.test(preview)) {
           kind = 'side_chat';
         } else {
           kind = findSectionHint(el);
@@ -2932,8 +2972,6 @@ enum MuseScripts {
         if (!kind) {
           if (/空间/.test(title) || /^(?:点子|目标|备忘|待办|日程|Ideas|Goals|Notes|Tasks)$/i.test(title)) {
             kind = 'space';
-          } else if (/未读更新|unread/i.test(preview)) {
-            kind = 'side_chat';
           }
         }
 
@@ -2942,6 +2980,7 @@ enum MuseScripts {
           el,
           r,
           colBucket,
+          inDialogOrDrawer,
           kind,
           item: {
             id: pathname || ('item_' + parsedRows.length),
@@ -2954,8 +2993,9 @@ enum MuseScripts {
         });
       }
 
-      // Column propagation: if two side-by-side columns exist (e.g. Spaces rail vs Side-chats drawer),
-      // propagate unambiguous column kind to remaining unclassified items in that same column
+      // Column propagation:
+      // 1) Anything sitting in the same primary left-rail column as 主聊天/动态 (and not a popped-out overlay) is a Space!
+      // 2) Anything in a second column to the right (r.left > mainRailLeft + 56) or popped-out side-chat drawer is a Side Chat!
       const colStats = new Map();
       for (const row of parsedRows) {
         if (row.kind !== 'space' && row.kind !== 'side_chat') continue;
@@ -2965,13 +3005,22 @@ enum MuseScripts {
       }
       for (const row of parsedRows) {
         if (row.kind) continue;
+        if (mainRailLeft !== null) {
+          if (Math.abs(row.r.left - mainRailLeft) <= 44 && !row.inDialogOrDrawer) {
+            row.kind = 'space';
+            continue;
+          }
+          if (row.r.left > mainRailLeft + 56) {
+            row.kind = 'side_chat';
+            continue;
+          }
+        }
         const st = colStats.get(row.colBucket);
         if (st && st.space > 0 && st.side_chat === 0) row.kind = 'space';
         else if (st && st.side_chat > 0 && st.space === 0) row.kind = 'side_chat';
         else row.kind = 'side_chat';
       }
 
-      // Sort within each group by column then vertical top (never zippering two panels together!)
       const sortRows = (arr) => arr.sort((a, b) => (a.colBucket !== b.colBucket ? a.colBucket - b.colBucket : a.r.top - b.r.top));
 
       let mainChat = null;
@@ -2995,7 +3044,6 @@ enum MuseScripts {
         }
       }
 
-      // Ensure zero overlap: remove any space entry from sideChats
       const pureSideChats = sideChats.filter((c) => !seenSpace.has((c.href || c.title).toLowerCase()));
       const threads = [];
       if (mainChat) threads.push(mainChat);
@@ -3304,14 +3352,107 @@ enum MuseScripts {
         if (navTabs.length >= 10) break;
       }
 
-      const summaryText = (root.innerText || '')
+      const summaryParts = [];
+      const mainSummary = (root.innerText || '')
         .split(/\r?\n/)
         .map(clean)
         .filter((l) => l.length >= 2)
         .slice(0, 28)
-        .join('\n')
-        .slice(0, 1600);
+        .join('\n');
+      if (mainSummary) summaryParts.push(mainSummary);
 
+      // 5) Inspect visible iframes (Muse Spaces often render custom interactive mini-apps inside iframes!)
+      let hasIframe = false;
+      let hasCrossOriginIframe = false;
+      let primaryIframeRect = null;
+      const winW = window.innerWidth || 1000;
+      const iframes = Array.from(document.querySelectorAll('iframe')).filter((f) => isVis(f, 180, 140));
+      for (const f of iframes) {
+        hasIframe = true;
+        const fr = f.getBoundingClientRect();
+        if (!primaryIframeRect || (fr.width * fr.height > primaryIframeRect.w * primaryIframeRect.h)) {
+          primaryIframeRect = {
+            x: Math.max(0, Math.round(fr.left)),
+            y: Math.max(0, Math.round(fr.top)),
+            w: Math.max(100, Math.round(Math.min(winW - Math.max(0, fr.left), fr.width))),
+            h: Math.max(100, Math.round(Math.min(winH - Math.max(0, fr.top), fr.height))),
+          };
+        }
+        try {
+          const doc = f.contentDocument;
+          if (!doc || !doc.body) {
+            hasCrossOriginIframe = true;
+            continue;
+          }
+          const iText = (doc.body.innerText || '')
+            .split(/\r?\n/)
+            .map(clean)
+            .filter((l) => l.length >= 2)
+            .slice(0, 28)
+            .join('\n');
+          if (iText) summaryParts.push(iText);
+          if (items.length < 24) {
+            for (const el of doc.querySelectorAll('a[href], button, [role="button"], [role="listitem"], article, li, h2, h3')) {
+              const r = el.getBoundingClientRect();
+              if (r.width < 36 || r.height < 20 || r.height > 240) continue;
+              const lines = (el.innerText || '').split(/\r?\n/).map(clean).filter(Boolean);
+              if (!lines.length) continue;
+              const title = lines[0].slice(0, 80);
+              if (title.length < 2) continue;
+              const subtitle = lines.slice(1, 4).join(' · ').slice(0, 160);
+              const key = ('iframe|' + title).toLowerCase();
+              if (seen.has(key)) continue;
+              seen.add(key);
+              items.push({ title, subtitle, href: '', isToggle: false, checked: false });
+              if (items.length >= 32) break;
+            }
+          }
+        } catch (_) {
+          hasCrossOriginIframe = true;
+        }
+      }
+
+      // Compute clean Space content cropRect (excludes desktop left sidebar rail so phone view is full-bleed)
+      let cropRect = { x: 0, y: 0, w: Math.round(winW), h: Math.round(winH) };
+      if (activeDialog) {
+        const dr = activeDialog.getBoundingClientRect();
+        if (dr.width >= 240 && dr.height >= 200) {
+          cropRect = {
+            x: Math.max(0, Math.round(dr.left)),
+            y: Math.max(0, Math.round(dr.top)),
+            w: Math.max(200, Math.round(Math.min(winW - Math.max(0, dr.left), dr.width))),
+            h: Math.max(200, Math.round(Math.min(winH - Math.max(0, dr.top), dr.height))),
+          };
+        }
+      } else {
+        const mainEl = document.querySelector('main, [role="main"]');
+        const mr = mainEl && isVis(mainEl, 240, 200) ? mainEl.getBoundingClientRect() : null;
+        if (mr && mr.width >= winW * 0.42 && mr.height >= winH * 0.45) {
+          cropRect = {
+            x: Math.max(0, Math.round(mr.left)),
+            y: Math.max(0, Math.round(mr.top)),
+            w: Math.max(200, Math.round(Math.min(winW - Math.max(0, mr.left), mr.width))),
+            h: Math.max(200, Math.round(Math.min(winH - Math.max(0, mr.top), mr.height))),
+          };
+        } else if (primaryIframeRect && primaryIframeRect.w >= winW * 0.38 && primaryIframeRect.h >= winH * 0.38) {
+          cropRect = primaryIframeRect;
+        } else {
+          // Detect visible left sidebar width and crop to the right of it
+          let sideRight = 0;
+          for (const el of document.querySelectorAll('aside, nav, [role="navigation"]')) {
+            if (!isVis(el, 48, 220)) continue;
+            const r = el.getBoundingClientRect();
+            if (r.left <= 24 && r.right >= 52 && r.right <= winW * 0.36 && r.height >= winH * 0.55) {
+              sideRight = Math.max(sideRight, Math.round(r.right));
+            }
+          }
+          if (sideRight > 0 && winW - sideRight >= 300) {
+            cropRect = { x: sideRight, y: 0, w: Math.round(winW - sideRight), h: Math.round(winH) };
+          }
+        }
+      }
+
+      const summaryText = summaryParts.join('\n\n').slice(0, 1800);
       const headingEl = activeDialog ? activeDialog.querySelector('h1, h2, h3') : document.querySelector('main h1, main h2');
       const viewTitle = clean((headingEl && headingEl.innerText) || document.title || 'Muse').replace(/\s*[-|·]\s*Muse.*$/i, '').trim() || 'Muse';
 
@@ -3325,10 +3466,119 @@ enum MuseScripts {
         actions,
         navTabs,
         summaryText,
+        hasIframe,
+        hasCrossOriginIframe,
+        cropRect,
+        viewport: { w: Math.round(winW), h: Math.round(winH) },
       });
     } catch (err) {
       return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
     }
   })();
   """#
+
+  static func buildRelayTapPointJs(x: Double, y: Double) -> String {
+    return """
+    (() => {
+      try {
+        const vx = \(x);
+        const vy = \(y);
+        const hit = document.elementFromPoint(vx, vy);
+        if (!hit) return JSON.stringify({ ok: false, error: '点击位置超出页面范围' });
+        if (hit.tagName === 'IFRAME') {
+          try {
+            const ir = hit.getBoundingClientRect();
+            const doc = hit.contentDocument;
+            if (doc) {
+              const inner = doc.elementFromPoint(vx - ir.left, vy - ir.top);
+              if (inner) {
+                const target = inner.closest('a, button, [role="button"], [role="tab"], input, label, [tabindex]') || inner;
+                target.click();
+                return JSON.stringify({ ok: true, method: 'iframe_dom_click', tag: target.tagName });
+              }
+            }
+          } catch (_) {}
+          return JSON.stringify({ ok: true, hitCrossOriginIframe: true, x: vx, y: vy });
+        }
+        const target = hit.closest('a, button, [role="button"], [role="tab"], [role="menuitem"], [role="switch"], input, textarea, label, [tabindex]') || hit;
+        const opts = { bubbles: true, cancelable: true, view: window, clientX: vx, clientY: vy };
+        try { target.dispatchEvent(new PointerEvent('pointerdown', opts)); } catch (_) {}
+        try { target.dispatchEvent(new MouseEvent('mousedown', opts)); } catch (_) {}
+        try { target.dispatchEvent(new PointerEvent('pointerup', opts)); } catch (_) {}
+        try { target.dispatchEvent(new MouseEvent('mouseup', opts)); } catch (_) {}
+        if (typeof target.focus === 'function') { try { target.focus(); } catch (_) {} }
+        if (typeof target.click === 'function') target.click();
+        return JSON.stringify({ ok: true, method: 'dom_click', tag: target.tagName });
+      } catch (err) {
+        return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
+      }
+    })();
+    """
+  }
+
+  static func buildRelayScrollSpaceJs(x: Double, y: Double, deltaY: Double) -> String {
+    return """
+    (() => {
+      try {
+        const vx = \(x);
+        const vy = \(y);
+        const dy = \(deltaY);
+        const scrollNearest = (startEl, win) => {
+          let cur = startEl;
+          while (cur && cur !== win.document.documentElement) {
+            try {
+              const st = win.getComputedStyle(cur);
+              if (/(auto|scroll|overlay)/.test(st.overflowY || '') && cur.scrollHeight > cur.clientHeight + 24) {
+                const before = cur.scrollTop;
+                cur.scrollBy({ top: dy, behavior: 'instant' });
+                if (Math.abs(cur.scrollTop - before) > 2) return true;
+              }
+            } catch (_) {}
+            cur = cur.parentElement;
+          }
+          const se = win.document.scrollingElement || win.document.documentElement;
+          if (se && se.scrollHeight > se.clientHeight + 16) {
+            const before = se.scrollTop;
+            win.scrollBy(0, dy);
+            return Math.abs(se.scrollTop - before) > 2;
+          }
+          return false;
+        };
+        const hit = document.elementFromPoint(vx, vy);
+        if (hit && hit.tagName === 'IFRAME') {
+          try {
+            const ir = hit.getBoundingClientRect();
+            const doc = hit.contentDocument;
+            const iWin = hit.contentWindow;
+            if (doc && iWin) {
+              const inner = doc.elementFromPoint(vx - ir.left, vy - ir.top) || doc.body;
+              scrollNearest(inner, iWin);
+              return JSON.stringify({ ok: true, method: 'iframe_scroll' });
+            }
+          } catch (_) {}
+          return JSON.stringify({ ok: true, hitCrossOriginIframe: true, x: vx, y: vy, deltaY: dy });
+        }
+        const ok = scrollNearest(hit || document.querySelector('main, [role="main"]') || document.body, window);
+        if (!ok) {
+          // Fallback: find tallest scrollable container inside main/right pane
+          const scrollers = Array.from(document.querySelectorAll('main, [role="main"], div, section'))
+            .filter((el) => {
+              const r = el.getBoundingClientRect();
+              if (r.width < 240 || r.height < 220) return false;
+              try {
+                const st = getComputedStyle(el);
+                return /(auto|scroll|overlay)/.test(st.overflowY || '') && el.scrollHeight > el.clientHeight + 40;
+              } catch (_) { return false; }
+            })
+            .sort((a, b) => (b.scrollHeight - b.clientHeight) - (a.scrollHeight - a.clientHeight));
+          if (scrollers[0]) scrollers[0].scrollBy({ top: dy, behavior: 'instant' });
+          else window.scrollBy(0, dy);
+        }
+        return JSON.stringify({ ok: true, method: 'dom_scroll' });
+      } catch (err) {
+        return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
+      }
+    })();
+    """
+  }
 }
