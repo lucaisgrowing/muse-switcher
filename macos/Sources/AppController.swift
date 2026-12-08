@@ -3692,8 +3692,88 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           "url": (obj["url"] as? String) ?? (entry.webView.url?.absoluteString ?? "https://muse.ai/"),
           "title": (obj["title"] as? String) ?? "Muse",
           "threads": threads,
+          "sideChats": (obj["sideChats"] as? [[String: Any]]) ?? [],
+          "spaces": (obj["spaces"] as? [[String: Any]]) ?? [],
           "navTabs": (obj["navTabs"] as? [[String: Any]]) ?? [],
           "newSideChatLabel": (obj["newSideChatLabel"] as? String) ?? "",
+          "newSpaceLabel": (obj["newSpaceLabel"] as? String) ?? "",
+        ], nil)
+
+      case "relay.listSpaces":
+        guard let accId = params["accountId"] as? String,
+              store.accounts.contains(where: { $0.id == accId }) else {
+          return (false, nil, "账号不存在")
+        }
+        let entry = try await prepareAccountViewForRelay(accId)
+        _ = try? await entry.webView.evaluateJavaScript(MuseScripts.relayCloseOverlayJs)
+        var raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayListThreadsJs)) as? String ?? "{}"
+        var obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
+        var spaces = (obj["spaces"] as? [[String: Any]]) ?? []
+        if spaces.isEmpty {
+          let openSpRaw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayOpenSpacesJs)) as? String ?? "{}"
+          let openSpObj = (try? JSONSerialization.jsonObject(with: Data(openSpRaw.utf8)) as? [String: Any]) ?? [:]
+          if (openSpObj["clicked"] as? Bool) != true {
+            _ = try? await entry.webView.evaluateJavaScript(MuseScripts.relayOpenSideChatsJs)
+          }
+          try? await Task.sleep(nanoseconds: 550_000_000)
+          raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayListThreadsJs)) as? String ?? "{}"
+          obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
+          spaces = (obj["spaces"] as? [[String: Any]]) ?? []
+        }
+        let viewRaw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayReadSectionViewJs)) as? String ?? "{}"
+        let viewObj = (try? JSONSerialization.jsonObject(with: Data(viewRaw.utf8)) as? [String: Any]) ?? [:]
+        return (true, [
+          "accountId": accId,
+          "title": (obj["title"] as? String) ?? "空间",
+          "url": (obj["url"] as? String) ?? (entry.webView.url?.absoluteString ?? "https://muse.ai/"),
+          "spaces": spaces,
+          "items": (viewObj["items"] as? [[String: Any]]) ?? [],
+          "actions": (viewObj["actions"] as? [[String: Any]]) ?? [],
+          "navTabs": (obj["navTabs"] as? [[String: Any]]) ?? (viewObj["navTabs"] as? [[String: Any]]) ?? [],
+          "newSpaceLabel": (obj["newSpaceLabel"] as? String) ?? "",
+          "summaryText": (viewObj["summaryText"] as? String) ?? "",
+        ], nil)
+
+      case "relay.openSpace":
+        guard let accId = params["accountId"] as? String,
+              store.accounts.contains(where: { $0.id == accId }) else {
+          return (false, nil, "账号不存在")
+        }
+        let href = (params["href"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let label = (params["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let entry = try await prepareAccountViewForRelay(accId)
+        let clickJs = MuseScripts.buildRelayClickItemJs(href: href, label: label)
+        var raw = (try? await entry.webView.evaluateJavaScript(clickJs)) as? String ?? "{}"
+        var res = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
+        if (res["ok"] as? Bool) != true {
+          let openSpRaw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayOpenSpacesJs)) as? String ?? "{}"
+          let openSpObj = (try? JSONSerialization.jsonObject(with: Data(openSpRaw.utf8)) as? [String: Any]) ?? [:]
+          if (openSpObj["clicked"] as? Bool) != true {
+            _ = try? await entry.webView.evaluateJavaScript(MuseScripts.relayOpenSideChatsJs)
+          }
+          try? await Task.sleep(nanoseconds: 500_000_000)
+          raw = (try? await entry.webView.evaluateJavaScript(clickJs)) as? String ?? "{}"
+          res = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
+        }
+        if (res["ok"] as? Bool) != true, let h = href, let u = URL(string: h),
+           let host = u.host?.lowercased(), host == "muse.ai" || host.hasSuffix(".muse.ai") {
+          entry.webView.load(URLRequest(url: u))
+        }
+        try? await Task.sleep(nanoseconds: 900_000_000)
+        let viewRaw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayReadSectionViewJs)) as? String ?? "{}"
+        let viewObj = (try? JSONSerialization.jsonObject(with: Data(viewRaw.utf8)) as? [String: Any]) ?? [:]
+        let chatObj = await readChatWithHydrationRetry(entry)
+        return (true, [
+          "accountId": accId,
+          "title": (label?.isEmpty == false ? label! : ((viewObj["title"] as? String) ?? "空间")),
+          "url": (viewObj["url"] as? String) ?? (entry.webView.url?.absoluteString ?? "https://muse.ai/"),
+          "tabs": (viewObj["tabs"] as? [[String: Any]]) ?? [],
+          "items": (viewObj["items"] as? [[String: Any]]) ?? [],
+          "actions": (viewObj["actions"] as? [[String: Any]]) ?? [],
+          "summaryText": (viewObj["summaryText"] as? String) ?? "",
+          "hasComposer": (chatObj["hasComposer"] as? Bool) ?? false,
+          "isGenerating": (chatObj["isGenerating"] as? Bool) ?? false,
+          "messages": (chatObj["messages"] as? [[String: Any]]) ?? [],
         ], nil)
 
       case "relay.selectThread":
