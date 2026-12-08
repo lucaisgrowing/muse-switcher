@@ -2281,14 +2281,41 @@ enum MuseScripts {
         if (a < 0.12) return null;
         return { r: +m[1], g: +m[2], b: +m[3], a };
       };
-      const isAccentUserBg = (bg) => {
-        const c = parseRgb(bg);
-        if (!c) return false;
-        // Purple / indigo / vivid blue user bubbles (Meta Muse / Messenger / iMessage)
-        const maxC = Math.max(c.r, c.g, c.b);
-        const minC = Math.min(c.r, c.g, c.b);
-        const sat = maxC - minC;
-        if (sat >= 36 && (c.b >= 145 || (c.r >= 100 && c.b >= 130))) return true;
+      const colorLuma = (c) => c ? (0.299 * c.r + 0.587 * c.g + 0.114 * c.b) : -1;
+      const colorSat = (c) => c ? (Math.max(c.r, c.g, c.b) - Math.min(c.r, c.g, c.b)) : 0;
+      const feedBg = (() => {
+        try { return getComputedStyle(feedRoot).backgroundColor || ''; } catch (_) { return ''; }
+      })();
+      const bodyBg = (() => {
+        try { return getComputedStyle(document.body).backgroundColor || ''; } catch (_) { return ''; }
+      })();
+      const feedLuma = (() => {
+        const fc = parseRgb(feedBg) || parseRgb(bodyBg);
+        return fc ? colorLuma(fc) : 245;
+      })();
+      const isAccentUserStyle = (st) => {
+        if (!st) return false;
+        const bg = parseRgb(st.backgroundColor);
+        if (!bg) return false;
+        const fg = parseRgb(st.color);
+        const bgL = colorLuma(bg);
+        const fgL = fg ? colorLuma(fg) : -1;
+        const sat = colorSat(bg);
+        // Vivid colored user bubble (blue / purple / indigo / green) with light text
+        if (sat >= 48 && bgL < 185 && (fgL < 0 || fgL >= 175)) return true;
+        // Dark monochrome user bubble in light theme with white text
+        if (feedLuma > 190 && bgL < 62 && fgL >= 195) return true;
+        return false;
+      };
+      const isNeutralAssistantStyle = (st) => {
+        if (!st) return false;
+        const bg = parseRgb(st.backgroundColor);
+        if (!bg) return false;
+        const fg = parseRgb(st.color);
+        const bgL = colorLuma(bg);
+        const fgL = fg ? colorLuma(fg) : -1;
+        const sat = colorSat(bg);
+        if (feedLuma > 190 && sat <= 24 && bgL >= 185 && fgL >= 0 && fgL <= 125) return true;
         return false;
       };
       const maxCornerRadius = (st) => Math.max(
@@ -2297,13 +2324,6 @@ enum MuseScripts {
         parseFloat(st.borderBottomLeftRadius || '0') || 0,
         parseFloat(st.borderBottomRightRadius || '0') || 0
       );
-
-      const feedBg = (() => {
-        try { return getComputedStyle(feedRoot).backgroundColor || ''; } catch (_) { return ''; }
-      })();
-      const bodyBg = (() => {
-        try { return getComputedStyle(document.body).backgroundColor || ''; } catch (_) { return ''; }
-      })();
       const hasDistinctBg = (st) => {
         const bg = st.backgroundColor || '';
         const c = parseRgb(bg);
@@ -2312,7 +2332,9 @@ enum MuseScripts {
         return true;
       };
 
-      const detectRole = (el, bubbleEl) => {
+      const feedRect = feedRoot.getBoundingClientRect();
+
+      const detectRoleHint = (el, bubbleEl) => {
         const checkEl = el;
         const attrRole = (checkEl.getAttribute('data-message-author-role') || checkEl.getAttribute('data-role') || '').toLowerCase();
         if (attrRole === 'user' || attrRole === 'human') return 'user';
@@ -2322,26 +2344,50 @@ enum MuseScripts {
         if (/(?:^|[-_])(assistant|bot|incoming|muse|ai)(?:$|[-_])/.test(tid)) return 'assistant';
 
         const probe = bubbleEl || el;
-        // Walk up/down briefly to check accent user bubble background
+        const pr = probe.getBoundingClientRect();
+        // Check vivid user bubble / neutral gray assistant bubble
         let cur = probe;
         for (let d = 0; cur && cur !== feedRoot && d < 4; d++) {
           try {
             const st = getComputedStyle(cur);
-            if (isAccentUserBg(st.backgroundColor)) return 'user';
+            if (isAccentUserStyle(st)) return 'user';
+            if (d === 0 && isNeutralAssistantStyle(st)) return 'assistant';
           } catch (_) {}
           cur = cur.parentElement;
         }
-        const r = probe.getBoundingClientRect();
-        if (colRect && colRect.width >= 180 && r.width > 0 && r.width < colRect.width * 0.84) {
-          const leftGap = r.left - colRect.left;
-          const rightGap = colRect.right - r.right;
-          const centerX = r.left + r.width * 0.5;
-          const colMid = colRect.left + colRect.width * 0.5;
-          if (leftGap > rightGap + 36 && centerX > colMid + colRect.width * 0.04) {
-            return 'user';
+        // Check CSS flex/margin alignment up to 5 ancestors inside feedRoot
+        cur = probe;
+        for (let d = 0; cur && cur !== feedRoot && d < 5; d++) {
+          try {
+            const st = getComputedStyle(cur);
+            const cr = cur.getBoundingClientRect();
+            const par = cur.parentElement;
+            const parW = par ? par.getBoundingClientRect().width : feedRect.width;
+            if ((st.alignSelf === 'flex-end' || st.alignSelf === 'end') && cr.width < parW * 0.86) return 'user';
+            if ((st.alignSelf === 'flex-start' || st.alignSelf === 'start') && cr.width < parW * 0.86) return 'assistant';
+            const ml = parseFloat(st.marginLeft || '0') || 0;
+            const mr = parseFloat(st.marginRight || '0') || 0;
+            if (ml >= 52 && mr <= 18 && cr.width < parW * 0.82) return 'user';
+            if (par && par !== feedRoot) {
+              const pst = getComputedStyle(par);
+              if ((pst.display === 'flex' || pst.display === 'inline-flex') && !/column/.test(pst.flexDirection || '')) {
+                if ((pst.justifyContent === 'flex-end' || pst.justifyContent === 'end') && cr.width < parW * 0.86) return 'user';
+                if ((pst.justifyContent === 'flex-start' || pst.justifyContent === 'start') && cr.width < parW * 0.86) return 'assistant';
+              }
+            }
+          } catch (_) {}
+          cur = cur.parentElement;
+        }
+        // Small circular avatar to the left of the bubble strongly indicates assistant message
+        if (el !== probe) {
+          for (const img of el.querySelectorAll('img')) {
+            const ir = img.getBoundingClientRect();
+            if (ir.width >= 16 && ir.width <= 48 && ir.height >= 16 && ir.height <= 48 && ir.right <= pr.left + 8) {
+              return 'assistant';
+            }
           }
         }
-        return 'assistant';
+        return null;
       };
 
       const isMessageWrapper = (el) => {
@@ -2364,7 +2410,7 @@ enum MuseScripts {
         const txt = extractCleanText(n);
         const imgs = extractImages(n);
         if (!txt && imgs.length === 0) continue;
-        rawItems.push({ el: n, top: r.top, role: detectRole(n, n), content: txt, images: imgs });
+        rawItems.push({ el: n, probe: n, rect: r, top: r.top, roleHint: detectRoleHint(n, n), content: txt, images: imgs });
       }
 
       // Tier 2: Meta Messenger / Muse row-based DOM ([role="row"], [role="listitem"], [role="gridcell"])
@@ -2373,21 +2419,19 @@ enum MuseScripts {
         const rows = Array.from(feedRoot.querySelectorAll('[role="row"], [role="listitem"], [role="gridcell"]'))
           .filter((n) => !isExcluded(n) && isLayoutVisible(n, 24, 16));
         const keptRows = rows.filter((n) => !rows.some((o) => o !== n && o.contains(n) && o.querySelectorAll('[role="row"], [role="listitem"]').length === 0));
-        // Prefer innermost rows that don't contain other rows
         const leafRows = rows.filter((n) => !rows.some((o) => o !== n && n.contains(o)));
         const useRows = leafRows.length >= keptRows.length ? leafRows : keptRows;
         for (const row of useRows) {
           const rr = row.getBoundingClientRect();
           if (rr.top >= compTop) continue;
-          // Find inner styled bubble or [dir="auto"] box for accurate left/right role detection
           let innerBubble = null;
           for (const sub of row.querySelectorAll('div, span, p')) {
             if (!isLayoutVisible(sub, 16, 14)) continue;
             const sr = sub.getBoundingClientRect();
-            if (sr.width >= colRect.width * 0.9) continue;
+            if (sr.width >= feedRect.width * 0.92) continue;
             try {
               const st = getComputedStyle(sub);
-              if (isAccentUserBg(st.backgroundColor) || (hasDistinctBg(st) && maxCornerRadius(st) >= 6)) {
+              if (isAccentUserStyle(st) || (hasDistinctBg(st) && maxCornerRadius(st) >= 6)) {
                 innerBubble = sub;
                 break;
               }
@@ -2399,7 +2443,8 @@ enum MuseScripts {
           const txt = extractCleanText(row);
           const imgs = extractImages(row);
           if (!txt && imgs.length === 0) continue;
-          rowItems.push({ el: row, top: rr.top, role: detectRole(row, innerBubble), content: txt, images: imgs });
+          const pr = innerBubble.getBoundingClientRect();
+          rowItems.push({ el: row, probe: innerBubble, rect: pr, top: rr.top, roleHint: detectRoleHint(row, innerBubble), content: txt, images: imgs });
         }
         if (rowItems.length > rawItems.length) {
           rawItems.length = 0;
@@ -2407,31 +2452,30 @@ enum MuseScripts {
         }
       }
 
-      // Tier 3: Universal visual bubble + text block extraction (catches both styled bubbles & un-bubbled markdown replies)
+      // Tier 3: Universal visual bubble + text block extraction
       if (rawItems.length === 0) {
         const bubbles = [];
         for (const el of feedRoot.querySelectorAll('div, section, span')) {
           if (isExcluded(el) || !isLayoutVisible(el, 20, 18)) continue;
           const r = el.getBoundingClientRect();
-          if (r.top >= compTop || r.width > colRect.width * 0.92) continue;
+          if (r.top >= compTop || r.width > feedRect.width * 0.94) continue;
           try {
             const st = getComputedStyle(el);
             const rad = maxCornerRadius(st);
-            if ((isAccentUserBg(st.backgroundColor) && rad >= 4) || (hasDistinctBg(st) && rad >= 6)) {
+            if ((isAccentUserStyle(st) && rad >= 4) || (hasDistinctBg(st) && rad >= 6)) {
               const txt = extractCleanText(el);
               const imgs = extractImages(el);
               if (txt || imgs.length > 0) {
-                bubbles.push({ el, r, txt, imgs, isAccent: isAccentUserBg(st.backgroundColor) });
+                bubbles.push({ el, r, txt, imgs, isAccent: isAccentUserStyle(st) });
               }
             }
           } catch (_) {}
         }
         const keptBubbles = bubbles.filter((b) => !bubbles.some((o) => o.el !== b.el && o.el.contains(b.el)));
         for (const b of keptBubbles) {
-          rawItems.push({ el: b.el, top: b.r.top, role: b.isAccent ? 'user' : detectRole(b.el, b.el), content: b.txt, images: b.imgs });
+          rawItems.push({ el: b.el, probe: b.el, rect: b.r, top: b.r.top, roleHint: b.isAccent ? 'user' : detectRoleHint(b.el, b.el), content: b.txt, images: b.imgs });
         }
 
-        // Also capture un-bubbled text blocks ([dir="auto"], markdown, prose, paragraphs) not inside any kept bubble
         const textBlocks = [];
         for (const el of feedRoot.querySelectorAll('[dir="auto"], [class*="markdown" i], [class*="prose" i]')) {
           if (isExcluded(el) || !isLayoutVisible(el, 16, 14)) continue;
@@ -2445,7 +2489,39 @@ enum MuseScripts {
         }
         const keptBlocks = textBlocks.filter((b) => !textBlocks.some((o) => o.el !== b.el && o.el.contains(b.el)));
         for (const b of keptBlocks) {
-          rawItems.push({ el: b.el, top: b.r.top, role: detectRole(b.el, b.el), content: b.txt, images: b.imgs });
+          rawItems.push({ el: b.el, probe: b.el, rect: b.r, top: b.r.top, roleHint: detectRoleHint(b.el, b.el), content: b.txt, images: b.imgs });
+        }
+      }
+
+      // Pass 2: Resolve any undecided roles using the true message track inside feedRoot (immune to outer sidebars!)
+      let trackLeft = Infinity, trackRight = -Infinity;
+      for (const item of rawItems) {
+        if (item.rect && item.rect.width > 12) {
+          if (item.rect.left < trackLeft) trackLeft = item.rect.left;
+          if (item.rect.right > trackRight) trackRight = item.rect.right;
+        }
+      }
+      if (!Number.isFinite(trackLeft)) { trackLeft = feedRect.left; trackRight = feedRect.right; }
+      const refLeft = Math.max(feedRect.left, trackLeft);
+      const refRight = Math.min(feedRect.right, Math.max(trackRight, feedRect.left + feedRect.width * 0.72));
+      const refWidth = Math.max(180, refRight - refLeft);
+      for (const item of rawItems) {
+        if (item.roleHint) {
+          item.role = item.roleHint;
+        } else {
+          const r = item.rect;
+          if (r && r.width > 0 && r.width < refWidth * 0.80) {
+            const leftGap = r.left - refLeft;
+            const rightGap = refRight - r.right;
+            // Must be clearly indented from left AND anchored near right edge to be user
+            if (leftGap >= 56 && rightGap <= 42 && leftGap > rightGap + 44) {
+              item.role = 'user';
+            } else {
+              item.role = 'assistant';
+            }
+          } else {
+            item.role = 'assistant';
+          }
         }
       }
 
@@ -2516,6 +2592,299 @@ enum MuseScripts {
         }
       }
       return JSON.stringify({ ok: true, approved: false });
+    } catch (err) {
+      return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
+    }
+  })();
+  """#
+
+  static let relayListThreadsJs: String = #"""
+  (() => {
+    try {
+      const isVis = (el, minW = 12, minH = 12) => {
+        if (!el || !el.isConnected) return false;
+        const r = el.getBoundingClientRect();
+        if (r.width < minW || r.height < minH) return false;
+        try {
+          const st = getComputedStyle(el);
+          if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) < 0.05) return false;
+        } catch (_) {}
+        return true;
+      };
+      const cleanLine = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+      const NAV_SECTION_RE = /^(?:对话|聊天|主聊|主页|首页|消息|Chat|Chats|Home|空间|Spaces|工作台|电脑|Computer|Workspace|邮件|收件箱|Inbox|Mail|媒体|视频|Media|应用|插件|工具|连接|Apps|Tools|Integrations|设置|偏好|Settings|Preferences)$/i;
+      const IGNORE_ITEM_RE = /^(?:退出|注销|登录|注册|Log out|Sign out|Upgrade|升级|帮助|Help|隐私|Privacy|条款|Terms|折叠|收起|展开|Collapse|Expand|Search|搜索)$/i;
+
+      const scan = () => {
+        const threads = [];
+        const navTabs = [];
+        const seenThreadKeys = new Set();
+        const seenNavKeys = new Set();
+        const curPath = (location.pathname || '/').replace(/\/+$/, '') || '/';
+        const winW = window.innerWidth || 1000;
+
+        // 1) Collect links/buttons in nav, aside, drawer, or left-hand column (x < min(360, winW * 0.42))
+        const candidates = Array.from(document.querySelectorAll('nav a, nav button, aside a, aside button, [role="navigation"] a, [role="navigation"] button, [role="dialog"] a, [role="dialog"] button, [role="listbox"] [role="option"], [role="menu"] [role="menuitem"], a[href*="/c/"], a[href*="/chat"], a[href*="/thread"], a[href*="/side"], a[href*="/spaces"], a[href*="/settings"], a[href*="/inbox"], a[href*="/mail"], a[href*="/apps"]'));
+        for (const el of candidates) {
+          if (!isVis(el, 20, 18)) continue;
+          const r = el.getBoundingClientRect();
+          const inNavOrAside = Boolean(el.closest('nav, aside, [role="navigation"], [role="dialog"], [role="menu"]'));
+          const inLeftRail = r.left < Math.min(360, winW * 0.42) && r.width < Math.min(380, winW * 0.55);
+          const inBottomBar = r.top > (window.innerHeight || 800) - 96;
+          if (!inNavOrAside && !inLeftRail && !inBottomBar) continue;
+
+          const hrefRaw = el.getAttribute('href') || '';
+          let fullHref = '';
+          let pathname = '';
+          if (hrefRaw && !hrefRaw.startsWith('#') && !hrefRaw.startsWith('javascript:')) {
+            try {
+              const u = new URL(hrefRaw, location.origin);
+              if (u.hostname === 'muse.ai' || u.hostname.endsWith('.muse.ai')) {
+                fullHref = u.href;
+                pathname = (u.pathname || '/').replace(/\/+$/, '') || '/';
+              }
+            } catch (_) {}
+          }
+          const aria = cleanLine(el.getAttribute('aria-label') || el.getAttribute('title') || '');
+          const textLines = (el.innerText || '').split(/\r?\n/).map(cleanLine).filter(Boolean);
+          const title = (textLines[0] || aria || '').slice(0, 72);
+          const preview = textLines.length > 1 ? textLines.slice(1).join(' · ').slice(0, 96) : '';
+          if (!title && !fullHref) continue;
+          if (title && IGNORE_ITEM_RE.test(title)) continue;
+
+          const isActive =
+            el.getAttribute('aria-current') === 'page' ||
+            el.getAttribute('aria-selected') === 'true' ||
+            el.getAttribute('data-active') === 'true' ||
+            el.getAttribute('data-state') === 'active' ||
+            (pathname && pathname === curPath && pathname !== '/');
+
+          const hasUnread = Boolean(
+            el.querySelector('[class*="unread" i], [class*="dot" i], [class*="badge" i], [data-unread="true"]') ||
+            /未读|unread/i.test(aria)
+          );
+
+          // Classify top-level nav tabs vs conversation/side-chat threads
+          const isTopSection =
+            NAV_SECTION_RE.test(title) ||
+            /^\/(?:spaces|settings|inbox|mail|media|apps|tools|computer|profile|account)?$/.test(pathname);
+          if (isTopSection && (inBottomBar || pathname || NAV_SECTION_RE.test(title))) {
+            const navKey = (pathname || title).toLowerCase();
+            if (!seenNavKeys.has(navKey) && (title || pathname)) {
+              seenNavKeys.add(navKey);
+              navTabs.push({
+                label: title || pathname.replace(/^\//, '') || '主聊',
+                href: fullHref,
+                pathname,
+                active: isActive || (pathname === curPath),
+                unread: hasUnread,
+              });
+            }
+            // Main chat ("/" or "主聊") is also useful as first thread entry
+            if (pathname === '/' || /^(?:主聊|主对话|Main|Chat|对话)$/i.test(title)) {
+              const tKey = fullHref || title;
+              if (!seenThreadKeys.has(tKey)) {
+                seenThreadKeys.add(tKey);
+                threads.push({
+                  id: pathname || 'main',
+                  title: title || '主对话',
+                  preview,
+                  href: fullHref || 'https://muse.ai/',
+                  active: curPath === '/' || isActive,
+                  unread: hasUnread,
+                  isSideChat: false,
+                });
+              }
+            }
+            continue;
+          }
+
+          // Conversation / side-chat item
+          const looksLikeThread =
+            /\/(?:c|chat|chats|thread|threads|side|conversation|conversations|topic|dm)\//i.test(pathname) ||
+            (inLeftRail && !inBottomBar && (r.height >= 28 && r.height <= 110) && title.length >= 2);
+          if (looksLikeThread) {
+            const tKey = (fullHref || title).toLowerCase();
+            if (seenThreadKeys.has(tKey)) continue;
+            seenThreadKeys.add(tKey);
+            threads.push({
+              id: pathname || ('thread_' + threads.length),
+              title,
+              preview,
+              href: fullHref,
+              active: isActive,
+              unread: hasUnread,
+              isSideChat: pathname !== '/' && !/^(?:主聊|主对话|Main)/i.test(title),
+            });
+          }
+        }
+        return { threads: threads.slice(0, 40), navTabs: navTabs.slice(0, 12) };
+      };
+
+      const res = scan();
+      return JSON.stringify({
+        ok: true,
+        url: location.href,
+        title: (document.title || 'Muse').replace(/\s*[-|·]\s*Muse.*$/i, '').trim() || 'Muse',
+        threads: res.threads,
+        navTabs: res.navTabs,
+      });
+    } catch (err) {
+      return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
+    }
+  })();
+  """#
+
+  static let relayToggleSidebarJs: String = #"""
+  (() => {
+    try {
+      const btnRe = /(?:menu|sidebar|drawer|threads|side\s*chat|旁聊|侧边栏|菜单|会话列表|历史对话)/i;
+      const btns = Array.from(document.querySelectorAll('button, [role="button"]')).filter((b) => {
+        const r = b.getBoundingClientRect();
+        return r.width >= 20 && r.width <= 72 && r.height >= 20 && r.height <= 72 && r.left < 110 && r.top < 110;
+      });
+      const hit = btns.find((b) => {
+        const lbl = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.innerText || '')).trim();
+        return btnRe.test(lbl);
+      }) || btns[0];
+      if (hit) {
+        hit.click();
+        return JSON.stringify({ ok: true, clicked: true });
+      }
+      return JSON.stringify({ ok: true, clicked: false });
+    } catch (err) {
+      return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
+    }
+  })();
+  """#
+
+  static func buildRelayClickItemJs(href: String?, label: String?) -> String {
+    let hrefJson = jsonString(href ?? "")
+    let labelJson = jsonString(label ?? "")
+    return """
+    (() => {
+      try {
+        const targetHref = \(hrefJson).trim();
+        const targetLabel = \(labelJson).trim().toLowerCase();
+        const clean = (s) => String(s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+
+        if (targetHref) {
+          for (const a of document.querySelectorAll('a[href]')) {
+            try {
+              const u = new URL(a.getAttribute('href') || '', location.origin);
+              if (u.href === targetHref || u.pathname === new URL(targetHref, location.origin).pathname) {
+                a.click();
+                return JSON.stringify({ ok: true, method: 'click_href', href: u.href });
+              }
+            } catch (_) {}
+          }
+          try {
+            const u = new URL(targetHref, location.origin);
+            if (u.hostname === 'muse.ai' || u.hostname.endsWith('.muse.ai')) {
+              location.href = u.href;
+              return JSON.stringify({ ok: true, method: 'navigate', href: u.href });
+            }
+          } catch (_) {}
+        }
+
+        if (targetLabel) {
+          const els = Array.from(document.querySelectorAll('a, button, [role="button"], [role="menuitem"], [role="option"], [role="tab"], [role="listitem"]'));
+          for (const el of els) {
+            const r = el.getBoundingClientRect();
+            if (r.width < 12 || r.height < 12) continue;
+            const txt = clean((el.innerText || '').split(/\\r?\\n/)[0] || el.getAttribute('aria-label') || el.getAttribute('title') || '');
+            if (txt && (txt === targetLabel || txt.includes(targetLabel))) {
+              el.click();
+              return JSON.stringify({ ok: true, method: 'click_label', label: txt });
+            }
+          }
+        }
+        return JSON.stringify({ ok: false, error: '未找到对应入口' });
+      } catch (err) {
+        return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
+      }
+    })();
+    """
+  }
+
+  static let relayReadSectionViewJs: String = #"""
+  (() => {
+    try {
+      const isVis = (el, minW = 16, minH = 14) => {
+        if (!el || !el.isConnected) return false;
+        const r = el.getBoundingClientRect();
+        if (r.width < minW || r.height < minH) return false;
+        try {
+          const st = getComputedStyle(el);
+          if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) < 0.05) return false;
+        } catch (_) {}
+        return true;
+      };
+      const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+      const root = document.querySelector('main, [role="main"]') || document.body;
+      const items = [];
+      const seen = new Set();
+
+      // Cards / list items / links inside main view (Spaces cards, Settings rows, etc.)
+      const cardEls = Array.from(root.querySelectorAll('a[href], [role="listitem"], [role="button"], article, section > div, li'));
+      for (const el of cardEls) {
+        if (!isVis(el, 60, 28)) continue;
+        if (el.closest('nav, aside, header, footer')) continue;
+        const r = el.getBoundingClientRect();
+        if (r.height > 260) continue;
+        const lines = (el.innerText || '').split(/\r?\n/).map(clean).filter(Boolean);
+        if (lines.length === 0) continue;
+        const title = lines[0].slice(0, 80);
+        if (title.length < 2) continue;
+        const subtitle = lines.slice(1, 4).join(' · ').slice(0, 160);
+        let href = '';
+        const linkEl = el.tagName === 'A' ? el : el.querySelector('a[href]');
+        if (linkEl) {
+          try {
+            const u = new URL(linkEl.getAttribute('href') || '', location.origin);
+            if (u.hostname === 'muse.ai' || u.hostname.endsWith('.muse.ai')) href = u.href;
+          } catch (_) {}
+        }
+        const toggle = el.querySelector('input[type="checkbox"], [role="switch"]');
+        const isToggle = Boolean(toggle);
+        const checked = isToggle ? Boolean(toggle.checked || toggle.getAttribute('aria-checked') === 'true') : false;
+        const key = (title + '|' + href).toLowerCase();
+        if (seen.has(key)) continue;
+        // Skip wrapper containers that enclose already-extracted child cards
+        if (el.querySelectorAll('a[href]').length > 2 && !href) continue;
+        seen.add(key);
+        items.push({ title, subtitle, href, isToggle, checked });
+        if (items.length >= 30) break;
+      }
+
+      const actions = [];
+      const seenAct = new Set();
+      for (const btn of root.querySelectorAll('button, [role="button"]')) {
+        if (!isVis(btn, 28, 22)) continue;
+        if (btn.closest('nav, aside')) continue;
+        const label = clean(btn.innerText || btn.getAttribute('aria-label') || '').slice(0, 36);
+        if (!label || label.length < 2 || seenAct.has(label.toLowerCase())) continue;
+        seenAct.add(label.toLowerCase());
+        actions.push({ label });
+        if (actions.length >= 10) break;
+      }
+
+      const summaryText = (root.innerText || '')
+        .split(/\r?\n/)
+        .map(clean)
+        .filter((l) => l.length >= 2)
+        .slice(0, 24)
+        .join('\n')
+        .slice(0, 1400);
+
+      return JSON.stringify({
+        ok: true,
+        title: (document.title || 'Muse').replace(/\s*[-|·]\s*Muse.*$/i, '').trim() || 'Muse',
+        url: location.href,
+        items,
+        actions,
+        summaryText,
+      });
     } catch (err) {
       return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
     }

@@ -3353,6 +3353,163 @@ impl AppManager {
         Ok(json!({ "ok": true }))
       }
 
+      "relay.listThreads" => {
+        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
+        let label = self.ensure_account_view(app, acc_id, false).await?;
+        let wv = app.get_webview(&label).ok_or("账号视图不可用")?;
+        let mut obj = Self::eval_json(&wv, muse_scripts::RELAY_LIST_THREADS_JS)
+          .await
+          .unwrap_or_else(|| json!({}));
+        let t_count = obj.get("threads").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+        if t_count <= 1 {
+          if let Some(tog) = Self::eval_json(&wv, muse_scripts::RELAY_TOGGLE_SIDEBAR_JS).await {
+            if tog.get("clicked").and_then(|v| v.as_bool()) == Some(true) {
+              tokio::time::sleep(Duration::from_millis(380)).await;
+              if let Some(o2) = Self::eval_json(&wv, muse_scripts::RELAY_LIST_THREADS_JS).await {
+                obj = o2;
+              }
+              let _ = Self::eval_json(&wv, muse_scripts::RELAY_TOGGLE_SIDEBAR_JS).await;
+            }
+          }
+        }
+        let url_str = wv.url().ok().map(|u| u.to_string()).unwrap_or_else(|| "https://muse.ai/".into());
+        Ok(json!({
+          "accountId": acc_id,
+          "url": obj.get("url").and_then(|v| v.as_str()).unwrap_or(&url_str),
+          "title": obj.get("title").and_then(|v| v.as_str()).unwrap_or("Muse"),
+          "threads": obj.get("threads").cloned().unwrap_or_else(|| json!([])),
+          "navTabs": obj.get("navTabs").cloned().unwrap_or_else(|| json!([])),
+        }))
+      }
+
+      "relay.selectThread" => {
+        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
+        let href = params.get("href").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty());
+        let label_txt = params.get("label").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty());
+        let wv_label = self.ensure_account_view(app, acc_id, false).await?;
+        let wv = app.get_webview(&wv_label).ok_or("账号视图不可用")?;
+        let click_js = muse_scripts::build_relay_click_item_js(href, label_txt);
+        let mut ok_click = Self::eval_json(&wv, &click_js)
+          .await
+          .and_then(|v| v.get("ok").and_then(|b| b.as_bool()))
+          .unwrap_or(false);
+        if !ok_click {
+          if let Some(tog) = Self::eval_json(&wv, muse_scripts::RELAY_TOGGLE_SIDEBAR_JS).await {
+            if tog.get("clicked").and_then(|v| v.as_bool()) == Some(true) {
+              tokio::time::sleep(Duration::from_millis(360)).await;
+              ok_click = Self::eval_json(&wv, &click_js)
+                .await
+                .and_then(|v| v.get("ok").and_then(|b| b.as_bool()))
+                .unwrap_or(false);
+            }
+          }
+        }
+        if !ok_click {
+          if let Some(h) = href {
+            if let Ok(u) = Url::parse(h) {
+              if let Some(host) = u.host_str() {
+                if host == "muse.ai" || host.ends_with(".muse.ai") {
+                  let _ = wv.navigate(u);
+                }
+              }
+            }
+          }
+        }
+        tokio::time::sleep(Duration::from_millis(850)).await;
+        let obj = Self::eval_json(&wv, muse_scripts::RELAY_READ_CHAT_JS)
+          .await
+          .unwrap_or_else(|| json!({}));
+        let url_str = wv.url().ok().map(|u| u.to_string()).unwrap_or_else(|| "https://muse.ai/".into());
+        let bot_state = self.inner.lock().await.account_bot_states.get(acc_id).cloned().unwrap_or_else(|| "idle".into());
+        Ok(json!({
+          "accountId": acc_id,
+          "title": obj.get("title").and_then(|v| v.as_str()).unwrap_or("Muse"),
+          "url": obj.get("url").and_then(|v| v.as_str()).unwrap_or(&url_str),
+          "isGenerating": obj.get("isGenerating").and_then(|v| v.as_bool()).unwrap_or(bot_state == "working"),
+          "hasPendingApproval": obj.get("hasPendingApproval").and_then(|v| v.as_bool()).unwrap_or(bot_state == "needs_auth"),
+          "messages": obj.get("messages").cloned().unwrap_or_else(|| json!([])),
+        }))
+      }
+
+      "relay.navigateSection" => {
+        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
+        let section = params.get("section").and_then(|v| v.as_str()).unwrap_or("spaces").to_lowercase();
+        let custom_url = params.get("url").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty());
+        let click_label = params.get("clickLabel").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty());
+
+        if section == "focusdesktop" {
+          {
+            let mut st = self.inner.lock().await;
+            st.active_account_id = Some(acc_id.to_string());
+            st.store.last_active_account_id = Some(acc_id.to_string());
+            st.active_section = "accounts".into();
+          }
+          let _ = self.ensure_account_view(app, acc_id, true).await;
+          let _ = self.persist_and_emit(app).await;
+          return Ok(json!({ "ok": true, "section": section }));
+        }
+
+        let wv_label = self.ensure_account_view(app, acc_id, false).await?;
+        let wv = app.get_webview(&wv_label).ok_or("账号视图不可用")?;
+        let cur_url = wv.url().ok().map(|u| u.to_string()).unwrap_or_default();
+        match section.as_str() {
+          "reload" => {
+            let _ = wv.eval("location.reload();");
+            tokio::time::sleep(Duration::from_millis(900)).await;
+          }
+          "chat" => {
+            if cur_url.contains("/spaces") || cur_url.contains("/settings") {
+              let _ = wv.navigate(Url::parse("https://muse.ai/").unwrap());
+              tokio::time::sleep(Duration::from_millis(900)).await;
+            }
+          }
+          "spaces" => {
+            if !cur_url.contains("/spaces") {
+              let js = muse_scripts::build_relay_click_item_js(Some("https://muse.ai/spaces"), Some("Spaces"));
+              let _ = Self::eval_json(&wv, &js).await;
+              tokio::time::sleep(Duration::from_millis(950)).await;
+            }
+          }
+          "settings" => {
+            if !cur_url.contains("/settings") {
+              let js = muse_scripts::build_relay_click_item_js(Some("https://muse.ai/settings"), Some("设置"));
+              let _ = Self::eval_json(&wv, &js).await;
+              tokio::time::sleep(Duration::from_millis(950)).await;
+            }
+          }
+          "openitem" => {
+            let js = muse_scripts::build_relay_click_item_js(custom_url, click_label);
+            let _ = Self::eval_json(&wv, &js).await;
+            tokio::time::sleep(Duration::from_millis(900)).await;
+          }
+          _ => {
+            if let Some(u_str) = custom_url {
+              if let Ok(u) = Url::parse(u_str) {
+                if let Some(host) = u.host_str() {
+                  if host == "muse.ai" || host.ends_with(".muse.ai") {
+                    let _ = wv.navigate(u);
+                    tokio::time::sleep(Duration::from_millis(900)).await;
+                  }
+                }
+              }
+            }
+          }
+        }
+        let view_obj = Self::eval_json(&wv, muse_scripts::RELAY_READ_SECTION_VIEW_JS)
+          .await
+          .unwrap_or_else(|| json!({}));
+        let url_str = wv.url().ok().map(|u| u.to_string()).unwrap_or_else(|| "https://muse.ai/".into());
+        Ok(json!({
+          "accountId": acc_id,
+          "section": section,
+          "title": view_obj.get("title").and_then(|v| v.as_str()).unwrap_or("Muse"),
+          "url": view_obj.get("url").and_then(|v| v.as_str()).unwrap_or(&url_str),
+          "items": view_obj.get("items").cloned().unwrap_or_else(|| json!([])),
+          "actions": view_obj.get("actions").cloned().unwrap_or_else(|| json!([])),
+          "summaryText": view_obj.get("summaryText").and_then(|v| v.as_str()).unwrap_or(""),
+        }))
+      }
+
       "relay.approvePending" => {
         let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
         let label = self

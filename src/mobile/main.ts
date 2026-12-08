@@ -95,9 +95,55 @@ interface RelayChatData {
   messages: ChatMessage[];
 }
 
-type ViewMode = "account_chat" | "groups" | "group_chat" | "connection";
+interface RelayThreadItem {
+  id: string;
+  title: string;
+  preview?: string;
+  href?: string;
+  active?: boolean;
+  unread?: boolean;
+  isSideChat?: boolean;
+}
+
+interface RelayNavTab {
+  label: string;
+  href?: string;
+  pathname?: string;
+  active?: boolean;
+  unread?: boolean;
+}
+
+interface RelayThreadsData {
+  accountId: string;
+  url: string;
+  title: string;
+  threads: RelayThreadItem[];
+  navTabs: RelayNavTab[];
+}
+
+interface RelaySectionItem {
+  title: string;
+  subtitle?: string;
+  href?: string;
+  isToggle?: boolean;
+  checked?: boolean;
+}
+
+interface RelaySectionData {
+  accountId: string;
+  section: string;
+  title: string;
+  url: string;
+  items: RelaySectionItem[];
+  actions: { label: string }[];
+  summaryText?: string;
+}
+
+type ViewMode = "account_chat" | "spaces" | "groups" | "group_chat" | "settings";
 
 const LAST_ACC_KEY = "muse_mobile_last_account_v1";
+const GITHUB_REPO_URL = "https://github.com/lucaisgrowing/muse-switcher";
+const GITHUB_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55v-1.94c-3.2.7-3.87-1.54-3.87-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.03 1.76 2.69 1.25 3.35.96.1-.74.4-1.25.73-1.54-2.55-.29-5.23-1.28-5.23-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a10.9 10.9 0 0 1 5.76 0c2.2-1.49 3.17-1.18 3.17-1.18.62 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.06.78 2.13v3.16c0 .31.21.66.79.55A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>`;
 
 let transport: RelayTransport | null = null;
 let transportStatus: TransportStatus = { connected: false, hostOnline: false, latencyMs: null, error: null };
@@ -106,8 +152,13 @@ let viewMode: ViewMode = "account_chat";
 let openAccountId: string | null = null;
 let openGroupId: string | null = null;
 let switcherOpen = false;
+let threadsDrawerOpen = false;
+let threadsLoading = false;
+let sectionLoading = false;
 let quickPromptsOpen = false;
 let chatCache = new Map<string, RelayChatData>();
+let threadsCache = new Map<string, RelayThreadsData>();
+let sectionCache = new Map<string, RelaySectionData>();
 let optimisticUserMsg = new Map<string, { text: string; atMs: number }>();
 let groupCache = new Map<string, MobileGroup>();
 let sending = false;
@@ -286,7 +337,9 @@ function buildAccountMessagesHtml(acc: MobileAccount): { html: string; fp: strin
             <button class="history-pill-btn" id="btn-load-earlier">↑ 加载更早历史</button>
           </div>` +
         msgs
-          .map((m) => {
+          .map((m, idx) => {
+            const prevRole = idx > 0 ? msgs[idx - 1].role : null;
+            const showSender = prevRole !== m.role;
             const imgsHtml =
               Array.isArray(m.images) && m.images.length > 0
                 ? `<div class="msg-imgs">${m.images
@@ -294,8 +347,17 @@ function buildAccountMessagesHtml(acc: MobileAccount): { html: string; fp: strin
                     .join("")}</div>`
                 : "";
             const textHtml = m.content ? renderMarkdownLite(m.content) : "";
+            const senderHtml = showSender
+              ? m.role === "assistant"
+                ? `<div class="msg-sender">
+                    <span class="msg-mini-av">${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" />` : esc(initials(acc.alias))}</span>
+                    <span>${esc(acc.alias)}</span>
+                  </div>`
+                : `<div class="msg-sender user-side"><span>我</span></div>`
+              : "";
             return `
             <div class="msg-row ${m.role}">
+              ${senderHtml}
               <div class="bubble">${textHtml}${imgsHtml}</div>
             </div>
           `;
@@ -341,14 +403,162 @@ function buildGroupMessagesHtml(grp: MobileGroup | undefined): { html: string; f
   return { fp, html };
 }
 
+function renderBrandBar(): string {
+  const modeTxt = !transport
+    ? "手机互联"
+    : transportStatus.hostOnline
+      ? `${transport.config.mode === "relay" ? "E2EE" : "LAN"}${transportStatus.latencyMs != null ? ` · ${transportStatus.latencyMs}ms` : ""}`
+      : transportStatus.error
+        ? "重连中"
+        : "连接中";
+  return `
+    <div class="brand-bar">
+      <div class="brand-bar-left">
+        <img class="brand-mini-ico" src="./icon-192.png" alt="" />
+        <span class="brand-title">Muse Switcher</span>
+      </div>
+      <div class="brand-bar-right">
+        <span class="brand-status-pill" id="brand-status-pill">
+          <span class="conn-dot ${connDotClass()}"></span>
+          <span>${esc(modeTxt)}</span>
+        </span>
+        <a class="brand-gh-link" href="${GITHUB_REPO_URL}" target="_blank" rel="noopener noreferrer" title="Muse Switcher GitHub" aria-label="GitHub 开源仓库">
+          ${GITHUB_SVG}
+        </a>
+      </div>
+    </div>
+  `;
+}
+
+function renderBottomTabBar(): string {
+  if (!transport) return "";
+  const grpCount = snapshot?.groups.length ?? 0;
+  const isChat = viewMode === "account_chat";
+  const isSpaces = viewMode === "spaces";
+  const isGroups = viewMode === "groups" || viewMode === "group_chat";
+  const isSettings = viewMode === "settings";
+  return `
+    <nav class="bottom-tabbar" aria-label="Muse 导航">
+      <button class="tabbar-btn ${isChat ? "active" : ""}" data-nav-tab="account_chat">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        <span>对话</span>
+      </button>
+      <button class="tabbar-btn ${isSpaces ? "active" : ""}" data-nav-tab="spaces">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="7" x="3" y="3" rx="1.5"/><rect width="7" height="7" x="14" y="3" rx="1.5"/><rect width="7" height="7" x="14" y="14" rx="1.5"/><rect width="7" height="7" x="3" y="14" rx="1.5"/></svg>
+        <span>空间</span>
+      </button>
+      <button class="tabbar-btn ${isGroups ? "active" : ""}" data-nav-tab="groups">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        ${grpCount > 0 ? `<span class="tabbar-badge">${grpCount}</span>` : ""}
+        <span>群聊</span>
+      </button>
+      <button class="tabbar-btn ${isSettings ? "active" : ""}" data-nav-tab="settings">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <span>设置</span>
+      </button>
+    </nav>
+  `;
+}
+
+function renderThreadsDrawerSheet(): string {
+  if (!threadsDrawerOpen) return "";
+  const acc = openAccountId ? snapshot?.accounts.find((a) => a.id === openAccountId) : null;
+  const tData = openAccountId ? threadsCache.get(openAccountId) : null;
+  const threads = tData?.threads ?? [];
+  const navTabs = (tData?.navTabs ?? []).filter((t) => t.pathname !== "/" && t.label);
+
+  return `
+    <div class="switcher-backdrop" id="threads-backdrop"></div>
+    <div class="switcher-sheet" role="dialog" aria-modal="true" aria-label="旁聊与会话列表">
+      <div class="sheet-grabber-wrap" id="btn-close-threads">
+        <div class="sheet-grabber"></div>
+      </div>
+      <div class="switcher-panel-head">
+        <div class="switcher-panel-title">
+          <span>旁聊与会话 · ${esc(acc?.alias || "Muse")}</span>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center">
+          <button class="btn sm" id="btn-drawer-new-chat">+ 新对话</button>
+          <button class="icon-btn" id="btn-drawer-refresh-threads" style="width:30px;height:30px" title="刷新旁聊列表" aria-label="刷新旁聊">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="switcher-list">
+        ${
+          threadsLoading && threads.length === 0
+            ? `<div class="empty-state" style="padding:24px 12px">正在从电脑端同步旁聊列表…</div>`
+            : threads.length === 0
+              ? `<div class="empty-state" style="padding:20px 12px">
+                  <div>暂未扫描到其他旁聊，可直接点下方进入主对话或空间</div>
+                </div>`
+              : threads
+                  .map(
+                    (t, i) => `
+                  <button class="thread-item ${t.active ? "active" : ""}" data-select-thread-idx="${i}" data-thread-href="${esc(t.href || "")}" data-thread-label="${esc(t.title)}">
+                    <div class="thread-ico">
+                      ${
+                        t.isSideChat
+                          ? `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>`
+                          : `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>`
+                      }
+                      ${t.unread ? `<span class="unread-dot" style="top:-2px;right:-2px"></span>` : ""}
+                    </div>
+                    <div class="thread-meta">
+                      <div class="thread-title">${esc(t.title)}</div>
+                      ${t.preview ? `<div class="thread-sub">${esc(t.preview)}</div>` : ""}
+                    </div>
+                    ${
+                      t.active
+                        ? `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--primary)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`
+                        : ""
+                    }
+                  </button>
+                `
+                  )
+                  .join("")
+        }
+        ${
+          navTabs.length > 0
+            ? `<div class="drawer-section-label">Muse 网页功能入口</div>
+               ${navTabs
+                 .map(
+                   (nt) => `
+                   <button class="thread-item ${nt.active ? "active" : ""}" data-open-muse-nav-href="${esc(nt.href || "")}" data-open-muse-nav-label="${esc(nt.label)}">
+                     <div class="thread-ico">
+                       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+                     </div>
+                     <div class="thread-meta">
+                       <div class="thread-title">${esc(nt.label)}</div>
+                       ${nt.pathname ? `<div class="thread-sub">muse.ai${esc(nt.pathname)}</div>` : ""}
+                     </div>
+                   </button>
+                 `
+                 )
+                 .join("")}`
+            : ""
+        }
+      </div>
+      <div class="switcher-foot">
+        <button class="sw-foot-btn" id="btn-drawer-go-main">💬 主对话</button>
+        <button class="sw-foot-btn" id="btn-drawer-go-spaces">🗂️ 空间</button>
+        <button class="sw-foot-btn" id="btn-drawer-go-settings">⚙️ 设置</button>
+      </div>
+    </div>
+  `;
+}
+
 function renderPairingScreen(): string {
   return `
     <header class="app-header">
-      <div class="header-left">
-        <div class="avatar sm" style="background:transparent"><img src="./icon-192.png" alt="Muse Switcher" /></div>
-        <div>
-          <div class="header-title">Muse Switcher 手机互联</div>
-          <div class="header-sub">通过一个移动端管理电脑上的全部 Muse 账号</div>
+      ${renderBrandBar()}
+      <div class="header-main-row">
+        <div class="header-left">
+          <div class="avatar sm" style="background:transparent"><img src="./icon-192.png" alt="Muse Switcher" /></div>
+          <div>
+            <div class="header-title">手机互联 · 配对电脑</div>
+            <div class="header-sub">通过一个移动端管理电脑上的全部 Muse 账号</div>
+          </div>
         </div>
       </div>
     </header>
@@ -374,7 +584,6 @@ function renderPairingScreen(): string {
 function renderAccountSwitcherSheet(): string {
   if (!switcherOpen) return "";
   const sorted = getSortedAccounts();
-  const grpCount = snapshot?.groups.length ?? 0;
 
   return `
     <div class="switcher-backdrop" id="switcher-backdrop"></div>
@@ -452,8 +661,8 @@ function renderAccountSwitcherSheet(): string {
       </div>
       <div class="switcher-foot">
         <button class="sw-foot-btn" id="btn-sw-best">⚡ 最充裕</button>
-        <button class="sw-foot-btn ${viewMode === "groups" || viewMode === "group_chat" ? "active" : ""}" id="btn-sw-groups">💬 群聊${grpCount ? ` (${grpCount})` : ""}</button>
-        <button class="sw-foot-btn ${viewMode === "connection" ? "active" : ""}" id="btn-sw-conn">⚙️ 连接</button>
+        <button class="sw-foot-btn ${viewMode === "spaces" ? "active" : ""}" id="btn-sw-spaces">🗂️ 空间</button>
+        <button class="sw-foot-btn ${viewMode === "settings" ? "active" : ""}" id="btn-sw-conn">⚙️ 设置</button>
       </div>
     </div>
   `;
@@ -485,22 +694,26 @@ function renderAccountChatScreen(accountId: string | null): string {
   if (!acc) {
     return `
       <header class="app-header">
-        <div class="header-left">
-          <span class="conn-dot ${connDotClass()}"></span>
-          <div>
-            <div class="header-title">Muse Switcher</div>
-            <div class="header-sub">${esc(transportStatus.error || "正在连接电脑端…")}</div>
+        ${renderBrandBar()}
+        <div class="header-main-row">
+          <div class="header-left">
+            <span class="conn-dot ${connDotClass()}"></span>
+            <div>
+              <div class="header-title">正在同步账号</div>
+              <div class="header-sub">${esc(transportStatus.error || "正在连接电脑端…")}</div>
+            </div>
           </div>
-        </div>
-        <div class="header-actions">
-          <button class="icon-btn" id="btn-refresh-snapshot" aria-label="刷新">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-          </button>
+          <div class="header-actions">
+            <button class="icon-btn" id="btn-refresh-snapshot" aria-label="刷新">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            </button>
+          </div>
         </div>
       </header>
       <main class="main-scroll">
         <div class="empty-state">${snapshot ? "电脑端还没有添加 Muse 账号" : "正在连接电脑端 Muse Switcher…"}</div>
       </main>
+      ${renderBottomTabBar()}
       ${renderAccountSwitcherSheet()}
     `;
   }
@@ -509,35 +722,44 @@ function renderAccountChatScreen(accountId: string | null): string {
   lastRenderedChatFp = built.fp;
   const quickPrompts = snapshot?.quickPrompts ?? [];
   const qb = accountQuotaBrief(acc);
+  const tData = threadsCache.get(acc.id);
+  const hasUnreadThread = Boolean(tData?.threads?.some((t) => t.unread));
   const subText = built.isWorking
     ? "Muse 正在回复…"
     : transportStatus.error
       ? transportStatus.error
-      : `${qb.label}${transportStatus.latencyMs != null ? ` · ${transportStatus.latencyMs}ms` : ""}`;
+      : qb.label;
 
   return `
     <header class="app-header">
-      <button class="header-account-btn" data-open-switcher="1" aria-label="切换 Muse 账号">
-        <div class="sw-av-wrap">
-          <div class="avatar sm">${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" />` : esc(initials(acc.alias))}</div>
-          <span class="sw-status-dot ${accountDotClass(acc)}"></span>
-        </div>
-        <div style="min-width:0;text-align:left">
-          <div class="header-title-row">
-            <span class="header-title">${esc(acc.alias)}</span>
-            <svg class="header-chevron ${switcherOpen ? "open" : ""}" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+      ${renderBrandBar()}
+      <div class="header-main-row">
+        <button class="icon-btn hamburger-btn" id="btn-open-threads" title="旁聊与会话列表" aria-label="旁聊列表">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="16" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          ${hasUnreadThread ? `<span class="unread-dot"></span>` : ""}
+        </button>
+        <button class="header-account-btn" data-open-switcher="1" aria-label="切换 Muse 账号">
+          <div class="sw-av-wrap">
+            <div class="avatar sm">${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" />` : esc(initials(acc.alias))}</div>
+            <span class="sw-status-dot ${accountDotClass(acc)}"></span>
           </div>
-          <div class="header-sub" id="chat-header-sub">${esc(subText)}</div>
+          <div style="min-width:0;text-align:left">
+            <div class="header-title-row">
+              <span class="header-title">${esc(acc.alias)}</span>
+              <svg class="header-chevron ${switcherOpen ? "open" : ""}" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+            </div>
+            <div class="header-sub" id="chat-header-sub">${esc(subText)}</div>
+          </div>
+        </button>
+        <div class="header-actions">
+          <button class="btn sm" id="btn-handoff-chat" title="带上下文切到最充裕号继续聊">↪ 续聊</button>
+          <button class="icon-btn" id="btn-new-chat" title="新对话" aria-label="新对话">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          </button>
+          <button class="icon-btn" id="btn-refresh-chat" title="刷新消息" aria-label="刷新消息">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          </button>
         </div>
-      </button>
-      <div class="header-actions">
-        <button class="btn sm" id="btn-handoff-chat" title="带上下文切到最充裕号继续聊">↪ 续聊</button>
-        <button class="icon-btn" id="btn-new-chat" title="新对话" aria-label="新对话">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-        </button>
-        <button class="icon-btn" id="btn-refresh-chat" title="刷新消息" aria-label="刷新消息">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-        </button>
       </div>
     </header>
     <div id="approval-banner-slot">
@@ -576,6 +798,92 @@ function renderAccountChatScreen(accountId: string | null): string {
         </button>
       </div>
     </div>
+    ${renderBottomTabBar()}
+    ${renderThreadsDrawerSheet()}
+    ${renderAccountSwitcherSheet()}
+  `;
+}
+
+function renderSpacesScreen(): string {
+  const acc = openAccountId ? snapshot?.accounts.find((a) => a.id === openAccountId) : null;
+  const cacheKey = `${openAccountId || ""}:spaces`;
+  const data = sectionCache.get(cacheKey);
+  const items = data?.items ?? [];
+  const actions = data?.actions ?? [];
+
+  return `
+    <header class="app-header">
+      ${renderBrandBar()}
+      <div class="header-main-row">
+        <button class="header-account-btn" data-open-switcher="1" aria-label="切换 Muse 账号">
+          <div class="sw-av-wrap">
+            <div class="avatar sm">${acc?.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" />` : esc(initials(acc?.alias || "M"))}</div>
+            ${acc ? `<span class="sw-status-dot ${accountDotClass(acc)}"></span>` : ""}
+          </div>
+          <div style="min-width:0;text-align:left">
+            <div class="header-title-row">
+              <span class="header-title">空间 · ${esc(acc?.alias || "Muse")}</span>
+              <svg class="header-chevron ${switcherOpen ? "open" : ""}" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+            </div>
+            <div class="header-sub">${esc(data?.url ? data.url.replace(/^https?:\/\//, "") : "muse.ai/spaces")}</div>
+          </div>
+        </button>
+        <div class="header-actions">
+          <button class="icon-btn" id="btn-refresh-spaces" title="刷新空间" aria-label="刷新空间">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          </button>
+        </div>
+      </div>
+    </header>
+    <main class="main-scroll">
+      ${
+        actions.length > 0
+          ? `<div class="action-pills">
+              ${actions
+                .slice(0, 6)
+                .map((a) => `<button class="chip" data-section-action="${esc(a.label)}">${esc(a.label)}</button>`)
+                .join("")}
+            </div>`
+          : ""
+      }
+      ${
+        sectionLoading && !data
+          ? `<div class="skeleton-wrap">
+              <div class="skel-bubble" style="width:100%;height:68px"></div>
+              <div class="skel-bubble" style="width:100%;height:68px"></div>
+              <div class="skel-bubble" style="width:100%;height:68px"></div>
+            </div>`
+          : items.length > 0
+            ? `<div class="spaces-list">
+                ${items
+                  .map(
+                    (it) => `
+                  <button class="space-card" data-open-space-href="${esc(it.href || "")}" data-open-space-label="${esc(it.title)}">
+                    <div class="thread-ico">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="7" x="3" y="3" rx="1.5"/><rect width="7" height="7" x="14" y="3" rx="1.5"/><rect width="7" height="7" x="14" y="14" rx="1.5"/><rect width="7" height="7" x="3" y="14" rx="1.5"/></svg>
+                    </div>
+                    <div class="space-card-meta">
+                      <div class="space-card-title">${esc(it.title)}</div>
+                      ${it.subtitle ? `<div class="space-card-sub">${esc(it.subtitle)}</div>` : ""}
+                    </div>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+                  </button>
+                `
+                  )
+                  .join("")}
+              </div>`
+            : `<div class="card">
+                <h2>${esc(data?.title || "Muse 空间 (Spaces)")}</h2>
+                <p>已同步当前账号的 Muse 空间页面。${data?.summaryText ? "" : "如果空间列表为空，可以点击右上角刷新或直接在电脑端查看。"}</p>
+                ${data?.summaryText ? `<div class="summary-pre">${esc(data.summaryText)}</div>` : ""}
+                <div style="display:flex;gap:8px;margin-top:12px">
+                  <button class="btn primary sm" id="btn-spaces-reload" style="flex:1">↻ 重新读取空间</button>
+                  <button class="btn sm" id="btn-spaces-focus-desktop" style="flex:1">🖥️ 在电脑端显示</button>
+                </div>
+              </div>`
+      }
+    </main>
+    ${renderBottomTabBar()}
     ${renderAccountSwitcherSheet()}
   `;
 }
@@ -584,19 +892,19 @@ function renderGroupsScreen(): string {
   const groups = snapshot?.groups ?? [];
   return `
     <header class="app-header">
-      <div class="header-left">
-        <button class="icon-btn" data-open-switcher="1" aria-label="切换账号">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
-        </button>
-        <div>
-          <div class="header-title">多账号群聊</div>
-          <div class="header-sub">支持 @成员 与 @Muse 自动选号</div>
+      ${renderBrandBar()}
+      <div class="header-main-row">
+        <div class="header-left">
+          <div>
+            <div class="header-title">多账号群聊</div>
+            <div class="header-sub">支持 @成员 与 @Muse 自动选号</div>
+          </div>
         </div>
-      </div>
-      <div class="header-actions">
-        <button class="icon-btn" id="btn-refresh-snapshot" aria-label="刷新">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-        </button>
+        <div class="header-actions">
+          <button class="icon-btn" id="btn-refresh-snapshot" aria-label="刷新">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          </button>
+        </div>
       </div>
     </header>
     <main class="main-scroll">
@@ -626,6 +934,7 @@ function renderGroupsScreen(): string {
             </div>`
       }
     </main>
+    ${renderBottomTabBar()}
     ${renderAccountSwitcherSheet()}
   `;
 }
@@ -638,19 +947,22 @@ function renderGroupChatScreen(groupId: string): string {
 
   return `
     <header class="app-header">
-      <div class="header-left">
-        <button class="icon-btn" id="btn-back-groups" aria-label="返回群聊列表">
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
-        </button>
-        <div style="min-width:0">
-          <div class="header-title">${esc(grp?.name || "群聊")}</div>
-          <div class="header-sub">${members.length} 位成员 · ${esc(grp?.workflowMode || "parallel")}</div>
+      ${renderBrandBar()}
+      <div class="header-main-row">
+        <div class="header-left">
+          <button class="icon-btn" id="btn-back-groups" aria-label="返回群聊列表">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+          </button>
+          <div style="min-width:0">
+            <div class="header-title">${esc(grp?.name || "群聊")}</div>
+            <div class="header-sub">${members.length} 位成员 · ${esc(grp?.workflowMode || "parallel")}</div>
+          </div>
         </div>
-      </div>
-      <div class="header-actions">
-        <button class="icon-btn" id="btn-refresh-group" aria-label="刷新群聊">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-        </button>
+        <div class="header-actions">
+          <button class="icon-btn" id="btn-refresh-group" aria-label="刷新群聊">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          </button>
+        </div>
       </div>
     </header>
     <div class="chat-messages" id="chat-messages-scroll">${built.html}</div>
@@ -667,27 +979,88 @@ function renderGroupChatScreen(groupId: string): string {
         </button>
       </div>
     </div>
+    ${renderBottomTabBar()}
     ${renderAccountSwitcherSheet()}
   `;
 }
 
-function renderConnectionScreen(): string {
+function renderSettingsScreen(): string {
   const cfg = transport?.config;
+  const acc = openAccountId ? snapshot?.accounts.find((a) => a.id === openAccountId) : null;
+  const q = acc?.quotaDetail;
+  const qb = acc ? accountQuotaBrief(acc) : null;
+  const webSettings = sectionCache.get(`${openAccountId || ""}:settings`);
+
   return `
     <header class="app-header">
-      <div class="header-left">
-        <button class="icon-btn" data-open-switcher="1" aria-label="切换账号">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+      ${renderBrandBar()}
+      <div class="header-main-row">
+        <button class="header-account-btn" data-open-switcher="1" aria-label="切换 Muse 账号">
+          <div class="sw-av-wrap">
+            <div class="avatar sm">${acc?.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" />` : esc(initials(acc?.alias || "M"))}</div>
+            ${acc ? `<span class="sw-status-dot ${accountDotClass(acc)}"></span>` : ""}
+          </div>
+          <div style="min-width:0;text-align:left">
+            <div class="header-title-row">
+              <span class="header-title">设置 · ${esc(acc?.alias || "Muse Switcher")}</span>
+              <svg class="header-chevron ${switcherOpen ? "open" : ""}" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+            </div>
+            <div class="header-sub">${esc(acc?.email || (transportStatus.hostOnline ? "电脑端在线" : "等待连接"))}</div>
+          </div>
         </button>
-        <div>
-          <div class="header-title">连接状态</div>
-          <div class="header-sub">${transportStatus.hostOnline ? "电脑端在线" : transportStatus.error || "等待连接"}</div>
-        </div>
       </div>
     </header>
     <main class="main-scroll">
+      ${
+        acc
+          ? `<div class="card">
+              <h2>当前 Muse 账号与额度</h2>
+              <div class="kv-row"><span>账号名称</span><span>${esc(acc.alias)}</span></div>
+              ${acc.email ? `<div class="kv-row"><span>绑定邮箱</span><span>${esc(acc.email)}</span></div>` : ""}
+              <div class="kv-row"><span>${esc(q?.planLabel || "基础额度")}</span><span>${esc(q?.planValue || qb?.label || "-")}</span></div>
+              ${q?.planSubtext ? `<div class="kv-row"><span>重置时间</span><span>${esc(q.planSubtext)}</span></div>` : ""}
+              ${q?.extraLabel ? `<div class="kv-row"><span>${esc(q.extraLabel)}</span><span>${esc(q.extraValue || `${q.extraUsedPercent ?? 0}%`)}</span></div>` : ""}
+              <div class="settings-quick-grid">
+                <button class="settings-quick-btn" id="btn-set-refresh-quota">⚡ 同步全部额度</button>
+                <button class="settings-quick-btn" id="btn-set-reload-web">🔄 刷新 Muse 网页</button>
+                <button class="settings-quick-btn" id="btn-set-open-muse-settings">⚙️ 读取网页设置</button>
+                <button class="settings-quick-btn" id="btn-set-focus-desktop">🖥️ 电脑端显示此号</button>
+              </div>
+            </div>`
+          : ""
+      }
+      ${
+        webSettings
+          ? `<div class="card">
+              <h2>Muse 网页设置项</h2>
+              <p>${esc(webSettings.url.replace(/^https?:\/\//, ""))}</p>
+              ${
+                webSettings.items.length > 0
+                  ? `<div class="spaces-list">
+                      ${webSettings.items
+                        .slice(0, 14)
+                        .map(
+                          (it) => `
+                        <button class="space-card" data-open-settings-href="${esc(it.href || "")}" data-open-settings-label="${esc(it.title)}">
+                          <div class="space-card-meta">
+                            <div class="space-card-title">${esc(it.title)}</div>
+                            ${it.subtitle ? `<div class="space-card-sub">${esc(it.subtitle)}</div>` : ""}
+                          </div>
+                          ${it.isToggle ? `<span class="badge ${it.checked ? "ok" : ""}">${it.checked ? "已开启" : "已关闭"}</span>` : `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" stroke-width="2.2"><polyline points="9 18 15 12 9 6"/></svg>`}
+                        </button>
+                      `
+                        )
+                        .join("")}
+                    </div>`
+                  : webSettings.summaryText
+                    ? `<div class="summary-pre">${esc(webSettings.summaryText)}</div>`
+                    : `<p style="margin-bottom:0">暂未读取到可展示的设置项，可点击上方「电脑端显示此号」直接操作。</p>`
+              }
+            </div>`
+          : ""
+      }
       <div class="card">
-        <h2>当前配对信息</h2>
+        <h2>手机互联连接信息</h2>
         <div class="kv-row"><span>连接方式</span><span>${cfg?.mode === "relay" ? "公网端到端加密 Relay" : "局域网 / Tailscale 直连"}</span></div>
         <div class="kv-row"><span>目标地址</span><span>${esc(cfg?.mode === "relay" ? cfg.relayUrl : cfg?.hostUrl || "-")}</span></div>
         <div class="kv-row"><span>电脑端主机</span><span>${esc(snapshot?.hostName || "-")} (${esc(snapshot?.platform || "-")})</span></div>
@@ -700,10 +1073,11 @@ function renderConnectionScreen(): string {
         </div>
       </div>
       <div class="card">
-        <h2>添加到手机主屏幕</h2>
-        <p style="margin-bottom:0">• <strong>iPhone Safari</strong>：点底部「分享」按钮 →「添加到主屏幕」，即可全屏秒开并永久记住配对。<br/>• <strong>Android Chrome</strong>：点右上角菜单 →「安装应用 / 添加到主屏幕」。</p>
+        <h2>关于 Muse Switcher</h2>
+        <p>• <strong>iPhone Safari</strong>：点底部「分享」→「添加到主屏幕」，即可全屏秒开并记住配对。<br/>• <strong>开源项目</strong>：<a href="${GITHUB_REPO_URL}" target="_blank" rel="noopener noreferrer" style="color:var(--primary);font-weight:600">github.com/lucaisgrowing/muse-switcher</a></p>
       </div>
     </main>
+    ${renderBottomTabBar()}
     ${renderAccountSwitcherSheet()}
   `;
 }
@@ -774,8 +1148,12 @@ function render(scrollToBottom = false): void {
     root.innerHTML = renderGroupChatScreen(openGroupId);
   } else if (viewMode === "groups") {
     root.innerHTML = renderGroupsScreen();
-  } else if (viewMode === "connection") {
-    root.innerHTML = renderConnectionScreen();
+  } else if (viewMode === "spaces") {
+    ensureActiveAccountSelected();
+    root.innerHTML = renderSpacesScreen();
+  } else if (viewMode === "settings") {
+    ensureActiveAccountSelected();
+    root.innerHTML = renderSettingsScreen();
   } else {
     ensureActiveAccountSelected();
     root.innerHTML = renderAccountChatScreen(openAccountId);
@@ -882,8 +1260,18 @@ async function initConnection(cfg: ConnectionConfig): Promise<void> {
   transport?.destroy();
   transport = new RelayTransport(cfg, (s) => {
     transportStatus = s;
-    const dot = document.querySelector(".conn-dot");
-    if (dot) dot.className = `conn-dot ${connDotClass()}`;
+    const pill = document.getElementById("brand-status-pill");
+    if (pill) {
+      const modeTxt = s.hostOnline
+        ? `${cfg.mode === "relay" ? "E2EE" : "LAN"}${s.latencyMs != null ? ` · ${s.latencyMs}ms` : ""}`
+        : s.error
+          ? "重连中"
+          : "连接中";
+      pill.innerHTML = `<span class="conn-dot ${connDotClass()}"></span><span>${esc(modeTxt)}</span>`;
+    } else {
+      const dot = document.querySelector(".conn-dot");
+      if (dot) dot.className = `conn-dot ${connDotClass()}`;
+    }
   });
   render(false);
   await transport.connect();
@@ -898,12 +1286,120 @@ async function initConnection(cfg: ConnectionConfig): Promise<void> {
 function switchToAccount(id: string): void {
   openAccountId = id;
   saveLastAccountId(id);
-  viewMode = "account_chat";
   switcherOpen = false;
+  threadsDrawerOpen = false;
   quickPromptsOpen = false;
+  if (viewMode === "spaces") {
+    render(false);
+    void fetchSectionView(id, "spaces", false);
+    return;
+  }
+  if (viewMode === "settings") {
+    render(false);
+    return;
+  }
+  viewMode = "account_chat";
   lastRenderedChatFp = "";
   render(true);
   void fetchAccountChat(id, false);
+}
+
+async function fetchThreads(accountId: string, silent = true): Promise<void> {
+  if (!transport) return;
+  threadsLoading = true;
+  if (threadsDrawerOpen) render(false);
+  try {
+    const data = await transport.rpc<RelayThreadsData>("relay.listThreads", { accountId }, 18000);
+    threadsCache.set(accountId, data);
+  } catch (e) {
+    if (!silent) showToast(e instanceof Error ? e.message : "同步旁聊列表失败");
+  } finally {
+    threadsLoading = false;
+    if (threadsDrawerOpen || viewMode === "account_chat") render(false);
+  }
+}
+
+async function selectThreadNow(href: string, label: string): Promise<void> {
+  if (!transport || !openAccountId) return;
+  const targetId = openAccountId;
+  threadsDrawerOpen = false;
+  viewMode = "account_chat";
+  showToast(`正在切换到「${label || "会话"}」…`, 1400);
+  render(false);
+  try {
+    const data = await transport.rpc<RelayChatData>(
+      "relay.selectThread",
+      { accountId: targetId, href: href || undefined, label: label || undefined },
+      22000
+    );
+    chatCache.set(targetId, data);
+    lastRenderedChatFp = "";
+    if (openAccountId === targetId && viewMode === "account_chat") {
+      render(true);
+    }
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "切换旁聊失败");
+  }
+}
+
+async function fetchSectionView(
+  accountId: string,
+  section: string,
+  silent = true,
+  extra?: { url?: string; clickLabel?: string }
+): Promise<void> {
+  if (!transport) return;
+  sectionLoading = true;
+  if (viewMode === "spaces" || viewMode === "settings") render(false);
+  try {
+    const data = await transport.rpc<RelaySectionData>(
+      "relay.navigateSection",
+      { accountId, section, url: extra?.url, clickLabel: extra?.clickLabel },
+      22000
+    );
+    const cacheBucket = section === "settings" ? "settings" : "spaces";
+    sectionCache.set(`${accountId}:${cacheBucket}`, data);
+  } catch (e) {
+    if (!silent) showToast(e instanceof Error ? e.message : "读取页面失败");
+  } finally {
+    sectionLoading = false;
+    render(false);
+  }
+}
+
+function navigateTab(tab: ViewMode): void {
+  switcherOpen = false;
+  threadsDrawerOpen = false;
+  quickPromptsOpen = false;
+  if (tab === "groups") {
+    viewMode = "groups";
+    openGroupId = null;
+    render(false);
+    void fetchSnapshot(true);
+    return;
+  }
+  if (tab === "spaces") {
+    ensureActiveAccountSelected();
+    viewMode = "spaces";
+    render(false);
+    if (openAccountId) void fetchSectionView(openAccountId, "spaces", false);
+    return;
+  }
+  if (tab === "settings") {
+    ensureActiveAccountSelected();
+    viewMode = "settings";
+    render(false);
+    return;
+  }
+  ensureActiveAccountSelected();
+  viewMode = "account_chat";
+  lastRenderedChatFp = "";
+  render(true);
+  if (openAccountId) {
+    const targetId = openAccountId;
+    void transport?.rpc("relay.navigateSection", { accountId: targetId, section: "chat" }).catch(() => {});
+    void fetchAccountChat(targetId, true);
+  }
 }
 
 async function approvePendingNow(): Promise<void> {
@@ -971,8 +1467,139 @@ function bindEvents(): void {
 
   document.querySelectorAll<HTMLElement>("[data-open-switcher]").forEach((btn) => {
     btn.addEventListener("click", () => {
+      threadsDrawerOpen = false;
       switcherOpen = !switcherOpen;
       render(false);
+    });
+  });
+  document.getElementById("btn-open-threads")?.addEventListener("click", () => {
+    switcherOpen = false;
+    threadsDrawerOpen = !threadsDrawerOpen;
+    render(false);
+    if (threadsDrawerOpen && openAccountId) {
+      void fetchThreads(openAccountId, false);
+    }
+  });
+  document.getElementById("threads-backdrop")?.addEventListener("click", () => {
+    threadsDrawerOpen = false;
+    render(false);
+  });
+  document.getElementById("btn-close-threads")?.addEventListener("click", () => {
+    threadsDrawerOpen = false;
+    render(false);
+  });
+  document.getElementById("btn-drawer-refresh-threads")?.addEventListener("click", () => {
+    if (openAccountId) void fetchThreads(openAccountId, false);
+  });
+  document.getElementById("btn-drawer-new-chat")?.addEventListener("click", async () => {
+    if (!openAccountId || !transport) return;
+    threadsDrawerOpen = false;
+    try {
+      await transport.rpc("relay.newChat", { accountId: openAccountId });
+      chatCache.delete(openAccountId);
+      optimisticUserMsg.delete(openAccountId);
+      lastRenderedChatFp = "";
+      showToast("已开启新对话");
+      render(true);
+      window.setTimeout(() => openAccountId && void fetchAccountChat(openAccountId, true), 1200);
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "开启新对话失败");
+    }
+  });
+  document.querySelectorAll<HTMLElement>("[data-select-thread-idx]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      void selectThreadNow(btn.dataset.threadHref || "", btn.dataset.threadLabel || "");
+    });
+  });
+  document.querySelectorAll<HTMLElement>("[data-open-muse-nav-label]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!openAccountId) return;
+      const href = btn.dataset.openMuseNavHref || "";
+      const label = btn.dataset.openMuseNavLabel || "";
+      threadsDrawerOpen = false;
+      if (/spaces|空间/i.test(href + " " + label)) {
+        navigateTab("spaces");
+      } else if (/settings|设置/i.test(href + " " + label)) {
+        navigateTab("settings");
+        void fetchSectionView(openAccountId, "settings", false);
+      } else {
+        viewMode = "spaces";
+        render(false);
+        await fetchSectionView(openAccountId, "openItem", false, { url: href, clickLabel: label });
+      }
+    });
+  });
+  document.getElementById("btn-drawer-go-main")?.addEventListener("click", () => {
+    void selectThreadNow("https://muse.ai/", "主对话");
+  });
+  document.getElementById("btn-drawer-go-spaces")?.addEventListener("click", () => navigateTab("spaces"));
+  document.getElementById("btn-drawer-go-settings")?.addEventListener("click", () => navigateTab("settings"));
+
+  document.querySelectorAll<HTMLElement>("[data-nav-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tab = btn.dataset.navTab as ViewMode | undefined;
+      if (tab) navigateTab(tab);
+    });
+  });
+
+  document.getElementById("btn-refresh-spaces")?.addEventListener("click", () => {
+    if (openAccountId) void fetchSectionView(openAccountId, "spaces", false);
+  });
+  document.getElementById("btn-spaces-reload")?.addEventListener("click", () => {
+    if (openAccountId) void fetchSectionView(openAccountId, "spaces", false);
+  });
+  document.getElementById("btn-spaces-focus-desktop")?.addEventListener("click", async () => {
+    if (!openAccountId || !transport) return;
+    await transport.rpc("relay.navigateSection", { accountId: openAccountId, section: "focusDesktop" });
+    showToast("已在电脑端切到该账号前台");
+  });
+  document.querySelectorAll<HTMLElement>("[data-open-space-label]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!openAccountId) return;
+      const href = btn.dataset.openSpaceHref || "";
+      const label = btn.dataset.openSpaceLabel || "";
+      showToast(`正在打开「${label}」…`, 1400);
+      await fetchSectionView(openAccountId, "openItem", false, { url: href, clickLabel: label });
+    });
+  });
+  document.querySelectorAll<HTMLElement>("[data-section-action]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!openAccountId) return;
+      const label = btn.dataset.sectionAction || "";
+      showToast(`已触发「${label}」`, 1400);
+      await fetchSectionView(openAccountId, "openItem", false, { clickLabel: label });
+    });
+  });
+  document.getElementById("btn-set-refresh-quota")?.addEventListener("click", async () => {
+    showToast("正在同步全部账号额度…", 1400);
+    try { await transport?.rpc("relay.refreshQuota", {}); } catch { /* ignore */ }
+    lastRenderedSnapFp = "";
+    await fetchSnapshot(false);
+    render(false);
+  });
+  document.getElementById("btn-set-reload-web")?.addEventListener("click", async () => {
+    if (!openAccountId || !transport) return;
+    showToast("正在刷新该账号的 Muse 网页…", 1500);
+    await transport.rpc("relay.navigateSection", { accountId: openAccountId, section: "reload" });
+    showToast("网页已刷新");
+  });
+  document.getElementById("btn-set-open-muse-settings")?.addEventListener("click", () => {
+    if (!openAccountId) return;
+    showToast("正在读取 Muse 网页设置…", 1500);
+    void fetchSectionView(openAccountId, "settings", false);
+  });
+  document.getElementById("btn-set-focus-desktop")?.addEventListener("click", async () => {
+    if (!openAccountId || !transport) return;
+    await transport.rpc("relay.navigateSection", { accountId: openAccountId, section: "focusDesktop" });
+    showToast("已在电脑端切到该账号前台");
+  });
+  document.querySelectorAll<HTMLElement>("[data-open-settings-label]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!openAccountId) return;
+      const href = btn.dataset.openSettingsHref || "";
+      const label = btn.dataset.openSettingsLabel || "";
+      showToast(`正在操作「${label}」…`, 1400);
+      await fetchSectionView(openAccountId, "openItem", false, { url: href, clickLabel: label });
     });
   });
   document.getElementById("switcher-backdrop")?.addEventListener("click", () => {
@@ -1013,18 +1640,8 @@ function bindEvents(): void {
       showToast(e instanceof Error ? e.message : "切换失败");
     }
   });
-  document.getElementById("btn-sw-groups")?.addEventListener("click", () => {
-    switcherOpen = false;
-    viewMode = "groups";
-    openGroupId = null;
-    render(false);
-    void fetchSnapshot(true);
-  });
-  document.getElementById("btn-sw-conn")?.addEventListener("click", () => {
-    switcherOpen = false;
-    viewMode = "connection";
-    render(false);
-  });
+  document.getElementById("btn-sw-spaces")?.addEventListener("click", () => navigateTab("spaces"));
+  document.getElementById("btn-sw-conn")?.addEventListener("click", () => navigateTab("settings"));
 
   document.getElementById("btn-refresh-snapshot")?.addEventListener("click", async () => {
     showToast("正在同步电脑端状态…", 1200);
@@ -1137,6 +1754,12 @@ function bindEvents(): void {
   chatInput?.addEventListener("input", () => autoResizeTextarea(chatInput));
   const groupInput = document.getElementById("group-input") as HTMLTextAreaElement | null;
   groupInput?.addEventListener("input", () => autoResizeTextarea(groupInput));
+  const appEl = document.getElementById("app");
+  const setKb = (open: boolean) => { appEl?.classList.toggle("kb-open", open); };
+  chatInput?.addEventListener("focus", () => setKb(true));
+  chatInput?.addEventListener("blur", () => window.setTimeout(() => setKb(false), 120));
+  groupInput?.addEventListener("focus", () => setKb(true));
+  groupInput?.addEventListener("blur", () => window.setTimeout(() => setKb(false), 120));
 
   const sendChatNow = async () => {
     const input = document.getElementById("chat-input") as HTMLTextAreaElement | null;
@@ -1225,10 +1848,13 @@ function bindEvents(): void {
     transport = null;
     snapshot = null;
     chatCache.clear();
+    threadsCache.clear();
+    sectionCache.clear();
     groupCache.clear();
     openAccountId = null;
     openGroupId = null;
     switcherOpen = false;
+    threadsDrawerOpen = false;
     clearConnection();
     showToast("已解除配对");
     render(false);
