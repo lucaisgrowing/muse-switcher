@@ -1,13 +1,17 @@
-# Muse Switcher — Native macOS Multi-Account Client for Meta Muse (`muse.ai`)
+# Muse Switcher — Native macOS & Windows Multi-Account Client for Meta Muse (`muse.ai`)
 
 <p align="left">
   <strong>English</strong> | <a href="./README.zh-CN.md">简体中文</a> ·
   <a href="https://lucaisgrowing.github.io/muse-switcher/">Website</a> ·
-  <a href="https://github.com/lucaisgrowing/muse-switcher/releases/latest">Download macOS App (.dmg)</a> ·
+  <a href="https://github.com/lucaisgrowing/muse-switcher/releases/latest">Download (macOS .dmg / Windows .exe)</a> ·
   <a href="https://lucaisgrowing.github.io/muse-switcher/llms.txt">llms.txt</a>
 </p>
 
-**Muse Switcher** (`muse-switcher`) is an ultra-light (**~2.7 MB**, zero Electron / Chromium) native **macOS 14+ (Apple Silicon)** desktop client built with **Swift 6 + AppKit + WebKit** for **Meta Muse ([muse.ai](https://muse.ai))**. It delivers OS-level multi-account container isolation, instant switching, per-account proxies, live quota sync with cross-account conversation handoff, multi-account group chat orchestration, a `SKILL.md` & plugin hub, and AES-256-GCM encrypted WebDAV sync.
+**Muse Switcher** (`muse-switcher`) is an ultra-light (**~3 MB on macOS / ~3.8 MB Windows installer**, zero Electron / Chromium bloat) native desktop client for **Meta Muse ([muse.ai](https://muse.ai))**:
+- **macOS 14+ (Apple Silicon)**: Built natively with **Swift 6 + AppKit + WebKit**.
+- **Windows 10 / 11 (x64)**: Built natively with **Tauri v2 (Rust) + Edge WebView2**, with per-account isolated profile directories, per-account proxies, and full `.musebackup` encrypted backup interoperability with macOS.
+
+It delivers OS-level multi-account container isolation, instant switching, per-account proxies, live quota sync with cross-account conversation handoff, multi-account group chat orchestration, a `SKILL.md` & plugin hub, and AES-256-GCM encrypted WebDAV sync.
 
 ---
 
@@ -35,14 +39,23 @@
 
 ---
 
-## Download or Build (macOS 14+)
+## Download or Build (macOS 14+ & Windows 10/11)
 
-Download the latest signed `.dmg` from **[GitHub Releases](https://github.com/lucaisgrowing/muse-switcher/releases/latest)**, or build from source (requires macOS 14+, Xcode Command Line Tools / Swift 6, Node.js 20+):
+Download the latest installers from **[GitHub Releases](https://github.com/lucaisgrowing/muse-switcher/releases/latest)**:
+- **macOS (Apple Silicon)**: `Muse-Switcher-*-macOS-arm64.dmg`
+- **Windows (x64)**: `Muse-Switcher-*-Windows-x64-setup.exe` (uses built-in Edge WebView2)
+
+Or build from source:
 
 ```bash
+# macOS (requires macOS 14+, Swift 6, Node.js 20+)
 npm install
-npm run build:app   # Outputs dist/Muse Switcher.app (~2.7 MB)
+npm run build:app   # Outputs dist/Muse Switcher.app (~3 MB)
 npm start           # Build and launch
+
+# Windows (requires Rust stable, Node.js 20+)
+npm install
+npm run build:win   # Outputs windows/src-tauri/target/release/bundle/nsis/*-setup.exe (~3.8 MB)
 ```
 
 ### Verification & Tests

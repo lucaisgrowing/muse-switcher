@@ -1,13 +1,17 @@
-# Muse Switcher（Meta Muse 原生 macOS 多账号桌面客户端）
+# Muse Switcher（Meta Muse 原生 macOS & Windows 多账号桌面客户端）
 
 <p align="left">
   <a href="./README.md">English</a> | <strong>简体中文</strong> ·
   <a href="https://lucaisgrowing.github.io/muse-switcher/zh.html">项目主页</a> ·
-  <a href="https://github.com/lucaisgrowing/muse-switcher/releases/latest">下载 macOS 安装包 (.dmg)</a> ·
+  <a href="https://github.com/lucaisgrowing/muse-switcher/releases/latest">下载安装包 (macOS .dmg / Windows .exe)</a> ·
   <a href="https://lucaisgrowing.github.io/muse-switcher/llms.txt">llms.txt</a>
 </p>
 
-**Muse Switcher**（`muse-switcher`）是专注 **Meta Muse（[muse.ai](https://muse.ai)）** 的超轻量原生 **macOS 14+（Apple Silicon）** 桌面客户端（**仅 ~2.7 MB，无 Electron / Chromium 冗余**），基于 **Swift 6 + AppKit + WebKit** 构建，提供 OS 级多账号隔离秒切、独立代理、实时额度追踪与跨号续聊、多账号群聊协作、`SKILL.md` 插件管理与加密 WebDAV 云同步。
+**Muse Switcher**（`muse-switcher`）是专注 **Meta Muse（[muse.ai](https://muse.ai)）** 的超轻量原生桌面客户端（**macOS 仅 ~3 MB / Windows 安装包仅 ~3.8 MB，无 Electron / Chromium 冗余**）：
+- **macOS 14+（Apple Silicon）**：原生 **Swift 6 + AppKit + WebKit** 构建。
+- **Windows 10 / 11（x64）**：原生 **Tauri v2（Rust）+ Edge WebView2** 构建，独立账号目录与独立代理，并与 macOS 共享同一套加密备份 `.musebackup` 格式。
+
+提供系统级多账号隔离秒切、独立代理、实时额度追踪与跨号续聊、多账号群聊协作、`SKILL.md` 插件管理与加密 WebDAV 云同步。
 
 ---
 
@@ -35,14 +39,23 @@
 
 ---
 
-## 下载与构建（macOS 14+）
+## 下载与构建（macOS 14+ / Windows 10 & 11）
 
-可直接从 **[GitHub Releases](https://github.com/lucaisgrowing/muse-switcher/releases/latest)** 下载最新 `.dmg` 安装包，或本地源码构建：
+可直接从 **[GitHub Releases](https://github.com/lucaisgrowing/muse-switcher/releases/latest)** 下载对应平台安装包：
+- **macOS (Apple Silicon)**：`Muse-Switcher-*-macOS-arm64.dmg`
+- **Windows (x64)**：`Muse-Switcher-*-Windows-x64-setup.exe`（基于系统内置 Edge WebView2，开箱即用）
+
+或本地源码构建：
 
 ```bash
+# macOS (Swift 6 + Node 20+)
 npm install
-npm run build:app   # 生成 dist/Muse Switcher.app (~2.7 MB)
+npm run build:app   # 生成 dist/Muse Switcher.app (~3 MB)
 npm start           # 构建并打开
+
+# Windows (Rust + Node 20+)
+npm install
+npm run build:win   # 生成 windows/src-tauri/target/release/bundle/nsis/*-setup.exe (~3.8 MB)
 ```
 
 ```bash
