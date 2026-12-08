@@ -2518,6 +2518,68 @@ pub const RELAY_APPROVE_PENDING_JS: &str = r####"(() => {
   }
 })();"####;
 
+pub const RELAY_OPEN_SIDE_CHATS_JS: &str = r####"(() => {
+  try {
+    const isVis = (el, minW = 14, minH = 14) => {
+      if (!el || !el.isConnected) return false;
+      const r = el.getBoundingClientRect();
+      if (r.width < minW || r.height < minH) return false;
+      try {
+        const st = getComputedStyle(el);
+        if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) < 0.05) return false;
+      } catch (_) {}
+      return true;
+    };
+    const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+    const SIDE_BTN_RE = /^(?:旁聊|子对话|侧边对话|全部旁聊|Side\s*chats?|Side\s*threads?|Threads?)$/i;
+    const MENU_BTN_RE = /(?:旁聊|side\s*chat|thread|sidebar|drawer|menu|侧边栏|菜单|会话列表)/i;
+
+    const clickables = Array.from(document.querySelectorAll('button, a, [role="button"], [role="tab"], [role="menuitem"], summary, div[tabindex="0"]'))
+      .filter((el) => isVis(el, 16, 16));
+    const explicitSideBtn = clickables.find((el) => {
+      const txt = clean((el.innerText || '').split(/\r?\n/)[0] || '');
+      const aria = clean(el.getAttribute('aria-label') || el.getAttribute('title') || '');
+      return SIDE_BTN_RE.test(txt) || SIDE_BTN_RE.test(aria);
+    });
+    if (explicitSideBtn) {
+      if (explicitSideBtn.getAttribute('aria-expanded') === 'true') {
+        return JSON.stringify({ ok: true, clicked: false, alreadyOpen: true, label: clean(explicitSideBtn.innerText || '旁聊') });
+      }
+      explicitSideBtn.click();
+      return JSON.stringify({ ok: true, clicked: true, kind: 'side_btn', label: clean(explicitSideBtn.innerText || '旁聊') });
+    }
+    const openDialog = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]')).find((d) => isVis(d, 160, 160));
+    if (openDialog) return JSON.stringify({ ok: true, clicked: false, alreadyOpen: true });
+    const topLeftBtns = clickables.filter((b) => {
+      const r = b.getBoundingClientRect();
+      return r.width >= 20 && r.width <= 120 && r.height >= 20 && r.height <= 64 && r.left < 140 && r.top < 110;
+    });
+    const menuBtn = topLeftBtns.find((b) => MENU_BTN_RE.test(clean((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.innerText || '')))) || topLeftBtns[0];
+    if (menuBtn) {
+      menuBtn.click();
+      return JSON.stringify({ ok: true, clicked: true, kind: 'menu_btn' });
+    }
+    return JSON.stringify({ ok: true, clicked: false });
+  } catch (err) {
+    return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
+  }
+})();"####;
+
+pub const RELAY_CLOSE_OVERLAY_JS: &str = r####"(() => {
+  try {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+    for (const d of document.querySelectorAll('[role="dialog"], [aria-modal="true"]')) {
+      const r = d.getBoundingClientRect();
+      if (r.width < 100 || r.height < 100) continue;
+      const closeBtn = Array.from(d.querySelectorAll('button, [role="button"]')).find((b) => /^(?:关闭|Close|×|✕|返回|Back)$/i.test(((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.innerText || '')).trim()));
+      if (closeBtn) closeBtn.click();
+    }
+    return JSON.stringify({ ok: true });
+  } catch (err) {
+    return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
+  }
+})();"####;
+
 pub const RELAY_LIST_THREADS_JS: &str = r####"(() => {
   try {
     const isVis = (el, minW = 12, minH = 12) => {
@@ -2531,109 +2593,187 @@ pub const RELAY_LIST_THREADS_JS: &str = r####"(() => {
       return true;
     };
     const cleanLine = (s) => String(s || '').replace(/\s+/g, ' ').trim();
-    const NAV_SECTION_RE = /^(?:对话|聊天|主聊|主页|首页|消息|Chat|Chats|Home|空间|Spaces|工作台|电脑|Computer|Workspace|邮件|收件箱|Inbox|Mail|媒体|视频|Media|应用|插件|工具|连接|Apps|Tools|Integrations|设置|偏好|Settings|Preferences)$/i;
-    const IGNORE_ITEM_RE = /^(?:退出|注销|登录|注册|Log out|Sign out|Upgrade|升级|帮助|Help|隐私|Privacy|条款|Terms|折叠|收起|展开|Collapse|Expand|Search|搜索)$/i;
+    const NAV_SECTION_RE = /^(?:对话|聊天|主聊|主对话|主页|首页|消息|Chat|Chats|Home|空间|Spaces|工作台|电脑|Computer|Workspace|邮件|收件箱|Inbox|Mail|媒体|视频|Media|应用|插件|工具|连接|Apps|Tools|Integrations|设置|偏好|偏好设置|Settings|Preferences)$/i;
+    const TRIGGER_OR_CHROME_RE = /^(?:旁聊|子对话|侧边对话|Side\s*chats?|Side\s*threads?|Threads?|最近|历史|全部|置顶|Pinned|Recent|History|All|关闭|Close|返回|Back|退出|注销|登录|注册|Log out|Sign out|Upgrade|升级|帮助|Help|隐私|Privacy|条款|Terms|折叠|收起|展开|Collapse|Expand|Search|搜索|更多|更多选项|More|发送|Send|停止|Stop|分享|Share|编辑|Edit|删除|Delete|取消|Cancel|确认|Confirm)$/i;
+    const NEW_THREAD_RE = /^(?:新建旁聊|新旁聊|开始旁聊|新建对话|新对话|发起旁聊|New\s*side\s*chat|New\s*thread|New\s*chat|\+\s*(?:旁聊|新建|New))$/i;
+
+    const curPath = (location.pathname || '/').replace(/\/+$/, '') || '/';
+    const winW = window.innerWidth || 1000;
+    const winH = window.innerHeight || 800;
+
+    const composer = Array.from(document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]'))
+      .filter((el) => isVis(el, 80, 14))
+      .sort((a, b) => b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom)[0] || null;
+    let chatMainCol = null;
+    if (composer) {
+      let cur = composer.parentElement;
+      while (cur && cur !== document.body) {
+        const r = cur.getBoundingClientRect();
+        if (r.height >= winH * 0.45 && r.width >= 260 && r.width <= winW * 0.92) { chatMainCol = cur; break; }
+        cur = cur.parentElement;
+      }
+    }
 
     const threads = [];
     const navTabs = [];
+    let newSideChatLabel = '';
     const seenThreadKeys = new Set();
     const seenNavKeys = new Set();
-    const curPath = (location.pathname || '/').replace(/\/+$/, '') || '/';
-    const winW = window.innerWidth || 1000;
 
-    const candidates = Array.from(document.querySelectorAll('nav a, nav button, aside a, aside button, [role="navigation"] a, [role="navigation"] button, [role="dialog"] a, [role="dialog"] button, [role="listbox"] [role="option"], [role="menu"] [role="menuitem"], a[href*="/c/"], a[href*="/chat"], a[href*="/thread"], a[href*="/side"], a[href*="/spaces"], a[href*="/settings"], a[href*="/inbox"], a[href*="/mail"], a[href*="/apps"]'));
-    for (const el of candidates) {
-      if (!isVis(el, 20, 18)) continue;
+    const parseHref = (el) => {
+      const a = el.tagName === 'A' ? el : (el.querySelector ? el.querySelector('a[href]') : null);
+      const raw = (a && a.getAttribute('href')) || el.getAttribute('href') || '';
+      if (!raw || raw.startsWith('#') || raw.startsWith('javascript:')) return { fullHref: '', pathname: '' };
+      try {
+        const u = new URL(raw, location.origin);
+        if (u.hostname === 'muse.ai' || u.hostname.endsWith('.muse.ai')) {
+          return { fullHref: u.href, pathname: (u.pathname || '/').replace(/\/+$/, '') || '/' };
+        }
+      } catch (_) {}
+      return { fullHref: '', pathname: '' };
+    };
+
+    for (const el of document.querySelectorAll('nav a, nav button, aside a, aside button, [role="navigation"] a, [role="navigation"] button, a[href^="/"]')) {
+      if (!isVis(el, 18, 18)) continue;
       const r = el.getBoundingClientRect();
-      const inNavOrAside = Boolean(el.closest('nav, aside, [role="navigation"], [role="dialog"], [role="menu"]'));
-      const inLeftRail = r.left < Math.min(360, winW * 0.42) && r.width < Math.min(380, winW * 0.55);
-      const inBottomBar = r.top > (window.innerHeight || 800) - 96;
-      if (!inNavOrAside && !inLeftRail && !inBottomBar) continue;
-
-      const hrefRaw = el.getAttribute('href') || '';
-      let fullHref = '';
-      let pathname = '';
-      if (hrefRaw && !hrefRaw.startsWith('#') && !hrefRaw.startsWith('javascript:')) {
-        try {
-          const u = new URL(hrefRaw, location.origin);
-          if (u.hostname === 'muse.ai' || u.hostname.endsWith('.muse.ai')) {
-            fullHref = u.href;
-            pathname = (u.pathname || '/').replace(/\/+$/, '') || '/';
-          }
-        } catch (_) {}
+      const { fullHref, pathname } = parseHref(el);
+      const aria = cleanLine(el.getAttribute('aria-label') || el.getAttribute('title') || '');
+      const txt = cleanLine((el.innerText || '').split(/\r?\n/)[0] || '');
+      const label = (txt || aria).slice(0, 36);
+      const inBottomOrNav = r.top > winH - 110 || Boolean(el.closest('nav, [role="navigation"]')) || r.left < 96;
+      const isKnownPath = /^\/(?:spaces|settings|inbox|mail|media|apps|tools|computer|profile|account|explore|files|memory)?$/.test(pathname);
+      if ((NAV_SECTION_RE.test(label) || (isKnownPath && pathname)) && inBottomOrNav) {
+        const key = (pathname || label).toLowerCase();
+        if (!key || seenNavKeys.has(key)) continue;
+        seenNavKeys.add(key);
+        const isActive = el.getAttribute('aria-current') === 'page' || el.getAttribute('aria-selected') === 'true' || (pathname && pathname === curPath);
+        const hasUnread = Boolean(el.querySelector('[class*="unread" i], [class*="dot" i], [class*="badge" i]') || /未读|unread/i.test(aria));
+        const displayLabel = label || (pathname === '/' ? '主对话' : pathname === '/spaces' ? '空间' : pathname === '/settings' ? '设置' : pathname.replace(/^\//, ''));
+        navTabs.push({ label: displayLabel, href: fullHref, pathname, active: Boolean(isActive), unread: Boolean(hasUnread) });
       }
+    }
+
+    const containerSet = new Set();
+    for (const sel of ['[role="dialog"]', '[aria-modal="true"]', '[role="menu"]', '[role="listbox"]', '[role="tree"]', 'aside', 'nav', '[role="navigation"]']) {
+      for (const c of document.querySelectorAll(sel)) if (isVis(c, 120, 80)) containerSet.add(c);
+    }
+    for (const el of document.querySelectorAll('div, section, ul')) {
+      if (!isVis(el, 140, 120)) continue;
+      if (chatMainCol && (el === chatMainCol || chatMainCol.contains(el))) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 460 && r.left < winW * 0.45 && r.height >= 140) {
+        const st = getComputedStyle(el);
+        if (/(auto|scroll|overlay)/.test(st.overflowY || '') || st.position === 'fixed' || st.position === 'absolute') containerSet.add(el);
+      }
+    }
+
+    const rowCandidates = [];
+    const seenEls = new Set();
+    const considerEl = (el, inDialogOrDrawer) => {
+      if (!el || seenEls.has(el) || !isVis(el, 48, 24)) return;
+      if (chatMainCol && chatMainCol.contains(el) && !el.closest('[role="dialog"], [aria-modal="true"], [role="menu"], aside, nav')) return;
+      const r = el.getBoundingClientRect();
+      if (r.height < 24 || r.height > 136 || r.width > 520) return;
+      if (r.top > winH - 76 && !inDialogOrDrawer) return;
+      seenEls.add(el);
+      rowCandidates.push({ el, r, inDialogOrDrawer });
+    };
+
+    for (const container of containerSet) {
+      const inDialog = Boolean(container.matches('[role="dialog"], [aria-modal="true"], [role="menu"], [role="listbox"]'));
+      for (const el of container.querySelectorAll('a[href], button, [role="button"], [role="listitem"], [role="option"], [role="menuitem"], [role="treeitem"], [tabindex="0"], li')) {
+        considerEl(el, inDialog);
+      }
+      for (const el of container.querySelectorAll('div')) {
+        if (seenEls.has(el) || !isVis(el, 100, 28)) continue;
+        const r = el.getBoundingClientRect();
+        if (r.height < 28 || r.height > 116 || r.width > 460) continue;
+        try { if (getComputedStyle(el).cursor === 'pointer') considerEl(el, inDialog); } catch (_) {}
+      }
+    }
+    for (const a of document.querySelectorAll('a[href*="/c/"], a[href*="/chat/"], a[href*="/thread"], a[href*="/side"], a[href*="/conversation"]')) {
+      considerEl(a, true);
+    }
+
+    const leafCandidates = rowCandidates.filter((c) => !rowCandidates.some((o) => o.el !== c.el && c.el.contains(o.el) && o.r.height >= 26));
+    leafCandidates.sort((a, b) => a.r.top - b.r.top);
+
+    for (const { el } of leafCandidates) {
+      const { fullHref, pathname } = parseHref(el);
       const aria = cleanLine(el.getAttribute('aria-label') || el.getAttribute('title') || '');
       const textLines = (el.innerText || '').split(/\r?\n/).map(cleanLine).filter(Boolean);
       const title = (textLines[0] || aria || '').slice(0, 72);
       const preview = textLines.length > 1 ? textLines.slice(1).join(' · ').slice(0, 96) : '';
-      if (!title && !fullHref) continue;
-      if (title && IGNORE_ITEM_RE.test(title)) continue;
-
-      const isActive =
-        el.getAttribute('aria-current') === 'page' ||
-        el.getAttribute('aria-selected') === 'true' ||
-        el.getAttribute('data-active') === 'true' ||
-        el.getAttribute('data-state') === 'active' ||
-        (pathname && pathname === curPath && pathname !== '/');
-      const hasUnread = Boolean(
-        el.querySelector('[class*="unread" i], [class*="dot" i], [class*="badge" i], [data-unread="true"]') ||
-        /未读|unread/i.test(aria)
-      );
-
-      const isTopSection =
-        NAV_SECTION_RE.test(title) ||
-        /^\/(?:spaces|settings|inbox|mail|media|apps|tools|computer|profile|account)?$/.test(pathname);
-      if (isTopSection && (inBottomBar || pathname || NAV_SECTION_RE.test(title))) {
-        const navKey = (pathname || title).toLowerCase();
-        if (!seenNavKeys.has(navKey) && (title || pathname)) {
-          seenNavKeys.add(navKey);
-          navTabs.push({ label: title || pathname.replace(/^\//, '') || '主聊', href: fullHref, pathname, active: isActive || (pathname === curPath), unread: hasUnread });
-        }
-        if (pathname === '/' || /^(?:主聊|主对话|Main|Chat|对话)$/i.test(title)) {
-          const tKey = fullHref || title;
-          if (!seenThreadKeys.has(tKey)) {
-            seenThreadKeys.add(tKey);
-            threads.push({ id: pathname || 'main', title: title || '主对话', preview, href: fullHref || 'https://muse.ai/', active: curPath === '/' || isActive, unread: hasUnread, isSideChat: false });
-          }
-        }
+      if (!title) continue;
+      if (NEW_THREAD_RE.test(title) || NEW_THREAD_RE.test(aria)) {
+        if (!newSideChatLabel) newSideChatLabel = title || aria;
         continue;
       }
-
-      const looksLikeThread =
-        /\/(?:c|chat|chats|thread|threads|side|conversation|conversations|topic|dm)\//i.test(pathname) ||
-        (inLeftRail && !inBottomBar && (r.height >= 28 && r.height <= 110) && title.length >= 2);
-      if (looksLikeThread) {
-        const tKey = (fullHref || title).toLowerCase();
-        if (seenThreadKeys.has(tKey)) continue;
-        seenThreadKeys.add(tKey);
-        threads.push({ id: pathname || ('thread_' + threads.length), title, preview, href: fullHref, active: isActive, unread: hasUnread, isSideChat: pathname !== '/' && !/^(?:主聊|主对话|Main)/i.test(title) });
-      }
+      if (TRIGGER_OR_CHROME_RE.test(title)) continue;
+      if (NAV_SECTION_RE.test(title) && !/^(?:主聊|主对话)$/i.test(title)) continue;
+      if (/^\/(?:spaces|settings|inbox|mail|media|apps|tools|computer|profile|account)$/i.test(pathname)) continue;
+      const isActive = el.getAttribute('aria-current') === 'page' || el.getAttribute('aria-selected') === 'true' || el.getAttribute('data-active') === 'true' || el.getAttribute('data-state') === 'active' || (pathname && pathname === curPath && pathname !== '/');
+      const hasUnread = Boolean(el.querySelector('[class*="unread" i], [class*="dot" i], [class*="badge" i], [data-unread="true"]') || /未读|unread/i.test(aria));
+      const key = (fullHref || (title + '|' + preview.slice(0, 24))).toLowerCase();
+      if (seenThreadKeys.has(key)) continue;
+      seenThreadKeys.add(key);
+      threads.push({ id: pathname || ('thread_' + threads.length), title, preview, href: fullHref, active: Boolean(isActive), unread: Boolean(hasUnread), isSideChat: pathname !== '/' && !/^(?:主聊|主对话|Main)/i.test(title) });
+      if (threads.length >= 40) break;
     }
+
     return JSON.stringify({
       ok: true,
       url: location.href,
       title: (document.title || 'Muse').replace(/\s*[-|·]\s*Muse.*$/i, '').trim() || 'Muse',
-      threads: threads.slice(0, 40),
+      threads,
       navTabs: navTabs.slice(0, 12),
+      newSideChatLabel,
     });
   } catch (err) {
     return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
   }
 })();"####;
 
-pub const RELAY_TOGGLE_SIDEBAR_JS: &str = r####"(() => {
+pub const RELAY_OPEN_MUSE_SETTINGS_JS: &str = r####"(() => {
   try {
-    const btnRe = /(?:menu|sidebar|drawer|threads|side\s*chat|旁聊|侧边栏|菜单|会话列表|历史对话)/i;
-    const btns = Array.from(document.querySelectorAll('button, [role="button"]')).filter((b) => {
-      const r = b.getBoundingClientRect();
-      return r.width >= 20 && r.width <= 72 && r.height >= 20 && r.height <= 72 && r.left < 110 && r.top < 110;
+    const isVis = (el, minW = 14, minH = 14) => {
+      if (!el || !el.isConnected) return false;
+      const r = el.getBoundingClientRect();
+      if (r.width < minW || r.height < minH) return false;
+      try {
+        const st = getComputedStyle(el);
+        if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) < 0.05) return false;
+      } catch (_) {}
+      return true;
+    };
+    const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+    const SET_RE = /^(?:设置|偏好设置|账号设置|账户设置|通用设置|Settings|Preferences|Account\s*settings)$/i;
+    const MORE_RE = /^(?:更多|菜单|个人|账号|账户|我的|Menu|More|Profile|Account)$/i;
+
+    if (/\/settings\b/i.test(location.pathname)) return JSON.stringify({ ok: true, alreadyOpen: true, method: 'url' });
+    const openDialog = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]')).find((d) => isVis(d, 200, 180) && /(?:设置|订阅|账号|通用|Settings|Subscription|Account|Preferences)/i.test((d.innerText || '').slice(0, 400)));
+    if (openDialog) return JSON.stringify({ ok: true, alreadyOpen: true, method: 'dialog' });
+
+    const els = Array.from(document.querySelectorAll('a, button, [role="button"], [role="menuitem"], [role="tab"]')).filter((el) => isVis(el, 18, 18));
+    const directSet = els.find((el) => {
+      const href = (el.getAttribute('href') || '').toLowerCase();
+      const txt = clean((el.innerText || '').split(/\r?\n/)[0] || '');
+      const aria = clean(el.getAttribute('aria-label') || el.getAttribute('title') || '');
+      return href.includes('/settings') || SET_RE.test(txt) || SET_RE.test(aria);
     });
-    const hit = btns.find((b) => {
-      const lbl = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.innerText || '')).trim();
-      return btnRe.test(lbl);
-    }) || btns[0];
-    if (hit) { hit.click(); return JSON.stringify({ ok: true, clicked: true }); }
-    return JSON.stringify({ ok: true, clicked: false });
+    if (directSet) { directSet.click(); return JSON.stringify({ ok: true, clicked: true, method: 'direct_settings' }); }
+
+    const winW = window.innerWidth || 1000;
+    const winH = window.innerHeight || 800;
+    const moreBtn = els.find((el) => {
+      const txt = clean((el.innerText || '').split(/\r?\n/)[0] || '');
+      const aria = clean(el.getAttribute('aria-label') || el.getAttribute('title') || '');
+      return MORE_RE.test(txt) || MORE_RE.test(aria);
+    }) || els.filter((el) => { const r = el.getBoundingClientRect(); return r.top > winH - 96 && r.right > winW - 110 && r.width <= 84 && r.height <= 72; }).sort((a, b) => b.getBoundingClientRect().right - a.getBoundingClientRect().right)[0];
+    if (moreBtn) { moreBtn.click(); return JSON.stringify({ ok: true, clicked: true, needsSecondClick: true, method: 'more_menu' }); }
+
+    location.href = 'https://muse.ai/settings';
+    return JSON.stringify({ ok: true, navigated: true, method: 'fallback_url' });
   } catch (err) {
     return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
   }
@@ -2648,6 +2788,7 @@ pub fn build_relay_click_item_js(href: Option<&str>, label: Option<&str>) -> Str
     const targetHref = {href_json}.trim();
     const targetLabel = {label_json}.trim().toLowerCase();
     const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    const isVis = (el) => {{ if (!el || !el.isConnected) return false; const r = el.getBoundingClientRect(); return r.width >= 12 && r.height >= 12; }};
     if (targetHref) {{
       for (const a of document.querySelectorAll('a[href]')) {{
         try {{
@@ -2667,14 +2808,38 @@ pub fn build_relay_click_item_js(href: Option<&str>, label: Option<&str>) -> Str
       }} catch (_) {{}}
     }}
     if (targetLabel) {{
-      const els = Array.from(document.querySelectorAll('a, button, [role="button"], [role="menuitem"], [role="option"], [role="tab"], [role="listitem"]'));
-      for (const el of els) {{
-        const r = el.getBoundingClientRect();
-        if (r.width < 12 || r.height < 12) continue;
-        const txt = clean((el.innerText || '').split(/\r?\n/)[0] || el.getAttribute('aria-label') || el.getAttribute('title') || '');
-        if (txt && (txt === targetLabel || txt.includes(targetLabel))) {{
-          el.click();
-          return JSON.stringify({{ ok: true, method: 'click_label', label: txt }});
+      const scopes = [...Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"], [role="menu"], [role="listbox"]')).filter(isVis), document];
+      const sel = 'a, button, [role="button"], [role="menuitem"], [role="option"], [role="tab"], [role="listitem"], [role="treeitem"], [role="switch"], [tabindex="0"], li, div';
+      for (const scope of scopes) {{
+        const els = Array.from(scope.querySelectorAll(sel)).filter(isVis);
+        let hit = null;
+        for (const el of els) {{
+          if (el.tagName === 'DIV') {{
+            const r = el.getBoundingClientRect();
+            if (r.height > 140) continue;
+            try {{ if (getComputedStyle(el).cursor !== 'pointer' && !el.querySelector('input[type="checkbox"], [role="switch"]')) continue; }} catch (_) {{ continue; }}
+          }}
+          const firstLine = clean((el.innerText || '').split(/\r?\n/)[0] || '');
+          const aria = clean(el.getAttribute('aria-label') || el.getAttribute('title') || '');
+          if (firstLine === targetLabel || aria === targetLabel) {{ hit = el; break; }}
+        }}
+        if (!hit) {{
+          for (const el of els) {{
+            if (el.tagName === 'DIV') {{
+              const r = el.getBoundingClientRect();
+              if (r.height > 140) continue;
+              try {{ if (getComputedStyle(el).cursor !== 'pointer' && !el.querySelector('input[type="checkbox"], [role="switch"]')) continue; }} catch (_) {{ continue; }}
+            }}
+            const firstLine = clean((el.innerText || '').split(/\r?\n/)[0] || '');
+            const aria = clean(el.getAttribute('aria-label') || el.getAttribute('title') || '');
+            if ((firstLine && firstLine.includes(targetLabel)) || (aria && aria.includes(targetLabel))) {{ hit = el; break; }}
+          }}
+        }}
+        if (hit) {{
+          const toggle = hit.matches('input[type="checkbox"], [role="switch"]') ? hit : hit.querySelector('input[type="checkbox"], [role="switch"]');
+          if (toggle) {{ toggle.click(); return JSON.stringify({{ ok: true, method: 'click_toggle', label: targetLabel }}); }}
+          hit.click();
+          return JSON.stringify({{ ok: true, method: 'click_label', label: targetLabel }});
         }}
       }}
     }}
@@ -2699,56 +2864,113 @@ pub const RELAY_READ_SECTION_VIEW_JS: &str = r####"(() => {
       return true;
     };
     const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
-    const root = document.querySelector('main, [role="main"]') || document.body;
+    const winH = window.innerHeight || 800;
+
+    const dialogs = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]'))
+      .filter((d) => isVis(d, 220, 160))
+      .sort((a, b) => (b.getBoundingClientRect().width * b.getBoundingClientRect().height) - (a.getBoundingClientRect().width * a.getBoundingClientRect().height));
+    const activeDialog = dialogs[0] || null;
+    const root = activeDialog || document.querySelector('main, [role="main"]') || document.body;
+
+    const tabs = [];
+    const seenTabs = new Set();
+    for (const t of root.querySelectorAll('[role="tab"], [role="tablist"] button, [role="tablist"] a, nav button, nav a, aside button, aside a')) {
+      if (!isVis(t, 28, 22)) continue;
+      const r = t.getBoundingClientRect();
+      if (r.top > winH - 76 && !activeDialog) continue;
+      const label = clean((t.innerText || '').split(/\r?\n/)[0] || t.getAttribute('aria-label') || '').slice(0, 32);
+      if (!label || label.length < 2 || /^(?:关闭|Close|×|✕)$/i.test(label)) continue;
+      const key = label.toLowerCase();
+      if (seenTabs.has(key)) continue;
+      seenTabs.add(key);
+      let href = '';
+      if (t.tagName === 'A' && t.getAttribute('href')) {
+        try { const u = new URL(t.getAttribute('href'), location.origin); if (u.hostname === 'muse.ai' || u.hostname.endsWith('.muse.ai')) href = u.href; } catch (_) {}
+      }
+      const active = t.getAttribute('aria-selected') === 'true' || t.getAttribute('aria-current') === 'page' || t.getAttribute('data-state') === 'active' || t.getAttribute('data-active') === 'true';
+      tabs.push({ label, href, active });
+      if (tabs.length >= 14) break;
+    }
+
     const items = [];
     const seen = new Set();
-    const cardEls = Array.from(root.querySelectorAll('a[href], [role="listitem"], [role="button"], article, section > div, li'));
-    for (const el of cardEls) {
-      if (!isVis(el, 60, 28)) continue;
-      if (el.closest('nav, aside, header, footer')) continue;
-      const r = el.getBoundingClientRect();
-      if (r.height > 260) continue;
-      const lines = (el.innerText || '').split(/\r?\n/).map(clean).filter(Boolean);
+    for (const el of root.querySelectorAll('a[href], [role="listitem"], [role="switch"], input[type="checkbox"], [role="button"], article, section > div, li, label')) {
+      if (!isVis(el, 48, 24)) continue;
+      if (!activeDialog && el.closest('nav, aside, header, footer')) continue;
+      if (activeDialog && el.closest('[role="tablist"]')) continue;
+      const row = (el.matches('input[type="checkbox"], [role="switch"]') && el.parentElement) ? (el.closest('label, li, [role="listitem"], div') || el.parentElement) : el;
+      const r = row.getBoundingClientRect();
+      if (r.height < 24 || r.height > 260) continue;
+      const lines = (row.innerText || '').split(/\r?\n/).map(clean).filter(Boolean);
       if (lines.length === 0) continue;
       const title = lines[0].slice(0, 80);
-      if (title.length < 2) continue;
+      if (title.length < 2 || /^(?:关闭|Close|×|✕)$/i.test(title)) continue;
+      if (seenTabs.has(title.toLowerCase()) && !row.querySelector('input[type="checkbox"], [role="switch"]')) continue;
       const subtitle = lines.slice(1, 4).join(' · ').slice(0, 160);
       let href = '';
-      const linkEl = el.tagName === 'A' ? el : el.querySelector('a[href]');
+      const linkEl = row.tagName === 'A' ? row : row.querySelector('a[href]');
       if (linkEl) {
-        try {
-          const u = new URL(linkEl.getAttribute('href') || '', location.origin);
-          if (u.hostname === 'muse.ai' || u.hostname.endsWith('.muse.ai')) href = u.href;
-        } catch (_) {}
+        try { const u = new URL(linkEl.getAttribute('href') || '', location.origin); if (u.hostname === 'muse.ai' || u.hostname.endsWith('.muse.ai')) href = u.href; } catch (_) {}
       }
-      const toggle = el.querySelector('input[type="checkbox"], [role="switch"]');
+      const toggle = row.matches('input[type="checkbox"], [role="switch"]') ? row : row.querySelector('input[type="checkbox"], [role="switch"]');
       const isToggle = Boolean(toggle);
       const checked = isToggle ? Boolean(toggle.checked || toggle.getAttribute('aria-checked') === 'true') : false;
       const key = (title + '|' + href).toLowerCase();
       if (seen.has(key)) continue;
-      if (el.querySelectorAll('a[href]').length > 2 && !href) continue;
+      if (row.querySelectorAll('a[href]').length > 2 && !href) continue;
       seen.add(key);
       items.push({ title, subtitle, href, isToggle, checked });
-      if (items.length >= 30) break;
+      if (items.length >= 32) break;
     }
+
     const actions = [];
     const seenAct = new Set();
     for (const btn of root.querySelectorAll('button, [role="button"]')) {
       if (!isVis(btn, 28, 22)) continue;
-      if (btn.closest('nav, aside')) continue;
+      if (!activeDialog && btn.closest('nav, aside')) continue;
+      if (btn.closest('[role="tablist"]')) continue;
       const label = clean(btn.innerText || btn.getAttribute('aria-label') || '').slice(0, 36);
-      if (!label || label.length < 2 || seenAct.has(label.toLowerCase())) continue;
+      if (!label || label.length < 2 || /^(?:关闭|Close|×|✕)$/i.test(label)) continue;
+      if (seenAct.has(label.toLowerCase()) || seenTabs.has(label.toLowerCase())) continue;
       seenAct.add(label.toLowerCase());
       actions.push({ label });
       if (actions.length >= 10) break;
     }
-    const summaryText = (root.innerText || '').split(/\r?\n/).map(clean).filter((l) => l.length >= 2).slice(0, 24).join('\n').slice(0, 1400);
+
+    const navTabs = [];
+    const seenNav = new Set();
+    const NAV_RE = /^(?:对话|主聊|空间|Spaces|工作台|电脑|Computer|邮件|收件箱|Inbox|Mail|媒体|视频|Media|应用|插件|工具|连接|Apps|Tools|设置|Settings)$/i;
+    for (const el of document.querySelectorAll('nav a, nav button, aside a, aside button, [role="navigation"] a, [role="navigation"] button, a[href^="/"]')) {
+      if (!isVis(el, 18, 18)) continue;
+      const hrefRaw = el.getAttribute('href') || '';
+      let fullHref = '', pathname = '';
+      if (hrefRaw && !hrefRaw.startsWith('#') && !hrefRaw.startsWith('javascript:')) {
+        try { const u = new URL(hrefRaw, location.origin); if (u.hostname === 'muse.ai' || u.hostname.endsWith('.muse.ai')) { fullHref = u.href; pathname = (u.pathname || '/').replace(/\/+$/, '') || '/'; } } catch (_) {}
+      }
+      const label = clean((el.innerText || '').split(/\r?\n/)[0] || el.getAttribute('aria-label') || el.getAttribute('title') || '').slice(0, 28);
+      const isKnown = /^\/(?:spaces|settings|inbox|mail|media|apps|tools|computer|files|memory)$/.test(pathname);
+      if (!NAV_RE.test(label) && !isKnown) continue;
+      if (pathname === '/' || /^(?:对话|主聊)$/i.test(label)) continue;
+      const key = (pathname || label).toLowerCase();
+      if (seenNav.has(key)) continue;
+      seenNav.add(key);
+      navTabs.push({ label: label || pathname.replace(/^\//, ''), href: fullHref, pathname, active: pathname && location.pathname.startsWith(pathname) });
+      if (navTabs.length >= 10) break;
+    }
+
+    const summaryText = (root.innerText || '').split(/\r?\n/).map(clean).filter((l) => l.length >= 2).slice(0, 28).join('\n').slice(0, 1600);
+    const headingEl = activeDialog ? activeDialog.querySelector('h1, h2, h3') : document.querySelector('main h1, main h2');
+    const viewTitle = clean((headingEl && headingEl.innerText) || document.title || 'Muse').replace(/\s*[-|·]\s*Muse.*$/i, '').trim() || 'Muse';
+
     return JSON.stringify({
       ok: true,
-      title: (document.title || 'Muse').replace(/\s*[-|·]\s*Muse.*$/i, '').trim() || 'Muse',
+      isDialog: Boolean(activeDialog),
+      title: viewTitle,
       url: location.href,
+      tabs,
       items,
       actions,
+      navTabs,
       summaryText,
     });
   } catch (err) {

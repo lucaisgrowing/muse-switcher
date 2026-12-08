@@ -156,8 +156,50 @@ input, textarea, select {
   gap: 5px;
   font-size: 11px;
   font-weight: 600;
-  color: var(--text-muted);
+  color: var(--text-sub);
   white-space: nowrap;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  cursor: pointer;
+  box-shadow: var(--shadow-sm);
+  transition: transform 100ms var(--ease-out), border-color 120ms;
+}
+.brand-status-pill:active { transform: scale(0.94); }
+.brand-status-pill.active {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.sub-tabs {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 0 0 10px;
+  scrollbar-width: none;
+  touch-action: pan-x;
+}
+.sub-tabs::-webkit-scrollbar { display: none; }
+.sub-tab {
+  flex-shrink: 0;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-sub);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 12.5px;
+  font-weight: 630;
+  cursor: pointer;
+  box-shadow: var(--shadow-sm);
+  transition: transform 100ms var(--ease-out), background 120ms, color 120ms;
+}
+.sub-tab:active { transform: scale(0.95); }
+.sub-tab.active {
+  background: var(--primary);
+  border-color: transparent;
+  color: #ffffff;
 }
 .brand-gh-link {
   width: 24px;

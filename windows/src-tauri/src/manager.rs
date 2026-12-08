@@ -3360,15 +3360,24 @@ impl AppManager {
         let mut obj = Self::eval_json(&wv, muse_scripts::RELAY_LIST_THREADS_JS)
           .await
           .unwrap_or_else(|| json!({}));
-        let t_count = obj.get("threads").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
-        if t_count <= 1 {
-          if let Some(tog) = Self::eval_json(&wv, muse_scripts::RELAY_TOGGLE_SIDEBAR_JS).await {
-            if tog.get("clicked").and_then(|v| v.as_bool()) == Some(true) {
-              tokio::time::sleep(Duration::from_millis(380)).await;
+        let need_open = obj
+          .get("threads")
+          .and_then(|v| v.as_array())
+          .map(|a| a.is_empty() || (a.len() == 1 && a[0].get("isSideChat").and_then(|b| b.as_bool()) != Some(true)))
+          .unwrap_or(true);
+        if need_open {
+          if let Some(op) = Self::eval_json(&wv, muse_scripts::RELAY_OPEN_SIDE_CHATS_JS).await {
+            if op.get("clicked").and_then(|v| v.as_bool()) == Some(true) {
+              tokio::time::sleep(Duration::from_millis(550)).await;
               if let Some(o2) = Self::eval_json(&wv, muse_scripts::RELAY_LIST_THREADS_JS).await {
                 obj = o2;
               }
-              let _ = Self::eval_json(&wv, muse_scripts::RELAY_TOGGLE_SIDEBAR_JS).await;
+              if obj.get("threads").and_then(|v| v.as_array()).map(|a| a.is_empty()).unwrap_or(true) {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                if let Some(o3) = Self::eval_json(&wv, muse_scripts::RELAY_LIST_THREADS_JS).await {
+                  obj = o3;
+                }
+              }
             }
           }
         }
@@ -3379,6 +3388,7 @@ impl AppManager {
           "title": obj.get("title").and_then(|v| v.as_str()).unwrap_or("Muse"),
           "threads": obj.get("threads").cloned().unwrap_or_else(|| json!([])),
           "navTabs": obj.get("navTabs").cloned().unwrap_or_else(|| json!([])),
+          "newSideChatLabel": obj.get("newSideChatLabel").and_then(|v| v.as_str()).unwrap_or(""),
         }))
       }
 
@@ -3394,9 +3404,9 @@ impl AppManager {
           .and_then(|v| v.get("ok").and_then(|b| b.as_bool()))
           .unwrap_or(false);
         if !ok_click {
-          if let Some(tog) = Self::eval_json(&wv, muse_scripts::RELAY_TOGGLE_SIDEBAR_JS).await {
-            if tog.get("clicked").and_then(|v| v.as_bool()) == Some(true) {
-              tokio::time::sleep(Duration::from_millis(360)).await;
+          if let Some(op) = Self::eval_json(&wv, muse_scripts::RELAY_OPEN_SIDE_CHATS_JS).await {
+            if op.get("clicked").and_then(|v| v.as_bool()) == Some(true) {
+              tokio::time::sleep(Duration::from_millis(500)).await;
               ok_click = Self::eval_json(&wv, &click_js)
                 .await
                 .and_then(|v| v.get("ok").and_then(|b| b.as_bool()))
@@ -3458,29 +3468,39 @@ impl AppManager {
             tokio::time::sleep(Duration::from_millis(900)).await;
           }
           "chat" => {
+            let _ = Self::eval_json(&wv, muse_scripts::RELAY_CLOSE_OVERLAY_JS).await;
             if cur_url.contains("/spaces") || cur_url.contains("/settings") {
               let _ = wv.navigate(Url::parse("https://muse.ai/").unwrap());
-              tokio::time::sleep(Duration::from_millis(900)).await;
+              tokio::time::sleep(Duration::from_millis(850)).await;
             }
           }
           "spaces" => {
+            let _ = Self::eval_json(&wv, muse_scripts::RELAY_CLOSE_OVERLAY_JS).await;
             if !cur_url.contains("/spaces") {
               let js = muse_scripts::build_relay_click_item_js(Some("https://muse.ai/spaces"), Some("Spaces"));
               let _ = Self::eval_json(&wv, &js).await;
-              tokio::time::sleep(Duration::from_millis(950)).await;
+              tokio::time::sleep(Duration::from_millis(900)).await;
             }
           }
           "settings" => {
-            if !cur_url.contains("/settings") {
-              let js = muse_scripts::build_relay_click_item_js(Some("https://muse.ai/settings"), Some("设置"));
-              let _ = Self::eval_json(&wv, &js).await;
-              tokio::time::sleep(Duration::from_millis(950)).await;
+            if let Some(op) = Self::eval_json(&wv, muse_scripts::RELAY_OPEN_MUSE_SETTINGS_JS).await {
+              if op.get("needsSecondClick").and_then(|v| v.as_bool()) == Some(true) {
+                tokio::time::sleep(Duration::from_millis(420)).await;
+                let ok1 = Self::eval_json(&wv, &muse_scripts::build_relay_click_item_js(None, Some("设置")))
+                  .await
+                  .and_then(|v| v.get("ok").and_then(|b| b.as_bool()))
+                  .unwrap_or(false);
+                if !ok1 {
+                  let _ = Self::eval_json(&wv, &muse_scripts::build_relay_click_item_js(None, Some("Settings"))).await;
+                }
+              }
             }
+            tokio::time::sleep(Duration::from_millis(750)).await;
           }
           "openitem" => {
             let js = muse_scripts::build_relay_click_item_js(custom_url, click_label);
             let _ = Self::eval_json(&wv, &js).await;
-            tokio::time::sleep(Duration::from_millis(900)).await;
+            tokio::time::sleep(Duration::from_millis(700)).await;
           }
           _ => {
             if let Some(u_str) = custom_url {
@@ -3488,7 +3508,7 @@ impl AppManager {
                 if let Some(host) = u.host_str() {
                   if host == "muse.ai" || host.ends_with(".muse.ai") {
                     let _ = wv.navigate(u);
-                    tokio::time::sleep(Duration::from_millis(900)).await;
+                    tokio::time::sleep(Duration::from_millis(850)).await;
                   }
                 }
               }
@@ -3502,10 +3522,13 @@ impl AppManager {
         Ok(json!({
           "accountId": acc_id,
           "section": section,
+          "isDialog": view_obj.get("isDialog").and_then(|v| v.as_bool()).unwrap_or(false),
           "title": view_obj.get("title").and_then(|v| v.as_str()).unwrap_or("Muse"),
           "url": view_obj.get("url").and_then(|v| v.as_str()).unwrap_or(&url_str),
+          "tabs": view_obj.get("tabs").cloned().unwrap_or_else(|| json!([])),
           "items": view_obj.get("items").cloned().unwrap_or_else(|| json!([])),
           "actions": view_obj.get("actions").cloned().unwrap_or_else(|| json!([])),
+          "navTabs": view_obj.get("navTabs").cloned().unwrap_or_else(|| json!([])),
           "summaryText": view_obj.get("summaryText").and_then(|v| v.as_str()).unwrap_or(""),
         }))
       }

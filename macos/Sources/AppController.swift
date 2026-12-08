@@ -3671,16 +3671,20 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         var raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayListThreadsJs)) as? String ?? "{}"
         var obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
         var threads = (obj["threads"] as? [[String: Any]]) ?? []
-        if threads.count <= 1 {
-          // Sidebar/drawer may be collapsed on Muse web; briefly peek it to list side chats
-          let togRaw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayToggleSidebarJs)) as? String ?? "{}"
-          let togObj = (try? JSONSerialization.jsonObject(with: Data(togRaw.utf8)) as? [String: Any]) ?? [:]
-          if (togObj["clicked"] as? Bool) == true {
-            try? await Task.sleep(nanoseconds: 380_000_000)
+        if threads.isEmpty || (threads.count == 1 && ((threads.first?["isSideChat"] as? Bool) != true)) {
+          let openRaw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayOpenSideChatsJs)) as? String ?? "{}"
+          let openObj = (try? JSONSerialization.jsonObject(with: Data(openRaw.utf8)) as? [String: Any]) ?? [:]
+          if (openObj["clicked"] as? Bool) == true {
+            try? await Task.sleep(nanoseconds: 550_000_000)
             raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayListThreadsJs)) as? String ?? "{}"
             obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
             threads = (obj["threads"] as? [[String: Any]]) ?? []
-            _ = try? await entry.webView.evaluateJavaScript(MuseScripts.relayToggleSidebarJs)
+            if threads.isEmpty {
+              try? await Task.sleep(nanoseconds: 500_000_000)
+              raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayListThreadsJs)) as? String ?? "{}"
+              obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
+              threads = (obj["threads"] as? [[String: Any]]) ?? []
+            }
           }
         }
         return (true, [
@@ -3689,6 +3693,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           "title": (obj["title"] as? String) ?? "Muse",
           "threads": threads,
           "navTabs": (obj["navTabs"] as? [[String: Any]]) ?? [],
+          "newSideChatLabel": (obj["newSideChatLabel"] as? String) ?? "",
         ], nil)
 
       case "relay.selectThread":
@@ -3703,10 +3708,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         var raw = (try? await entry.webView.evaluateJavaScript(clickJs)) as? String ?? "{}"
         var res = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
         if (res["ok"] as? Bool) != true {
-          let togRaw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayToggleSidebarJs)) as? String ?? "{}"
-          let togObj = (try? JSONSerialization.jsonObject(with: Data(togRaw.utf8)) as? [String: Any]) ?? [:]
-          if (togObj["clicked"] as? Bool) == true {
-            try? await Task.sleep(nanoseconds: 360_000_000)
+          let openRaw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayOpenSideChatsJs)) as? String ?? "{}"
+          let openObj = (try? JSONSerialization.jsonObject(with: Data(openRaw.utf8)) as? [String: Any]) ?? [:]
+          if (openObj["clicked"] as? Bool) == true {
+            try? await Task.sleep(nanoseconds: 500_000_000)
             raw = (try? await entry.webView.evaluateJavaScript(clickJs)) as? String ?? "{}"
             res = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
           }
@@ -3750,34 +3755,41 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           entry.webView.reload()
           try? await Task.sleep(nanoseconds: 900_000_000)
         case "chat":
+          _ = try? await entry.webView.evaluateJavaScript(MuseScripts.relayCloseOverlayJs)
           let curUrl = entry.webView.url?.absoluteString ?? ""
           if curUrl.contains("/spaces") || curUrl.contains("/settings") {
             entry.webView.load(URLRequest(url: URL(string: "https://muse.ai/")!))
-            try? await Task.sleep(nanoseconds: 900_000_000)
+            try? await Task.sleep(nanoseconds: 850_000_000)
           }
         case "spaces":
+          _ = try? await entry.webView.evaluateJavaScript(MuseScripts.relayCloseOverlayJs)
           let curPath = entry.webView.url?.path ?? ""
           if !curPath.hasPrefix("/spaces") {
             let js = MuseScripts.buildRelayClickItemJs(href: "https://muse.ai/spaces", label: "Spaces")
             _ = try? await entry.webView.evaluateJavaScript(js)
-            try? await Task.sleep(nanoseconds: 950_000_000)
+            try? await Task.sleep(nanoseconds: 900_000_000)
           }
         case "settings":
-          let curPath = entry.webView.url?.path ?? ""
-          if !curPath.hasPrefix("/settings") {
-            let js = MuseScripts.buildRelayClickItemJs(href: "https://muse.ai/settings", label: "设置")
-            _ = try? await entry.webView.evaluateJavaScript(js)
-            try? await Task.sleep(nanoseconds: 950_000_000)
+          let openRaw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayOpenMuseSettingsJs)) as? String ?? "{}"
+          let openObj = (try? JSONSerialization.jsonObject(with: Data(openRaw.utf8)) as? [String: Any]) ?? [:]
+          if (openObj["needsSecondClick"] as? Bool) == true {
+            try? await Task.sleep(nanoseconds: 420_000_000)
+            let r1 = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildRelayClickItemJs(href: nil, label: "设置"))) as? String ?? "{}"
+            let o1 = (try? JSONSerialization.jsonObject(with: Data(r1.utf8)) as? [String: Any]) ?? [:]
+            if (o1["ok"] as? Bool) != true {
+              _ = try? await entry.webView.evaluateJavaScript(MuseScripts.buildRelayClickItemJs(href: nil, label: "Settings"))
+            }
           }
+          try? await Task.sleep(nanoseconds: 750_000_000)
         case "openitem":
           let js = MuseScripts.buildRelayClickItemJs(href: customUrl, label: clickLabel)
           _ = try? await entry.webView.evaluateJavaScript(js)
-          try? await Task.sleep(nanoseconds: 900_000_000)
+          try? await Task.sleep(nanoseconds: 700_000_000)
         default:
           if let uStr = customUrl, let u = URL(string: uStr),
              let host = u.host?.lowercased(), host == "muse.ai" || host.hasSuffix(".muse.ai") {
             entry.webView.load(URLRequest(url: u))
-            try? await Task.sleep(nanoseconds: 900_000_000)
+            try? await Task.sleep(nanoseconds: 850_000_000)
           }
         }
         let viewRaw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayReadSectionViewJs)) as? String ?? "{}"
@@ -3785,10 +3797,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         return (true, [
           "accountId": accId,
           "section": section,
+          "isDialog": (viewObj["isDialog"] as? Bool) ?? false,
           "title": (viewObj["title"] as? String) ?? "Muse",
           "url": (viewObj["url"] as? String) ?? (entry.webView.url?.absoluteString ?? "https://muse.ai/"),
+          "tabs": (viewObj["tabs"] as? [[String: Any]]) ?? [],
           "items": (viewObj["items"] as? [[String: Any]]) ?? [],
           "actions": (viewObj["actions"] as? [[String: Any]]) ?? [],
+          "navTabs": (viewObj["navTabs"] as? [[String: Any]]) ?? [],
           "summaryText": (viewObj["summaryText"] as? String) ?? "",
         ], nil)
 
