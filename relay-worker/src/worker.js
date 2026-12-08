@@ -1,0 +1,170 @@
+/**
+ * Muse Switcher E2EE WebSocket Relay (Cloudflare Worker + Durable Objects)
+ *
+ * Security model:
+ * - Zero plaintext visibility: desktop host and mobile clients encrypt all RPC payloads
+ *   locally using AES-256-GCM with the key embedded in the pairing QR code fragment (#key=...).
+ * - This worker only routes opaque encrypted frames between `host` and `client` sockets
+ *   inside the same `roomId` Durable Object.
+ */
+
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type",
+};
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (request.method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: CORS_HEADERS });
+    }
+    if (url.pathname === "/health" || url.pathname === "/") {
+      return new Response(
+        JSON.stringify({ ok: true, service: "muse-switcher-relay", version: 1 }),
+        { status: 200, headers: { "Content-Type": "application/json", ...CORS_HEADERS } }
+      );
+    }
+    if (url.pathname === "/ws") {
+      const room = (url.searchParams.get("room") || "").trim();
+      const role = (url.searchParams.get("role") || "client").trim();
+      if (!/^[a-zA-Z0-9_-]{12,64}$/.test(room)) {
+        return new Response("Invalid room id", { status: 400, headers: CORS_HEADERS });
+      }
+      if (role !== "host" && role !== "client") {
+        return new Response("Invalid role", { status: 400, headers: CORS_HEADERS });
+      }
+      if ((request.headers.get("Upgrade") || "").toLowerCase() !== "websocket") {
+        return new Response("Expected WebSocket upgrade", { status: 426, headers: CORS_HEADERS });
+      }
+      const id = env.RELAY_ROOM.idFromName(room);
+      const stub = env.RELAY_ROOM.get(id);
+      return stub.fetch(request);
+    }
+    return new Response("Not Found", { status: 404, headers: CORS_HEADERS });
+  },
+};
+
+export class RelayRoom {
+  constructor(state) {
+    this.state = state;
+  }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+    const role = url.searchParams.get("role") === "host" ? "host" : "client";
+
+    const pair = new WebSocketPair();
+    const [clientSide, serverSide] = Object.values(pair);
+
+    // If a new desktop host connects, replace stale host sockets in this room
+    if (role === "host") {
+      for (const oldHost of this.state.getWebSockets("host")) {
+        try {
+          oldHost.close(1000, "replaced_by_new_host");
+        } catch (_) {}
+      }
+    }
+
+    this.state.acceptWebSocket(serverSide, [role]);
+
+    const hosts = this.state.getWebSockets("host");
+    const clients = this.state.getWebSockets("client");
+
+    // Inform newly joined socket of current room presence
+    this.safeSend(serverSide, {
+      type: "presence",
+      hostOnline: hosts.length > 0,
+      clients: clients.length,
+    });
+
+    // Notify opposite side about presence change
+    if (role === "host") {
+      for (const c of clients) {
+        this.safeSend(c, { type: "presence", hostOnline: true, clients: clients.length });
+      }
+    } else {
+      for (const h of hosts) {
+        this.safeSend(h, { type: "presence", hostOnline: true, clients: clients.length });
+      }
+    }
+
+    return new Response(null, { status: 101, webSocket: clientSide });
+  }
+
+  async webSocketMessage(ws, message) {
+    const raw = typeof message === "string" ? message : new TextDecoder().decode(message);
+    if (raw.length > 512 * 1024) {
+      this.safeSend(ws, { type: "error", message: "frame_too_large" });
+      return;
+    }
+
+    let parsed = null;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (_) {
+      return;
+    }
+
+    const tags = this.state.getTags(ws);
+    const role = tags.includes("host") ? "host" : "client";
+    const hosts = this.state.getWebSockets("host");
+    const clients = this.state.getWebSockets("client");
+
+    if (parsed && parsed.type === "ping") {
+      this.safeSend(ws, {
+        type: "pong",
+        hostOnline: hosts.length > 0,
+        clients: clients.length,
+        ts: Date.now(),
+      });
+      return;
+    }
+
+    // Forward opaque E2EE envelopes between desktop host and mobile clients
+    if (role === "client") {
+      if (hosts.length === 0) {
+        this.safeSend(ws, {
+          type: "error",
+          id: parsed && parsed.id ? parsed.id : null,
+          message: "host_offline",
+        });
+        return;
+      }
+      for (const h of hosts) {
+        try {
+          h.send(raw);
+        } catch (_) {}
+      }
+    } else {
+      for (const c of clients) {
+        try {
+          c.send(raw);
+        } catch (_) {}
+      }
+    }
+  }
+
+  async webSocketClose(ws) {
+    this.broadcastPresence(ws);
+  }
+
+  async webSocketError(ws) {
+    this.broadcastPresence(ws);
+  }
+
+  broadcastPresence(closingWs) {
+    const hosts = this.state.getWebSockets("host").filter((s) => s !== closingWs);
+    const clients = this.state.getWebSockets("client").filter((s) => s !== closingWs);
+    const payload = { type: "presence", hostOnline: hosts.length > 0, clients: clients.length };
+    for (const h of hosts) this.safeSend(h, payload);
+    for (const c of clients) this.safeSend(c, payload);
+  }
+
+  safeSend(ws, obj) {
+    try {
+      ws.send(JSON.stringify(obj));
+    } catch (_) {}
+  }
+}

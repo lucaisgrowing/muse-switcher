@@ -1,0 +1,17 @@
+{
+  "name": "Muse Switcher Mobile",
+  "short_name": "Muse Relay",
+  "description": "随时在手机上连接电脑端 Muse Switcher 的多个 Meta Muse 账号与群聊",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f6f7f9",
+  "theme_color": "#f6f7f9",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

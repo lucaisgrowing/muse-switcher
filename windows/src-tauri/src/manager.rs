@@ -71,6 +71,7 @@ struct InnerState {
   group_context_synced: HashMap<String, String>,
   downloads: Vec<DownloadItemRecord>,
   pending_dl_by_url: HashMap<String, VecDeque<(String, PathBuf)>>,
+  relay_state: RelayState,
 }
 
 pub struct AppManager {
@@ -120,6 +121,7 @@ impl AppManager {
         group_context_synced: HashMap::new(),
         downloads: Vec::new(),
         pending_dl_by_url: HashMap::new(),
+        relay_state: RelayState::idle(17420),
       }),
     }
   }
@@ -183,6 +185,7 @@ impl AppManager {
       skills_dir: st.skills_dir.to_string_lossy().to_string(),
       update_state: st.update_state.clone(),
       downloads: st.downloads.clone(),
+      relay_state: st.relay_state.clone(),
     }
   }
 
@@ -900,9 +903,15 @@ impl AppManager {
   }
 
   pub async fn run_startup_tasks(self: &Arc<Self>, app: &AppHandle) {
-    let active = self.inner.lock().await.active_account_id.clone();
+    let (active, relay_cfg) = {
+      let st = self.inner.lock().await;
+      (st.active_account_id.clone(), st.store.settings.relay.clone())
+    };
     if let Some(aid) = active {
       let _ = self.ensure_account_view(app, &aid, true).await;
+    }
+    if relay_cfg.enabled {
+      crate::relay::apply_relay_config(Arc::clone(self), app.clone(), relay_cfg);
     }
 
     // 5s live probe loop (foreground + lightweight background needs_auth check)
@@ -1581,6 +1590,52 @@ impl AppManager {
           st.downloads.retain(|d| d.status == "downloading");
         }
         Ok(serde_json::to_value(self.emit_snapshot(app).await).unwrap())
+      }
+
+      "updateRelayConfig" => {
+        let cfg = {
+          let mut st = self.inner.lock().await;
+          if let Some(en) = arg0.get("enabled").and_then(|v| v.as_bool()) {
+            st.store.settings.relay.enabled = en;
+          }
+          if let Some(p) = arg0.get("port").and_then(|v| v.as_u64()) {
+            if (1024..=65535).contains(&p) {
+              st.store.settings.relay.port = p as u16;
+            }
+          }
+          if let Some(u) = arg0.get("relayUrl").and_then(|v| v.as_str()) {
+            st.store.settings.relay.relay_url = u.trim().to_string();
+          }
+          if let Some(m) = arg0.get("mobileBaseUrl").and_then(|v| v.as_str()) {
+            let trimmed = m.trim();
+            st.store.settings.relay.mobile_base_url = if trimmed.is_empty() {
+              "https://lucaisgrowing.github.io/muse-switcher/mobile/".into()
+            } else {
+              trimmed.to_string()
+            };
+          }
+          st.notice = Some(if st.store.settings.relay.enabled {
+            "已开启手机互联（Muse Relay）".into()
+          } else {
+            "已关闭手机互联".into()
+          });
+          st.store.settings.relay.clone()
+        };
+        crate::relay::apply_relay_config(Arc::clone(self), app.clone(), cfg);
+        Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
+      }
+
+      "resetRelaySecrets" => {
+        let cfg = {
+          let mut st = self.inner.lock().await;
+          st.store.settings.relay.token = generate_random_hex(16);
+          st.store.settings.relay.room_id = generate_random_hex(12);
+          st.store.settings.relay.e2ee_key = generate_relay_e2ee_key();
+          st.notice = Some("已重置配对密钥，旧设备需重新扫码配对".into());
+          st.store.settings.relay.clone()
+        };
+        crate::relay::apply_relay_config(Arc::clone(self), app.clone(), cfg);
+        Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
       }
 
       "injectTextToActiveMuse" => {
@@ -3041,5 +3096,336 @@ impl AppManager {
     }
     self.update_msg(app, group_id, msg_id, Some("error"), Some(String::new()), Some(Some("等待回复超时".into())), true).await;
     None
+  }
+
+  pub async fn set_relay_state(&self, app: &AppHandle, next: RelayState) {
+    {
+      let mut st = self.inner.lock().await;
+      st.relay_state = next;
+    }
+    self.emit_snapshot(app).await;
+  }
+
+  pub async fn update_relay_state<F>(&self, app: &AppHandle, f: F)
+  where
+    F: FnOnce(&mut RelayState),
+  {
+    {
+      let mut st = self.inner.lock().await;
+      f(&mut st.relay_state);
+    }
+    self.emit_snapshot(app).await;
+  }
+
+  pub async fn handle_relay_rpc(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    method: &str,
+    params: Value,
+  ) -> Result<Value, String> {
+    match method {
+      "relay.snapshot" => {
+        let st = self.inner.lock().await;
+        let acc_list: Vec<Value> = st
+          .store
+          .accounts
+          .iter()
+          .map(|acc| {
+            json!({
+              "id": acc.id,
+              "alias": acc.alias,
+              "email": acc.email,
+              "avatarUrl": acc.avatar_url,
+              "authState": acc.auth_state,
+              "botState": st.account_bot_states.get(&acc.id).cloned().unwrap_or_else(|| "idle".into()),
+              "quotaText": acc.quota_text,
+              "quotaPercent": acc.quota_percent,
+              "quotaDetail": acc.quota_detail,
+              "pinned": acc.pinned,
+              "tags": acc.tags,
+              "warm": st.warm_pool.get(&acc.id).map(|w| w.ready).unwrap_or(false),
+            })
+          })
+          .collect();
+        let grp_list: Vec<Value> = st
+          .store
+          .group_chats
+          .iter()
+          .map(|g| {
+            let members: Vec<Value> = g
+              .members
+              .iter()
+              .map(|m| {
+                let name = if m.kind == "muse" {
+                  st.store.accounts.iter().find(|a| a.id == m.id).map(|a| a.alias.clone()).unwrap_or_else(|| "Muse".into())
+                } else {
+                  st.store.external_agents.iter().find(|e| e.id == m.id).map(|e| e.name.clone()).unwrap_or_else(|| m.id.clone())
+                };
+                json!({ "kind": m.kind, "id": m.id, "name": name })
+              })
+              .collect();
+            let last_preview: String = g
+              .messages
+              .last()
+              .map(|m| m.content.trim().chars().take(80).collect())
+              .unwrap_or_default();
+            json!({
+              "id": g.id,
+              "name": g.name,
+              "workflowMode": g.workflow_mode,
+              "members": members,
+              "messageCount": g.messages.len(),
+              "lastPreview": last_preview,
+            })
+          })
+          .collect();
+        let qp_list: Vec<Value> = st
+          .store
+          .quick_prompts
+          .iter()
+          .map(|qp| json!({ "id": qp.id, "label": qp.label, "content": qp.content }))
+          .collect();
+        let host_name = std::env::var("COMPUTERNAME")
+          .or_else(|_| std::env::var("HOSTNAME"))
+          .unwrap_or_else(|_| "Windows PC".into());
+        Ok(json!({
+          "hostName": host_name,
+          "platform": "win32",
+          "appVersion": st.update_state.current_version,
+          "activeAccountId": st.active_account_id,
+          "accounts": acc_list,
+          "groups": grp_list,
+          "quickPrompts": qp_list,
+          "ts": now_ms(),
+        }))
+      }
+
+      "relay.getChat" => {
+        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
+        let label = self.ensure_account_view(app, acc_id, false).await?;
+        let wv = app.get_webview(&label).ok_or("账号视图不可用")?;
+        let _ = wv.eval(muse_scripts::WAKE_GROUP_WEBVIEW_JS);
+        let obj = Self::eval_json(&wv, muse_scripts::RELAY_READ_CHAT_JS)
+          .await
+          .unwrap_or_else(|| json!({}));
+        let bot_state = self
+          .inner
+          .lock()
+          .await
+          .account_bot_states
+          .get(acc_id)
+          .cloned()
+          .unwrap_or_else(|| "idle".into());
+        let url_str = wv.url().ok().map(|u| u.to_string()).unwrap_or_else(|| "https://muse.ai/".into());
+        Ok(json!({
+          "accountId": acc_id,
+          "title": obj.get("title").and_then(|v| v.as_str()).unwrap_or("Muse"),
+          "url": obj.get("url").and_then(|v| v.as_str()).unwrap_or(&url_str),
+          "isGenerating": obj.get("isGenerating").and_then(|v| v.as_bool()).unwrap_or(bot_state == "working"),
+          "hasPendingApproval": obj.get("hasPendingApproval").and_then(|v| v.as_bool()).unwrap_or(bot_state == "needs_auth"),
+          "messages": obj.get("messages").cloned().unwrap_or_else(|| json!([])),
+        }))
+      }
+
+      "relay.sendChat" => {
+        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
+        let text = params.get("text").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if text.is_empty() {
+          return Err("消息内容不能为空".into());
+        }
+        let label = self.ensure_account_view(app, acc_id, false).await?;
+        let wv = app.get_webview(&label).ok_or("账号视图不可用")?;
+        let _ = wv.eval(muse_scripts::WAKE_GROUP_WEBVIEW_JS);
+        let overrides = self.inner.lock().await.store.site_adapter_overrides.clone();
+        let host = wv.url().ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_else(|| "muse.ai".into());
+        let adapter = resolve_adapter_for_host(&overrides, &host);
+        let job_id = format!("relay_{}", &uuid::Uuid::new_v4().to_string()[..8]);
+        let send_js = muse_scripts::build_group_send_js(&adapter, &job_id, text);
+        let mut ok_sent = false;
+        let mut last_err = "发送失败，请确认账号已登录且页面加载完成".to_string();
+        for attempt in 0..8 {
+          if let Some(v) = Self::eval_json(&wv, &send_js).await {
+            if v.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+              ok_sent = true;
+              break;
+            }
+            let st = v.get("status").and_then(|s| s.as_str()).unwrap_or("");
+            if let Some(e) = v.get("error").and_then(|s| s.as_str()) {
+              last_err = e.to_string();
+            }
+            if st != "no_composer" && st != "retry_soon" {
+              break;
+            }
+          }
+          if attempt < 7 {
+            tokio::time::sleep(Duration::from_millis(450)).await;
+          }
+        }
+        if !ok_sent {
+          return Err(last_err);
+        }
+        {
+          self.inner.lock().await.account_bot_states.insert(acc_id.to_string(), "working".into());
+        }
+        self.emit_snapshot(app).await;
+        Ok(json!({ "sent": true, "accountId": acc_id }))
+      }
+
+      "relay.newChat" => {
+        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
+        let label = self.ensure_account_view(app, acc_id, false).await?;
+        if let Some(wv) = app.get_webview(&label) {
+          let _ = wv.navigate(Url::parse("https://muse.ai/").unwrap());
+        }
+        Ok(json!({ "ok": true }))
+      }
+
+      "relay.approvePending" => {
+        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
+        let label = self
+          .inner
+          .lock()
+          .await
+          .warm_pool
+          .get(acc_id)
+          .map(|e| e.webview_label.clone())
+          .ok_or("该账号尚未预热")?;
+        let wv = app.get_webview(&label).ok_or("账号视图不可用")?;
+        let obj = Self::eval_json(&wv, muse_scripts::RELAY_APPROVE_PENDING_JS)
+          .await
+          .unwrap_or_else(|| json!({ "ok": true, "approved": false }));
+        if obj.get("approved").and_then(|v| v.as_bool()) == Some(true) {
+          self.inner.lock().await.account_bot_states.insert(acc_id.to_string(), "working".into());
+          self.emit_snapshot(app).await;
+        }
+        Ok(obj)
+      }
+
+      "relay.switchBest" => {
+        let current_id = params.get("currentAccountId").and_then(|v| v.as_str()).map(String::from);
+        let handoff = params.get("handoff").and_then(|v| v.as_bool()).unwrap_or(false);
+        let best = {
+          let st = self.inner.lock().await;
+          let mut cands: Vec<MuseAccountRecord> = st
+            .store
+            .accounts
+            .iter()
+            .filter(|a| a.auth_state != "logged_out" && (!handoff || Some(a.id.as_str()) != current_id.as_deref()))
+            .cloned()
+            .collect();
+          cands.sort_by(|a, b| {
+            let qa = evaluate_account_quota(a);
+            let qb = evaluate_account_quota(b);
+            qa.depleted
+              .cmp(&qb.depleted)
+              .then(qa.tier.cmp(&qb.tier))
+              .then(qa.effective_used_percent.cmp(&qb.effective_used_percent))
+          });
+          cands.into_iter().next().or_else(|| st.store.accounts.first().cloned())
+        }
+        .ok_or("暂无可用账号")?;
+
+        if handoff {
+          if let Some(src_id) = current_id {
+            let src_label = self.inner.lock().await.warm_pool.get(&src_id).map(|e| e.webview_label.clone());
+            if let Some(lbl) = src_label {
+              if let Some(src_wv) = app.get_webview(&lbl) {
+                if let Some(obj) = Self::eval_json(&src_wv, muse_scripts::RELAY_READ_CHAT_JS).await {
+                  if let Some(arr) = obj.get("messages").and_then(|v| v.as_array()) {
+                    let start = arr.len().saturating_sub(6);
+                    let tail: Vec<String> = arr[start..]
+                      .iter()
+                      .map(|m| {
+                        let role = if m.get("role").and_then(|v| v.as_str()) == Some("user") { "用户" } else { "Muse" };
+                        let txt: String = m.get("content").and_then(|v| v.as_str()).unwrap_or("").chars().take(600).collect();
+                        format!("[{role}] {txt}")
+                      })
+                      .collect();
+                    if !tail.is_empty() {
+                      let prompt = format!(
+                        "以下是我在上一个账号刚聊到一半的对话背景，请直接衔接继续：\n\n{}\n\n请先确认已理解上下文，准备继续下一步。",
+                        tail.join("\n")
+                      );
+                      if let Ok(dest_lbl) = self.ensure_account_view(app, &best.id, false).await {
+                        if let Some(dest_wv) = app.get_webview(&dest_lbl) {
+                          let js = muse_scripts::build_inject_composer_js(&prompt, false);
+                          let _ = Self::eval_json(&dest_wv, &js).await;
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        } else {
+          let _ = self.ensure_account_view(app, &best.id, false).await;
+        }
+        Ok(json!({ "accountId": best.id, "alias": best.alias }))
+      }
+
+      "relay.getGroup" => {
+        let gid = params.get("groupId").and_then(|v| v.as_str()).ok_or("缺少 groupId")?;
+        let st = self.inner.lock().await;
+        let g = st.store.group_chats.iter().find(|x| x.id == gid).ok_or("群聊不存在")?;
+        let members: Vec<Value> = g
+          .members
+          .iter()
+          .map(|m| {
+            let name = if m.kind == "muse" {
+              st.store.accounts.iter().find(|a| a.id == m.id).map(|a| a.alias.clone()).unwrap_or_else(|| "Muse".into())
+            } else {
+              st.store.external_agents.iter().find(|e| e.id == m.id).map(|e| e.name.clone()).unwrap_or_else(|| m.id.clone())
+            };
+            json!({ "kind": m.kind, "id": m.id, "name": name })
+          })
+          .collect();
+        let start = g.messages.len().saturating_sub(80);
+        let msgs: Vec<Value> = g.messages[start..]
+          .iter()
+          .map(|m| {
+            json!({
+              "id": m.id,
+              "role": m.role,
+              "senderName": m.sender_name,
+              "content": m.content,
+              "status": m.status,
+              "error": m.error,
+              "createdAtMs": m.created_at_ms,
+            })
+          })
+          .collect();
+        Ok(json!({
+          "id": g.id,
+          "name": g.name,
+          "workflowMode": g.workflow_mode,
+          "members": members,
+          "messageCount": g.messages.len(),
+          "lastPreview": "",
+          "messages": msgs,
+        }))
+      }
+
+      "relay.sendGroup" => {
+        let gid = params.get("groupId").and_then(|v| v.as_str()).ok_or("缺少 groupId")?;
+        let text = params.get("text").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if text.is_empty() {
+          return Err("消息内容不能为空".into());
+        }
+        let payload = json!({ "groupId": gid, "content": text });
+        let _ = Box::pin(self.dispatch(app, "sendGroupMessage", vec![payload])).await?;
+        Ok(json!({ "ok": true }))
+      }
+
+      "relay.refreshQuota" => {
+        let ids: Vec<String> = self.inner.lock().await.warm_pool.keys().cloned().collect();
+        for id in ids {
+          self.probe_account_view(app, &id).await;
+        }
+        Ok(json!({ "ok": true }))
+      }
+
+      _ => Err(format!("未知 Relay 指令：{method}")),
+    }
   }
 }

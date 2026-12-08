@@ -165,6 +165,13 @@ export interface MuseDesktopApi {
 
   checkForUpdates: (silent?: boolean) => Promise<ManagerSnapshot>;
   installUpdate: () => Promise<ManagerSnapshot>;
+  updateRelayConfig: (patch: {
+    enabled?: boolean;
+    port?: number;
+    relayUrl?: string;
+    mobileBaseUrl?: string;
+  }) => Promise<ManagerSnapshot>;
+  resetRelaySecrets: () => Promise<ManagerSnapshot>;
 }
 
 declare global {
@@ -287,5 +294,7 @@ export function createNativeMuseApi(): MuseDesktopApi {
 
     checkForUpdates: (silent) => invoke("checkForUpdates", Boolean(silent)),
     installUpdate: () => invoke("installUpdate"),
+    updateRelayConfig: (patch) => invoke("updateRelayConfig", patch),
+    resetRelaySecrets: () => invoke("resetRelaySecrets"),
   };
 }

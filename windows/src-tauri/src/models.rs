@@ -337,6 +337,100 @@ impl Default for WebDavConfig {
   }
 }
 
+pub fn generate_random_hex(byte_count: usize) -> String {
+  use rand::RngCore;
+  let mut buf = vec![0u8; byte_count];
+  rand::rngs::OsRng.fill_bytes(&mut buf);
+  buf.iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+pub fn generate_relay_e2ee_key() -> String {
+  use base64::Engine;
+  use rand::RngCore;
+  let mut buf = [0u8; 32];
+  rand::rngs::OsRng.fill_bytes(&mut buf);
+  base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(buf)
+}
+
+fn default_relay_port() -> u16 {
+  17420
+}
+fn default_relay_token() -> String {
+  generate_random_hex(16)
+}
+fn default_relay_room() -> String {
+  generate_random_hex(12)
+}
+fn default_relay_key() -> String {
+  generate_relay_e2ee_key()
+}
+fn default_mobile_base_url() -> String {
+  "https://lucaisgrowing.github.io/muse-switcher/mobile/".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayConfig {
+  #[serde(default)]
+  pub enabled: bool,
+  #[serde(default = "default_relay_port")]
+  pub port: u16,
+  #[serde(default = "default_relay_token")]
+  pub token: String,
+  #[serde(default)]
+  pub relay_url: String,
+  #[serde(default = "default_relay_room")]
+  pub room_id: String,
+  #[serde(default = "default_relay_key")]
+  pub e2ee_key: String,
+  #[serde(default = "default_mobile_base_url")]
+  pub mobile_base_url: String,
+}
+
+impl Default for RelayConfig {
+  fn default() -> Self {
+    Self {
+      enabled: false,
+      port: default_relay_port(),
+      token: default_relay_token(),
+      relay_url: String::new(),
+      room_id: default_relay_room(),
+      e2ee_key: default_relay_key(),
+      mobile_base_url: default_mobile_base_url(),
+    }
+  }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayState {
+  pub running: bool,
+  pub port: u16,
+  pub lan_urls: Vec<String>,
+  pub pair_url: Option<String>,
+  pub remote_connected: bool,
+  pub remote_pair_url: Option<String>,
+  pub last_client_at_ms: Option<i64>,
+  pub connected_peers: usize,
+  pub error: Option<String>,
+}
+
+impl RelayState {
+  pub fn idle(port: u16) -> Self {
+    Self {
+      running: false,
+      port,
+      lan_urls: Vec::new(),
+      pair_url: None,
+      remote_connected: false,
+      remote_pair_url: None,
+      last_client_at_ms: None,
+      connected_peers: 0,
+      error: None,
+    }
+  }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -364,6 +458,8 @@ pub struct AppSettings {
   pub webdav: WebDavConfig,
   #[serde(default = "default_true")]
   pub auto_check_updates: bool,
+  #[serde(default)]
+  pub relay: RelayConfig,
 }
 
 fn default_system() -> String {
@@ -394,6 +490,7 @@ impl Default for AppSettings {
       skills_watch_dir: String::new(),
       webdav: WebDavConfig::default(),
       auto_check_updates: true,
+      relay: RelayConfig::default(),
     }
   }
 }
@@ -535,6 +632,7 @@ pub struct ManagerSnapshot {
   pub skills_dir: String,
   pub update_state: UpdateState,
   pub downloads: Vec<DownloadItemRecord>,
+  pub relay_state: RelayState,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

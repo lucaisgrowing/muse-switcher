@@ -12,6 +12,7 @@
   },
   "include": [
     "src/renderer/**/*.ts",
+    "src/mobile/**/*.ts",
     "src/shared/**/*.ts"
   ]
 }

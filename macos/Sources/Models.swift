@@ -315,6 +315,98 @@ struct WebDavConfig: Codable, Equatable {
   var filename: String
 }
 
+func generateRandomBytes(_ count: Int) -> Data {
+  var bytes = [UInt8](repeating: 0, count: count)
+  _ = SecRandomCopyBytes(kSecRandomDefault, count, &bytes)
+  return Data(bytes)
+}
+
+func generateRandomHex(_ byteCount: Int) -> String {
+  generateRandomBytes(byteCount).map { String(format: "%02x", $0) }.joined()
+}
+
+func generateRelayE2EEKey() -> String {
+  generateRandomBytes(32)
+    .base64EncodedString()
+    .replacingOccurrences(of: "+", with: "-")
+    .replacingOccurrences(of: "/", with: "_")
+    .replacingOccurrences(of: "=", with: "")
+}
+
+struct RelayConfig: Codable, Equatable {
+  var enabled: Bool
+  var port: Int
+  var token: String
+  var relayUrl: String
+  var roomId: String
+  var e2eeKey: String
+  var mobileBaseUrl: String
+
+  enum CodingKeys: String, CodingKey {
+    case enabled, port, token, relayUrl, roomId, e2eeKey, mobileBaseUrl
+  }
+
+  init(
+    enabled: Bool = false,
+    port: Int = 17420,
+    token: String = generateRandomHex(16),
+    relayUrl: String = "",
+    roomId: String = generateRandomHex(12),
+    e2eeKey: String = generateRelayE2EEKey(),
+    mobileBaseUrl: String = "https://lucaisgrowing.github.io/muse-switcher/mobile/"
+  ) {
+    self.enabled = enabled
+    self.port = port
+    self.token = token
+    self.relayUrl = relayUrl
+    self.roomId = roomId
+    self.e2eeKey = e2eeKey
+    self.mobileBaseUrl = mobileBaseUrl
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+    let p = try c.decodeIfPresent(Int.self, forKey: .port) ?? 17420
+    port = (p >= 1024 && p <= 65535) ? p : 17420
+    let tok = (try c.decodeIfPresent(String.self, forKey: .token) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    token = tok.count >= 12 ? tok : generateRandomHex(16)
+    relayUrl = (try c.decodeIfPresent(String.self, forKey: .relayUrl) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let rid = (try c.decodeIfPresent(String.self, forKey: .roomId) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    roomId = rid.count >= 12 ? rid : generateRandomHex(12)
+    let key = (try c.decodeIfPresent(String.self, forKey: .e2eeKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    e2eeKey = key.count >= 32 ? key : generateRelayE2EEKey()
+    let base = (try c.decodeIfPresent(String.self, forKey: .mobileBaseUrl) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    mobileBaseUrl = base.isEmpty ? "https://lucaisgrowing.github.io/muse-switcher/mobile/" : base
+  }
+}
+
+struct RelayState: Codable, Equatable {
+  var running: Bool
+  var port: Int
+  var lanUrls: [String]
+  var pairUrl: String?
+  var remoteConnected: Bool
+  var remotePairUrl: String?
+  var lastClientAtMs: Int64?
+  var connectedPeers: Int
+  var error: String?
+
+  static func idle(port: Int = 17420) -> RelayState {
+    RelayState(
+      running: false,
+      port: port,
+      lanUrls: [],
+      pairUrl: nil,
+      remoteConnected: false,
+      remotePairUrl: nil,
+      lastClientAtMs: nil,
+      connectedPeers: 0,
+      error: nil
+    )
+  }
+}
+
 struct AppSettings: Codable, Equatable {
   var theme: String // "system" | "light" | "dark"
   var minimizeToTray: Bool
@@ -328,11 +420,12 @@ struct AppSettings: Codable, Equatable {
   var skillsWatchDir: String
   var webdav: WebDavConfig
   var autoCheckUpdates: Bool = true
+  var relay: RelayConfig = RelayConfig()
 
   enum CodingKeys: String, CodingKey {
     case theme, minimizeToTray, globalShortcut, autoApprove, isolateSameProxyKeepAlive
     case sameProxyWarmLimit, pauseBackgroundConnections, desktopNotifications
-    case silentSyncIntervalMins, skillsWatchDir, webdav, autoCheckUpdates
+    case silentSyncIntervalMins, skillsWatchDir, webdav, autoCheckUpdates, relay
   }
 
   init(
@@ -347,7 +440,8 @@ struct AppSettings: Codable, Equatable {
     silentSyncIntervalMins: Int,
     skillsWatchDir: String,
     webdav: WebDavConfig,
-    autoCheckUpdates: Bool = true
+    autoCheckUpdates: Bool = true,
+    relay: RelayConfig = RelayConfig()
   ) {
     self.theme = theme
     self.minimizeToTray = minimizeToTray
@@ -361,6 +455,7 @@ struct AppSettings: Codable, Equatable {
     self.skillsWatchDir = skillsWatchDir
     self.webdav = webdav
     self.autoCheckUpdates = autoCheckUpdates
+    self.relay = relay
   }
 
   init(from decoder: Decoder) throws {
@@ -378,6 +473,7 @@ struct AppSettings: Codable, Equatable {
     skillsWatchDir = try c.decodeIfPresent(String.self, forKey: .skillsWatchDir) ?? ""
     webdav = try c.decodeIfPresent(WebDavConfig.self, forKey: .webdav) ?? WebDavConfig(url: "", username: "", password: "", filename: "muse-switcher-sync.musebackup")
     autoCheckUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? true
+    relay = try c.decodeIfPresent(RelayConfig.self, forKey: .relay) ?? RelayConfig()
   }
 }
 
@@ -537,6 +633,7 @@ struct ManagerSnapshot: Codable {
   var skillsDir: String
   var updateState: UpdateState
   var downloads: [DownloadItemRecord]
+  var relayState: RelayState
 }
 
 func defaultQuickPrompts() -> [QuickPromptRecord] {

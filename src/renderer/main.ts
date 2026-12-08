@@ -1,3 +1,4 @@
+import qrcode from "qrcode-generator";
 import { formatRemainingExpiry } from "../shared/quota";
 import { BUILTIN_SKILL_PRESETS, SAMPLE_CUSTOM_PLUGIN_MANIFEST } from "../shared/skills-plugins";
 import type {
@@ -124,7 +125,25 @@ type ModalState =
     }
   | {
       kind: "downloads";
+    }
+  | {
+      kind: "relay";
+      tab: "lan" | "remote";
+      selectedLanIdx: number;
+      portInput: string;
+      relayUrlInput: string;
     };
+
+function makeQrSvg(text: string): string {
+  try {
+    const qr = qrcode(0, "M");
+    qr.addData(text);
+    qr.make();
+    return qr.createSvgTag({ scalable: true, margin: 2 });
+  } catch {
+    return `<div class="hint-text">二维码生成失败</div>`;
+  }
+}
 
 let modal: ModalState = null;
 let modalNeedsAnim = false;
@@ -376,6 +395,7 @@ function renderTopBar(): string {
 
       <div class="topbar-right">
         ${updateBtnHtml}
+        <button class="top-icon-btn ${snapshot.relayState?.running ? "has-online-dot" : ""}" id="btn-open-relay-modal" data-no-drag="1" title="${snapshot.relayState?.running ? "手机互联运行中 · 点击查看扫码配对" : "手机互联（Muse Relay）· 手机扫码连接多个 Muse 账号"}">${ICO.phone}</button>
         <button class="top-icon-btn ${sec === "sync" ? "active" : ""}" data-nav="sync" data-no-drag="1" title="加密备份与 WebDAV 同步">${ICO.sync}</button>
         <button class="top-icon-btn ${sec === "settings" ? "active" : ""}" data-nav="settings" data-no-drag="1" title="偏好设置与检查更新">${ICO.settings}</button>
         <button class="top-icon-btn" id="btn-toggle-theme" data-no-drag="1" title="切换深浅色主题">${isDark ? ICO.sun : ICO.moon}</button>
@@ -827,7 +847,7 @@ function renderAccountsStage(): string {
                 <button class="btn" id="btn-empty-legacy">${ICO.upload} 迁移旧版扩展备份</button>
               </div>
               <div class="hint-text" style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                <span>当前版本 v${esc(snapshot?.appVersion || "1.5.0")}</span>
+                <span>当前版本 v${esc(snapshot?.appVersion || "1.6.0")}</span>
                 <span>·</span>
                 <button class="btn xs ghost" id="btn-empty-check-update" style="padding:1px 6px">检查更新</button>
                 <span>·</span>
@@ -1479,6 +1499,144 @@ function renderModal(): string {
   if (!modal || !snapshot) return "";
 
   const modalBoxCls = modalNeedsAnim ? "modal-box animate-in" : "modal-box";
+
+  if (modal.kind === "relay") {
+    const rm = modal;
+    const cfg = snapshot.settings.relay || {
+      enabled: false,
+      port: 17420,
+      token: "",
+      relayUrl: "",
+      roomId: "",
+      e2eeKey: "",
+      mobileBaseUrl: "https://lucaisgrowing.github.io/muse-switcher/mobile/",
+    };
+    const st = snapshot.relayState;
+    const lanUrls = st?.lanUrls || [];
+    const safeIdx = Math.min(rm.selectedLanIdx, Math.max(0, lanUrls.length - 1));
+    const activeLanBase = lanUrls[safeIdx] || "";
+    const activeLanPairUrl = activeLanBase && cfg.token ? `${activeLanBase}/#pair=${cfg.token}` : st?.pairUrl || "";
+    const remotePairUrl = st?.remotePairUrl || "";
+
+    const statusBadge = !cfg.enabled
+      ? `<span class="relay-status-pill">未开启</span>`
+      : rm.tab === "remote"
+        ? st?.remoteConnected
+          ? `<span class="relay-status-pill ok">● 公网加密中继已连接${st.connectedPeers > 0 ? ` · ${st.connectedPeers} 台手机在线` : ""}</span>`
+          : `<span class="relay-status-pill">${cfg.relayUrl ? "正在连接公网中继…" : "未填写中继地址"}</span>`
+        : st?.running
+          ? `<span class="relay-status-pill ok">● 局域网服务运行中 (端口 ${st.port})</span>`
+          : `<span class="relay-status-pill">正在启动局域网服务…</span>`;
+
+    return `
+      <div class="modal-backdrop" id="modal-backdrop">
+        <div class="${modalBoxCls}" style="max-width:560px">
+          <div class="modal-head">
+            <span>${ICO.phone} 手机互联 · Muse Relay</span>
+            <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
+          </div>
+          <div class="modal-body" style="gap:14px">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+              <div>
+                <div style="font-weight:650;font-size:14px">启用手机端远程连接</div>
+                <div class="hint-text">电脑保持开机时，手机浏览器扫码即可像 App 一样控制所有 Muse 账号与群聊</div>
+              </div>
+              <button class="btn sm ${cfg.enabled ? "primary" : ""}" id="btn-relay-toggle">
+                ${cfg.enabled ? "已开启 · 点击关闭" : "立即开启"}
+              </button>
+            </div>
+
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+              <div class="seg-group">
+                <button class="seg-btn ${rm.tab === "lan" ? "active" : ""}" id="btn-relay-tab-lan">局域网 / Tailscale 直连</button>
+                <button class="seg-btn ${rm.tab === "remote" ? "active" : ""}" id="btn-relay-tab-remote">公网加密中继 (4G/5G)</button>
+              </div>
+              ${statusBadge}
+            </div>
+
+            ${st?.error ? `<div class="msg-err">${esc(st.error)}</div>` : ""}
+
+            ${
+              rm.tab === "lan"
+                ? `
+              ${
+                cfg.enabled && activeLanPairUrl
+                  ? `
+                <div class="relay-qr-wrap">
+                  <div class="relay-qr-box">${makeQrSvg(activeLanPairUrl)}</div>
+                  <div class="relay-qr-info">
+                    <div style="font-weight:650;font-size:13.5px">手机相机扫码即用（可添加到主屏幕）</div>
+                    ${
+                      lanUrls.length > 1
+                        ? `<div class="field" style="margin:0">
+                            <select id="m-relay-lan-select" class="input" style="padding:5px 8px;font-size:12px">
+                              ${lanUrls
+                                .map(
+                                  (u, i) =>
+                                    `<option value="${i}" ${i === safeIdx ? "selected" : ""}>${esc(u)}${u.includes("100.") ? " (Tailscale)" : ""}</option>`
+                                )
+                                .join("")}
+                            </select>
+                          </div>`
+                        : ""
+                    }
+                    <div class="relay-url-box">${esc(activeLanPairUrl)}</div>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap">
+                      <button class="btn sm primary" id="btn-copy-lan-pair">复制配对链接</button>
+                      <button class="btn sm" id="btn-open-lan-preview">本机浏览器预览</button>
+                    </div>
+                  </div>
+                </div>
+              `
+                  : `<div class="hint-text" style="padding:18px;text-align:center;background:var(--panel-subtle);border-radius:12px">点击上方「立即开启」后，将自动生成局域网 / Tailscale 扫码配对二维码。</div>`
+              }
+              <div class="field" style="display:flex;flex-direction:row;align-items:center;gap:10px;margin:0">
+                <label style="margin:0;white-space:nowrap">监听端口</label>
+                <input id="m-relay-port" class="input" type="number" min="1024" max="65535" value="${esc(rm.portInput)}" style="width:110px" />
+                <button class="btn sm" id="btn-save-relay-port">应用端口</button>
+                <span class="hint-text">手机需与电脑在同一 Wi-Fi 或 Tailscale 虚拟局域网</span>
+              </div>
+            `
+                : `
+              <div class="field" style="margin:0">
+                <label>Cloudflare Worker 中继地址（AES-256-GCM 端到端加密，服务器看不到明文）</label>
+                <div style="display:flex;gap:8px">
+                  <input id="m-relay-url" class="input mono" value="${esc(rm.relayUrlInput)}" placeholder="例如：wss://muse-switcher-relay.your-name.workers.dev" style="flex:1" />
+                  <button class="btn sm primary" id="btn-save-relay-url">保存并连接</button>
+                </div>
+                <div class="hint-text">
+                  仓库内置零成本免费部署脚本（<code>relay-worker/</code>，每天免费 10 万次请求）：
+                  <a href="#" data-open-url="https://github.com/lucaisgrowing/muse-switcher/tree/main/relay-worker">查看 1 分钟部署说明</a>
+                </div>
+              </div>
+              ${
+                cfg.enabled && remotePairUrl
+                  ? `
+                <div class="relay-qr-wrap">
+                  <div class="relay-qr-box">${makeQrSvg(remotePairUrl)}</div>
+                  <div class="relay-qr-info">
+                    <div style="font-weight:650;font-size:13.5px">4G / 5G 外网端到端加密配对码</div>
+                    <div class="hint-text">加密密钥仅保存在二维码与本地设备中，中继服务器仅转发密文。</div>
+                    <div class="relay-url-box">${esc(remotePairUrl)}</div>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap">
+                      <button class="btn sm primary" id="btn-copy-remote-pair">复制外网配对链接</button>
+                    </div>
+                  </div>
+                </div>
+              `
+                  : `<div class="hint-text" style="padding:16px;text-align:center;background:var(--panel-subtle);border-radius:12px">填入你的 Cloudflare Worker 中继地址并开启服务后，这里会生成外网端到端加密配对二维码。</div>`
+              }
+            `
+            }
+          </div>
+          <div class="modal-foot" style="justify-content:space-between">
+            <button class="btn sm" id="btn-reset-relay-secrets" title="立即作废旧二维码与已配对手机">重置配对密钥</button>
+            <button class="btn primary" id="btn-cancel-modal">完成</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
 
   if (modal.kind === "downloads") {
     const items = snapshot.downloads || [];
@@ -2182,6 +2340,17 @@ function bindEvents(): void {
     }
   });
 
+  document.getElementById("btn-open-relay-modal")?.addEventListener("click", () => {
+    const cfg = snapshot?.settings.relay;
+    void openModal({
+      kind: "relay",
+      tab: cfg?.relayUrl ? "remote" : "lan",
+      selectedLanIdx: 0,
+      portInput: String(cfg?.port || 17420),
+      relayUrlInput: cfg?.relayUrl || "",
+    });
+  });
+
   document.getElementById("btn-open-update-modal")?.addEventListener("click", () => {
     void openModal({ kind: "update" });
   });
@@ -2782,6 +2951,71 @@ function bindEvents(): void {
   document.getElementById("modal-backdrop")?.addEventListener("click", (e) => {
     if (e.target === e.currentTarget) closeCurrentModal();
   });
+
+  if (modal?.kind === "relay") {
+    const rm = modal;
+    const cfg = snapshot?.settings.relay;
+    document.getElementById("btn-relay-toggle")?.addEventListener("click", () => {
+      const nextEnabled = !(cfg?.enabled);
+      void runAction(() => api.updateRelayConfig({ enabled: nextEnabled }));
+    });
+    document.getElementById("btn-relay-tab-lan")?.addEventListener("click", () => {
+      rm.tab = "lan";
+      render();
+    });
+    document.getElementById("btn-relay-tab-remote")?.addEventListener("click", () => {
+      rm.tab = "remote";
+      render();
+    });
+    document.getElementById("m-relay-lan-select")?.addEventListener("change", (e) => {
+      rm.selectedLanIdx = Number((e.target as HTMLSelectElement).value) || 0;
+      render();
+    });
+    document.getElementById("m-relay-port")?.addEventListener("input", (e) => {
+      rm.portInput = (e.target as HTMLInputElement).value;
+    });
+    document.getElementById("btn-save-relay-port")?.addEventListener("click", () => {
+      const p = Number(rm.portInput);
+      if (!Number.isFinite(p) || p < 1024 || p > 65535) {
+        showToast("端口范围需在 1024 ~ 65535 之间", true);
+        return;
+      }
+      void runAction(() => api.updateRelayConfig({ port: Math.round(p) }));
+    });
+    document.getElementById("m-relay-url")?.addEventListener("input", (e) => {
+      rm.relayUrlInput = (e.target as HTMLInputElement).value;
+    });
+    document.getElementById("btn-save-relay-url")?.addEventListener("click", () => {
+      const url = rm.relayUrlInput.trim();
+      void runAction(() => api.updateRelayConfig({ relayUrl: url, enabled: true }));
+    });
+    document.getElementById("btn-copy-lan-pair")?.addEventListener("click", () => {
+      const lanUrls = snapshot?.relayState?.lanUrls || [];
+      const base = lanUrls[Math.min(rm.selectedLanIdx, Math.max(0, lanUrls.length - 1))] || "";
+      const link = base && cfg?.token ? `${base}/#pair=${cfg.token}` : snapshot?.relayState?.pairUrl || "";
+      if (link) {
+        void navigator.clipboard?.writeText(link).catch(() => {});
+        showToast("已复制局域网配对链接");
+      }
+    });
+    document.getElementById("btn-open-lan-preview")?.addEventListener("click", () => {
+      const lanUrls = snapshot?.relayState?.lanUrls || [];
+      const base = lanUrls[Math.min(rm.selectedLanIdx, Math.max(0, lanUrls.length - 1))] || "";
+      const link = base && cfg?.token ? `${base}/#pair=${cfg.token}` : snapshot?.relayState?.pairUrl || "";
+      if (link) void runAction(() => api.openExternalUrl(link));
+    });
+    document.getElementById("btn-copy-remote-pair")?.addEventListener("click", () => {
+      const link = snapshot?.relayState?.remotePairUrl || "";
+      if (link) {
+        void navigator.clipboard?.writeText(link).catch(() => {});
+        showToast("已复制公网加密配对链接");
+      }
+    });
+    document.getElementById("btn-reset-relay-secrets")?.addEventListener("click", () => {
+      if (!confirm("确定要重置配对密钥吗？旧二维码与已配对的手机将立即断开，需要重新扫码。")) return;
+      void runAction(() => api.resetRelaySecrets());
+    });
+  }
 
   if (modal?.kind === "downloads") {
     document.querySelectorAll<HTMLElement>("[data-cancel-download]").forEach((el) => {

@@ -1,0 +1,532 @@
+import CryptoKit
+import Darwin
+import Foundation
+import Network
+
+/// Built-in LAN HTTP server (hosting mobile PWA + `/api/rpc`) and optional
+/// remote E2EE WebSocket Relay client (Cloudflare Worker / custom WSS).
+final class RelayService: @unchecked Sendable {
+  typealias RpcHandler = @MainActor (_ method: String, _ params: [String: Any]) async -> (ok: Bool, data: Any?, error: String?)
+  typealias StateChangeHandler = @MainActor (_ state: RelayState) -> Void
+
+  private let queue = DispatchQueue(label: "com.lucaisgrowing.muse-switcher.relay", qos: .userInitiated)
+  private var listener: NWListener?
+  private var config = RelayConfig()
+  private var state = RelayState.idle()
+  private let rpcHandler: RpcHandler
+  private let onStateChange: StateChangeHandler
+  private let mobileDistDir: URL
+
+  // Remote WSS E2EE client state
+  private var wsSession: URLSession?
+  private var wsTask: URLSessionWebSocketTask?
+  private var wsPingTimer: DispatchSourceTimer?
+  private var wsReconnectTimer: DispatchSourceTimer?
+  private var wsActiveGen: Int = 0
+
+  init(
+    mobileDistDir: URL,
+    rpcHandler: @escaping RpcHandler,
+    onStateChange: @escaping StateChangeHandler
+  ) {
+    self.mobileDistDir = mobileDistDir
+    self.rpcHandler = rpcHandler
+    self.onStateChange = onStateChange
+  }
+
+  func currentState() -> RelayState {
+    queue.sync { state }
+  }
+
+  func applyConfig(_ newConfig: RelayConfig) {
+    queue.async { [weak self] in
+      guard let self else { return }
+      self.stopLocked()
+      self.config = newConfig
+      self.state = RelayState.idle(port: newConfig.port)
+      guard newConfig.enabled else {
+        self.publishStateLocked()
+        return
+      }
+      self.startLanServerLocked()
+      if !newConfig.relayUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        self.startRemoteWsLocked()
+      }
+      self.publishStateLocked()
+    }
+  }
+
+  func stop() {
+    queue.async { [weak self] in
+      guard let self else { return }
+      self.stopLocked()
+      self.state = RelayState.idle(port: self.config.port)
+      self.publishStateLocked()
+    }
+  }
+
+  private func stopLocked() {
+    wsActiveGen += 1
+    wsPingTimer?.cancel()
+    wsPingTimer = nil
+    wsReconnectTimer?.cancel()
+    wsReconnectTimer = nil
+    wsTask?.cancel(with: .normalClosure, reason: nil)
+    wsTask = nil
+    wsSession?.invalidateAndCancel()
+    wsSession = nil
+    listener?.stateUpdateHandler = nil
+    listener?.newConnectionHandler = nil
+    listener?.cancel()
+    listener = nil
+  }
+
+  private func publishStateLocked() {
+    let snap = state
+    let cb = onStateChange
+    DispatchQueue.main.async {
+      cb(snap)
+    }
+  }
+
+  // MARK: - LAN IP Discovery
+
+  static func discoverLanIPv4Addresses() -> [String] {
+    var ifaddr: UnsafeMutablePointer<ifaddrs>?
+    guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return [] }
+    defer { freeifaddrs(ifaddr) }
+
+    var ranked: [(score: Int, ip: String)] = []
+    var seen = Set<String>()
+    var ptr: UnsafeMutablePointer<ifaddrs>? = first
+    while let cur = ptr {
+      let flags = Int32(cur.pointee.ifa_flags)
+      let isUp = (flags & IFF_UP) != 0
+      let isLoop = (flags & IFF_LOOPBACK) != 0
+      if isUp && !isLoop, let addr = cur.pointee.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET) {
+        var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+        if getnameinfo(addr, socklen_t(addr.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
+          let ip = String(cString: host)
+          let name = String(cString: cur.pointee.ifa_name)
+          if !ip.hasPrefix("169.254.") && !ip.hasPrefix("127.") && !seen.contains(ip) {
+            seen.insert(ip)
+            var score = 50
+            if name == "en0" { score = 100 }
+            else if name == "en1" { score = 95 }
+            else if ip.hasPrefix("100.") { score = 88 } // Tailscale / CGNAT
+            else if ip.hasPrefix("192.168.") { score = 85 }
+            else if ip.hasPrefix("10.") { score = 80 }
+            else if name.hasPrefix("en") { score = 75 }
+            ranked.append((score, ip))
+          }
+        }
+      }
+      ptr = cur.pointee.ifa_next
+    }
+    ranked.sort { $0.score > $1.score }
+    return ranked.map { $0.ip }
+  }
+
+  private func buildRemotePairUrlLocked() -> String? {
+    let rawRelay = config.relayUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !rawRelay.isEmpty else { return nil }
+    let base = config.mobileBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      ? "https://lucaisgrowing.github.io/muse-switcher/mobile/"
+      : config.mobileBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+    let normBase = base.hasSuffix("/") ? base : (base + "/")
+    let encRelay = rawRelay.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? rawRelay
+    let encRoom = config.roomId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? config.roomId
+    let encKey = config.e2eeKey.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? config.e2eeKey
+    return "\(normBase)#relay=\(encRelay)&room=\(encRoom)&key=\(encKey)"
+  }
+
+  // MARK: - LAN HTTP Server (NWListener)
+
+  private func startLanServerLocked() {
+    let portVal = UInt16(clamping: max(1024, min(65535, config.port)))
+    guard let nwPort = NWEndpoint.Port(rawValue: portVal) else {
+      state.error = "端口无效：\(config.port)"
+      return
+    }
+    let params = NWParameters.tcp
+    params.allowLocalEndpointReuse = true
+    do {
+      let nwListener = try NWListener(using: params, on: nwPort)
+      self.listener = nwListener
+
+      nwListener.stateUpdateHandler = { [weak self] newState in
+        guard let self else { return }
+        switch newState {
+        case .ready:
+          let ips = Self.discoverLanIPv4Addresses()
+          let urls = ips.map { "http://\($0):\(portVal)" }
+          self.state.running = true
+          self.state.port = Int(portVal)
+          self.state.lanUrls = urls.isEmpty ? ["http://127.0.0.1:\(portVal)"] : urls
+          if let primary = self.state.lanUrls.first {
+            self.state.pairUrl = "\(primary)/#pair=\(self.config.token)"
+          }
+          self.state.remotePairUrl = self.buildRemotePairUrlLocked()
+          self.state.error = nil
+          self.publishStateLocked()
+        case .failed(let err):
+          self.state.running = false
+          self.state.error = "局域网服务启动失败：\(err.localizedDescription)"
+          self.publishStateLocked()
+        default:
+          break
+        }
+      }
+
+      nwListener.newConnectionHandler = { [weak self] conn in
+        self?.handleHttpConnection(conn)
+      }
+
+      nwListener.start(queue: queue)
+    } catch {
+      state.running = false
+      state.error = "无法监听端口 \(portVal)：\(error.localizedDescription)"
+    }
+  }
+
+  private func handleHttpConnection(_ conn: NWConnection) {
+    conn.start(queue: queue)
+    readHttpRequest(conn: conn, buffer: Data())
+  }
+
+  private func readHttpRequest(conn: NWConnection, buffer: Data) {
+    conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
+      guard let self else {
+        conn.cancel()
+        return
+      }
+      var buf = buffer
+      if let data, !data.isEmpty {
+        buf.append(data)
+      }
+      if buf.count > 2 * 1024 * 1024 {
+        self.sendHttp(conn: conn, status: "413 Payload Too Large", contentType: "text/plain", body: Data("Too large".utf8))
+        return
+      }
+
+      let sep = Data("\r\n\r\n".utf8)
+      if let range = buf.range(of: sep) {
+        let headerData = buf.subdata(in: 0..<range.lowerBound)
+        let bodyStart = range.upperBound
+        let headerStr = String(data: headerData, encoding: .utf8) ?? ""
+        let lines = headerStr.components(separatedBy: "\r\n")
+        var contentLength = 0
+        var headers: [String: String] = [:]
+        for line in lines.dropFirst() {
+          if let idx = line.firstIndex(of: ":") {
+            let k = line[..<idx].trimmingCharacters(in: .whitespaces).lowercased()
+            let v = line[line.index(after: idx)...].trimmingCharacters(in: .whitespaces)
+            headers[k] = v
+            if k == "content-length", let cl = Int(v) {
+              contentLength = max(0, cl)
+            }
+          }
+        }
+        let receivedBody = buf.count - bodyStart
+        if receivedBody >= contentLength || isComplete || error != nil {
+          let reqLine = (lines.first ?? "").split(separator: " ")
+          let method = reqLine.count > 0 ? String(reqLine[0]) : "GET"
+          let rawTarget = reqLine.count > 1 ? String(reqLine[1]) : "/"
+          let path = rawTarget.split(separator: "?", maxSplits: 1).first.map(String.init) ?? "/"
+          let bodyEnd = min(buf.count, bodyStart + contentLength)
+          let body = contentLength > 0 ? buf.subdata(in: bodyStart..<bodyEnd) : Data()
+          self.routeHttpRequest(conn: conn, method: method, path: path, headers: headers, body: body)
+          return
+        }
+      }
+
+      if isComplete || error != nil {
+        conn.cancel()
+        return
+      }
+      self.readHttpRequest(conn: conn, buffer: buf)
+    }
+  }
+
+  private func constantTimeEquals(_ a: String, _ b: String) -> Bool {
+    let ab = Array(a.utf8)
+    let bb = Array(b.utf8)
+    guard ab.count == bb.count && !ab.isEmpty else { return false }
+    var diff: UInt8 = 0
+    for i in 0..<ab.count { diff |= ab[i] ^ bb[i] }
+    return diff == 0
+  }
+
+  private func routeHttpRequest(
+    conn: NWConnection,
+    method: String,
+    path: String,
+    headers: [String: String],
+    body: Data
+  ) {
+    if method == "OPTIONS" {
+      sendHttp(conn: conn, status: "204 No Content", contentType: "text/plain", body: Data())
+      return
+    }
+
+    if path == "/api/health" {
+      let json = Data("{\"ok\":true,\"service\":\"muse-switcher-lan\"}".utf8)
+      sendHttp(conn: conn, status: "200 OK", contentType: "application/json; charset=utf-8", body: json)
+      return
+    }
+
+    if path == "/api/rpc" && method == "POST" {
+      let auth = headers["authorization"] ?? ""
+      let expected = "Bearer \(config.token)"
+      guard constantTimeEquals(auth, expected) else {
+        let errJson = Data("{\"ok\":false,\"error\":\"未授权或配对令牌已重置\"}".utf8)
+        sendHttp(conn: conn, status: "401 Unauthorized", contentType: "application/json; charset=utf-8", body: errJson)
+        return
+      }
+      guard
+        let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+        let rpcMethod = obj["method"] as? String
+      else {
+        let errJson = Data("{\"ok\":false,\"error\":\"请求 JSON 格式错误\"}".utf8)
+        sendHttp(conn: conn, status: "400 Bad Request", contentType: "application/json; charset=utf-8", body: errJson)
+        return
+      }
+      let rpcParams = (obj["params"] as? [String: Any]) ?? [:]
+      state.lastClientAtMs = nowMs()
+      publishStateLocked()
+
+      let handler = self.rpcHandler
+      Task { @MainActor in
+        let res = await handler(rpcMethod, rpcParams)
+        var payload: [String: Any] = ["ok": res.ok]
+        if let d = res.data { payload["data"] = d }
+        if let e = res.error { payload["error"] = e }
+        let outData = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{\"ok\":false,\"error\":\"序列化失败\"}".utf8)
+        self.queue.async {
+          self.sendHttp(conn: conn, status: "200 OK", contentType: "application/json; charset=utf-8", body: outData)
+        }
+      }
+      return
+    }
+
+    // Serve static Mobile PWA files
+    if method == "GET" {
+      let cleanPath = path == "/" ? "index.html" : String(path.dropFirst())
+      if cleanPath.contains("..") || cleanPath.contains("\\") {
+        sendHttp(conn: conn, status: "403 Forbidden", contentType: "text/plain", body: Data("Forbidden".utf8))
+        return
+      }
+      let fileUrl = mobileDistDir.appendingPathComponent(cleanPath)
+      if FileManager.default.fileExists(atPath: fileUrl.path), let fileData = try? Data(contentsOf: fileUrl) {
+        sendHttp(conn: conn, status: "200 OK", contentType: Self.mimeType(for: fileUrl.pathExtension), body: fileData)
+        return
+      }
+      // Fallback SPA index.html
+      let indexUrl = mobileDistDir.appendingPathComponent("index.html")
+      if FileManager.default.fileExists(atPath: indexUrl.path), let indexData = try? Data(contentsOf: indexUrl) {
+        sendHttp(conn: conn, status: "200 OK", contentType: "text/html; charset=utf-8", body: indexData)
+        return
+      }
+      sendHttp(conn: conn, status: "404 Not Found", contentType: "text/plain; charset=utf-8", body: Data("Mobile UI bundle not found".utf8))
+      return
+    }
+
+    sendHttp(conn: conn, status: "405 Method Not Allowed", contentType: "text/plain", body: Data("Method Not Allowed".utf8))
+  }
+
+  private func sendHttp(conn: NWConnection, status: String, contentType: String, body: Data) {
+    var head = "HTTP/1.1 \(status)\r\n"
+    head += "Content-Type: \(contentType)\r\n"
+    head += "Content-Length: \(body.count)\r\n"
+    head += "Access-Control-Allow-Origin: *\r\n"
+    head += "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+    head += "Access-Control-Allow-Headers: Content-Type, Authorization\r\n"
+    head += "Cache-Control: no-cache\r\n"
+    head += "Connection: close\r\n\r\n"
+    var resp = Data(head.utf8)
+    resp.append(body)
+    conn.send(content: resp, completion: .contentProcessed { _ in
+      conn.cancel()
+    })
+  }
+
+  private static func mimeType(for ext: String) -> String {
+    switch ext.lowercased() {
+    case "html": return "text/html; charset=utf-8"
+    case "js", "mjs": return "application/javascript; charset=utf-8"
+    case "css": return "text/css; charset=utf-8"
+    case "svg": return "image/svg+xml"
+    case "png": return "image/png"
+    case "webmanifest": return "application/manifest+json; charset=utf-8"
+    case "json": return "application/json; charset=utf-8"
+    default: return "application/octet-stream"
+    }
+  }
+
+  // MARK: - Remote E2EE WebSocket Relay Client
+
+  private static func decodeBase64Url(_ str: String) -> Data? {
+    var b64 = str.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+    let rem = b64.count % 4
+    if rem > 0 { b64 += String(repeating: "=", count: 4 - rem) }
+    return Data(base64Encoded: b64)
+  }
+
+  private func startRemoteWsLocked() {
+    let raw = config.relayUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !raw.isEmpty else { return }
+    var wsBase = raw
+    if wsBase.lowercased().hasPrefix("https://") {
+      wsBase = "wss://" + wsBase.dropFirst(8)
+    } else if wsBase.lowercased().hasPrefix("http://") {
+      wsBase = "ws://" + wsBase.dropFirst(7)
+    }
+    while wsBase.hasSuffix("/") { wsBase.removeLast() }
+    guard let url = URL(string: "\(wsBase)/ws?room=\(config.roomId)&role=host") else {
+      state.error = "公网中继地址格式无效"
+      return
+    }
+
+    let gen = wsActiveGen
+    let session = URLSession(configuration: .default)
+    self.wsSession = session
+    let task = session.webSocketTask(with: url)
+    self.wsTask = task
+    task.resume()
+
+    state.remotePairUrl = buildRemotePairUrlLocked()
+    publishStateLocked()
+
+    let ping = DispatchSource.makeTimerSource(queue: queue)
+    ping.schedule(deadline: .now() + 18, repeating: 22)
+    ping.setEventHandler { [weak self] in
+      guard let self, self.wsActiveGen == gen, let t = self.wsTask else { return }
+      t.send(.string("{\"type\":\"ping\"}")) { _ in }
+    }
+    ping.resume()
+    wsPingTimer = ping
+
+    receiveWsLoop(task: task, gen: gen)
+  }
+
+  private func receiveWsLoop(task: URLSessionWebSocketTask, gen: Int) {
+    task.receive { [weak self] result in
+      guard let self else { return }
+      self.queue.async {
+        guard self.wsActiveGen == gen else { return }
+        switch result {
+        case .success(let message):
+          if !self.state.remoteConnected {
+            self.state.remoteConnected = true
+            self.state.error = nil
+            self.publishStateLocked()
+          }
+          let rawText: String
+          switch message {
+          case .string(let s): rawText = s
+          case .data(let d): rawText = String(data: d, encoding: .utf8) ?? ""
+          @unknown default: rawText = ""
+          }
+          self.handleRemoteWsTextLocked(rawText, task: task)
+          self.receiveWsLoop(task: task, gen: gen)
+        case .failure(let err):
+          self.state.remoteConnected = false
+          self.state.connectedPeers = 0
+          self.state.error = "公网中继断开（\(err.localizedDescription)），正在重连…"
+          self.publishStateLocked()
+          self.scheduleWsReconnectLocked(gen: gen)
+        }
+      }
+    }
+  }
+
+  private func scheduleWsReconnectLocked(gen: Int) {
+    wsPingTimer?.cancel()
+    wsPingTimer = nil
+    wsTask?.cancel()
+    wsTask = nil
+    wsSession?.invalidateAndCancel()
+    wsSession = nil
+
+    wsReconnectTimer?.cancel()
+    let timer = DispatchSource.makeTimerSource(queue: queue)
+    timer.schedule(deadline: .now() + 4.0)
+    timer.setEventHandler { [weak self] in
+      guard let self, self.wsActiveGen == gen, self.config.enabled else { return }
+      self.startRemoteWsLocked()
+    }
+    timer.resume()
+    wsReconnectTimer = timer
+  }
+
+  private func handleRemoteWsTextLocked(_ text: String, task: URLSessionWebSocketTask) {
+    guard
+      let data = text.data(using: .utf8),
+      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+      let msgType = obj["type"] as? String
+    else { return }
+
+    if msgType == "presence" || msgType == "pong" {
+      state.remoteConnected = true
+      if let clients = obj["clients"] as? Int {
+        state.connectedPeers = clients
+      }
+      publishStateLocked()
+      return
+    }
+
+    guard
+      msgType == "e2ee",
+      let ivB64 = obj["iv"] as? String,
+      let ctB64 = obj["ct"] as? String,
+      let ivData = Data(base64Encoded: ivB64),
+      let ctPlusTag = Data(base64Encoded: ctB64),
+      ctPlusTag.count > 16,
+      let keyData = Self.decodeBase64Url(config.e2eeKey),
+      keyData.count == 32
+    else { return }
+
+    let symKey = SymmetricKey(data: keyData)
+    let ciphertext = ctPlusTag.prefix(ctPlusTag.count - 16)
+    let tag = ctPlusTag.suffix(16)
+    guard
+      let nonce = try? AES.GCM.Nonce(data: ivData),
+      let box = try? AES.GCM.SealedBox(nonce: nonce, ciphertext: ciphertext, tag: tag),
+      let plainData = try? AES.GCM.open(box, using: symKey),
+      let req = try? JSONSerialization.jsonObject(with: plainData) as? [String: Any],
+      let reqId = req["id"] as? String,
+      let method = req["method"] as? String
+    else { return }
+
+    let params = (req["params"] as? [String: Any]) ?? [:]
+    state.lastClientAtMs = nowMs()
+    publishStateLocked()
+
+    let handler = self.rpcHandler
+    Task { @MainActor in
+      let res = await handler(method, params)
+      var respObj: [String: Any] = ["id": reqId, "ok": res.ok]
+      if let d = res.data { respObj["data"] = d }
+      if let e = res.error { respObj["error"] = e }
+      guard
+        let respPlain = try? JSONSerialization.data(withJSONObject: respObj),
+        let sealed = try? AES.GCM.seal(respPlain, using: symKey)
+      else { return }
+      var combinedCt = Data()
+      combinedCt.append(sealed.ciphertext)
+      combinedCt.append(sealed.tag)
+      let envelope: [String: Any] = [
+        "v": 1,
+        "type": "e2ee",
+        "id": reqId,
+        "iv": Data(sealed.nonce).base64EncodedString(),
+        "ct": combinedCt.base64EncodedString(),
+      ]
+      guard
+        let envData = try? JSONSerialization.data(withJSONObject: envelope),
+        let envStr = String(data: envData, encoding: .utf8)
+      else { return }
+      task.send(.string(envStr)) { _ in }
+    }
+  }
+}

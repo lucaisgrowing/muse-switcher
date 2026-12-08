@@ -2071,4 +2071,147 @@ enum MuseScripts {
     }
   })();
   """#
+
+  static let relayReadChatJs: String = #"""
+  (() => {
+    try {
+      const isVis = (el, minW = 14, minH = 12) => {
+        if (!el || !el.isConnected) return false;
+        const r = el.getBoundingClientRect();
+        if (r.width < minW || r.height < minH) return false;
+        try {
+          const st = getComputedStyle(el);
+          if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) < 0.05) return false;
+        } catch (_) {}
+        return true;
+      };
+
+      const composers = Array.from(document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]'))
+        .filter((el) => isVis(el, 80, 16))
+        .sort((a, b) => b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom);
+      const comp = composers[0] || null;
+      const winH = window.innerHeight || document.documentElement.clientHeight || 800;
+
+      let chatCol = document.querySelector('main, [role="main"]') || document.body;
+      if (comp) {
+        let cur = comp.parentElement;
+        while (cur && cur !== document.body && cur !== document.documentElement) {
+          const r = cur.getBoundingClientRect();
+          if (r.height >= winH * 0.5 && r.width >= 220) { chatCol = cur; break; }
+          cur = cur.parentElement;
+        }
+      }
+      const colRect = chatCol.getBoundingClientRect();
+      const compTop = comp ? comp.getBoundingClientRect().top - 10 : winH;
+
+      let isGenerating = false;
+      const stopEls = document.querySelectorAll('button[aria-label*="Stop" i], button[aria-label*="停止"], button[data-testid*="stop" i]');
+      for (const s of stopEls) {
+        if (s.closest && s.closest('nav, aside, header')) continue;
+        if (isVis(s, 12, 12) && !s.disabled) { isGenerating = true; break; }
+      }
+      if (!isGenerating && typeof window.__museIsWorking === 'function' && window.__museIsWorking()) {
+        isGenerating = true;
+      }
+
+      const hasPendingApproval = Boolean(
+        (typeof window.__museHasPendingApproval === 'function' && window.__museHasPendingApproval()) ||
+        (typeof window.__museFindAuthPrompt === 'function' && window.__museFindAuthPrompt())
+      );
+
+      const messages = [];
+      const seenTexts = new Set();
+
+      const explicit = Array.from(chatCol.querySelectorAll('[data-message-author-role], [data-testid*="message" i], article'))
+        .filter((n) => isVis(n, 24, 16) && (!comp || !n.contains(comp)));
+
+      if (explicit.length > 0) {
+        for (const n of explicit) {
+          if (n.closest('nav, aside, header, form')) continue;
+          const r = n.getBoundingClientRect();
+          if (r.top >= compTop) continue;
+          const txt = (n.innerText || '').trim();
+          if (!txt || txt.length < 1 || seenTexts.has(txt)) continue;
+          seenTexts.add(txt);
+          const attrRole = (n.getAttribute('data-message-author-role') || '').toLowerCase();
+          const role = (attrRole === 'user' || n.matches('[data-testid*="user" i]') || r.left > colRect.left + colRect.width * 0.36)
+            ? 'user'
+            : 'assistant';
+          messages.push({ role, content: txt });
+        }
+      }
+
+      if (messages.length === 0) {
+        // Fallback: geometric bubble detection tailored for Meta Muse's left/right chat bubbles
+        const candidates = [];
+        const all = chatCol.querySelectorAll('div, p, section');
+        const colMid = colRect.left + colRect.width * 0.5;
+        for (const el of all) {
+          if (el.closest('nav, aside, header, form')) continue;
+          if (comp && (el.contains(comp) || comp.contains(el))) continue;
+          if (!isVis(el, 28, 22)) continue;
+          const r = el.getBoundingClientRect();
+          if (r.top < colRect.top + 36 || r.bottom > compTop) continue;
+          if (r.width > colRect.width * 0.92 || r.height > winH * 1.8) continue;
+          const st = getComputedStyle(el);
+          const bg = st.backgroundColor || '';
+          const radius = parseFloat(st.borderTopLeftRadius || '0') || 0;
+          const hasBg = bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent';
+          if (!hasBg || radius < 10) continue;
+          const txt = (el.innerText || '').trim();
+          if (!txt || txt.length < 1) continue;
+          if (/^(消息|发送|停止|新建|Spaces|设置|已连接|空闲中)$/i.test(txt)) continue;
+          candidates.push({ el, r, txt, bg });
+        }
+        // Keep outermost bubble containers (drop nested children inside already-matched bubbles)
+        const kept = candidates.filter((c) => !candidates.some((other) => other.el !== c.el && other.el.contains(c.el)));
+        kept.sort((a, b) => a.r.top - b.r.top);
+        for (const item of kept) {
+          if (seenTexts.has(item.txt)) continue;
+          seenTexts.add(item.txt);
+          const centerX = item.r.left + item.r.width * 0.5;
+          const isRight = centerX > colMid + colRect.width * 0.08 && item.r.left > colRect.left + colRect.width * 0.25;
+          messages.push({ role: isRight ? 'user' : 'assistant', content: item.txt });
+        }
+      }
+
+      return JSON.stringify({
+        ok: true,
+        title: (document.title || 'Muse').replace(/\s*[-|·]\s*Muse.*$/i, '').trim() || 'Muse',
+        url: location.href,
+        isGenerating,
+        hasPendingApproval,
+        messages: messages.slice(-60),
+      });
+    } catch (err) {
+      return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
+    }
+  })();
+  """#
+
+  static let relayApprovePendingJs: String = #"""
+  (() => {
+    try {
+      if (typeof window.__museScanAutoApprove === 'function' && window.__museScanAutoApprove(true)) {
+        return JSON.stringify({ ok: true, approved: true });
+      }
+      const denyRe = /(删除|清除|重置|覆盖|强制|格式化|退出|注销|delete|remove|drop|reset|overwrite|format|logout|deny|reject|cancel|拒绝|取消)/i;
+      const allowRe = /^(允许|同意|确认|批准|继续|仅本次允许|Allow|Approve|Confirm|Continue|Accept|Allow once)$/i;
+      for (const b of document.querySelectorAll('button, [role="button"]')) {
+        if (b.disabled || b.getAttribute('aria-disabled') === 'true') continue;
+        const r = b.getBoundingClientRect();
+        if (r.width < 20 || r.height < 16) continue;
+        const txt = (b.innerText || b.getAttribute('aria-label') || '').trim();
+        if (!txt || denyRe.test(txt)) continue;
+        if (allowRe.test(txt)) {
+          b.click();
+          return JSON.stringify({ ok: true, approved: true, label: txt });
+        }
+      }
+      return JSON.stringify({ ok: true, approved: false });
+    } catch (err) {
+      return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
+    }
+  })();
+  """#
 }

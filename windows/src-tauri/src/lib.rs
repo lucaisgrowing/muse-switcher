@@ -3,6 +3,7 @@ mod group_engine;
 mod manager;
 mod models;
 mod muse_scripts;
+mod relay;
 mod updater;
 
 use manager::AppManager;

@@ -8,9 +8,10 @@ CONTENTS="$APP_DIR/Contents"
 MACOS_DIR="$CONTENTS/MacOS"
 RES_DIR="$CONTENTS/Resources"
 
-echo "[1/4] Building Web UI (Vite)..."
+echo "[1/4] Building Web UI & Mobile PWA (Vite)..."
 cd "$ROOT_DIR"
 npm run build:ui
+npm run build:mobile
 
 echo "[2/4] Rendering AppIcon.icns..."
 swift "$ROOT_DIR/tools/render_icon.swift"
@@ -18,7 +19,7 @@ iconutil -c icns "$ROOT_DIR/icons/AppIcon.iconset" -o "$ROOT_DIR/icons/AppIcon.i
 
 echo "[3/4] Compiling native macOS Swift binary..."
 rm -rf "$APP_DIR"
-mkdir -p "$MACOS_DIR" "$RES_DIR/ui"
+mkdir -p "$MACOS_DIR" "$RES_DIR/ui" "$RES_DIR/mobile"
 
 swiftc -O \
   -target arm64-apple-macosx14.0 \
@@ -35,6 +36,7 @@ swiftc -O \
   "$ROOT_DIR/macos/Sources/GroupEngine.swift" \
   "$ROOT_DIR/macos/Sources/Updater.swift" \
   "$ROOT_DIR/macos/Sources/NativeHudToast.swift" \
+  "$ROOT_DIR/macos/Sources/RelayService.swift" \
   "$ROOT_DIR/macos/Sources/AppController.swift" \
   "$ROOT_DIR/macos/Sources/main.swift" \
   -o "$MACOS_DIR/MuseSwitcher"
@@ -45,6 +47,7 @@ cp "$ROOT_DIR/icons/AppIcon.icns" "$RES_DIR/AppIcon.icns"
 cp "$ROOT_DIR/icons/trayTemplate.png" "$RES_DIR/trayTemplate.png"
 cp "$ROOT_DIR/icons/trayTemplate@2x.png" "$RES_DIR/trayTemplate@2x.png"
 cp -R "$ROOT_DIR/dist-renderer/." "$RES_DIR/ui/"
+cp -R "$ROOT_DIR/dist-mobile/." "$RES_DIR/mobile/"
 
 codesign --force --deep --sign - "$APP_DIR" >/dev/null 2>&1 || true
 

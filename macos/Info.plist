@@ -19,11 +19,13 @@
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>1.5.0</string>
+  <string>1.6.0</string>
   <key>CFBundleVersion</key>
-  <string>25</string>
+  <string>26</string>
   <key>LSMinimumSystemVersion</key>
   <string>14.0</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Muse Switcher 需要在局域网内托管手机互联服务（Muse Relay），方便手机扫码直接连接你的多个 Muse 账号。</string>
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSAppTransportSecurity</key>

@@ -438,6 +438,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   private var downloadProgressTimer: Timer?
   private var downloadItems: [DownloadItemRecord] = []
   private var liveDownloads: [String: WKDownload] = [:]
+  private var relayService: RelayService?
+  private var relayState: RelayState = RelayState.idle()
   private var metaEmailProbedAtMs: [String: Int64] = [:]
   private var metaEmailProbeInflight: Set<String> = []
   private var coldSyncInflight: Bool = false
@@ -469,6 +471,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     setupNotifications()
     setupMainWindow()
     startTimers()
+    setupRelayService()
 
     if let accId = activeAccountId {
       Task { @MainActor in
@@ -514,6 +517,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     silentSyncTimer?.invalidate()
     updateCheckTimer?.invalidate()
     downloadProgressTimer?.invalidate()
+    relayService?.stop()
     if let mon = mouseDownMonitor {
       NSEvent.removeMonitor(mon)
       mouseDownMonitor = nil
@@ -871,6 +875,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     liveDownloads.removeValue(forKey: id)
     if liveDownloads.isEmpty {
       downloadProgressTimer?.invalidate()
+    relayService?.stop()
       downloadProgressTimer = nil
     }
     let finalSize = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
@@ -890,6 +895,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     liveDownloads.removeValue(forKey: id)
     if liveDownloads.isEmpty {
       downloadProgressTimer?.invalidate()
+    relayService?.stop()
       downloadProgressTimer = nil
     }
     if let idx = downloadItems.firstIndex(where: { $0.id == id }) {
@@ -1232,7 +1238,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       userDataDir: userDataDir.path,
       skillsDir: skillsDir.path,
       updateState: updateState,
-      downloads: downloadItems
+      downloads: downloadItems,
+      relayState: relayState
     )
   }
 
@@ -2382,6 +2389,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       }
       if liveDownloads.isEmpty {
         downloadProgressTimer?.invalidate()
+    relayService?.stop()
         downloadProgressTimer = nil
       }
       return try toJsonObj(makeSnapshot())
@@ -2389,6 +2397,29 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     case "clearFinishedDownloads":
       downloadItems.removeAll { $0.status != "downloading" }
       return try toJsonObj(makeSnapshot())
+
+    case "updateRelayConfig":
+      let p = (args.first as? [String: Any]) ?? [:]
+      if let en = p["enabled"] as? Bool { store.settings.relay.enabled = en }
+      if let port = p["port"] as? Int, port >= 1024 && port <= 65535 { store.settings.relay.port = port }
+      if let rUrl = p["relayUrl"] as? String {
+        store.settings.relay.relayUrl = rUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+      }
+      if let mBase = p["mobileBaseUrl"] as? String {
+        let trimmed = mBase.trimmingCharacters(in: .whitespacesAndNewlines)
+        store.settings.relay.mobileBaseUrl = trimmed.isEmpty ? "https://lucaisgrowing.github.io/muse-switcher/mobile/" : trimmed
+      }
+      relayService?.applyConfig(store.settings.relay)
+      notice = store.settings.relay.enabled ? "已开启手机互联（Muse Relay）" : "已关闭手机互联"
+      return try toJsonObj(persistAndEmit())
+
+    case "resetRelaySecrets":
+      store.settings.relay.token = generateRandomHex(16)
+      store.settings.relay.roomId = generateRandomHex(12)
+      store.settings.relay.e2eeKey = generateRelayE2EEKey()
+      relayService?.applyConfig(store.settings.relay)
+      notice = "已重置配对密钥，旧设备需重新扫码配对"
+      return try toJsonObj(persistAndEmit())
 
     case "injectTextToActiveMuse":
       guard let id = activeAccountId else { return ["ok": false, "error": "未选中 Muse 账号"] }
@@ -3393,5 +3424,251 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     if activeAccountId == nil { activeAccountId = store.accounts.first?.id }
     await syncPluginsToAllViews()
     return s
+  }
+
+  // MARK: - Mobile Relay (LAN HTTP + Remote E2EE WebSocket)
+
+  private func resolveMobileDistDir() -> URL {
+    if let resDir = Bundle.main.resourceURL?.appendingPathComponent("mobile", isDirectory: true),
+       FileManager.default.fileExists(atPath: resDir.appendingPathComponent("index.html").path) {
+      return resDir
+    }
+    let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+    let devDir = cwd.appendingPathComponent("dist-mobile", isDirectory: true)
+    if FileManager.default.fileExists(atPath: devDir.appendingPathComponent("index.html").path) {
+      return devDir
+    }
+    return cwd.appendingPathComponent("docs/mobile", isDirectory: true)
+  }
+
+  private func setupRelayService() {
+    let dir = resolveMobileDistDir()
+    let svc = RelayService(
+      mobileDistDir: dir,
+      rpcHandler: { [weak self] method, params in
+        guard let self else { return (false, nil, "桌面端正在关闭") }
+        return await self.handleRelayRpc(method: method, params: params)
+      },
+      onStateChange: { [weak self] newState in
+        guard let self else { return }
+        self.relayState = newState
+        self.emitSnapshot()
+      }
+    )
+    self.relayService = svc
+    svc.applyConfig(store.settings.relay)
+  }
+
+  private func resolveMemberDisplayName(_ key: MemberKey) -> String {
+    if key.kind == "muse" {
+      return store.accounts.first(where: { $0.id == key.id })?.alias ?? "Muse"
+    }
+    return store.externalAgents.first(where: { $0.id == key.id })?.name ?? key.id
+  }
+
+  private func handleRelayRpc(method: String, params: [String: Any]) async -> (ok: Bool, data: Any?, error: String?) {
+    do {
+      switch method {
+      case "relay.snapshot":
+        let accList: [[String: Any]] = store.accounts.map { acc in
+          var item: [String: Any] = [
+            "id": acc.id,
+            "alias": acc.alias,
+            "authState": acc.authState,
+            "botState": accountBotStates[acc.id] ?? "idle",
+            "pinned": acc.pinned,
+            "tags": acc.tags,
+            "warm": warmPool[acc.id]?.ready ?? false,
+          ]
+          if let email = acc.email { item["email"] = email }
+          if let av = acc.avatarUrl { item["avatarUrl"] = av }
+          if let qt = acc.quotaText { item["quotaText"] = qt }
+          if let qp = acc.quotaPercent { item["quotaPercent"] = qp }
+          if let qd = acc.quotaDetail, let qdObj = try? toJsonObj(qd) { item["quotaDetail"] = qdObj }
+          return item
+        }
+        let grpList: [[String: Any]] = store.groupChats.map { g in
+          let members: [[String: Any]] = g.members.map { m in
+            ["kind": m.kind, "id": m.id, "name": resolveMemberDisplayName(m)]
+          }
+          let lastPreview = g.messages.last?.content.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80) ?? ""
+          return [
+            "id": g.id,
+            "name": g.name,
+            "workflowMode": g.workflowMode,
+            "members": members,
+            "messageCount": g.messages.count,
+            "lastPreview": String(lastPreview),
+          ]
+        }
+        let qpList: [[String: Any]] = store.quickPrompts.map { qp in
+          ["id": qp.id, "label": qp.label, "content": qp.content]
+        }
+        let hostName = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
+        let data: [String: Any] = [
+          "hostName": hostName,
+          "platform": "darwin",
+          "appVersion": currentAppVersion(),
+          "activeAccountId": activeAccountId as Any,
+          "accounts": accList,
+          "groups": grpList,
+          "quickPrompts": qpList,
+          "ts": nowMs(),
+        ]
+        return (true, data, nil)
+
+      case "relay.getChat":
+        guard let accId = params["accountId"] as? String,
+              store.accounts.contains(where: { $0.id == accId }) else {
+          return (false, nil, "账号不存在")
+        }
+        let entry = try await ensureAccountView(accId, foreground: false)
+        _ = try? await entry.webView.evaluateJavaScript(MuseScripts.wakeGroupWebViewJs)
+        let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayReadChatJs)) as? String ?? "{}"
+        let obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
+        let data: [String: Any] = [
+          "accountId": accId,
+          "title": (obj["title"] as? String) ?? "Muse",
+          "url": (obj["url"] as? String) ?? (entry.webView.url?.absoluteString ?? "https://muse.ai/"),
+          "isGenerating": (obj["isGenerating"] as? Bool) ?? (accountBotStates[accId] == "working"),
+          "hasPendingApproval": (obj["hasPendingApproval"] as? Bool) ?? (accountBotStates[accId] == "needs_auth"),
+          "messages": (obj["messages"] as? [[String: Any]]) ?? [],
+        ]
+        return (true, data, nil)
+
+      case "relay.sendChat":
+        guard let accId = params["accountId"] as? String,
+              store.accounts.contains(where: { $0.id == accId }) else {
+          return (false, nil, "账号不存在")
+        }
+        let text = ((params["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return (false, nil, "消息内容不能为空") }
+        let entry = try await ensureAccountView(accId, foreground: false)
+        _ = try? await entry.webView.evaluateJavaScript(MuseScripts.wakeGroupWebViewJs)
+        let host = entry.webView.url?.host ?? "muse.ai"
+        let adapter = resolveAdapterForHost(store.siteAdapterOverrides, host: host)
+        let jobId = "relay_\(UUID().uuidString.prefix(8))"
+        let sendJs = MuseScripts.buildGroupSendJs(adapter: adapter, jobId: jobId, promptText: text)
+        var okSent = false
+        var lastErr = "发送失败，请确认账号已登录且页面加载完成"
+        for attempt in 0..<8 {
+          if let raw = (try? await entry.webView.evaluateJavaScript(sendJs)) as? String,
+             let obj = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any] {
+            if (obj["ok"] as? Bool) == true {
+              okSent = true
+              break
+            }
+            let st = (obj["status"] as? String) ?? ""
+            lastErr = (obj["error"] as? String) ?? lastErr
+            if st != "no_composer" && st != "retry_soon" { break }
+          }
+          if attempt < 7 { try? await Task.sleep(nanoseconds: 450_000_000) }
+        }
+        if !okSent { return (false, nil, lastErr) }
+        accountBotStates[accId] = "working"
+        emitSnapshot()
+        return (true, ["sent": true, "accountId": accId], nil)
+
+      case "relay.newChat":
+        guard let accId = params["accountId"] as? String,
+              store.accounts.contains(where: { $0.id == accId }) else {
+          return (false, nil, "账号不存在")
+        }
+        let entry = try await ensureAccountView(accId, foreground: false)
+        entry.webView.load(URLRequest(url: URL(string: "https://muse.ai/")!))
+        return (true, ["ok": true], nil)
+
+      case "relay.approvePending":
+        guard let accId = params["accountId"] as? String,
+              let entry = warmPool[accId] else {
+          return (false, nil, "该账号尚未预热")
+        }
+        let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayApprovePendingJs)) as? String ?? "{}"
+        let obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
+        if (obj["approved"] as? Bool) == true {
+          accountBotStates[accId] = "working"
+          emitSnapshot()
+        }
+        return (true, obj, nil)
+
+      case "relay.switchBest":
+        let currentId = params["currentAccountId"] as? String
+        let handoff = (params["handoff"] as? Bool) ?? false
+        let candidates = store.accounts.filter { $0.authState != "logged_out" && (!handoff || $0.id != currentId) }
+        let ranked = candidates.sorted { (a: MuseAccountRecord, b: MuseAccountRecord) -> Bool in
+          let qa = evaluateAccountQuota(a)
+          let qb = evaluateAccountQuota(b)
+          if qa.depleted != qb.depleted { return !qa.depleted && qb.depleted }
+          if qa.tier != qb.tier { return qa.tier < qb.tier }
+          return qa.effectiveUsedPercent < qb.effectiveUsedPercent
+        }
+        guard let best = ranked.first ?? store.accounts.first else {
+          return (false, nil, "暂无可用账号")
+        }
+        if handoff, let srcId = currentId, let srcEntry = warmPool[srcId] {
+          let raw = (try? await srcEntry.webView.evaluateJavaScript(MuseScripts.relayReadChatJs)) as? String ?? "{}"
+          if let obj = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
+             let msgs = obj["messages"] as? [[String: Any]], !msgs.isEmpty {
+            let tail = msgs.suffix(6).map { m -> String in
+              let role = (m["role"] as? String) == "user" ? "用户" : "Muse"
+              let txt = String(((m["content"] as? String) ?? "").prefix(600))
+              return "[\(role)] \(txt)"
+            }.joined(separator: "\n")
+            let prompt = "以下是我在上一个账号刚聊到一半的对话背景，请直接衔接继续：\n\n\(tail)\n\n请先确认已理解上下文，准备继续下一步。"
+            let destEntry = try await ensureAccountView(best.id, foreground: false)
+            _ = try? await destEntry.webView.evaluateJavaScript(MuseScripts.buildInjectComposerJs(text: prompt, autoSubmit: false))
+          }
+        } else {
+          _ = try? await ensureAccountView(best.id, foreground: false)
+        }
+        return (true, ["accountId": best.id, "alias": best.alias], nil)
+
+      case "relay.getGroup":
+        guard let gid = params["groupId"] as? String,
+              let g = store.groupChats.first(where: { $0.id == gid }) else {
+          return (false, nil, "群聊不存在")
+        }
+        let members: [[String: Any]] = g.members.map { ["kind": $0.kind, "id": $0.id, "name": resolveMemberDisplayName($0)] }
+        let msgs: [[String: Any]] = g.messages.suffix(80).map { m in
+          var item: [String: Any] = [
+            "id": m.id,
+            "role": m.role,
+            "senderName": m.senderName,
+            "content": m.content,
+            "status": m.status,
+            "createdAtMs": m.createdAtMs,
+          ]
+          if let err = m.error { item["error"] = err }
+          return item
+        }
+        return (true, [
+          "id": g.id,
+          "name": g.name,
+          "workflowMode": g.workflowMode,
+          "members": members,
+          "messageCount": g.messages.count,
+          "lastPreview": "",
+          "messages": msgs,
+        ], nil)
+
+      case "relay.sendGroup":
+        guard let gid = params["groupId"] as? String else { return (false, nil, "缺少 groupId") }
+        let text = ((params["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return (false, nil, "消息不能为空") }
+        _ = try await sendGroupMessage(groupId: gid, content: text, targetMembers: nil, autoChannels: nil)
+        return (true, ["ok": true], nil)
+
+      case "relay.refreshQuota":
+        for acc in store.accounts where warmPool[acc.id] != nil {
+          await probeAccountView(acc.id, forceQuota: true)
+        }
+        return (true, ["ok": true], nil)
+
+      default:
+        return (false, nil, "未知 Relay 指令：\(method)")
+      }
+    } catch {
+      return (false, nil, error.localizedDescription)
+    }
   }
 }
