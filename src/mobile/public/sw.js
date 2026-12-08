@@ -1,8 +1,19 @@
-const CACHE_NAME = "muse-relay-pwa-v2";
+const CACHE_NAME = "muse-relay-pwa-v3";
 self.addEventListener("install", (event) => {
   self.skipWaiting();
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(["./", "./manifest.webmanifest", "./icon.svg"])).catch(() => {})
+    caches
+      .open(CACHE_NAME)
+      .then((cache) =>
+        cache.addAll([
+          "./",
+          "./manifest.webmanifest",
+          "./apple-touch-icon.png",
+          "./icon-192.png",
+          "./icon.svg",
+        ])
+      )
+      .catch(() => {})
   );
 });
 self.addEventListener("activate", (event) => {
@@ -11,7 +22,5 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   if (url.pathname.startsWith("/api/") || event.request.method !== "GET") return;
-  event.respondWith(
-    fetch(event.request).catch(() => caches.match(event.request))
-  );
+  event.respondWith(fetch(event.request).catch(() => caches.match(event.request)));
 });

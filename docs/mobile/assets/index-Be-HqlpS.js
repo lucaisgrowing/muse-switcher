@@ -16,7 +16,7 @@
   `}function B(){return r?m.connected&&m.hostOnline?"ok":m.connected?"warn":"err":""}function se(){return`
     <header class="app-header">
       <div class="header-left">
-        <div class="avatar sm">M</div>
+        <div class="avatar sm" style="background:transparent"><img src="./icon-192.png" alt="Muse Switcher" /></div>
         <div>
           <div class="header-title">Muse Switcher 手机互联</div>
           <div class="header-sub">通过一个移动端管理电脑上的全部 Muse 账号</div>

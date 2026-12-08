@@ -1,5 +1,16 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <rect width="128" height="128" rx="28" fill="#0058d6"/>
-  <rect x="24" y="24" width="80" height="80" rx="20" fill="#ffffff" fill-opacity="0.14"/>
-  <path d="M30 74 C36 62,42 50,46 50 C50 50,42 82,46 86 C50 78,64 54,70 54 C74 54,66 82,70 86 C74 78,84 60,88 60 C92 60,86 82,90 84 C92 86,98 78,102 72" fill="none" stroke="#ffffff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0854d6"/>
+      <stop offset="100%" stop-color="#2485fc"/>
+    </linearGradient>
+    <linearGradient id="m" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0057d6"/>
+      <stop offset="100%" stop-color="#1f80fc"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="url(#bg)"/>
+  <rect x="34" y="20" width="74" height="74" rx="19" transform="rotate(6 71 57)" fill="#d4ebff" fill-opacity="0.62"/>
+  <rect x="20" y="29" width="79" height="79" rx="20" fill="#fffefc"/>
+  <path d="M35 66 C39 58,44 48,47 48 C50 48,44 82,46 86 C49 80,60 52,65 52 C69 52,62 84,65 87 C68 81,78 58,82 58 C86 58,80 83,83 86 C85 88,90 80,93 74" fill="none" stroke="url(#m)" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

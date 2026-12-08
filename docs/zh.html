@@ -13,7 +13,8 @@
   <link rel="alternate" hreflang="zh-Hans" href="https://lucaisgrowing.github.io/muse-switcher/zh.html" />
   <link rel="alternate" hreflang="x-default" href="https://lucaisgrowing.github.io/muse-switcher/" />
   <link rel="stylesheet" href="style.css" />
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='8' y='8' width='48' height='48' rx='13' fill='%230058d6'/%3E%3Cpath d='M16 37 C19 31,22 25,24 25 C26 25,22 41,24 43 C26 39,33 27,36 27 C38 27,34 41,36 43 C38 39,43 30,45 30 C47 30,44 41,46 42 C47 43,50 39,52 36' fill='none' stroke='%23fff' stroke-width='4.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+  <link rel="icon" type="image/png" href="favicon.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png" />
 
   <meta property="og:type" content="website" />
   <meta property="og:title" content="Muse Switcher — Meta Muse (muse.ai) 原生 macOS & Windows 多账号客户端" />
@@ -281,6 +282,17 @@
           <h3>多账号群聊 + SKILL.md</h3>
           <p>多个 Muse 与 OpenAI API / Claude Code / Codex CLI 同群并行或评审流协作；兼容标准 <code>SKILL.md</code>、插件与 AES-256-GCM 加密 WebDAV 同步。</p>
         </article>
+        <article class="bento-card wide" style="grid-column: 1 / -1">
+          <div class="bento-ico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/></svg></div>
+          <h3>手机互联（Muse Relay）· 一个移动端连接全部 Muse 账号</h3>
+          <p>桌面端开启「手机互联」后，用 iPhone / Android 扫描离线生成的二维码即可打开专属移动网页 App（支持添加到主屏幕全屏使用）。同 Wi-Fi / Tailscale 开箱直连，出门 4G/5G 可自建免费 Cloudflare Worker 中继（仓库内置一键部署模板），全程 <code>AES-256-GCM</code> 端到端加密，随时查看多号额度、发起对话、跨号续聊、参与群聊与远程批准工具授权。</p>
+          <div class="bento-chips">
+            <span class="bento-chip">扫码即用 · PWA 主屏幕图标</span>
+            <span class="bento-chip">局域网 / Tailscale 直连</span>
+            <span class="bento-chip">4G/5G 端到端加密中继</span>
+            <span class="bento-chip">远程多号对话与群聊</span>
+          </div>
+        </article>
       </div>
     </section>
 
@@ -288,13 +300,13 @@
       <div class="geo-box">
         <div>
           <div class="sec-kicker" style="margin-bottom:4px">架构亮点</div>
-          <h3>为什么只有 2.7 MB 却功能完整？</h3>
-          <p>Muse Switcher 摒弃臃肿的 Electron 与内置 Chromium，直接使用 Swift 6、AppKit、系统原生 WebKit 与 CryptoKit 构建，原生支持 Apple Silicon 与 macOS 14+ 隔离数据存储，并内置 GitHub Releases 一键自动更新。</p>
+          <h3>为什么仅 3~4 MB 却功能完整？</h3>
+          <p>Muse Switcher 摒弃臃肿的 Electron 与内置 Chromium：macOS 端基于 Swift 6 + AppKit + 原生 WebKit，Windows 端基于 Rust + Tauri v2 + 系统内置 Edge WebView2，并内置离线扫码互联与 GitHub Releases 一键自动更新。</p>
         </div>
         <div class="geo-facts">
-          <div class="geo-fact"><strong>~2.7 MB</strong><span>原生 Swift 6 安装体积</span></div>
+          <div class="geo-fact"><strong>3.4 / 4 MB</strong><span>macOS / Windows 安装包</span></div>
           <div class="geo-fact"><strong>0 Electron</strong><span>零冗余浏览器进程</span></div>
-          <div class="geo-fact"><strong>AES-256</strong><span>本地 + WebDAV 加密</span></div>
+          <div class="geo-fact"><strong>AES-256</strong><span>备份与手机中继端到端加密</span></div>
           <div class="geo-fact"><strong>MIT</strong><span>代码完全开源透明</span></div>
         </div>
       </div>
@@ -310,17 +322,18 @@
           <thead>
             <tr>
               <th>能力维度</th>
-              <th>Muse Switcher (v1.3.0)</th>
+              <th>Muse Switcher (v1.6.0)</th>
               <th>浏览器多配置</th>
               <th>Electron 套壳客户端</th>
             </tr>
           </thead>
           <tbody>
-            <tr><td>安装包体积</td><td class="yes">约 2.7 MB（原生 Swift 6）</td><td>500+ MB</td><td>180–350 MB</td></tr>
+            <tr><td>安装包体积</td><td class="yes">macOS 3.4 MB / Windows 4 MB</td><td>500+ MB</td><td>180–350 MB</td></tr>
             <tr><td>单账号独立代理与时区</td><td class="yes">原生支持 HTTP / SOCKS5</td><td>需装第三方插件</td><td>通常仅全局代理</td></tr>
             <tr><td>额度监控 &amp; 跨号续聊</td><td class="yes">自动同步 + 一键续聊</td><td>需逐个手动查看</td><td>不支持</td></tr>
+            <tr><td>手机随身互联（Muse Relay）</td><td class="yes">扫码即用 + E2EE 公网中继</td><td>不支持</td><td>不支持</td></tr>
             <tr><td>多账号群聊 &amp; SKILL.md</td><td class="yes">内置编排与插件中心</td><td>不支持</td><td>不支持</td></tr>
-            <tr><td>加密备份与 WebDAV 同步</td><td class="yes">AES-256-GCM 端到端加密</td><td>绑定浏览器云账号</td><td>极少支持</td></tr>
+            <tr><td>加密备份与 WebDAV 同步</td><td class="yes">AES-256-GCM 跨端互通</td><td>绑定浏览器云账号</td><td>极少支持</td></tr>
           </tbody>
         </table>
       </div>
@@ -347,6 +360,10 @@
         <details>
           <summary>我的 Cookie 和云同步备份安全吗？macOS 和 Windows 互通吗？</summary>
           <p>所有数据仅保存在您的设备本地；导出 <code>.musebackup</code> 或同步到 WebDAV 时，会在本地通过 PBKDF2-SHA256 与 AES-256-GCM 端到端加密后再传输，口令绝不上传，且 macOS 与 Windows 备份文件完全互通。</p>
+        </details>
+        <details>
+          <summary>手机互联（Muse Relay）安全吗？会和其他用户串号吗？</summary>
+          <p>完全隔离、绝不串号。客户端默认不内置任何公共中继服务器；局域网模式仅在本地 Wi-Fi / Tailscale 内直连；公网模式由您使用仓库 <code>relay-worker/</code> 一键部署到自己的免费 Cloudflare Worker，且每台电脑独立生成随机房间号与 256 位 <code>AES-256-GCM</code> 端到端加密密钥，中继节点仅转发密文、看不到任何对话或 Cookie，也可随时一键重置配对密钥踢出旧设备。</p>
         </details>
         <details>
           <summary>Windows 首次安装弹出 SmartScreen「Windows 已保护你的电脑」怎么办？</summary>

@@ -13,7 +13,8 @@
   <link rel="alternate" hreflang="zh-Hans" href="https://lucaisgrowing.github.io/muse-switcher/zh.html" />
   <link rel="alternate" hreflang="x-default" href="https://lucaisgrowing.github.io/muse-switcher/" />
   <link rel="stylesheet" href="style.css" />
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='8' y='8' width='48' height='48' rx='13' fill='%230058d6'/%3E%3Cpath d='M16 37 C19 31,22 25,24 25 C26 25,22 41,24 43 C26 39,33 27,36 27 C38 27,34 41,36 43 C38 39,43 30,45 30 C47 30,44 41,46 42 C47 43,50 39,52 36' fill='none' stroke='%23fff' stroke-width='4.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+  <link rel="icon" type="image/png" href="favicon.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png" />
 
   <meta property="og:type" content="website" />
   <meta property="og:title" content="Muse Switcher — Native macOS &amp; Windows Multi-Account Client for Meta Muse" />
@@ -286,6 +287,17 @@
           <h3>Group Chats + SKILL.md &amp; Sync</h3>
           <p>Orchestrate multiple Muse accounts with OpenAI APIs, Claude Code &amp; Codex CLI; manage <code>SKILL.md</code> files, plugins, and AES-256-GCM WebDAV backups.</p>
         </article>
+        <article class="bento-card wide" style="grid-column: 1 / -1">
+          <div class="bento-ico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/></svg></div>
+          <h3>Mobile Companion (Muse Relay) — Control All Muse Accounts from Your Phone</h3>
+          <p>Enable <strong>Muse Relay</strong> on your desktop and scan the offline QR code from iPhone or Android to launch the dedicated mobile PWA (addable to Home Screen). Connects directly over LAN / Tailscale with zero config, or remotely over 4G/5G via your own free Cloudflare Worker relay (1-minute deploy in <code>relay-worker/</code>) with end-to-end <code>AES-256-GCM</code> encryption — check quotas, chat, handoff, join group chats, and approve tool prompts on the go.</p>
+          <div class="bento-chips">
+            <span class="bento-chip">QR Pair · Native-Feel PWA</span>
+            <span class="bento-chip">LAN / Tailscale Direct</span>
+            <span class="bento-chip">E2EE 4G/5G Relay</span>
+            <span class="bento-chip">Remote Chat &amp; Group Control</span>
+          </div>
+        </article>
       </div>
     </section>
 
@@ -293,13 +305,13 @@
       <div class="geo-box">
         <div>
           <div class="sec-kicker" style="margin-bottom:4px">Architecture</div>
-          <h3>Why is Muse Switcher only 2.7 MB?</h3>
-          <p>Instead of shipping a 250 MB Electron/Chromium runtime, Muse Switcher is compiled natively with Swift 6, AppKit, macOS system WebKit, and Apple CryptoKit — delivering instant launch, native Apple Silicon efficiency, and built-in GitHub Releases auto-updates.</p>
+          <h3>Why is Muse Switcher only 3–4 MB?</h3>
+          <p>Instead of shipping a 250 MB Electron/Chromium runtime, Muse Switcher is built natively on macOS (Swift 6 + AppKit + WebKit) and Windows (Rust + Tauri v2 + Edge WebView2), with built-in QR mobile relay and GitHub Releases auto-updates.</p>
         </div>
         <div class="geo-facts">
-          <div class="geo-fact"><strong>~2.7 MB</strong><span>Native Swift 6 binary</span></div>
+          <div class="geo-fact"><strong>3.4 / 4 MB</strong><span>macOS / Windows installers</span></div>
           <div class="geo-fact"><strong>0 Electron</strong><span>No bundled Chromium</span></div>
-          <div class="geo-fact"><strong>AES-256</strong><span>Local &amp; WebDAV crypto</span></div>
+          <div class="geo-fact"><strong>AES-256</strong><span>Backup &amp; Mobile Relay E2EE</span></div>
           <div class="geo-fact"><strong>MIT</strong><span>100% open source</span></div>
         </div>
       </div>
@@ -315,17 +327,18 @@
           <thead>
             <tr>
               <th>Capability</th>
-              <th>Muse Switcher (v1.3.0)</th>
+              <th>Muse Switcher (v1.6.0)</th>
               <th>Browser Profiles</th>
               <th>Electron Wrappers</th>
             </tr>
           </thead>
           <tbody>
-            <tr><td>App Bundle Size</td><td class="yes">~2.7 MB (Native Swift 6)</td><td>500+ MB</td><td>180–350 MB</td></tr>
+            <tr><td>Installer Size</td><td class="yes">3.4 MB macOS / 4 MB Windows</td><td>500+ MB</td><td>180–350 MB</td></tr>
             <tr><td>Per-Account Proxy &amp; Timezone</td><td class="yes">Built-in HTTP / SOCKS5</td><td>Requires extensions</td><td>Usually global only</td></tr>
             <tr><td>Live Quota &amp; Cross-Account Continue</td><td class="yes">Automatic + 1-click handoff</td><td>Manual check</td><td>Not supported</td></tr>
+            <tr><td>Mobile Companion (Muse Relay)</td><td class="yes">QR PWA + E2EE Remote Relay</td><td>Not supported</td><td>Not supported</td></tr>
             <tr><td>Multi-Account Group Chat &amp; SKILL.md</td><td class="yes">Native orchestration</td><td>Not supported</td><td>Not supported</td></tr>
-            <tr><td>Encrypted WebDAV Cloud Sync</td><td class="yes">AES-256-GCM built-in</td><td>Vendor cloud lock-in</td><td>Rarely supported</td></tr>
+            <tr><td>Encrypted WebDAV Cloud Sync</td><td class="yes">AES-256-GCM cross-platform</td><td>Vendor cloud lock-in</td><td>Rarely supported</td></tr>
           </tbody>
         </table>
       </div>
@@ -352,6 +365,10 @@
         <details>
           <summary>Are my Muse cookies and cloud backups encrypted locally, and cross-platform compatible?</summary>
           <p>Yes. Both <code>.musebackup</code> files and WebDAV sync payloads are end-to-end encrypted locally using PBKDF2-SHA256 and AES-256-GCM. Your passphrase never leaves your device, and backups are 100% compatible between macOS and Windows.</p>
+        </details>
+        <details>
+          <summary>Is Mobile Relay private? Can other users ever see my accounts?</summary>
+          <p>Never. No shared public relay is hardcoded in the app. LAN mode stays strictly inside your local Wi-Fi / Tailscale network. For 4G/5G remote access, you deploy your own free Cloudflare Worker from <code>relay-worker/</code>, and every desktop generates its own random room ID and 256-bit <code>AES-256-GCM</code> key. The relay only forwards opaque ciphertext and you can rotate keys anytime to revoke paired phones.</p>
         </details>
         <details>
           <summary>What if Windows SmartScreen warns me when installing the .exe?</summary>

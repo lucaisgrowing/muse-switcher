@@ -20,6 +20,7 @@
 5. **Multi-Account Group Chat Orchestration**: Combine multiple isolated Muse accounts with OpenAI-compatible APIs (OpenAI, DeepSeek, Ollama) and local CLIs (Claude Code, Codex CLI) in Parallel, Review Pipeline, or A2A Relay (1–3 hops) workflows with `@Muse` quota-aware auto-routing.
 6. **SKILL.md & Declarative Plugin Hub**: Import/export standard `SKILL.md` files, scan local skills directories, trigger in-page `/slash` completion, auto-approve safe single-use tool prompts (strictly blocking destructive actions), export conversations to Markdown, and install custom JSON plugins.
 7. **End-to-End Encrypted Backup & WebDAV Sync**: Local `.musebackup` export/import (PBKDF2-SHA256 + AES-256-GCM) and WebDAV cloud sync (Jianguoyun, Nextcloud, AList/OpenList, NAS), plus one-click migration from legacy Chrome extension backups and built-in GitHub Releases auto-updater.
+8. **Mobile Companion (Muse Relay)**: Built-in LAN/Tailscale HTTP server and optional self-hosted Cloudflare Worker E2EE (`AES-256-GCM`) WebSocket relay (`relay-worker/`) allowing iOS/Android users to scan an offline QR code and manage all desktop Muse accounts, live quotas, 1-on-1 chats, cross-account handoffs, tool approvals, and group chats from a standalone mobile PWA.
 
 ## Frequently Asked Questions
 

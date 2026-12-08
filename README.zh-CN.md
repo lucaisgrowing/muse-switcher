@@ -37,6 +37,13 @@
 - **Skill 技能库与插件管理**：支持导入/导出标准 `SKILL.md`、扫描本地 Skills 目录、页内 `/slash` 补全、安全单次自动审批、对话一键导出 Markdown 与自定义 JSON 插件。
 - **端到端加密备份与自动更新**：本地 `.musebackup`（PBKDF2-SHA256 + `AES-256-GCM`）与 WebDAV 同步（坚果云 / Nextcloud / AList / NAS）、旧版 Chrome 扩展一键迁移以及 GitHub Releases 应用内一键更新。
 
+### 5. 手机互联（Muse Relay，`v1.6.0`）
+- **一个移动网页 App 管理全部 Muse 账号**：桌面端点击顶栏手机图标开启「手机互联」，手机扫码即可打开专属 PWA 移动界面（iOS Safari / Android Chrome 均支持添加到主屏幕全屏使用）。
+- **局域网直连 + 4G/5G 端到端加密中继**：
+  - 同一 Wi-Fi / Tailscale 环境下开箱直连，离线生成配对二维码；
+  - 出门在外可用仓库内置的 [`relay-worker/`](./relay-worker/README.md) 1 分钟部署自己的免费 Cloudflare Worker 中继（每天 10 万次免费额度），全程 `AES-256-GCM` 端到端加密，每台设备独立随机房间号与密钥，绝不串号，支持随时一键重置密钥作废旧设备。
+- **完整远程操控**：实时查看多号额度与在线/工作中状态、1v1 发送消息与查看回复、一键切最充裕号或带上下文跨号续聊、参与多账号群聊及远程一键批准工具授权。
+
 ---
 
 ## 下载与构建（macOS 14+ / Windows 10 & 11）

@@ -37,6 +37,13 @@ It delivers OS-level multi-account container isolation, instant switching, per-a
 - **SKILL.md & Declarative Plugins**: Import/export standard YAML-frontmatter `SKILL.md` files, scan local skill directories, enable safe single-use tool auto-approval, export Muse chats to Markdown, inject custom CSS, or install JSON plugins with webhooks.
 - **End-to-End Encrypted Backup & WebDAV Sync**: Local `.musebackup` export/import (PBKDF2-SHA256 + `AES-256-GCM`) and WebDAV sync (Jianguoyun, Nextcloud, AList/OpenList, NAS), plus legacy Chrome extension migration and built-in GitHub Releases auto-updater.
 
+### 5. Mobile Companion (`Muse Relay`, `v1.6.0`)
+- **Control All Muse Accounts from One Mobile PWA**: Enable **Muse Relay** from the desktop top bar and scan the offline QR code on iOS or Android to open the mobile web app (addable to your Home Screen as a standalone app).
+- **LAN Direct + 4G/5G E2EE Self-Hosted Relay**:
+  - Works out of the box over local Wi-Fi or Tailscale with Bearer-token pairing;
+  - For 4G/5G remote access, deploy your own free Cloudflare Worker relay in 1 minute using [`relay-worker/`](./relay-worker/README.md). Every desktop generates its own random room ID and 256-bit `AES-256-GCM` key — the relay only forwards opaque ciphertext, never shares rooms across users, and supports 1-click key rotation.
+- **Full Remote Control**: Inspect live quotas and working status across all accounts, chat 1-on-1, switch or handoff to the best-quota account, participate in multi-account group chats, and approve pending tool prompts remotely.
+
 ---
 
 ## Download or Build (macOS 14+ & Windows 10/11)
