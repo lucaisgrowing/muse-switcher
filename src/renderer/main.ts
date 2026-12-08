@@ -616,6 +616,18 @@ function renderSidebarCommunityBanner(): string {
   `;
 }
 
+function isWinPlatform(): boolean {
+  return snapshot?.platform === "win32";
+}
+
+function modKeyLabel(): string {
+  return isWinPlatform() ? "Ctrl+" : "⌘";
+}
+
+function revealInFolderLabel(): string {
+  return isWinPlatform() ? "在资源管理器中显示" : "在访达中显示";
+}
+
 function renderSidebar(): string {
   if (!snapshot || !sectionHasSidebar(snapshot.activeSection)) return "";
 
@@ -706,7 +718,7 @@ function renderSidebar(): string {
         ${renderSidebarCommunityBanner()}
         <div class="sidebar-foot">
           <span>${snapshot.accounts.length} 账号 · ${snapshot.warmAccountIds.length} 已预热</span>
-          <span class="kbd">⌘1-9 切号</span>
+          <span class="kbd">${modKeyLabel()}1-9 切号</span>
         </div>
       </aside>
     `;
@@ -815,7 +827,7 @@ function renderAccountsStage(): string {
                 <button class="btn" id="btn-empty-legacy">${ICO.upload} 迁移旧版扩展备份</button>
               </div>
               <div class="hint-text" style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                <span>当前版本 v${esc(snapshot?.appVersion || "1.4.2")}</span>
+                <span>当前版本 v${esc(snapshot?.appVersion || "1.5.0")}</span>
                 <span>·</span>
                 <button class="btn xs ghost" id="btn-empty-check-update" style="padding:1px 6px">检查更新</button>
                 <span>·</span>
@@ -1502,7 +1514,7 @@ function renderModal(): string {
                         isDl
                           ? `<button class="btn xs" data-cancel-download="${esc(d.id)}">取消</button>`
                           : isDone
-                            ? `<button class="btn xs primary" data-reveal-download="${esc(d.path)}">在访达中显示</button>`
+                            ? `<button class="btn xs primary" data-reveal-download="${esc(d.path)}">${revealInFolderLabel()}</button>`
                             : ""
                       }
                     </div>
@@ -3092,9 +3104,27 @@ function setupNativeWindowInteractions(): void {
   });
 
   document.addEventListener("keydown", (e) => {
-    if ((e.metaKey || e.ctrlKey) && e.key === "\\") {
+    const mod = e.metaKey || e.ctrlKey;
+    if (!mod || e.altKey) return;
+    if (e.key === "\\") {
       e.preventDefault();
       void toggleSidebar();
+      return;
+    }
+    if (isWinPlatform() && snapshot && snapshot.accounts.length > 0 && !modal) {
+      if (e.key >= "1" && e.key <= "9") {
+        const idx = Number(e.key) - 1;
+        if (idx < snapshot.accounts.length) {
+          e.preventDefault();
+          void runAction(() => api.selectAccount(snapshot!.accounts[idx].id));
+        }
+      } else if (e.key === "[" || e.key === "]") {
+        const cur = snapshot.accounts.findIndex((a) => a.id === snapshot!.activeAccountId);
+        const len = snapshot.accounts.length;
+        const nextIdx = e.key === "[" ? (cur <= 0 ? len - 1 : cur - 1) : (cur < 0 ? 0 : (cur + 1) % len);
+        e.preventDefault();
+        void runAction(() => api.selectAccount(snapshot!.accounts[nextIdx].id));
+      }
     }
   });
 }
@@ -3173,6 +3203,7 @@ function patchDownloadProgressInPlace(next: ManagerSnapshot): boolean {
 async function init(): Promise<void> {
   setupNativeWindowInteractions();
   api.onSnapshot((next) => {
+    document.documentElement.dataset.platform = next.platform || "darwin";
     if (patchUpdateProgressInPlace(next) || patchDownloadProgressInPlace(next)) {
       snapshot = next;
       return;
@@ -3182,6 +3213,7 @@ async function init(): Promise<void> {
     maybeAutoPromptUpdate(next);
   });
   snapshot = await api.getSnapshot();
+  document.documentElement.dataset.platform = snapshot.platform || "darwin";
   render();
   maybeAutoPromptUpdate(snapshot);
 }

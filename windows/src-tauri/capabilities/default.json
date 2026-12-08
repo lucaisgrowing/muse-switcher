@@ -1,0 +1,12 @@
+{
+  "identifier": "manager-local-only",
+  "description": "Grant Muse Switcher commands strictly to the local manager webview",
+  "local": true,
+  "windows": ["main", "manager"],
+  "webviews": ["manager"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-muse-dispatch"
+  ]
+}

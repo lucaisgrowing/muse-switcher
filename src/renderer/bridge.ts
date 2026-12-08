@@ -176,6 +176,9 @@ declare global {
         };
       };
     };
+    __TAURI_INTERNALS__?: {
+      invoke: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+    };
     __museOnSnapshot?: (snap: ManagerSnapshot) => void;
   }
 }
@@ -186,11 +189,15 @@ window.__museOnSnapshot = (snap: ManagerSnapshot) => {
 };
 
 async function invoke<T>(method: string, ...args: unknown[]): Promise<T> {
-  const handler = window.webkit?.messageHandlers?.museBridge;
-  if (!handler) {
-    throw new Error("请在 Muse Switcher 原生 macOS 客户端中运行");
+  const macHandler = window.webkit?.messageHandlers?.museBridge;
+  if (macHandler) {
+    return (await macHandler.postMessage({ method, args })) as T;
   }
-  return (await handler.postMessage({ method, args })) as T;
+  const tauriInvoke = window.__TAURI_INTERNALS__?.invoke;
+  if (tauriInvoke) {
+    return await tauriInvoke<T>("muse_dispatch", { method, args });
+  }
+  throw new Error("请在 Muse Switcher 桌面客户端中运行");
 }
 
 export function createNativeMuseApi(): MuseDesktopApi {

@@ -1,0 +1,2044 @@
+use crate::models::SiteAdapterConfig;
+
+pub const BACKGROUND_RAF_INIT_JS: &str = r####"  (() => {
+    try {
+      if (window.__museRafInstalled) return;
+      window.__museRafInstalled = true;
+      const origRaf = window.requestAnimationFrame ? window.requestAnimationFrame.bind(window) : null;
+      const origCancel = window.cancelAnimationFrame ? window.cancelAnimationFrame.bind(window) : null;
+      if (!origRaf) return;
+      let nextId = 1;
+      const timers = new Map();
+      const natives = new Map();
+      window.requestAnimationFrame = (cb) => {
+        if (typeof cb !== 'function') return 0;
+        const id = nextId++;
+        if (document.visibilityState !== 'hidden') {
+          const nid = origRaf((ts) => { natives.delete(id); cb(ts); });
+          natives.set(id, nid);
+          return id;
+        }
+        const tid = setTimeout(() => { timers.delete(id); cb(performance.now()); }, 32);
+        timers.set(id, tid);
+        return id;
+      };
+      window.cancelAnimationFrame = (id) => {
+        if (timers.has(id)) {
+          clearTimeout(timers.get(id));
+          timers.delete(id);
+        } else if (natives.has(id)) {
+          const nid = natives.get(id);
+          natives.delete(id);
+          if (origCancel) origCancel(nid);
+        } else if (origCancel) {
+          origCancel(id);
+        }
+      };
+    } catch (_) {}
+  })();"####;
+
+pub const BACKGROUND_SUSPEND_INIT_JS: &str = r####"  (() => {
+    try {
+      if (window.__museBgSuspendInstalled) return;
+      window.__museBgSuspendInstalled = true;
+      window.__museBgSuspended = false;
+
+      const BG_NOISE_FETCH_RE = /google-analytics|googletagmanager|\/cdn-cgi\/rum|\/otlp\/|\/pixel\//i;
+
+      if (typeof window.fetch === 'function') {
+        const prevFetch = window.fetch.bind(window);
+        window.fetch = function(input, init) {
+          try {
+            if (window.__museBgSuspended) {
+              const url = typeof input === 'string' ? input : (input && input.url ? String(input.url) : '');
+              if (url && BG_NOISE_FETCH_RE.test(url)) {
+                return Promise.resolve(new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }));
+              }
+            }
+          } catch (_) {}
+          return prevFetch(input, init);
+        };
+      }
+
+      window.__museSetBgSuspended = (suspend) => {
+        const next = Boolean(suspend);
+        if (next === window.__museBgSuspended) return;
+        window.__museBgSuspended = next;
+      };
+    } catch (_) {}
+  })();"####;
+
+pub const NET_HOOK_INIT_JS: &str = r####"  (() => {
+    try {
+      if (window.__museNet && window.__museNet.installed) return;
+      const state = { installed: true, seq: 0, entries: [], wsLastAt: 0, wsText: '', esLastAt: 0, esText: '' };
+      window.__museNet = state;
+      const TELEMETRY_RE = /google-analytics|googletagmanager|\/_mp\/|\/cdn-cgi\/rum|\/otlp\/|\/pixel\/|\/unread-count|\/consent\/status|\/client-ip|\.(?:js|css|png|jpg|jpeg|svg|woff2?|ico)(?:\?|$)/i;
+      const pushEntry = (e) => { state.entries.push(e); if (state.entries.length > 40) state.entries.splice(0, state.entries.length - 40); };
+      if (typeof window.fetch === 'function') {
+        const origFetch = window.fetch.bind(window);
+        window.fetch = function(input, init) {
+          let url = '', method = 'GET';
+          try {
+            url = typeof input === 'string' ? input : (input && input.url ? String(input.url) : '');
+            method = ((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+          } catch (_) {}
+          const p = origFetch(input, init);
+          try {
+            if (!url || TELEMETRY_RE.test(url)) return p;
+            const startedAt = Date.now();
+            const entry = { id: ++state.seq, url: url.slice(0, 220), method, startedAt, updatedAt: startedAt, status: 0, contentType: '', isStream: false, done: false, text: '', errorSnippet: '' };
+            pushEntry(entry);
+            p.then((resp) => {
+              try {
+                if (!resp) { entry.done = true; return; }
+                entry.status = resp.status || 0;
+                entry.updatedAt = Date.now();
+                const ct = (resp.headers && resp.headers.get ? (resp.headers.get('content-type') || '') : '').toLowerCase();
+                entry.contentType = ct;
+                if (entry.status >= 400 && resp.clone) {
+                  resp.clone().text().then((t) => { entry.errorSnippet = (t || '').replace(/\s+/g, ' ').trim().slice(0, 220); entry.done = true; }).catch(() => { entry.done = true; });
+                  return;
+                }
+                entry.isStream = ct.includes('event-stream') || ct.includes('ndjson') || ct.includes('stream');
+                entry.done = !entry.isStream;
+              } catch (_) { entry.done = true; }
+            }).catch((err) => { entry.done = true; entry.errorSnippet = String(err || '').slice(0, 200); });
+          } catch (_) {}
+          return p;
+        };
+      }
+    } catch (_) {}
+  })();"####;
+
+pub const RUNTIME_INIT_JS: &str = r####"  (() => {
+    try {
+      if (location.protocol !== 'https:') return;
+      if (window !== window.top) return;
+      if (window.__museRuntimeInstalled) return;
+      window.__museRuntimeInstalled = true;
+
+      const initHost = (location.hostname || '').toLowerCase();
+      const isMuseHost = initHost === 'muse.ai' || initHost.endsWith('.muse.ai');
+      const origFetch = window.fetch;
+      const authCheck = window.__museAuthCheck || { status: 'unknown', reason: '', checkedAt: 0, inflight: false };
+      window.__museAuthCheck = authCheck;
+
+      const markAuthInvalid = (reason) => {
+        authCheck.status = 'invalid'; authCheck.reason = String(reason || 'unauthorized'); authCheck.checkedAt = Date.now();
+        window.__museQuota = null; window.__museQuotaDetail = null;
+        try { localStorage.removeItem('__muse_cached_quota__'); localStorage.removeItem('__muse_cached_quota_detail_v2__'); } catch (_) {}
+      };
+      const markAuthOk = () => { authCheck.status = 'ok'; authCheck.reason = ''; authCheck.checkedAt = Date.now(); };
+
+      const BAD_EMAIL_RE = /^(?:support|privacy|help|legal|press|noreply|no-reply|info|security|contact|abuse|feedback|sales|terms|hello|team|admin|postmaster|notifications)@/i;
+      const EMAIL_RE = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+      const PROVIDER_EMAIL_RE = /@(?:[a-z0-9-]+\.)?(?:muse\.ai|meta\.com|facebook\.com)$/i;
+      const BAD_NAME_RE = /^(?:Meta|Muse|Button|Settings|Profile|Account|User|Avatar|Loading|Unknown|Hatch|Home|Chat|New Chat|Log in|Sign up|待登录账号|已登录账号|通用|设置)$/i;
+      const isGoodEmail = (s) => typeof s === 'string' && EMAIL_RE.test(s.trim().toLowerCase()) && !BAD_EMAIL_RE.test(s.trim().toLowerCase()) && !s.toLowerCase().endsWith('@example.com') && !s.toLowerCase().endsWith('@sentry.io');
+      const recordApiEmail = (raw) => {
+        if (!isGoodEmail(raw)) return;
+        const clean = raw.trim().toLowerCase();
+        if (!window.__museApiEmail || (PROVIDER_EMAIL_RE.test(window.__museApiEmail) && !PROVIDER_EMAIL_RE.test(clean))) window.__museApiEmail = clean;
+      };
+      const recordApiName = (raw) => {
+        if (typeof raw !== 'string') return;
+        const clean = raw.replace(/\s+/g, ' ').trim();
+        if (clean.length < 2 || clean.length > 60 || /^https?:\/\//i.test(clean) || /^\d+$/.test(clean) || BAD_NAME_RE.test(clean)) return;
+        if (!window.__museApiName) window.__museApiName = clean;
+      };
+
+      // Track email/phone typed into login form so identity is immediately known upon login
+      document.addEventListener('input', (ev) => {
+        try {
+          const el = ev.target;
+          if (!el || el.tagName !== 'INPUT') return;
+          const t = (el.type || '').toLowerCase();
+          const n = ((el.name || '') + ' ' + (el.id || '') + ' ' + (el.placeholder || '')).toLowerCase();
+          if (t === 'email' || /email|邮箱|mail/.test(n)) {
+            const v = (el.value || '').trim();
+            if (isGoodEmail(v)) window.__museTypedEmail = v.toLowerCase();
+          }
+        } catch (_) {}
+      }, true);
+
+      const setQuota = (text, pct) => {
+        if (!text) return;
+        const cleanPct = typeof pct === 'number' && Number.isFinite(pct) ? Math.max(0, Math.min(100, Math.round(pct))) : null;
+        const obj = { text: String(text).slice(0, 48), pct: cleanPct };
+        window.__museQuota = obj;
+        try { localStorage.setItem('__muse_cached_quota__', JSON.stringify(obj)); } catch (_) {}
+      };
+      const saveDetail = (detail) => {
+        if (!detail || !detail.planLabel) return;
+        window.__museQuotaDetail = detail;
+        try { localStorage.setItem('__muse_cached_quota_detail_v2__', JSON.stringify(detail)); } catch (_) {}
+        const rem = typeof detail.planUsedPercent === 'number' ? Math.max(0, Math.min(100, 100 - detail.planUsedPercent)) : null;
+        setQuota(detail.planValue || detail.planLabel, rem);
+      };
+      window.__museSaveDetail = saveDetail;
+
+      const mapMuseSub = (node) => {
+        if (!node || typeof node !== 'object') return null;
+        const s = (node.subscription && typeof node.subscription === 'object' && node.subscription.usage) ? node.subscription : node;
+        const u = s.usage;
+        if (!u || typeof u !== 'object') return null;
+        if (!('state' in u) && !('percentUsed' in u) && !('percent_used' in u) && !('quotaStatus' in u) && !('quota_status' in u)) return null;
+        const subType = s.subscriptionType || s.subscription_type || '';
+        const tierName = (s.tier && typeof s.tier.name === 'string' && s.tier.name.trim()) || '';
+        const planLabel = (typeof s.usageRowLabel === 'string' && s.usageRowLabel.trim()) || (typeof s.usage_row_label === 'string' && s.usage_row_label.trim()) || tierName || (subType === 'PAID' ? '订阅版' : subType === 'FREE' ? '免费版' : '基础额度');
+        const rawPct = typeof u.percentUsed === 'number' ? u.percentUsed : u.percent_used;
+        const qStatus = u.quotaStatus || u.quota_status || '';
+        let planUsedPercent = null;
+        if (u.state !== 'UNLIMITED' && typeof rawPct === 'number' && Number.isFinite(rawPct)) planUsedPercent = Math.max(0, Math.min(100, Math.round(rawPct)));
+        else if (qStatus === 'DEPLETED') planUsedPercent = 100;
+        const rawVal = (typeof s.usageRowValueLabel === 'string' && s.usageRowValueLabel.trim()) || (typeof s.usage_row_value_label === 'string' && s.usage_row_value_label.trim()) || '';
+        const planValue = rawVal || (u.state === 'UNLIMITED' ? '无限额度' : planUsedPercent !== null ? ('已使用 ' + planUsedPercent + '%') : qStatus === 'DEPLETED' ? '已用尽' : qStatus === 'LOW' ? '额度偏低' : '额度充足');
+        let planSubtext = (typeof s.statusSubtitle === 'string' && s.statusSubtitle.trim()) || (typeof s.usageRowFooter === 'string' && s.usageRowFooter.trim()) || null;
+        if (!planSubtext) {
+          const rawReset = u.resetsAt ?? u.resets_at;
+          if (typeof rawReset === 'number' && rawReset > 1000000000) {
+            const d = new Date(rawReset > 100000000000 ? rawReset : rawReset * 1000);
+            if (!Number.isNaN(d.getTime())) planSubtext = '将在 ' + (d.getMonth() + 1) + '月' + d.getDate() + '日重置';
+          }
+        }
+        const topupVal = (typeof s.topupRowValueLabel === 'string' && s.topupRowValueLabel.trim()) || '';
+        const topupBal = typeof s.topupBalance === 'number' ? s.topupBalance : s.topup_balance;
+        const topupTot = typeof s.topupTotal === 'number' ? s.topupTotal : s.topup_total;
+        let extraLabel = null, extraValue = null, extraSubtext = null, extraUsedPercent = null;
+        if (topupVal || (typeof topupTot === 'number' && topupTot > 0)) {
+          extraLabel = (typeof s.topupRowLabel === 'string' && s.topupRowLabel.trim()) || '额外的使用额度';
+          if (typeof topupTot === 'number' && topupTot > 0 && typeof topupBal === 'number') extraUsedPercent = Math.max(0, Math.min(100, Math.round(((topupTot - topupBal) / topupTot) * 100)));
+          else if (topupVal) {
+            const mp = topupVal.match(/(\d{1,3})\s*%/);
+            if (mp) extraUsedPercent = Math.max(0, Math.min(100, parseInt(mp[1], 10)));
+          }
+          extraValue = topupVal || (extraUsedPercent !== null ? ('已使用 ' + extraUsedPercent + '%') : null);
+          extraSubtext = '从不过期';
+        }
+        return { planLabel, planValue, planSubtext, planUsedPercent, extraLabel, extraValue, extraSubtext, extraUsedPercent };
+      };
+
+      const SKIP_INSPECT_KEYS = new Set([
+        'messages', 'message', 'conversation', 'conversations', 'turns', 'history', 'content', 'contents',
+        'prompt', 'prompts', 'choices', 'parts', 'examples', 'samples', 'suggestions', 'tool_calls', 'toolCalls', 'delta', 'deltas',
+        // Never inspect third-party connected mailboxes / OAuth integrations / MCP connectors as the Meta login email
+        'integrations', 'integration', 'connectors', 'connector', 'connected_accounts', 'connectedAccounts',
+        'linked_accounts', 'linkedAccounts', 'third_party_accounts', 'thirdPartyAccounts',
+        'oauth_accounts', 'oauthAccounts', 'external_accounts', 'externalAccounts',
+        'mailboxes', 'mailbox', 'mail_accounts', 'mailAccounts', 'gmail', 'smtp', 'imap',
+        'connections', 'connection', 'apps', 'tools', 'plugins', 'mcp', 'mcp_servers', 'mcpServers',
+        'channels', 'channel', 'webhooks', 'recipients', 'senders', 'emails', 'from', 'to', 'cc', 'bcc'
+      ]);
+      const INTEGRATION_VAL_RE = /gmail|outlook|imap|smtp|oauth|connector|integration|mcp|calendar|drive|slack|notion|github|discord|telegram|whatsapp|mailbox|mail_account|email_tool/i;
+      const isIntegrationObj = (node) => {
+        if ('provider' in node || 'provider_id' in node || 'providerId' in node || 'connector_id' in node || 'connectorId' in node ||
+            'integration_id' in node || 'integrationId' in node || 'oauth_provider' in node || 'oauthProvider' in node ||
+            'scopes' in node || 'smtp_host' in node || 'imap_host' in node || 'mailbox_id' in node || 'mailboxId' in node ||
+            'mcp_server' in node || 'mcpServer' in node || 'connection_id' in node || 'connectionId' in node) return true;
+        for (const k of ['type', 'kind', 'service', 'app', 'source', 'tool', 'tool_name', 'toolName', 'connector', 'integration']) {
+          if (typeof node[k] === 'string' && INTEGRATION_VAL_RE.test(node[k])) return true;
+        }
+        return false;
+      };
+      const EXPLICIT_EMAIL_KEYS = [
+        'user_email', 'userEmail', 'primary_email', 'primaryEmail',
+        'billing_email', 'billingEmail', 'customer_email', 'customerEmail',
+        'login_email', 'loginEmail', 'account_email', 'accountEmail',
+        'verified_email', 'verifiedEmail'
+      ];
+      const inspectNode = (node, depth, skipSub) => {
+        if (!node || typeof node !== 'object' || depth > 10) return;
+        if (Array.isArray(node)) { for (let i = 0; i < node.length && i < 30; i++) inspectNode(node[i], depth + 1, skipSub); return; }
+        const integrationNode = isIntegrationObj(node);
+        const looksLikeUserObj = !integrationNode && (
+          'user_id' in node || 'userId' in node || 'viewer_id' in node || 'viewerId' in node ||
+          'subscription' in node || 'subscriptionType' in node || 'subscription_type' in node ||
+          'is_authenticated' in node || 'authenticated' in node
+        );
+        if (!integrationNode) {
+          for (const ek of EXPLICIT_EMAIL_KEYS) {
+            if (typeof node[ek] === 'string' && node[ek].includes('@')) recordApiEmail(node[ek]);
+          }
+          if (looksLikeUserObj && typeof node.email === 'string' && node.email.includes('@')) {
+            recordApiEmail(node.email);
+          }
+        }
+        if (looksLikeUserObj) {
+          for (const nk of ['display_name', 'displayName', 'full_name', 'fullName', 'username', 'user_name', 'userName', 'preferred_username']) {
+            if (typeof node[nk] === 'string') recordApiName(node[nk]);
+          }
+          if (typeof node.avatar_url === 'string' && node.avatar_url.startsWith('http')) window.__museApiAvatar = node.avatar_url;
+          if (typeof node.picture === 'string' && node.picture.startsWith('http')) window.__museApiAvatar = node.picture;
+        }
+        let nextSkip = Boolean(skipSub);
+        if (!nextSkip) { const mapped = mapMuseSub(node); if (mapped) { saveDetail(mapped); nextSkip = true; } }
+        const remCredits = node.remaining_credits ?? node.credits_remaining ?? node.credit_balance ?? node.quota_remaining;
+        if (typeof remCredits === 'number' && Number.isFinite(remCredits)) {
+          const total = node.total_credits ?? node.monthly_limit ?? node.quota_limit;
+          if (typeof total === 'number' && total > 0) {
+            const pct = Math.max(0, Math.min(100, Math.round((remCredits / total) * 100)));
+            setQuota('剩余 ' + remCredits + '/' + total, pct);
+          } else {
+            setQuota('剩余额度 ' + remCredits, null);
+          }
+        }
+        if (node.code === 'out_of_credits' || node.error === 'rate_limit_exceeded') {
+          setQuota('额度已用尽', 0);
+        }
+        const keys = Object.keys(node);
+        for (let i = 0; i < keys.length && i < 40; i++) {
+          const k = keys[i];
+          if (SKIP_INSPECT_KEYS.has(k)) continue;
+          const v = node[k];
+          if (v && typeof v === 'object') inspectNode(v, depth + 1, nextSkip);
+        }
+      };
+
+      const inspectText = (txt) => {
+        if (typeof txt !== 'string' || txt.length < 2 || txt.length > 600000) return;
+        if (!/percent_used|percentUsed|quota_status|quotaStatus|usage_row_value_label|usageRowValueLabel|topup_balance|topupBalance|remaining_credits|credit_balance|out_of_credits|UNLIMITED|email|credits|allowance|balance|usage|tokens|billing|subscription|displayName|display_name/i.test(txt)) return;
+        try { inspectNode(JSON.parse(txt), 0, false); return; } catch (_) {}
+        const looksLikeConnectorPayload = /gmail|outlook|imap|smtp|oauth|connector|integration|connected_account|connectedAccount|mailbox|mcp_server|mcpServer/i.test(txt);
+        if (txt.includes('@') && !looksLikeConnectorPayload) {
+          const keyedEmailRe = /\\?"(?:user_email|userEmail|primary_email|primaryEmail|billing_email|billingEmail|customer_email|customerEmail|login_email|loginEmail|account_email|accountEmail|verified_email|verifiedEmail)\\?"\s*:\s*\\?"([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\\?"/g;
+          let km;
+          while ((km = keyedEmailRe.exec(txt)) !== null) recordApiEmail(km[1]);
+        }
+        const lines = txt.split('\n');
+        for (let i = 0; i < lines.length && i < 400; i++) {
+          const idx = lines[i].indexOf(':');
+          if (idx > 0 && idx < 16) {
+            const rest = lines[i].slice(idx + 1).trim();
+            if (rest.startsWith('{') || rest.startsWith('[')) { try { inspectNode(JSON.parse(rest), 0, false); } catch (_) {} }
+          }
+        }
+      };
+
+      const scanTpChunk = (chunk) => {
+        if (!Array.isArray(chunk)) return;
+        for (let i = 0; i < chunk.length; i++) {
+          const item = chunk[i];
+          if (Array.isArray(item)) { scanTpChunk(item); continue; }
+          if (typeof item === 'function') {
+            let src = ''; try { src = Function.prototype.toString.call(item); } catch (_) { continue; }
+            if (src.includes('fetchSubscriptionAction')) {
+              const mAct = src.match(/createServerReference\)\("([0-9a-f]{32,64})"[^)]*"fetchSubscriptionAction"\)/);
+              if (mAct) window.__museSubActionId = mAct[1];
+              if (i > 0 && typeof chunk[i - 1] === 'number') window.__museSubModId = chunk[i - 1];
+            }
+            if (src.includes('preloadHatchSettingsData')) {
+              const mPre = src.match(/\.A\((\d+)\)\.then\(\(\{preloadHatchSettingsData\b/);
+              if (mPre) window.__musePreloadModId = parseInt(mPre[1], 10);
+            }
+            if (src.includes('createServerReference')) {
+              const reProf = /createServerReference\)\("([0-9a-f]{32,64})"[^)]*"((?:fetch|get)(?:User|Account|Profile|Viewer|Settings|Email|Identity|Me|CurrentUser|HatchUser|HatchProfile|HatchSettings|HatchEmail)[A-Za-z0-9_]*Action)"\)/g;
+              let mp;
+              while ((mp = reProf.exec(src)) !== null) {
+                if (!Array.isArray(window.__museProfileActions)) window.__museProfileActions = [];
+                if (!window.__museProfileActions.includes(mp[1]) && window.__museProfileActions.length < 6) {
+                  window.__museProfileActions.push(mp[1]);
+                }
+              }
+            }
+          }
+        }
+      };
+
+      // Critical: Hook globalThis.TURBOPACK getter/setter AND push() at document_start so chunks loaded later are ALWAYS intercepted!
+      if (isMuseHost) {
+        try {
+          const tpArr = Array.isArray(globalThis.TURBOPACK) ? globalThis.TURBOPACK : [];
+          tpArr.forEach(scanTpChunk);
+          const origArrPush = Array.prototype.push;
+          tpArr.push = function(...items) {
+            items.forEach(scanTpChunk);
+            return origArrPush.apply(this, items);
+          };
+          let tpRuntime = (!Array.isArray(globalThis.TURBOPACK) && globalThis.TURBOPACK) ? globalThis.TURBOPACK : null;
+          if (tpRuntime && typeof tpRuntime.push === 'function') {
+            const origObjPush = tpRuntime.push.bind(tpRuntime);
+            tpRuntime.push = function(...items) {
+              items.forEach(scanTpChunk);
+              return origObjPush(...items);
+            };
+          } else {
+            Object.defineProperty(globalThis, 'TURBOPACK', {
+              configurable: true,
+              enumerable: true,
+              get() { return tpRuntime || tpArr; },
+              set(val) {
+                if (val && typeof val === 'object' && !Array.isArray(val) && typeof val.push === 'function') {
+                  const origPush = val.push.bind(val);
+                  val.push = function(...items) {
+                    items.forEach(scanTpChunk);
+                    return origPush(...items);
+                  };
+                  tpRuntime = val;
+                  setTimeout(() => {
+                    if (typeof window.__museRefreshBackendQuota === 'function') window.__museRefreshBackendQuota(false);
+                    if (typeof window.__museRefreshIdentity === 'function') window.__museRefreshIdentity();
+                  }, 1200);
+                } else {
+                  tpRuntime = val;
+                }
+              }
+            });
+          }
+        } catch (_) {}
+
+        window.__museVerifySession = async (force) => {
+          if (authCheck.inflight) return;
+          if (!force && authCheck.checkedAt && Date.now() - authCheck.checkedAt < 12000) return;
+          const fetchFn = typeof origFetch === 'function' ? origFetch : window.fetch;
+          if (typeof fetchFn !== 'function') return;
+          authCheck.inflight = true;
+          try {
+            const r1 = await fetchFn.call(window, '/api/client-version', { credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' } });
+            if (r1 && r1.status === 401) { markAuthInvalid('client_version_401'); return; }
+            if (r1 && r1.ok) {
+              try { r1.clone().text().then(inspectText).catch(() => {}); } catch (_) {}
+              const r2 = await fetchFn.call(window, '/api/auth/check', { method: 'POST', credentials: 'include', cache: 'no-store', headers: { Accept: 'application/json' } });
+              if (r2 && (r2.status === 401 || r2.status === 403)) { markAuthInvalid('auth_check_' + r2.status); return; }
+              if (r2 && r2.ok) { try { r2.clone().text().then(inspectText).catch(() => {}); } catch (_) {} markAuthOk(); return; }
+            }
+            authCheck.checkedAt = Date.now();
+          } catch (_) { authCheck.checkedAt = Date.now(); }
+          finally { authCheck.inflight = false; }
+        };
+
+        window.__museRefreshBackendQuota = async (force) => {
+          if (window.__museQuotaInflight) return;
+          if (!force && window.__museQuotaFetchedAt && Date.now() - window.__museQuotaFetchedAt < 90000) return;
+          const tpGlobal = globalThis.TURBOPACK;
+          if (!tpGlobal || Array.isArray(tpGlobal) || typeof tpGlobal.push !== 'function') return;
+          window.__museQuotaInflight = true;
+          try {
+            if (!window.__museTp) {
+              tpGlobal.push(['__muse_init__', 999999991, (ctx) => { window.__museTp = ctx; }]);
+              tpGlobal.push(['__muse_run__', { otherChunks: [], runtimeModuleIds: [999999991] }]);
+            }
+            const tp = window.__museTp;
+            if (!tp) return;
+            if (!window.__museSubModId && !window.__musePreloadModId && !window.__museScriptsScanned) {
+              window.__museScriptsScanned = true;
+              for (const sc of Array.from(document.querySelectorAll('script[src*="/_next/static/"]'))) {
+                if (!sc.src) continue;
+                try {
+                  const txt = await origFetch.call(window, sc.src, { cache: 'force-cache' }).then((r) => r.text());
+                  const mPre = txt.match(/\.A\((\d+)\)\.then\(\(\{preloadHatchSettingsData\b/);
+                  if (mPre) window.__musePreloadModId = parseInt(mPre[1], 10);
+                  const mAct = txt.match(/createServerReference\)\("([0-9a-f]{32,64})"[^)]*"fetchSubscriptionAction"\)/);
+                  if (mAct) window.__museSubActionId = mAct[1];
+                  if (window.__musePreloadModId && window.__museSubActionId) break;
+                } catch (_) {}
+              }
+            }
+            if (!window.__museSubModId && window.__musePreloadModId && typeof tp.A === 'function') {
+              await tp.A(window.__musePreloadModId).catch(() => {});
+            }
+            if (window.__museSubModId && typeof tp.i === 'function') {
+              const mod = tp.i(window.__museSubModId);
+              const fn = mod && (mod.f || mod.default || Object.values(mod).find((x) => typeof x === 'function'));
+              if (typeof fn === 'function') {
+                const res = await fn({ includeAgreement: true });
+                inspectNode(res, 0, true);
+                const mapped = mapMuseSub(res);
+                if (mapped) { markAuthOk(); window.__museQuotaFetchedAt = Date.now(); saveDetail(mapped); return; }
+              }
+            }
+            let callServerFn = null;
+            if (tp.c && typeof tp.c.values === 'function') {
+              for (const m of tp.c.values()) { if (m && m.exports && typeof m.exports.callServer === 'function') { callServerFn = m.exports.callServer; break; } }
+            }
+            const aid = window.__museSubActionId || '40e0249eeae158685b6a8d0c3b203f53dd4f2c7d63';
+            if (callServerFn && aid) {
+              const res = await callServerFn(aid, [{ includeAgreement: true }]);
+              inspectNode(res, 0, true);
+              const mapped = mapMuseSub(res);
+              if (mapped) { markAuthOk(); window.__museQuotaFetchedAt = Date.now(); saveDetail(mapped); }
+            }
+          } catch (err) {
+            const msg = String(err && (err.message || err));
+            if (/401|403|unauthenticated|unauthorized|authentication required|checkpoint/i.test(msg)) {
+              markAuthInvalid('muse_sub_auth');
+            }
+          } finally {
+            window.__museQuotaInflight = false;
+          }
+        };
+
+        window.__museRefreshIdentity = async () => {
+          if (window.__museApiEmail || window.__museIdFetchDone || window.__museIdFetchInflight) return;
+          window.__museIdFetchInflight = true;
+          try {
+            const fetchFn = typeof origFetch === 'function' ? origFetch : window.fetch;
+            if (typeof fetchFn === 'function') {
+              try {
+                const chk = await fetchFn.call(window, '/api/auth/check', { method: 'POST', credentials: 'include', cache: 'no-store', headers: { Accept: 'application/json' } });
+                if (chk && chk.ok) { const txt = await chk.text(); inspectText(txt); }
+              } catch (_) {}
+            }
+            if (!window.__museApiEmail) {
+              const tpGlobal = globalThis.TURBOPACK;
+              if (tpGlobal && !Array.isArray(tpGlobal) && typeof tpGlobal.push === 'function') {
+                if (!window.__museTp) {
+                  tpGlobal.push(['__muse_init__', 999999991, (ctx) => { window.__museTp = ctx; }]);
+                  tpGlobal.push(['__muse_run__', { otherChunks: [], runtimeModuleIds: [999999991] }]);
+                }
+                const tp = window.__museTp;
+                if (tp && window.__musePreloadModId && typeof tp.A === 'function') {
+                  try {
+                    const preMod = await tp.A(window.__musePreloadModId).catch(() => null);
+                    if (preMod && typeof preMod.preloadHatchSettingsData === 'function') {
+                      const preRes = await Promise.resolve(preMod.preloadHatchSettingsData()).catch(() => null);
+                      if (preRes) inspectNode(preRes, 0, false);
+                    }
+                  } catch (_) {}
+                }
+                if (!window.__museApiEmail && tp && tp.c && typeof tp.c.values === 'function' && Array.isArray(window.__museProfileActions)) {
+                  let callServerFn = null;
+                  for (const m of tp.c.values()) { if (m && m.exports && typeof m.exports.callServer === 'function') { callServerFn = m.exports.callServer; break; } }
+                  if (callServerFn) {
+                    for (const aid of window.__museProfileActions) {
+                      try {
+                        const actRes = await callServerFn(aid, []);
+                        inspectNode(actRes, 0, false);
+                        if (window.__museApiEmail) break;
+                      } catch (_) {}
+                    }
+                  }
+                }
+              }
+            }
+          } catch (_) {}
+          finally {
+            window.__museIdFetchInflight = false;
+            window.__museIdFetchDone = true;
+          }
+        };
+
+        if (typeof origFetch === 'function') {
+          const prevFetch = window.fetch;
+          window.fetch = function(...args) {
+            const reqUrl = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '';
+            const p = prevFetch.apply(this, args);
+            p.then((res) => {
+              try {
+                let reqPath = null;
+                try {
+                  const parsedUrl = new URL(reqUrl || '', location.origin);
+                  if (parsedUrl.origin === location.origin && parsedUrl.pathname.startsWith('/api/')) reqPath = parsedUrl.pathname;
+                } catch (_) {}
+                const ct = (res.headers && res.headers.get('content-type')) || '';
+                if (reqPath && reqPath !== '/api/logout' && reqPath !== '/api/auth/checkpoint/terminate' && !reqPath.startsWith('/api/falco') && reqPath !== '/api/metaconfig/exposure_sessionless' && !reqPath.startsWith('/api/marketing/')) {
+                  if (res.status === 401) markAuthInvalid('http_401');
+                  else if (res.status === 403) {
+                    if (reqPath === '/api/auth/check') markAuthInvalid('auth_check_403');
+                    else if (ct.includes('json')) {
+                      res.clone().text().then((body) => {
+                        if (/"type"\s*:\s*"checkpointRequired"|"error"\s*:\s*"Authentication required"|"invalidation"/i.test(body)) markAuthInvalid('auth_403');
+                      }).catch(() => {});
+                    }
+                  } else if (res.ok && (reqPath === '/api/client-version' || reqPath === '/api/auth/check' || reqPath.startsWith('/api/messages') || reqPath.startsWith('/api/chat'))) {
+                    markAuthOk();
+                  }
+                }
+                if (res.status !== 204 && !ct.includes('event-stream') && !ct.includes('ndjson') && !ct.includes('text/x-component') && (ct.includes('json') || ct.includes('text/plain'))) {
+                  res.clone().text().then(inspectText).catch(() => {});
+                }
+                if (reqUrl.includes('/api/chat') || reqUrl.includes('/api/messages')) {
+                  clearTimeout(window.__musePostChatTimer);
+                  window.__musePostChatTimer = setTimeout(() => {
+                    if (typeof window.__museRefreshBackendQuota === 'function') window.__museRefreshBackendQuota(true);
+                  }, 8000);
+                }
+              } catch (_) {}
+            }).catch(() => {});
+            return p;
+          };
+        }
+
+        const OrigWS = window.WebSocket;
+        if (typeof OrigWS === 'function') {
+          window.WebSocket = new Proxy(OrigWS, {
+            construct(target, args, newTarget) {
+              const ws = Reflect.construct(target, args, newTarget);
+              ws.addEventListener('message', (ev) => {
+                if (typeof ev.data === 'string') inspectText(ev.data);
+              });
+              return ws;
+            }
+          });
+        }
+
+        // Auto-approve watcher
+        const BASE_DANGER_RE = /删除|移除|注销|清空|退出登录|退出账户|确认退出|支付|付款|购买|订阅|充值|转账|密码|更改邮箱|停用|封禁|delete|remove|logout|log out|sign out|payment|purchase|billing|checkout|subscribe|charge|transfer|password|deactivate/i;
+        const PROMPT_RE = /授权|审批|权限|批准|请求允许|请求执行|需要你的允许|需要您的允许|需要确认|等待确认|待确认|待批准|是否(?:允许|批准|授权|同意|继续)|要允许|你的助手想要|助手想要|approve|approval|authorize|permission|wants to|would like to|needs approval|waiting for (?:your )?(?:approval|confirmation)|confirm|allow\s+.{0,32}\bto\b/i;
+        const SINGLE_APPROVE_BTN_RE = /^(?:允许(?!.*(?:始终|总是))[^，。！？]{0,10}|本次允许|仅允许一次|批准(?!.*(?:始终|总是))[^，。！？]{0,10}|同意(?:并继续)?|确认授权|确认允许|继续执行|allow(?!\s+always)(?:\s+(?:once|this\s+time))?|approve(?:\s+once)?|authorize|grant)$/i;
+        const APPROVE_BTN_RE = /^(?:(?:允许|本次允许|仅允许一次|始终允许|总是允许|批准|始终批准|确认)[^，。！？]{0,18}|同意(?:并继续)?|确认授权|确认允许|继续执行|(?:allow|always\s+allow|approve|always\s+approve|authorize|grant|confirm)(?:\s+[\w\s'-]{1,28})?)$/i;
+        const REJECT_BTN_RE = /^(?:(?:拒绝|不允许|不批准)[^，。！？]{0,12}|取消|暂不|以后再说|(?:deny|decline|reject|don't allow)|cancel|never)$/i;
+        const clickedAt = new WeakMap();
+        const getLbl = (b) => ((b.innerText || b.textContent || b.getAttribute('aria-label') || '') + '').replace(/\s+/g, ' ').trim();
+        const isDanger = (txt) => {
+          if (BASE_DANGER_RE.test(txt)) return true;
+          const extra = window.__museAutoApproveExtraDanger || '';
+          return extra ? extra.split(/[,，\n]+/).map((w) => w.trim()).filter(Boolean).some((w) => txt.toLowerCase().includes(w.toLowerCase())) : false;
+        };
+        const isNotHidden = (el) => {
+          if (!el || !el.isConnected) return false;
+          try {
+            const st = getComputedStyle(el);
+            if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+          } catch (_) {}
+          return true;
+        };
+        const findApprovalTarget = () => {
+          const scopes = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [class*="permission" i], [class*="approval" i]'));
+          for (const box of scopes) {
+            const r = box.getBoundingClientRect();
+            if (r.width < 120 || r.height < 40) continue;
+            const txt = (box.innerText || '').trim();
+            if (!txt || txt.length > 2500 || !PROMPT_RE.test(txt) || isDanger(txt)) continue;
+            const btns = Array.from(box.querySelectorAll('button, [role="button"]')).filter((b) => !b.disabled && b.getBoundingClientRect().width >= 20);
+            if (!btns.some((b) => REJECT_BTN_RE.test(getLbl(b)))) continue;
+            const hit = btns.find((b) => SINGLE_APPROVE_BTN_RE.test(getLbl(b))) || btns.find((b) => APPROVE_BTN_RE.test(getLbl(b)));
+            if (hit && !isDanger(getLbl(hit))) return hit;
+          }
+          return null;
+        };
+        // Broader read-only detector for sidebar / macOS alerts: detects BOTH dialogs AND inline chat approval cards,
+        // including sensitive/dangerous confirmations and background-hidden WebViews.
+        const hasPendingApproval = () => {
+          if (findApprovalTarget()) return true;
+          const scopes = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [class*="permission" i], [class*="approval" i], [class*="confirm" i], [data-testid*="approval" i], [data-testid*="permission" i]'));
+          for (const box of scopes) {
+            if (!isNotHidden(box)) continue;
+            const txt = (box.innerText || box.textContent || '').trim();
+            if (!txt || txt.length > 3000 || !PROMPT_RE.test(txt)) continue;
+            const btns = Array.from(box.querySelectorAll('button, [role="button"]')).filter((b) => !b.disabled && isNotHidden(b));
+            if (btns.some((b) => APPROVE_BTN_RE.test(getLbl(b))) && btns.some((b) => REJECT_BTN_RE.test(getLbl(b)))) {
+              return true;
+            }
+          }
+          // Inline approval card fallback inside main chat stream (e.g. tool call Allow/Deny buttons)
+          const mainEl = document.querySelector('main, [role="main"]');
+          if (mainEl) {
+            const approveBtns = Array.from(mainEl.querySelectorAll('button, [role="button"]'))
+              .filter((b) => !b.disabled && isNotHidden(b) && APPROVE_BTN_RE.test(getLbl(b)));
+            for (const ab of approveBtns) {
+              let parent = ab.parentElement;
+              for (let depth = 0; depth < 4 && parent && parent !== mainEl; depth++) {
+                const siblingBtns = Array.from(parent.querySelectorAll('button, [role="button"]')).filter((b) => !b.disabled && isNotHidden(b));
+                if (siblingBtns.length <= 8 && siblingBtns.some((b) => REJECT_BTN_RE.test(getLbl(b)))) {
+                  const ctxTxt = (parent.innerText || parent.textContent || '').trim();
+                  if (ctxTxt.length > 0 && ctxTxt.length <= 2200 && PROMPT_RE.test(ctxTxt)) {
+                    return true;
+                  }
+                }
+                parent = parent.parentElement;
+              }
+            }
+          }
+          return false;
+        };
+        window.__museFindAuthPrompt = findApprovalTarget;
+        window.__museHasPendingApproval = hasPendingApproval;
+        window.__museScanAutoApprove = () => {
+          if (window.__museAutoApprove !== true) return false;
+          const btn = findApprovalTarget();
+          if (!btn) return false;
+          const cd = Math.max(1500, Number(window.__museAutoApproveCooldownMs) || 4000);
+          const prev = clickedAt.get(btn) || 0;
+          if (Date.now() - prev < cd) return false;
+          clickedAt.set(btn, Date.now());
+          btn.click();
+          return true;
+        };
+        setInterval(() => { try { if (window.__museAutoApprove === true) window.__museScanAutoApprove(); } catch (_) {} }, 1400);
+
+        // Quick /slash Skill palette inside Muse composer
+        const ensurePalette = () => {
+          let el = document.getElementById('__muse_slash_palette__');
+          if (el) return el;
+          el = document.createElement('div');
+          el.id = '__muse_slash_palette__';
+          Object.assign(el.style, {
+            position: 'fixed', zIndex: '2147483647', minWidth: '280px', maxWidth: '420px', maxHeight: '260px',
+            overflowY: 'auto', borderRadius: '12px', background: 'rgba(18, 22, 34, 0.96)', color: '#f3f4f6',
+            border: '1px solid rgba(148,163,184,0.28)', boxShadow: '0 14px 36px rgba(0,0,0,0.42)',
+            padding: '6px', display: 'none', fontFamily: '-apple-system, BlinkMacSystemFont, sans-serif', fontSize: '12.5px'
+          });
+          document.documentElement.appendChild(el);
+          return el;
+        };
+        const setVal = (el, text) => {
+          if (el.tagName === 'TEXTAREA') {
+            const desc = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
+            if (desc && desc.set) desc.set.call(el, text); else el.value = text;
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+          } else {
+            el.textContent = text; el.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+        };
+        document.addEventListener('input', (ev) => {
+          try {
+            if (!window.__museSlashEnabled || !Array.isArray(window.__museSlashItems) || !window.__museSlashItems.length) return;
+            const el = ev.target;
+            if (!el || (el.tagName !== 'TEXTAREA' && el.getAttribute?.('contenteditable') !== 'true')) return;
+            const val = (el.tagName === 'TEXTAREA' ? el.value : (el.innerText || '')).trimStart();
+            const m = val.match(/^\/([a-zA-Z0-9\u4e00-\u9fa5_-]{0,24})(?:\s+([\s\S]*))?$/);
+            const box = ensurePalette();
+            if (!m) { box.style.display = 'none'; return; }
+            const q = (m[1] || '').toLowerCase(), rest = (m[2] || '').trim();
+            const hits = window.__museSlashItems.filter((it) => !q || it.command.toLowerCase().includes(q) || it.title.toLowerCase().includes(q)).slice(0, 8);
+            if (!hits.length) { box.style.display = 'none'; return; }
+            const rect = el.getBoundingClientRect();
+            box.style.left = Math.max(12, Math.min(window.innerWidth - 340, rect.left)) + 'px';
+            box.style.bottom = Math.max(16, window.innerHeight - rect.top + 8) + 'px';
+            box.innerHTML = '';
+            for (const item of hits) {
+              const row = document.createElement('div');
+              Object.assign(row.style, { padding: '7px 10px', borderRadius: '8px', cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: '2px' });
+              row.onmouseenter = () => { row.style.background = 'rgba(0,100,224,0.32)'; };
+              row.onmouseleave = () => { row.style.background = 'transparent'; };
+              const head = document.createElement('div'); head.style.fontWeight = '600'; head.textContent = '/' + item.command + ' · ' + item.title;
+              const desc = document.createElement('div'); desc.style.fontSize = '11px'; desc.style.opacity = '0.72'; desc.textContent = item.description || item.template.slice(0, 60);
+              row.append(head, desc);
+              row.onmousedown = (e) => {
+                e.preventDefault();
+                const expanded = item.template.includes('{{input}}') ? item.template.replace(/\{\{\s*input\s*\}\}/gi, rest) : (rest ? item.template + '\n\n' + rest : item.template);
+                setVal(el, expanded);
+                box.style.display = 'none';
+              };
+              box.appendChild(row);
+            }
+            box.style.display = 'block';
+          } catch (_) {}
+        }, true);
+        document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { const b = document.getElementById('__muse_slash_palette__'); if (b) b.style.display = 'none'; } }, true);
+      }
+    } catch (_) {}
+  })();"####;
+
+pub const IDENTITY_PROBE_JS: &str = r####"  (() => {
+    try {
+      const host = (location.hostname || '').toLowerCase();
+      const path = (location.pathname || '').toLowerCase();
+      const isMuse = host === 'muse.ai' || host.endsWith('.muse.ai');
+      const isMetaCenter = host === 'accountscenter.meta.com';
+      const mk = (p) => JSON.stringify(Object.assign({
+        auth: false, loggedOut: false, staleSession: false, pageError: '',
+        email: '', emailAuthoritative: false, typed: window.__museTypedEmail || '',
+        displayName: '', avatar: '', botStatus: 'idle',
+        quotaText: '', quotaPct: null, quotaDetail: null
+      }, p));
+      if (document.readyState === 'loading') return mk({});
+      const bad = /^(support|privacy|help|legal|press|noreply|no-reply|info|security|contact|abuse|feedback|sales|terms|hello|team|admin|postmaster|notifications)@/i;
+      const prov = /@(?:[a-z0-9-]+\.)?(?:muse\.ai|meta\.com|facebook\.com)$/i;
+      const emailRe = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
+      const cands = [];
+      const push = (raw) => { if (typeof raw === 'string' && raw.includes('@')) { const m = raw.match(emailRe); if (m) cands.push(...m); } };
+      const bodyText = (document.body && document.body.innerText) || '';
+
+      if (isMetaCenter) {
+        if (/Log in to Meta|登录\s*Meta|Create a Meta account|创建\s*Meta\s*账户|Sign up for Meta/i.test(bodyText)) {
+          return mk({ loggedOut: true });
+        }
+        push(bodyText);
+        const valid = [...new Set(cands.map((c) => c.toLowerCase()))].filter((c) => !bad.test(c) && !c.endsWith('@example.com') && !c.endsWith('@sentry.io'));
+        return mk({ email: valid.find((e) => !prov.test(e)) || valid[0] || '', emailAuthoritative: true });
+      }
+      if (!isMuse) return mk({});
+
+      const hasComposer = Array.from(document.querySelectorAll('textarea, [contenteditable="true"]')).some((el) => !el.disabled && el.getBoundingClientRect().width > 120);
+      if (/^\/(login|signin|signup|auth)\b/.test(path)) return mk({ loggedOut: true });
+      if (!hasComposer && !/^\/(settings|profile|account)\b/.test(path) && /登录或创建账户|登录\s*Muse|Log in to Muse|Log in or sign up|Continue with email|输入验证码|verification code/i.test(bodyText)) return mk({ loggedOut: true });
+      if (/^\/blocked\b/.test(path)) return mk({ pageError: '账号需安全验证或受限，请在右侧页面处理' });
+
+      const isDegradedSettings = /^\/(settings|profile|account)\b/.test(path) &&
+        /(?:Meta\s*账户|Meta\s*Account)/i.test(bodyText) &&
+        /(?:帮助与支持|Help\s*&\s*support)/i.test(bodyText) &&
+        /(?:^|\n)\s*(?:退出|Log out)\s*(?:\n|$)/i.test(bodyText) &&
+        !/订阅|使用量|用量|Subscription|Usage|Billing/i.test(bodyText);
+
+      if (typeof window.__museRefreshBackendQuota === 'function') window.__museRefreshBackendQuota(false);
+      if (typeof window.__museVerifySession === 'function') window.__museVerifySession(false);
+      if (!window.__museApiEmail && typeof window.__museRefreshIdentity === 'function') window.__museRefreshIdentity();
+
+      if (isDegradedSettings) {
+        if (!window.__museAuthCheck || window.__museAuthCheck.inflight || !window.__museAuthCheck.checkedAt) return mk({});
+        if (window.__museAuthCheck.status === 'invalid') return mk({ loggedOut: true, staleSession: true });
+        return mk({ pageError: '登录态异常，请退出或清理重登' });
+      }
+      if (!hasComposer && window.__museAuthCheck && window.__museAuthCheck.status === 'invalid') return mk({ loggedOut: true, staleSession: true });
+      if (!hasComposer && !/^\/(settings|profile|account)\b/.test(path) && (!window.__museAuthCheck || window.__museAuthCheck.status !== 'ok')) return mk({});
+
+      if (window.__museApiEmail) cands.push(window.__museApiEmail);
+
+      // Extract ONLY explicitly keyed Meta/Muse login-identity email fields from __next_f
+      // (never unkeyed chat strings, and never connected mailbox / integration / settings DOM text!)
+      try {
+        if (Array.isArray(self.__next_f)) {
+          const nfLen = self.__next_f.length;
+          if (window.__museNextFLen !== nfLen) {
+            window.__museNextFLen = nfLen;
+            const nfEmails = [];
+            const keyedEmailRe = /\\?"(?:user_email|userEmail|primary_email|primaryEmail|billing_email|billingEmail|customer_email|customerEmail|login_email|loginEmail|account_email|accountEmail|verified_email|verifiedEmail)\\?"\s*:\s*\\?"([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\\?"/g;
+            for (let i = 0; i < nfLen; i++) {
+              const entry = self.__next_f[i];
+              const s = Array.isArray(entry) && typeof entry[1] === 'string' ? entry[1] : (typeof entry === 'string' ? entry : '');
+              if (s && s.includes('@') && s.length < 180000 && !/gmail|outlook|imap|smtp|connector|integration|connected_account|mailbox|mcp_server/i.test(s)) {
+                let km;
+                while ((km = keyedEmailRe.exec(s)) !== null) nfEmails.push(km[1]);
+              }
+            }
+            window.__museNextFEmails = nfEmails;
+          }
+          if (Array.isArray(window.__museNextFEmails)) cands.push(...window.__museNextFEmails);
+        }
+      } catch (_) {}
+
+      const valid = [...new Set(cands.map((c) => c.toLowerCase()))].filter((c) => !bad.test(c) && !c.endsWith('@example.com') && !c.endsWith('@sentry.io'));
+      const foundEmail = valid.find((e) => !prov.test(e)) || valid[0] || '';
+
+      const extractLiveAvatar = () => {
+        const selectors = [
+          '[data-hatch-media-owner="avatar-layer"]',
+          '[data-hatch-avatar-host]:not([data-hatch-avatar-host-hidden="true"]) video',
+          '[data-hatch-avatar-host]:not([data-hatch-avatar-host-hidden="true"]) img',
+          '[data-hatch-avatar-host] video',
+          '[data-hatch-avatar-host] img',
+          '[data-hatch-avatar-media-static] video',
+          '[data-hatch-avatar-media-static] img',
+          '[class*="hatch-avatar"] video',
+          '[class*="hatch-avatar"] img',
+          '[data-avatar-parity-side] img',
+          '[data-testid*="avatar" i] img',
+          'header [class*="avatar" i] img',
+          'nav [class*="avatar" i] img',
+          'button[aria-label*="Profile" i] img',
+          'button[aria-label*="Account" i] img',
+          'img[src^="blob:"]',
+          '[class*="avatar" i] img'
+        ];
+        let target = null;
+        for (const sel of selectors) {
+          const isHatch = sel.includes('hatch');
+          const list = document.querySelectorAll(sel);
+          for (const el of list) {
+            if (el.closest && el.closest('.landing-rebus-avatar-slot')) continue;
+            const r = el.getBoundingClientRect();
+            if (!isHatch && (r.width < 16 || r.height < 16 || r.width > 520 || Math.abs(r.width - r.height) > 64)) continue;
+            if (isHatch && r.width > 520) continue;
+            if (el.tagName === 'VIDEO' && el.readyState >= 2 && el.videoWidth > 0) { target = el; break; }
+            if (el.tagName === 'IMG' && el.complete && el.naturalWidth > 0) { target = el; break; }
+          }
+          if (target) break;
+        }
+        if (!target) return window.__museApiAvatar || window.__museAvatarData || '';
+        const isVideo = target.tagName === 'VIDEO';
+        const baseSrc = target.currentSrc || target.src || target.poster || (isVideo ? 'live-video' : '');
+        const nowTs = Date.now();
+        if (window.__museAvatarData && window.__museAvatarKey === baseSrc && (!isVideo || (nowTs - (window.__museAvatarAt || 0) < 300000))) {
+          return window.__museAvatarData;
+        }
+        try {
+          const sw = isVideo ? target.videoWidth : target.naturalWidth;
+          const sh = isVideo ? target.videoHeight : target.naturalHeight;
+          if (!sw || !sh) return window.__museApiAvatar || window.__museAvatarData || '';
+          const size = 72;
+          const canvas = document.createElement('canvas');
+          canvas.width = size; canvas.height = size;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return window.__museApiAvatar || window.__museAvatarData || '';
+          const side = Math.min(sw, sh);
+          ctx.drawImage(target, (sw - side) / 2, (sh - side) / 2, side, side, 0, 0, size, size);
+          const px = ctx.getImageData(0, 0, size, size).data;
+          let visible = 0;
+          for (let i = 3; i < px.length; i += 64) { if (px[i] > 12) { visible++; if (visible >= 4) break; } }
+          if (visible < 4) return window.__museApiAvatar || window.__museAvatarData || '';
+          let dataUrl = canvas.toDataURL('image/webp', 0.85);
+          if (!dataUrl || !dataUrl.startsWith('data:image/') || dataUrl.length < 32) dataUrl = canvas.toDataURL('image/png');
+          if (dataUrl && dataUrl.startsWith('data:image/') && dataUrl.length < 60000) {
+            window.__museAvatarKey = baseSrc;
+            window.__museAvatarAt = nowTs;
+            window.__museAvatarData = dataUrl;
+            return dataUrl;
+          }
+        } catch (_) {}
+        if (!isVideo && target.src && target.src.startsWith('http')) return target.src;
+        return window.__museApiAvatar || window.__museAvatarData || '';
+      };
+
+      // Live Muse bot status: needs_auth > working > idle
+      let botStatus = 'idle';
+      if ((typeof window.__museHasPendingApproval === 'function' && window.__museHasPendingApproval())
+          || (typeof window.__museFindAuthPrompt === 'function' && window.__museFindAuthPrompt())) {
+        botStatus = 'needs_auth';
+      } else {
+        const stopBtn = Array.from(document.querySelectorAll('button[aria-label*="停止"], button[aria-label*="Stop" i], button[data-testid*="stop" i], [aria-busy="true"]'))
+          .some((el) => { const r = el.getBoundingClientRect(); return r.width >= 12 && r.height >= 12; });
+        const hatchBusy = Array.from(document.querySelectorAll('[data-hatch-status], [data-agent-status], [class*="thinking" i], [class*="working" i]'))
+          .some((el) => {
+            const st = ((el.getAttribute('data-hatch-status') || el.getAttribute('data-agent-status') || el.innerText || '') + '').toLowerCase();
+            return /work|think|search|run|generat|stream|busy|思考|工作中|搜索中|生成中|处理中/.test(st) && el.getBoundingClientRect().width > 0;
+          });
+        if (stopBtn || hatchBusy) botStatus = 'working';
+      }
+
+      const avatar = extractLiveAvatar();
+      let detail = window.__museQuotaDetail || null;
+      if (!detail) { try { const c = localStorage.getItem('__muse_cached_quota_detail_v2__'); if (c) detail = JSON.parse(c); } catch (_) {} }
+      const quotaText = detail ? (detail.planValue || detail.planLabel) : ((window.__museQuota && window.__museQuota.text) || '');
+      const quotaPct = detail && typeof detail.planUsedPercent === 'number' ? Math.max(0, Math.min(100, 100 - detail.planUsedPercent)) : (window.__museQuota ? window.__museQuota.pct : null);
+      return mk({ auth: true, email: foundEmail, displayName: window.__museApiName || '', avatar, botStatus, quotaText, quotaPct, quotaDetail: detail });
+    } catch (_) {
+      return JSON.stringify({ auth: false, loggedOut: false, staleSession: false, pageError: '', email: '', emailAuthoritative: false, typed: '', displayName: '', avatar: '', botStatus: 'idle', quotaText: '', quotaPct: null, quotaDetail: null });
+    }
+  })();"####;
+
+pub const LIGHT_BOT_STATUS_PROBE_JS: &str = r####"  (() => {
+    try {
+      if ((typeof window.__museHasPendingApproval === 'function' && window.__museHasPendingApproval())
+          || (typeof window.__museFindAuthPrompt === 'function' && window.__museFindAuthPrompt())) {
+        return 'needs_auth';
+      }
+      const stopBtn = Array.from(document.querySelectorAll('button[aria-label*="停止"], button[aria-label*="Stop" i], button[data-testid*="stop" i], [aria-busy="true"]'))
+        .some((el) => { try { const st = getComputedStyle(el); return st.display !== 'none' && st.visibility !== 'hidden'; } catch (_) { return false; } });
+      if (stopBtn) return 'working';
+      const hatchBusy = Array.from(document.querySelectorAll('[data-hatch-status], [data-agent-status], [class*="thinking" i], [class*="working" i]'))
+        .some((el) => {
+          const st = ((el.getAttribute('data-hatch-status') || el.getAttribute('data-agent-status') || el.innerText || '') + '').toLowerCase();
+          return /work|think|search|run|generat|stream|busy|思考|工作中|搜索中|生成中|处理中/.test(st);
+        });
+      return hatchBusy ? 'working' : 'idle';
+    } catch (_) {
+      return 'idle';
+    }
+  })();"####;
+
+pub const FOREGROUND_RESUME_REFLOW_JS: &str = r####"  (() => {
+    try {
+      requestAnimationFrame(() => {
+        try {
+          void document.documentElement.offsetHeight;
+          document.dispatchEvent(new Event('visibilitychange'));
+          window.dispatchEvent(new Event('focus'));
+          window.dispatchEvent(new Event('resize'));
+        } catch (_) {}
+      });
+    } catch (_) {}
+  })();"####;
+
+pub const WAKE_GROUP_WEBVIEW_JS: &str = r####"  (() => {
+    try {
+      window.dispatchEvent(new Event('focus'));
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+      const txt = (document.body && document.body.innerText) || '';
+      const connecting = /(?:正在连接|连接中|Connecting|Reconnecting|离线|重连中)/i.test(txt.slice(0, 600));
+      return JSON.stringify({ connecting });
+    } catch (_) {
+      return JSON.stringify({ connecting: false });
+    }
+  })();"####;
+
+pub const EXPORT_CONVERSATION_JS: &str = r####"  (() => {
+    try {
+      const nodes = Array.from(document.querySelectorAll('[data-message-author-role], [data-testid*="message" i], article'));
+      const messages = [];
+      const seen = new Set();
+      for (const n of nodes) {
+        const txt = (n.innerText || '').trim();
+        if (!txt || txt.length < 2 || seen.has(txt)) continue;
+        seen.add(txt);
+        const role = n.getAttribute('data-message-author-role') || (n.matches('[data-testid*="user" i]') ? 'user' : 'assistant');
+        messages.push({ role, content: txt });
+      }
+      if (!messages.length) {
+        const main = document.querySelector('main') || document.body;
+        const txt = (main && main.innerText ? main.innerText : '').trim();
+        if (txt) messages.push({ role: 'page', content: txt });
+      }
+      return JSON.stringify({ ok: true, title: document.title || 'Muse Conversation', url: location.href, messages });
+    } catch (err) {
+      return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
+    }
+  })();"####;
+
+
+pub fn timezone_override_js(tz: &str) -> String {
+  let tz_json = serde_json::to_string(tz).unwrap_or_else(|_| "\"\"".into());
+  r####"    (() => {
+      try {
+        const tz = __TZ__;
+        if (!tz) return;
+        const OrigDTF = Intl.DateTimeFormat;
+        const PatchedDTF = function(locales, options) {
+          const nextOpts = Object.assign({}, options || {});
+          if (!nextOpts.timeZone) nextOpts.timeZone = tz;
+          return new OrigDTF(locales, nextOpts);
+        };
+        PatchedDTF.prototype = OrigDTF.prototype;
+        PatchedDTF.supportedLocalesOf = OrigDTF.supportedLocalesOf;
+        Intl.DateTimeFormat = PatchedDTF;
+      } catch (_) {}
+    })();"####.replace("__TZ__", &tz_json)
+}
+
+pub fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_text: &str) -> String {
+  let a_json = serde_json::to_string(adapter).unwrap_or_else(|_| "{}".into());
+  let j_json = serde_json::to_string(job_id).unwrap_or_else(|_| "\"\"".into());
+  let p_json = serde_json::to_string(prompt_text).unwrap_or_else(|_| "\"\"".into());
+  r####"    (() => {
+      try {
+        const adapter = __ADAPTER__;
+        const jobId = __JOB_ID__;
+        const promptText = __PROMPT__;
+        const host = (location.hostname || '').toLowerCase();
+        const path = (location.pathname || '').toLowerCase();
+        const isVis = (el, minW = 16, minH = 12) => {
+          if (!el || !el.isConnected) return false;
+          const r = el.getBoundingClientRect();
+          if (r.width < minW || r.height < minH) return false;
+          let cur = el;
+          for (let d = 0; cur && cur.nodeType === 1 && d < 8; d++) {
+            try {
+              const st = getComputedStyle(cur);
+              if (st.display === 'none' || st.visibility === 'hidden') return false;
+              const op = parseFloat(st.opacity);
+              if (!Number.isNaN(op) && op < 0.05) return false;
+            } catch (_) {}
+            cur = cur.parentElement;
+          }
+          return true;
+        };
+
+        if (window.__museAutoApprove === true && typeof window.__museScanAutoApprove === 'function') {
+          if (window.__museScanAutoApprove()) return JSON.stringify({ ok: false, status: 'retry_soon', error: '' });
+        }
+        if ((typeof window.__museHasPendingApproval === 'function' && window.__museHasPendingApproval())
+            || (typeof window.__museFindAuthPrompt === 'function' && window.__museFindAuthPrompt())) {
+          return JSON.stringify({ ok: false, status: 'needs_auth', error: '检测到页面授权确认，请前往该账号页面点击允许' });
+        }
+
+        const loginInputs = document.querySelectorAll('input[type="password"], input[type="email"]');
+        let hasLoginForm = false;
+        for (const inp of loginInputs) { if (isVis(inp, 40, 18)) { hasLoginForm = true; break; } }
+
+        const isUsableComposer = (el) => {
+          if (!el || el.disabled || el.readOnly) return false;
+          if (el.getAttribute('aria-disabled') === 'true') return false;
+          if (el.getAttribute('contenteditable') === 'false') return false;
+          const type = (el.getAttribute('type') || '').toLowerCase();
+          if (type === 'hidden' || type === 'password' || type === 'email' || type === 'search') return false;
+          const ph = ((el.getAttribute('placeholder') || el.getAttribute('aria-label') || '') + '').toLowerCase();
+          if (/\b(search|filter)\b|搜索|筛选/.test(ph)) return false;
+          return isVis(el, 80, 16);
+        };
+
+        let composer = null;
+        for (const sel of (adapter.composerSelectors || [])) {
+          if (!sel) continue;
+          try {
+            const matched = Array.from(document.querySelectorAll(sel)).filter(isUsableComposer);
+            if (matched.length > 0) {
+              matched.sort((a, b) => b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom);
+              composer = matched[0];
+              break;
+            }
+          } catch (_) {}
+        }
+        if (!composer) {
+          const candidates = Array.from(document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]'))
+            .filter((el) => isUsableComposer(el) && isVis(el, 100, 16));
+          candidates.sort((a, b) => {
+            const score = (el) => {
+              let s = el.getBoundingClientRect().bottom;
+              if (el.closest('form')) s += 400;
+              if (el.tagName === 'TEXTAREA' || el.id === 'prompt-textarea') s += 120;
+              return s;
+            };
+            return score(b) - score(a);
+          });
+          composer = candidates[0] || null;
+        }
+
+        if (!composer) {
+          if ((window.__museAuthCheck && window.__museAuthCheck.status === 'invalid') || hasLoginForm || /^\/(login|signin|signup|auth)\b/.test(path)) {
+            return JSON.stringify({ ok: false, status: 'logged_out', error: '该账号登录态已失效，请前往重新登录' });
+          }
+          const bodyTxt = (document.body && document.body.innerText) || '';
+          const hasRetryBtn = Array.from(document.querySelectorAll('button, a, [role="button"]')).some((el) => {
+            if (!isVis(el, 16, 12)) return false;
+            const label = ((el.innerText || el.getAttribute('aria-label') || '') + '').trim();
+            return /^(?:重试|Try again|退出|Log out)$/i.test(label);
+          });
+          if (/^\/blocked\b/.test(path) || (/(?:^|\n)\s*(?:出错了|Something went wrong|Application Error|应用出错)\s*(?:\n|$)/.test(bodyTxt) && hasRetryBtn)) {
+            return JSON.stringify({ ok: false, status: 'page_error', error: '该账号页面出错，请检查代理或清理重登' });
+          }
+          return JSON.stringify({ ok: false, status: 'no_composer', error: '当前页面未找到聊天输入框，请切换至该账号页检查登录状态' });
+        }
+
+        const resolveChatColumn = (comp) => {
+          const winH = window.innerHeight || document.documentElement.clientHeight || 800;
+          if (comp && comp.isConnected) {
+            let cur = comp.parentElement;
+            while (cur && cur !== document.body && cur !== document.documentElement) {
+              const r = cur.getBoundingClientRect();
+              if (r.height >= winH * 0.5 && r.width >= 220) return cur;
+              cur = cur.parentElement;
+            }
+          }
+          return document.querySelector('main, [role="main"]') || document.body;
+        };
+        const resolveComposerBar = (comp, col) => {
+          const winH = window.innerHeight || document.documentElement.clientHeight || 800;
+          if (!comp || !comp.isConnected) return null;
+          let bar = comp;
+          let cur = comp.parentElement;
+          while (cur && cur !== col && cur !== document.body) {
+            const r = cur.getBoundingClientRect();
+            if (r.height >= winH * 0.36) break;
+            bar = cur;
+            cur = cur.parentElement;
+          }
+          return bar;
+        };
+
+        const chatCol = resolveChatColumn(composer);
+        const composerBar = resolveComposerBar(composer, chatCol);
+        const colRect = chatCol.getBoundingClientRect();
+
+        const adapterAsst = Array.isArray(adapter.assistantMessageSelectors) ? adapter.assistantMessageSelectors.filter(Boolean) : [];
+        const baseMsgSelector = '[data-message-author-role], [data-role], [data-testid="message-bubble"], [data-testid="message-text"], [data-testid*="assistant" i], [data-testid*="response" i], [data-testid*="turn" i], article, [class*="markdown" i], [class*="prose" i]';
+        const msgSelector = adapterAsst.length ? adapterAsst.join(', ') + ', ' + baseMsgSelector : baseMsgSelector;
+        const isExcludedContainer = (el) => Boolean((composerBar && composerBar.contains(el)) || (el.closest && el.closest('nav, aside, header, footer, form')));
+        const isMessageWrapper = (el) => {
+          const tid = (el.getAttribute('data-testid') || '').toLowerCase();
+          if (/list|container|scroll|wrapper|feed|history|timestamp|time|date|header|footer|avatar/.test(tid)) return true;
+          const nested = el.querySelectorAll('[data-message-author-role], [data-role], [data-testid="message-bubble"], [data-testid="message-text"], article').length;
+          return nested > 1;
+        };
+        const extractCleanText = (rootNode, skipChrome) => {
+          if (!rootNode) return '';
+          const skipSel = skipChrome
+            ? 'nav, aside, header, footer, form, button, script, style, time, svg, noscript, template, [hidden], [aria-hidden="true"]'
+            : 'script, style, time, svg, noscript, template, [hidden], [aria-hidden="true"]';
+          const blockSel = 'p, div, li, tr, h1, h2, h3, h4, h5, h6, pre, blockquote, article, section';
+          const parts = [];
+          let lastBlk = null;
+          try {
+            const walker = document.createTreeWalker(rootNode, 4);
+            let n;
+            while ((n = walker.nextNode())) {
+              const v = n.nodeValue;
+              if (!v || !v.trim()) continue;
+              const p = n.parentElement;
+              if (!p || (skipChrome && composerBar && composerBar.contains(p)) || (p.closest && p.closest(skipSel))) continue;
+              const blk = (p.closest && p.closest(blockSel)) || p;
+              if (parts.length > 0 && blk !== lastBlk) parts.push('\n');
+              parts.push(v.trim());
+              lastBlk = blk;
+            }
+          } catch (_) {}
+          return parts.join('').replace(/\n{3,}/g, '\n\n').trim();
+        };
+        const getNodeText = (el) => {
+          if (!el) return '';
+          const t = (el.innerText || '').trim();
+          return t || extractCleanText(el, false);
+        };
+        const getSearchRoot = () => {
+          for (const sel of (adapter.messageListSelectors || [])) {
+            if (!sel || sel === 'main') continue;
+            try {
+              const el = chatCol.querySelector(sel);
+              if (el && el.getBoundingClientRect().height > 10) return el;
+            } catch (_) {}
+          }
+          return chatCol.querySelector('[data-testid="message-list"], [data-testid*="chat-messages" i], [data-testid*="message-feed" i]') || chatCol;
+        };
+        const collectBaseline = () => {
+          const sRoot = getSearchRoot();
+          const texts = [];
+          const els = [];
+          let list = [];
+          try { list = sRoot.querySelectorAll(msgSelector); } catch (_) { list = sRoot.querySelectorAll(baseMsgSelector); }
+          for (const el of list) {
+            if (isExcludedContainer(el) || isMessageWrapper(el)) continue;
+            if (!isVis(el, 20, 12)) continue;
+            els.push(el);
+            const txt = getNodeText(el);
+            if (txt) texts.push(txt);
+          }
+          return { texts, els };
+        };
+
+        const baselineInfo = collectBaseline();
+        const baselineBlocks = baselineInfo.texts;
+        const baselineMainText = extractCleanText(getSearchRoot(), true);
+        const normWs = (s) => (s || '').replace(/\s+/g, ' ').trim();
+        const stripBaselineTail = (raw) => {
+          let s = (raw || '').trim();
+          for (let k = 0; k < 6; k++) {
+            const next = s.replace(/(?:\r?\n|\s|^)(?:\d{1,2}:\d{2}|Muse|已阅读|已发送|已连接|空闲中|复制|Copy|消息|检查下载)$/i, '').trim();
+            if (next === s) break;
+            s = next;
+          }
+          return s;
+        };
+        const baselineCleanSet = new Set();
+        for (const bt of baselineBlocks) { const c = stripBaselineTail(bt); if (c) baselineCleanSet.add(c); }
+        for (const ln of baselineMainText.split(/\r?\n/)) { const c = stripBaselineTail(ln); if (c) baselineCleanSet.add(c); }
+        const sRoot = getSearchRoot();
+        const baselineDomEls = new WeakSet();
+        try { for (const el of sRoot.querySelectorAll('*')) baselineDomEls.add(el); } catch (_) {}
+        let lastBaselineEl = baselineInfo.els.length > 0 ? baselineInfo.els[baselineInfo.els.length - 1] : null;
+        if (!lastBaselineEl && sRoot) {
+          try {
+            const allRootEls = Array.from(sRoot.querySelectorAll('*'));
+            for (let i = allRootEls.length - 1; i >= 0; i--) {
+              const el = allRootEls[i];
+              if (!el || isExcludedContainer(el) || el.children.length > 0) continue;
+              if (!isVis(el, 8, 8)) continue;
+              if ((el.textContent || '').trim()) { lastBaselineEl = el; break; }
+            }
+          } catch (_) {}
+        }
+        const baselineMainNorm = normWs(baselineMainText);
+        const baselineBlockNorms = baselineBlocks.map((bt) => normWs(stripBaselineTail(bt))).filter((s) => s.length >= 8);
+        const lines = promptText.split('\n').map((l) => l.trim()).filter(Boolean);
+        const isFooterLine = (l) => l.includes('不要复述上方方括号标题') || l.includes('不要重复上方协议标签') || l.includes('不要重复以上协议标签');
+        const promptNeedle = (lines.length >= 2 && isFooterLine(lines[lines.length - 1]))
+          ? lines[lines.length - 2]
+          : (lines.length > 0 ? lines[lines.length - 1] : promptText.trim());
+        const headCandidates = lines.filter((l) => !/^\[[^\]]{1,24}\]$/.test(l) && !isFooterLine(l));
+        const headPick = headCandidates.find((l) => {
+          const n40 = normWs(l).slice(0, 40);
+          return n40 && (!baselineMainNorm || !baselineMainNorm.includes(n40));
+        }) || headCandidates[0] || '';
+        const promptHead = headPick.slice(0, 48);
+        const endMarker = '（请直接回答「当前问题」，不要复述上方方括号标题）';
+        const baselineMarkerCount = baselineMainText ? (baselineMainText.split(endMarker).length - 1) : 0;
+        const baselineNeedleCount = (baselineMainText && promptNeedle) ? (baselineMainText.split(promptNeedle).length - 1) : 0;
+        const baselineHeadCount = (baselineMainText && promptHead) ? (baselineMainText.split(promptHead).length - 1) : 0;
+        const busyRe = /Researching\s+\w+|Searching\s+for\b|正在搜索|正在联网搜索|正在检索|正在读取|正在解析|正在加载|正在生成|正在处理|努力思考中|努力工作中/gi;
+        const baselineBodyBusyCount = ((document.body && document.body.innerText) ? (document.body.innerText.match(busyRe) || []).length : 0);
+
+        if (window.__museNet) { window.__museNet.esText = ''; window.__museNet.wsText = ''; }
+        window.__museGroupJobs = window.__museGroupJobs || {};
+        if (window.__museGroupJobs[jobId] && window.__museGroupJobs[jobId].observer) {
+          try { window.__museGroupJobs[jobId].observer.disconnect(); } catch (_) {}
+        }
+        const jobRec = {
+          jobId, host, composerEl: composer,
+          chatColRect: { left: colRect.left, right: colRect.right, width: colRect.width },
+          promptText, promptNeedle, promptHead,
+          baselineCount: baselineBlocks.length,
+          baselineSet: new Set(baselineBlocks.map((t) => t.slice(0, 220))),
+          baselineExact: new Set(baselineBlocks),
+          baselineCleanSet,
+          baselineEls: new Set(baselineInfo.els),
+          baselineDomEls,
+          lastBaselineEl,
+          baselineMainText, baselineMainNorm, baselineBlockNorms,
+          baselineLines: new Set(baselineMainText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)),
+          baselineMarkerCount, baselineNeedleCount, baselineHeadCount, baselineBodyBusyCount,
+          netStartSeq: (window.__museNet && window.__museNet.seq) || 0,
+          netStartAt: Date.now(), startedAt: Date.now(), lastDomMutAt: Date.now(),
+          observer: null, lastText: '', lastChangedAt: Date.now()
+        };
+        try {
+          if (typeof MutationObserver === 'function') {
+            const obs = new MutationObserver(() => { jobRec.lastDomMutAt = Date.now(); });
+            obs.observe(getSearchRoot(), { childList: true, subtree: true, characterData: true });
+            jobRec.observer = obs;
+          }
+        } catch (_) {}
+        window.__museGroupJobs[jobId] = jobRec;
+
+        composer.focus();
+        if (composer.tagName === 'TEXTAREA' || composer.tagName === 'INPUT') {
+          const tracker = composer._valueTracker;
+          if (tracker && typeof tracker.setValue === 'function') { try { tracker.setValue(''); } catch (_) {} }
+          const proto = composer.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+          const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+          if (desc && typeof desc.set === 'function') desc.set.call(composer, promptText);
+          else composer.value = promptText;
+          try { composer.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'insertText', data: promptText })); } catch (_) {}
+          composer.dispatchEvent(new Event('input', { bubbles: true }));
+          composer.dispatchEvent(new Event('change', { bubbles: true }));
+        } else {
+          try {
+            const sel = window.getSelection();
+            if (sel) {
+              sel.removeAllRanges();
+              const range = document.createRange();
+              range.selectNodeContents(composer);
+              sel.addRange(range);
+            }
+            document.execCommand('insertText', false, promptText);
+          } catch (_) {}
+          if ((composer.innerText || '').trim() !== promptText.trim()) {
+            composer.textContent = promptText;
+            try { composer.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: promptText })); } catch (_) {}
+            try { composer.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'insertText', data: promptText })); } catch (_) { composer.dispatchEvent(new Event('input', { bubbles: true })); }
+          }
+        }
+
+        const isUsableSendBtn = (b) => {
+          if (!b || b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
+          if (!isVis(b, 16, 16)) return false;
+          const label = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.getAttribute('data-testid') || '') + ' ' + (b.innerText || '')).trim().toLowerCase();
+          if (/stop|停止|attach|upload|voice|mic|record|menu|上传|附件|附加|语音|录音|听写|dictat|模型/.test(label)) return false;
+          return true;
+        };
+        const findSendBtn = (allowSvgFallback) => {
+          const scopes = [];
+          const form = composer.closest('form');
+          if (form) scopes.push(form);
+          let cur = composer.parentElement;
+          for (let d = 0; cur && d < 6; d++) { if (!scopes.includes(cur)) scopes.push(cur); cur = cur.parentElement; }
+          for (const sel of (adapter.sendButtonSelectors || [])) {
+            if (!sel) continue;
+            for (const scope of scopes) {
+              try { for (const b of scope.querySelectorAll(sel)) { if (isUsableSendBtn(b)) return b; } } catch (_) {}
+            }
+            try { for (const b of document.querySelectorAll(sel)) { if (isUsableSendBtn(b)) return b; } } catch (_) {}
+          }
+          for (const scope of scopes) {
+            for (const b of scope.querySelectorAll('button, [role="button"]')) {
+              if (!isUsableSendBtn(b)) continue;
+              const label = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.getAttribute('data-testid') || '') + ' ' + (b.innerText || '')).trim().toLowerCase();
+              if (b.getAttribute('type') === 'submit' || /send|submit|发送|提交|提问/.test(label)) return b;
+            }
+          }
+          if (allowSvgFallback) {
+            const near = composer.closest('form') || composer.parentElement?.parentElement || composer.parentElement;
+            if (near) {
+              const btns = Array.from(near.querySelectorAll('button, [role="button"]')).filter((b) => {
+                if (!isUsableSendBtn(b)) return false;
+                const label = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.getAttribute('data-testid') || '') + ' ' + (b.innerText || '')).trim().toLowerCase();
+                if (/plus|add|新建|历史/.test(label)) return false;
+                return Boolean(b.querySelector('svg'));
+              });
+              if (btns.length > 0) return btns[btns.length - 1];
+            }
+          }
+          return null;
+        };
+        const dispatchEnter = () => {
+          try {
+            composer.focus();
+            ['keydown', 'keypress', 'keyup'].forEach((evType) => {
+              composer.dispatchEvent(new KeyboardEvent(evType, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+            });
+          } catch (_) {}
+        };
+
+        let submitClicked = false;
+        const trySubmit = (attempt) => {
+          try {
+            if (submitClicked) return;
+            if (adapter.preferEnterSubmit && attempt === 0) {
+              submitClicked = true;
+              dispatchEnter();
+              setTimeout(() => {
+                try {
+                  const curBlocks = collectBaseline().texts;
+                  const rem = (composer.value || composer.innerText || '').trim();
+                  if (curBlocks.length <= baselineBlocks.length && rem.length >= Math.min(20, promptText.trim().length)) {
+                    const sb = findSendBtn(true);
+                    if (sb) sb.click();
+                  }
+                } catch (_) {}
+              }, 450);
+              return;
+            }
+            const sendBtn = findSendBtn(attempt >= 4);
+            if (sendBtn && !sendBtn.disabled && sendBtn.getAttribute('aria-disabled') !== 'true') {
+              submitClicked = true;
+              composer.focus();
+              sendBtn.click();
+              setTimeout(() => {
+                try {
+                  const curBlocks = collectBaseline().texts;
+                  const rem = (composer.value || composer.innerText || '').trim();
+                  if (curBlocks.length <= baselineBlocks.length && rem.length >= Math.min(20, promptText.trim().length)) {
+                    dispatchEnter();
+                  }
+                } catch (_) {}
+              }, 450);
+              return;
+            }
+            if (attempt < 20) { setTimeout(() => trySubmit(attempt + 1), 80); return; }
+            submitClicked = true;
+            dispatchEnter();
+          } catch (_) {}
+        };
+        Promise.resolve().then(() => { setTimeout(() => trySubmit(0), 60); });
+        return JSON.stringify({ ok: true, status: 'sent', error: '' });
+      } catch (err) {
+        return JSON.stringify({ ok: false, status: 'error', error: String(err && (err.message || err)) });
+      }
+    })();"####
+    .replace("__ADAPTER__", &a_json)
+    .replace("__JOB_ID__", &j_json)
+    .replace("__PROMPT__", &p_json)
+}
+
+pub fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str, member_alias: &str) -> String {
+  let a_json = serde_json::to_string(adapter).unwrap_or_else(|_| "{}".into());
+  let j_json = serde_json::to_string(job_id).unwrap_or_else(|_| "\"\"".into());
+  let alias_json = serde_json::to_string(member_alias).unwrap_or_else(|_| "\"\"".into());
+  r####"    (() => {
+      try {
+        const adapter = __ADAPTER__;
+        const jobId = __JOB_ID__;
+        const memberAlias = (__ALIAS__ || '').trim();
+        const job = window.__museGroupJobs && window.__museGroupJobs[jobId];
+        if (!job) return JSON.stringify({ state: 'error', text: '', error: '页面已刷新或任务上下文已丢失' });
+
+        const isVis = (el, minW = 16, minH = 12) => {
+          if (!el || !el.isConnected) return false;
+          const r = el.getBoundingClientRect();
+          if (r.width < minW || r.height < minH) return false;
+          let cur = el;
+          for (let d = 0; cur && cur.nodeType === 1 && d < 8; d++) {
+            try {
+              const st = getComputedStyle(cur);
+              if (st.display === 'none' || st.visibility === 'hidden') return false;
+              const op = parseFloat(st.opacity);
+              if (!Number.isNaN(op) && op < 0.05) return false;
+            } catch (_) {}
+            cur = cur.parentElement;
+          }
+          return true;
+        };
+
+        if (window.__museAutoApprove === true && typeof window.__museScanAutoApprove === 'function') {
+          if (window.__museScanAutoApprove()) return JSON.stringify({ state: 'streaming', text: job.lastText || '' });
+        }
+        if ((typeof window.__museHasPendingApproval === 'function' && window.__museHasPendingApproval())
+            || (typeof window.__museFindAuthPrompt === 'function' && window.__museFindAuthPrompt())) {
+          return JSON.stringify({ state: 'needs_auth', text: job.lastText || '', error: '该账号触发授权确认，请前往原生页面点击允许后重试' });
+        }
+
+        const isInteractiveBtn = (b) => {
+          if (!isVis(b, 12, 12) || b.disabled || b.getAttribute('aria-disabled') === 'true' || b.getAttribute('aria-hidden') === 'true') return false;
+          try { if (getComputedStyle(b).pointerEvents === 'none') return false; } catch (_) {}
+          return true;
+        };
+        const sendBtns = Array.from(document.querySelectorAll('button, [role="button"]')).filter((b) => {
+          if (!isInteractiveBtn(b)) return false;
+          const t = (b.innerText || b.getAttribute('aria-label') || b.getAttribute('title') || b.getAttribute('data-testid') || '').trim();
+          return /^(发送|发送消息|Send|Send message)$/i.test(t);
+        });
+        const overlapsSendBtn = (el) => {
+          if (!el || !sendBtns.length) return false;
+          const r1 = el.getBoundingClientRect();
+          return sendBtns.some((sb) => {
+            if (sb === el) return false;
+            const r2 = sb.getBoundingClientRect();
+            return Math.abs(r1.top - r2.top) < 12 && Math.abs(r1.left - r2.left) < 12;
+          });
+        };
+
+        const adapterStops = Array.isArray(adapter.stopButtonSelectors) ? adapter.stopButtonSelectors.filter(Boolean) : [];
+        const baseStopSelector = 'button[aria-label*="Stop" i], button[aria-label*="停止"], button[data-testid*="stop" i]';
+        const stopSelector = adapterStops.length ? adapterStops.join(', ') + ', ' + baseStopSelector : baseStopSelector;
+        let domGenerating = false;
+        let stopEls = [];
+        try { stopEls = document.querySelectorAll(stopSelector); } catch (_) { stopEls = document.querySelectorAll(baseStopSelector); }
+        for (const sEl of stopEls) {
+          if (sEl.closest && sEl.closest('nav, aside, header')) continue;
+          if (!isInteractiveBtn(sEl) || overlapsSendBtn(sEl)) continue;
+          domGenerating = true;
+          break;
+        }
+        if (!domGenerating) {
+          for (const b of document.querySelectorAll('button, [role="button"]')) {
+            if (!isInteractiveBtn(b) || overlapsSendBtn(b)) continue;
+            const txt = (b.innerText || b.getAttribute('aria-label') || b.getAttribute('title') || '').trim();
+            if (/^(停止|停止生成|Stop|Stop generating)$/i.test(txt)) { domGenerating = true; break; }
+          }
+        }
+
+        const resolveActiveComposer = () => {
+          if (job.composerEl && job.composerEl.isConnected) return job.composerEl;
+          for (const sel of (adapter.composerSelectors || [])) {
+            if (!sel) continue;
+            try {
+              const list = Array.from(document.querySelectorAll(sel)).filter((el) => isVis(el, 80, 16));
+              if (list.length > 0) { list.sort((a, b) => b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom); return list[0]; }
+            } catch (_) {}
+          }
+          const fb = Array.from(document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]')).filter((el) => isVis(el, 100, 16));
+          fb.sort((a, b) => b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom);
+          return fb[0] || null;
+        };
+        const resolveChatColumn = (comp) => {
+          const winH = window.innerHeight || document.documentElement.clientHeight || 800;
+          if (comp && comp.isConnected) {
+            let cur = comp.parentElement;
+            while (cur && cur !== document.body && cur !== document.documentElement) {
+              const r = cur.getBoundingClientRect();
+              if (r.height >= winH * 0.5 && r.width >= 220) return cur;
+              cur = cur.parentElement;
+            }
+          }
+          return document.querySelector('main, [role="main"]') || document.body;
+        };
+        const resolveComposerBar = (comp, col) => {
+          const winH = window.innerHeight || document.documentElement.clientHeight || 800;
+          if (!comp || !comp.isConnected) return null;
+          let bar = comp;
+          let cur = comp.parentElement;
+          while (cur && cur !== col && cur !== document.body) {
+            const r = cur.getBoundingClientRect();
+            if (r.height >= winH * 0.36) break;
+            bar = cur;
+            cur = cur.parentElement;
+          }
+          return bar;
+        };
+
+        const activeComposer = resolveActiveComposer();
+        if (activeComposer) job.composerEl = activeComposer;
+        const composerVal = activeComposer ? (activeComposer.value || activeComposer.innerText || '').trim() : '';
+        const chatCol = resolveChatColumn(activeComposer);
+        const composerBar = resolveComposerBar(activeComposer, chatCol);
+        const colRect = (chatCol && chatCol !== document.body) ? chatCol.getBoundingClientRect() : (job.chatColRect || null);
+
+        if (!domGenerating && composerBar && composerVal === '') {
+          for (const b of composerBar.querySelectorAll('button, [role="button"]')) {
+            if (!isInteractiveBtn(b) || overlapsSendBtn(b)) continue;
+            const rectSvg = b.querySelector('svg rect');
+            if (rectSvg && !b.querySelector('svg path, svg circle, svg line, svg polyline, svg polygon')) {
+              const rRect = rectSvg.getBoundingClientRect();
+              const rw = parseFloat(rectSvg.getAttribute('width') || '0') || rRect.width;
+              const rh = parseFloat(rectSvg.getAttribute('height') || '0') || rRect.height;
+              if (rw >= 6 && rw <= 20 && rh >= 6 && Math.abs(rw - rh) <= 2) { domGenerating = true; break; }
+            }
+          }
+        }
+
+        const busyRe = /Researching\s+\w+|Searching\s+for\b|正在搜索|正在联网搜索|正在检索|正在读取|正在解析|正在加载|正在生成|正在处理|努力思考中|努力工作中/gi;
+        const curBodyBusyCount = ((document.body && document.body.innerText) ? (document.body.innerText.match(busyRe) || []).length : 0);
+        if (curBodyBusyCount > (job.baselineBodyBusyCount || 0)) domGenerating = true;
+
+        const extraWords = Array.isArray(adapter.transientStatusWords) ? adapter.transientStatusWords.map((w) => String(w || '').trim()).filter(Boolean) : [];
+        const extraIdleRe = /^(?:空闲中|已连接|已阅读|消息|检查下载|Idle|Connected|Muse)$/i;
+        let statusBusy = false;
+        let progressText = '';
+        const isIdleOnlyStatus = (s) => /^(?:(?:Muse|空闲中|已连接|已阅读|消息|检查下载|Idle|Connected)[….\s]*)+$/i.test((s || '').trim());
+        const isTransientStatusText = (s) => {
+          const t = (s || '').trim();
+          if (!t) return false;
+          if (memberAlias && t.toLowerCase() === memberAlias.toLowerCase()) return true;
+          if (extraWords.some((w) => t === w || t === ('Muse\n' + w))) return true;
+          return /^(?:(?:Muse)[ \t\r\n]+(?:正在[\u4e00-\u9fa5]{1,10}|[\u4e00-\u9fa5]{1,8}中|已连接|已阅读|消息|Thinking|Warming\s*up|Sending|Working|Searching|Researching|Replying|Retrieving|Loading|Idle|Connected)[….\s]*|(?:Muse)[ \t\r\n]*|(?:正在预热|预热中|空闲中|已连接|连接中|正在连接|仍在发送中|发送中|努力工作中|工作中|努力思考中|正在思考|思考中|正在搜索|正在搜索网页|正在联网搜索|搜索中|正在检索|检索中|正在回复|回复中|正在分析|分析中|正在查询|查询中|正在处理|处理中|正在生成|生成中|正在准备|准备中|加载中|待命中|已阅读|消息|检查下载|Thinking|Warming\s*up|Sending|Working|Searching|Researching|Replying|Retrieving|Loading|Idle|Connected)[….\s]*)+$/i.test(t);
+        };
+        const isTransientProgressOnly = (txt) => {
+          const s = (txt || '').trim();
+          if (!s) return false;
+          if (isTransientStatusText(s)) return !isIdleOnlyStatus(s) && (!memberAlias || s.toLowerCase() !== memberAlias.toLowerCase());
+          const lines = s.split(/\r?\n/).map((l) => l.trim().replace(/[。….\s]+$/g, '')).filter(Boolean);
+          if (lines.length === 0 || lines.length > 3 || s.length > 100) return false;
+          return lines.every((l) =>
+            /^(?:Muse)$/i.test(l)
+            || (memberAlias && l.toLowerCase() === memberAlias.toLowerCase())
+            || /^(?:正在|努力|准备|开始)[^\n。！？!?]{1,32}$/.test(l)
+            || /^[\u4e00-\u9fa5A-Za-z0-9 _\-]{1,18}中$/.test(l)
+            || /^(?:正在|努力|开始)?(?:搜索|联网搜索|检索|查询|思考|深度思考|分析|阅读|读取|读入|解析|打开|下载|提取|整合|合并|修订|完善|优化|确认|等待|接收|获取|拉取|同步|写入|保存|浏览|整理|生成|处理|准备|加载|连接|预热|调用|执行|工作|研究|检查|审阅|评审|核对|评估|起草|撰写|编写|规划|制定|综合|汇总|梳理|对比|查看|构思|草拟|校验|复核|总结)[^\n。！？!?]{0,30}$/.test(l)
+            || /^(?:已(?:搜索|阅读|读取|检索|解析|接收|获取|加载|打开|提取|合并|整合|浏览|思考|检查|审阅|核对)[^\n。！？!?]{0,24})$/.test(l)
+            || /^(?:Searching|Researching|Thinking|Analyzing|Reading|Browsing|Generating|Loading|Fetching|Parsing|Opening|Merging|Synthesizing|Processing|Preparing|Running|Calling|Executing|Working|Warming\s*up|Sending|Retrieving|Checking|Reviewing|Drafting|Writing|Planning|Summarizing|Verifying|Evaluating)\b[^\n.!?]{0,70}$/i.test(l)
+          );
+        };
+        const escRe = (v) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const cleanChrome = (txt) => {
+          let s = (txt || '')
+            .replace(/(\r?\n\s*(复制|Copy|Copy code|Regenerate|重新生成|重试|Retry|Share|分享|Edit|编辑|Like|Dislike)\s*)+$/gi, '')
+            .trim();
+          if (isTransientProgressOnly(s)) { statusBusy = true; if (!progressText) progressText = s; return ''; }
+          if (isTransientStatusText(s)) { if (!isIdleOnlyStatus(s) && !extraIdleRe.test(s)) statusBusy = true; return ''; }
+          const leadStatusRe = /^(?:(?:Muse)\s*\r?\n+|(?:正在预热|预热中|空闲中|仍在发送中|发送中|正在搜索网页|正在联网搜索|正在搜索|搜索中|正在思考|思考中|读取中|解析中|处理中|生成中|正在[^\r\n。！？!?]{1,28}[。….]?|已(?:搜索|阅读|读取|检索|解析)[^\r\n]{0,20}[。….]?|Thinking[.\s]*|Searching[.\s]*|Reading[.\s]*|Thought for \d+s?)\s*\r?\n+)+/i;
+          s = s.replace(leadStatusRe, '').trim();
+          const tailRe = /(?:(?:Muse)[ \t\r\n]+(?:正在[\u4e00-\u9fa5]{1,10}|[\u4e00-\u9fa5]{1,8}中|已连接|已阅读|消息|Thinking|Warming\s*up|Sending|Working|Searching|Researching|Replying|Retrieving|Loading|Idle|Connected)(?:[ \t\r\n]+消息)?)+$|(?:\r?\n|\s|^)(?:Muse|已连接|连接中|正在连接|正在预热|预热中|空闲中|仍在发送中|发送中|努力工作中|工作中|努力思考中|正在思考|思考中|正在搜索|正在搜索网页|搜索中|正在检索|检索中|正在回复|回复中|正在分析|分析中|正在查询|查询中|正在处理|处理中|正在生成|生成中|正在准备|准备中|加载中|待命中|消息|检查下载|停止|发送|Sending|已阅读|附加文件|开始听写|添加附件|发送消息|留下心情|共享页面|更多选项|\d{1,2}:\d{2})$/i;
+          for (let k = 0; k < 10; k++) {
+            let next = s.replace(tailRe, '').trim();
+            if (memberAlias) {
+              const aliasRe = new RegExp('(?:\\r?\\n|^)\\s*' + escRe(memberAlias) + '\\s*$', 'i');
+              next = next.replace(aliasRe, '').trim();
+            }
+            for (const ew of extraWords) {
+              const ewRe = new RegExp('(?:\\r?\\n|\\s|^)(?:Muse\\s+)?' + escRe(ew) + '$', 'i');
+              next = next.replace(ewRe, '').trim();
+            }
+            if (next === s) break;
+            s = next;
+          }
+          if (isTransientProgressOnly(s)) { statusBusy = true; if (!progressText) progressText = s; return ''; }
+          if (isTransientStatusText(s)) { if (!isIdleOnlyStatus(s) && !extraIdleRe.test(s)) statusBusy = true; return ''; }
+          return s;
+        };
+
+        const normWs = (s) => (s || '').replace(/\s+/g, ' ').trim();
+        const promptNorm = (job.promptText || '').trim();
+        const promptNormWs = normWs(promptNorm);
+        const isSameAsPrompt = (t) => {
+          const s = (t || '').trim();
+          if (!s || s === promptNorm) return true;
+          const nt = normWs(s);
+          if (nt.length >= 12 && promptNormWs.includes(nt)) return true;
+          if (job.promptHead && s.includes(job.promptHead) && s.length <= promptNorm.length + 120) return true;
+          if (promptNorm.startsWith('[阶段要求]') && s.startsWith('[阶段要求]') && s.length <= promptNorm.length + 120) return true;
+          if (job.promptNeedle && s === job.promptNeedle && s.length <= promptNorm.length + 12) return true;
+          if ((s.includes('不要复述上方方括号标题') || s.includes('不要重复上方协议标签') || s.includes('不要重复以上协议标签')) && (s.includes('[当前问题]') || s.includes('[用户问题]') || s.includes('[当前群聊发言]'))) return true;
+          return false;
+        };
+
+        let scopedList = null;
+        for (const sel of (adapter.messageListSelectors || [])) {
+          if (!sel || sel === 'main') continue;
+          try {
+            const el = chatCol.querySelector(sel);
+            if (el && el.getBoundingClientRect().height > 10) { scopedList = el; break; }
+          } catch (_) {}
+        }
+        if (!scopedList) scopedList = chatCol.querySelector('[data-testid="message-list"], [data-testid*="chat-messages" i], [data-testid*="message-feed" i]');
+        const searchRoot = scopedList || chatCol;
+        const isOutOfColBounds = (el) => {
+          if (!colRect || colRect.width < 120 || !el || !el.getBoundingClientRect) return false;
+          const r = el.getBoundingClientRect();
+          if (r.width === 0 && r.height === 0) return false;
+          return r.right < colRect.left - 16 || r.left > colRect.right + 16;
+        };
+        const isExcluded = (el) => Boolean((composerBar && composerBar.contains(el)) || (el.closest && el.closest('nav, aside, header, footer, form')) || isOutOfColBounds(el));
+        const isMessageWrapper = (el) => {
+          const tid = (el.getAttribute('data-testid') || '').toLowerCase();
+          if (/list|container|scroll|wrapper|feed|history|timestamp|time|date|header|footer|avatar/.test(tid)) return true;
+          const nested = el.querySelectorAll('[data-message-author-role], [data-role], [data-testid="message-bubble"], [data-testid="message-text"], article').length;
+          return nested > 1;
+        };
+        const extractCleanText = (rootNode, skipChrome) => {
+          if (!rootNode) return '';
+          const skipSel = skipChrome
+            ? 'nav, aside, header, footer, form, button, script, style, time, svg, noscript, template, [hidden], [aria-hidden="true"]'
+            : 'script, style, time, svg, noscript, template, [hidden], [aria-hidden="true"]';
+          const blockSel = 'p, div, li, tr, h1, h2, h3, h4, h5, h6, pre, blockquote, article, section';
+          const parts = [];
+          let lastBlk = null, lastRow = null, lastCell = null;
+          try {
+            const walker = document.createTreeWalker(rootNode, 4);
+            let n;
+            while ((n = walker.nextNode())) {
+              const v = n.nodeValue;
+              if (!v || !v.trim()) continue;
+              const p = n.parentElement;
+              if (!p || (skipChrome && composerBar && composerBar.contains(p)) || (p.closest && p.closest(skipSel))) continue;
+              if (skipChrome && isOutOfColBounds(p)) continue;
+              const row = p.closest ? p.closest('tr') : null;
+              const cell = p.closest ? p.closest('td, th') : null;
+              const blk = (p.closest && p.closest(blockSel)) || p;
+              if (parts.length > 0) {
+                if (row && row === lastRow && cell && cell !== lastCell) parts.push(' | ');
+                else if (blk !== lastBlk) parts.push('\n');
+              }
+              parts.push(v.trim());
+              lastBlk = blk; lastRow = row; lastCell = cell;
+            }
+          } catch (_) {}
+          return parts.join('').replace(/\n{3,}/g, '\n\n').trim();
+        };
+        const getNodeText = (el) => {
+          if (!el) return '';
+          if (el.querySelector && el.querySelector('table, tr')) return extractCleanText(el, false);
+          const t = (el.innerText || '').trim();
+          return t || extractCleanText(el, false);
+        };
+        const stripTailLite = (raw) => {
+          let s = (raw || '').trim();
+          for (let k = 0; k < 6; k++) {
+            const next = s.replace(/(?:\r?\n|\s|^)(?:\d{1,2}:\d{2}|Muse|已阅读|已发送|已连接|空闲中|复制|Copy|消息|检查下载)$/i, '').trim();
+            if (next === s) break;
+            s = next;
+          }
+          return s;
+        };
+        const isOldBaselineText = (t) => {
+          const raw = (t || '').trim();
+          if (!raw) return true;
+          const stripped = stripTailLite(raw);
+          const nt = normWs(stripped);
+          if (!nt) return true;
+          if (job.baselineExact && (job.baselineExact.has(raw) || job.baselineExact.has(stripped))) return true;
+          if (job.baselineCleanSet && (job.baselineCleanSet.has(raw) || job.baselineCleanSet.has(stripped))) return true;
+          if (job.baselineLines && (job.baselineLines.has(raw) || job.baselineLines.has(stripped))) return true;
+          if (nt.length >= 4 && job.baselineMainNorm && job.baselineMainNorm.includes(nt)) return true;
+          if (nt.length >= 60 && job.baselineMainNorm) {
+            const head48 = nt.slice(0, 48), tail48 = nt.slice(-48);
+            if (job.baselineMainNorm.includes(head48) && job.baselineMainNorm.includes(tail48)) return true;
+            const tLines = stripped.split(/\r?\n/).map((l) => normWs(l)).filter((l) => l.length >= 12);
+            if (tLines.length >= 3) {
+              let hits = 0;
+              for (const ln of tLines) { if (job.baselineMainNorm.includes(ln)) hits++; }
+              if (hits / tLines.length >= 0.7) return true;
+            }
+          }
+          if (nt.length >= 24 && Array.isArray(job.baselineBlockNorms)) {
+            for (const b of job.baselineBlockNorms) {
+              if (b.includes(nt) || (nt.includes(b) && b.length >= nt.length * 0.75)) return true;
+            }
+          }
+          return false;
+        };
+        const isBaselineNode = (el) => Boolean(el && job.baselineDomEls && job.baselineDomEls.has(el));
+        const isAfterLastBaseline = (el) => Boolean(
+          el && job.lastBaselineEl && job.lastBaselineEl.isConnected
+          && el !== job.lastBaselineEl && !el.contains(job.lastBaselineEl) && !job.lastBaselineEl.contains(el)
+          && (job.lastBaselineEl.compareDocumentPosition(el) & 4)
+        );
+
+        const adapterAsst = Array.isArray(adapter.assistantMessageSelectors) ? adapter.assistantMessageSelectors.filter(Boolean) : [];
+        const baseMsgSelector = '[data-message-author-role], [data-role], [data-testid="message-bubble"], [data-testid="message-text"], [data-testid*="assistant" i], [data-testid*="response" i], [data-testid*="turn" i], article, [class*="markdown" i], [class*="prose" i]';
+        const allNodesSelector = adapterAsst.length ? adapterAsst.join(', ') + ', ' + baseMsgSelector : baseMsgSelector;
+        let rawNodeList = [];
+        try { rawNodeList = Array.from(searchRoot.querySelectorAll(allNodesSelector)); } catch (_) { rawNodeList = Array.from(searchRoot.querySelectorAll(baseMsgSelector)); }
+        const allNodes = rawNodeList.filter((el) => !isExcluded(el) && !isMessageWrapper(el) && isVis(el, 20, 12));
+
+        const fullMain = extractCleanText(searchRoot, true);
+        const endMarker = '（请直接回答「当前问题」，不要复述上方方括号标题）';
+        const markerIdx = fullMain.lastIndexOf(endMarker);
+        const needleIdx = job.promptNeedle ? fullMain.lastIndexOf(job.promptNeedle) : -1;
+        const curMarkerCount = fullMain ? (fullMain.split(endMarker).length - 1) : 0;
+        const curNeedleCount = (fullMain && job.promptNeedle) ? (fullMain.split(job.promptNeedle).length - 1) : 0;
+        const curHeadCount = (fullMain && job.promptHead) ? (fullMain.split(job.promptHead).length - 1) : 0;
+        const hasNewMarker = curMarkerCount > (job.baselineMarkerCount || 0);
+        const hasNewNeedle = curNeedleCount > (job.baselineNeedleCount || 0);
+        const hasNewHead = curHeadCount > (job.baselineHeadCount || 0);
+        const hasNewUserTurn = hasNewMarker || hasNewNeedle || hasNewHead;
+
+        let userIdx = -1;
+        const needleFull = job.promptNeedle || '';
+        const needlePrefix = needleFull.length > 24 ? needleFull.slice(0, 24) : needleFull;
+        const headFull = job.promptHead || '';
+        const headPrefix = headFull.length > 24 ? headFull.slice(0, 24) : headFull;
+        const matchesPromptSig = (txt) => Boolean(
+          txt && (
+            (needleFull && txt.includes(needleFull))
+            || (needlePrefix.length >= 6 && txt.includes(needlePrefix))
+            || (headFull && txt.includes(headFull))
+            || (headPrefix.length >= 8 && txt.includes(headPrefix))
+          )
+        );
+        if (needlePrefix || headPrefix || hasNewMarker) {
+          for (let i = allNodes.length - 1; i >= 0; i--) {
+            const el = allNodes[i];
+            const rawT = getNodeText(el);
+            if (!rawT) continue;
+            if (isBaselineNode(el) && (!hasNewUserTurn || isOldBaselineText(rawT))) continue;
+            if (matchesPromptSig(rawT) || (hasNewMarker && !isBaselineNode(el) && rawT.includes(endMarker))) { userIdx = i; break; }
+          }
+        }
+        let userAnchorEl = userIdx >= 0 ? allNodes[userIdx] : null;
+        if (!userAnchorEl && (needlePrefix || headPrefix || hasNewMarker)) {
+          try {
+            const walker = document.createTreeWalker(searchRoot, 4);
+            let tNode;
+            while ((tNode = walker.nextNode())) {
+              const p = tNode.parentElement;
+              if (!p || isExcluded(p)) continue;
+              const v = (tNode.nodeValue || '').trim();
+              if (!v) continue;
+              if (isBaselineNode(p) && (!hasNewUserTurn || isOldBaselineText(v))) continue;
+              if (matchesPromptSig(v) || (hasNewMarker && !isBaselineNode(p) && v.includes(endMarker))) userAnchorEl = p;
+            }
+          } catch (_) {}
+        }
+
+        let userTurnBox = userAnchorEl;
+        if (userTurnBox) {
+          const trivialSiblingRe = /^(?:\d{1,2}:\d{2}|👍|❤️|😂|🎉|复制|编辑|重试|Copy|Edit|Retry|已发送|已读)$/i;
+          let cur = userTurnBox.parentElement;
+          while (cur && cur !== searchRoot && cur !== chatCol && cur !== document.body) {
+            if (composerBar && cur.contains(composerBar)) break;
+            if (job.lastBaselineEl && job.lastBaselineEl.isConnected && cur.contains(job.lastBaselineEl)) break;
+            const ct = (cur.innerText || '').trim();
+            if (ct.length > promptNorm.length + 120) break;
+            let hasAssistantSibling = false, seenBranch = false;
+            for (const ch of cur.children) {
+              if (ch === userTurnBox || ch.contains(userTurnBox)) { seenBranch = true; continue; }
+              if (seenBranch) {
+                const st = (ch.innerText || '').trim();
+                if (st && !trivialSiblingRe.test(st)) { hasAssistantSibling = true; break; }
+              }
+            }
+            if (hasAssistantSibling) break;
+            userTurnBox = cur;
+            cur = cur.parentElement;
+          }
+        }
+
+        const extractAfterUserTurn = (rootNode, turnBox) => {
+          if (!rootNode || !turnBox) return { text: '', hasFreshDom: false };
+          const skipSel = 'nav, aside, header, footer, form, button, script, style, time, svg, noscript, template, [hidden], [aria-hidden="true"]';
+          const blockSel = 'p, div, li, tr, h1, h2, h3, h4, h5, h6, pre, blockquote, article, section';
+          const parts = [];
+          let hasFreshDom = false, lastBlk = null, lastRow = null, lastCell = null;
+          try {
+            const walker = document.createTreeWalker(rootNode, 4);
+            let n;
+            while ((n = walker.nextNode())) {
+              const v = n.nodeValue;
+              if (!v || !v.trim()) continue;
+              const p = n.parentElement;
+              if (!p || (composerBar && composerBar.contains(p)) || (p.closest && p.closest(skipSel))) continue;
+              if (turnBox === p || turnBox.contains(p) || (turnBox.compareDocumentPosition(p) & 4) === 0) continue;
+              if (isBaselineNode(p) && job.lastBaselineEl && job.lastBaselineEl.isConnected && (job.lastBaselineEl.compareDocumentPosition(p) & 4) === 0) continue;
+              if (isOutOfColBounds(p) || !isVis(p, 1, 1)) continue;
+              if (!isBaselineNode(p)) hasFreshDom = true;
+              const row = p.closest ? p.closest('tr') : null;
+              const cell = p.closest ? p.closest('td, th') : null;
+              const blk = (p.closest && p.closest(blockSel)) || p;
+              if (parts.length > 0) {
+                if (row && row === lastRow && cell && cell !== lastCell) parts.push(' | ');
+                else if (blk !== lastBlk) parts.push('\n');
+              }
+              parts.push(v.trim());
+              lastBlk = blk; lastRow = row; lastCell = cell;
+            }
+          } catch (_) {}
+          return { text: parts.join('').replace(/\n{3,}/g, '\n\n').trim(), hasFreshDom };
+        };
+
+        const isBeforeUserAnchor = (el) => {
+          const ref = userTurnBox || userAnchorEl;
+          if (!ref || !el) return false;
+          if (el === ref || el.contains(ref) || ref.contains(el)) return true;
+          return (ref.compareDocumentPosition(el) & 4) === 0;
+        };
+
+        const sentIntoDom = Boolean(userTurnBox) || userIdx >= 0 || hasNewUserTurn || allNodes.length > (job.baselineCount || 0);
+        const stillUnsent = !sentIntoDom && composerVal.length >= Math.min(20, promptNorm.length) && composerVal === promptNorm;
+
+        const now = Date.now();
+        const isAsyncAgent = Boolean(adapter.asyncAgent);
+        const netState = window.__museNet;
+        const apiPats = Array.isArray(adapter.chatApiPatterns) ? adapter.chatApiPatterns.map((p) => String(p || '').toLowerCase()).filter(Boolean) : [];
+        const netEntries = (netState && Array.isArray(netState.entries)) ? netState.entries.filter((e) => e && e.id > (job.netStartSeq || 0)) : [];
+        const relevantNet = netEntries.filter((e) => {
+          const u = (e.url || '').toLowerCase();
+          const patMatch = apiPats.length ? apiPats.some((p) => u.includes(p)) : false;
+          return e.method === 'POST' || e.isStream || patMatch;
+        });
+        const poolNet = relevantNet.filter((e) => e.method === 'POST' || e.isStream);
+        const activePostStream = poolNet.some((e) => (e.method === 'POST' || (e.isStream && !isAsyncAgent)) && !e.done && (now - (e.updatedAt || e.startedAt || 0)) < 12000);
+        const activePushStream = !isAsyncAgent && Boolean(netState && ((netState.wsLastAt > (job.netStartAt || 0) && now - netState.wsLastAt < 4000) || (netState.esLastAt > (job.netStartAt || 0) && now - netState.esLastAt < 4000)));
+        const netGenerating = activePostStream || activePushStream;
+
+        let candidateText = '';
+        if (!stillUnsent) {
+          const confirmedNewTurn = Boolean(userTurnBox) && (!isBaselineNode(userTurnBox) || hasNewUserTurn);
+          if (confirmedNewTurn) {
+            const afterRes = extractAfterUserTurn(searchRoot, userTurnBox);
+            const afterDom = cleanChrome(afterRes.text);
+            if (afterDom && !isSameAsPrompt(afterDom)) {
+              if (!isOldBaselineText(afterDom) || (afterRes.hasFreshDom && afterDom.length <= 80)) candidateText = afterDom;
+            }
+          }
+
+          if (!candidateText && (confirmedNewTurn || hasNewUserTurn || allNodes.length > (job.baselineCount || 0))) {
+            const baseAsstSelector = '[data-message-author-role="assistant"], [data-role="assistant"], [data-testid*="assistant" i]';
+            const assistantSelector = adapterAsst.length ? adapterAsst.join(', ') + ', ' + baseAsstSelector : baseAsstSelector;
+            let rawAsstNodes = [];
+            try { rawAsstNodes = Array.from(searchRoot.querySelectorAll(assistantSelector)); } catch (_) { rawAsstNodes = Array.from(searchRoot.querySelectorAll(baseAsstSelector)); }
+            const assistantNodes = rawAsstNodes.filter((el) => !isExcluded(el) && !isMessageWrapper(el) && isVis(el, 20, 12));
+            const collectedAsst = [];
+            for (const node of assistantNodes) {
+              if (isBeforeUserAnchor(node)) continue;
+              if (job.baselineEls && job.baselineEls.has(node)) continue;
+              if (isBaselineNode(node) && isOldBaselineText(cleanChrome(getNodeText(node)))) continue;
+              if (!userTurnBox && job.lastBaselineEl && job.lastBaselineEl.isConnected && !isAfterLastBaseline(node)) continue;
+              if (assistantNodes.some((other) => other !== node && other.contains(node))) continue;
+              const t = cleanChrome(getNodeText(node));
+              if (!t || isSameAsPrompt(t)) continue;
+              const allowShortRepeat = confirmedNewTurn && !isBaselineNode(node) && t.length <= 80;
+              if (!allowShortRepeat && isOldBaselineText(t)) continue;
+              collectedAsst.push(t);
+            }
+            if (collectedAsst.length > 0) candidateText = userTurnBox ? collectedAsst.join('\n\n') : collectedAsst[collectedAsst.length - 1];
+          }
+
+          if (!candidateText && !userTurnBox && (hasNewUserTurn || allNodes.length > (job.baselineCount || 0))) {
+            for (let i = allNodes.length - 1; i >= 0; i--) {
+              if (i < (job.baselineCount || 0)) continue;
+              const el = allNodes[i];
+              if (job.baselineEls && job.baselineEls.has(el)) continue;
+              if (isBaselineNode(el)) continue;
+              if (job.lastBaselineEl && job.lastBaselineEl.isConnected && !isAfterLastBaseline(el)) continue;
+              if (el.getAttribute('data-message-author-role') === 'user' || el.getAttribute('data-role') === 'user') continue;
+              const rawElText = getNodeText(el);
+              if (!rawElText || matchesPromptSig(rawElText)) continue;
+              if (job.baselineSet && job.baselineSet.has(rawElText.slice(0, 220))) continue;
+              let t = rawElText;
+              if (t.startsWith(promptNorm)) t = t.slice(promptNorm.length).trim();
+              t = cleanChrome(t);
+              if (!t || isSameAsPrompt(t) || isOldBaselineText(t)) continue;
+              candidateText = t;
+              break;
+            }
+          }
+
+          if (!candidateText) {
+            let sliceStart = -1;
+            if (hasNewMarker && markerIdx >= 0) sliceStart = markerIdx + endMarker.length;
+            else if (hasNewNeedle && needleIdx >= 0) sliceStart = needleIdx + job.promptNeedle.length;
+            if (sliceStart >= 0) {
+              const after = cleanChrome(fullMain.slice(sliceStart));
+              if (after && !isSameAsPrompt(after) && !isOldBaselineText(after)) candidateText = after;
+            }
+          }
+
+          if (!candidateText) {
+            for (let i = poolNet.length - 1; i >= 0; i--) {
+              const nt = cleanChrome((poolNet[i].text || '').trim());
+              if (nt && !isSameAsPrompt(nt) && !isOldBaselineText(nt)) { candidateText = nt; break; }
+            }
+            if (!candidateText && netState && netState.esLastAt > (job.netStartAt || 0) && netState.esText) {
+              const est = cleanChrome(netState.esText);
+              if (est && !isSameAsPrompt(est) && !isOldBaselineText(est)) candidateText = est;
+            }
+          }
+        }
+
+        const cleanupJob = () => {
+          if (job && job.observer) { try { job.observer.disconnect(); } catch (_) {} }
+          delete window.__museGroupJobs[jobId];
+        };
+
+        if (statusBusy) domGenerating = true;
+        const isGenerating = domGenerating || netGenerating;
+
+        if (candidateText && candidateText !== job.lastText) {
+          job.lastText = candidateText;
+          job.lastChangedAt = now;
+        }
+
+        const stableMs = now - (job.lastChangedAt || job.startedAt);
+        const elapsedMs = now - job.startedAt;
+        const recentDomMut = Boolean(job.lastDomMutAt && (now - job.lastDomMutAt) < (isAsyncAgent ? 2500 : 1200));
+        const effectiveGenerating = isGenerating || recentDomMut;
+
+        if (job.lastText) {
+          const trimmedLines = job.lastText.trim().split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+          const lastLine = trimmedLines.length ? trimmedLines[trimmedLines.length - 1] : '';
+          const looksIncomplete =
+            (job.lastText.length < 24 && !/[。！？.!?]$/.test(job.lastText))
+            || /(?:[:：\-—*•]|^(?:#{1,6}\s+|\d+[.、]\s*)[^\n。！？.!?]{1,28})$/.test(lastLine);
+          const neededStableMs = isAsyncAgent
+            ? (looksIncomplete ? 9000 : (job.lastText.length < 40 ? 6000 : 4500))
+            : (looksIncomplete ? 3600 : (job.lastText.length < 24 ? 1800 : 1400));
+          const quietFallbackMs = Math.max(neededStableMs + 1500, isAsyncAgent ? 7500 : 4200);
+          const noDomFallbackMs = Math.max(neededStableMs + 2000, isAsyncAgent ? 9000 : 4800);
+          const hardStableCapMs = isAsyncAgent ? 30000 : 22000;
+          if (
+            (!effectiveGenerating && stableMs >= neededStableMs)
+            || (!isGenerating && stableMs >= quietFallbackMs)
+            || (!domGenerating && !recentDomMut && stableMs >= noDomFallbackMs)
+            || stableMs >= hardStableCapMs
+          ) {
+            cleanupJob();
+            return JSON.stringify({ state: 'done', text: job.lastText, error: '' });
+          }
+          return JSON.stringify({ state: 'streaming', text: job.lastText, transient: false, error: '' });
+        }
+
+        const okPost = [...relevantNet].reverse().find((e) => e.method === 'POST' && e.status >= 200 && e.status < 300);
+        const fatalChatNet = [...relevantNet].reverse().find((e) => e.status === 401 || e.status === 403 || e.status === 429 || (e.method === 'POST' && e.status >= 400));
+        if (!isGenerating && fatalChatNet && (now - (fatalChatNet.updatedAt || fatalChatNet.startedAt)) >= 2500) {
+          cleanupJob();
+          const msg = (fatalChatNet.status === 401 || fatalChatNet.status === 403)
+            ? ('账号登录态已失效（HTTP ' + fatalChatNet.status + '），请前往该账号页面重新登录')
+            : fatalChatNet.status === 429
+              ? '触发站点限流（HTTP 429），请稍后点击重试'
+              : ('接口返回异常（HTTP ' + fatalChatNet.status + (fatalChatNet.errorSnippet ? '：' + fatalChatNet.errorSnippet : '') + '）');
+          return JSON.stringify({ state: 'error', text: '', error: msg });
+        }
+
+        const stuckStillSending = Boolean(progressText && progressText.includes('仍在发送中') && elapsedMs >= 15000);
+        if (stuckStillSending) {
+          cleanupJob();
+          return JSON.stringify({ state: 'stalled_retry', text: '', error: '' });
+        }
+
+        if (isAsyncAgent && !job.lastText && !progressText && sentIntoDom && elapsedMs >= 7000) {
+          progressText = okPost ? ('已送达（HTTP ' + okPost.status + '），等待回复…') : '消息已发出，等待回复…';
+        }
+
+        const timedOut = stillUnsent
+          ? (elapsedMs >= 20000)
+          : isAsyncAgent
+            ? (elapsedMs >= 95000)
+            : (!isGenerating && elapsedMs >= 65000);
+        if (timedOut) {
+          cleanupJob();
+          const waitedSec = Math.round(elapsedMs / 1000);
+          const msg = stillUnsent
+            ? '消息已填入但未能自动触发发送，请前往该账号页面检查输入框'
+            : okPost
+              ? ('消息已送达（已等待 ' + waitedSec + ' 秒），但未收到新回复，可前往该账号页查看或点击重试')
+              : (!sentIntoDom && !relevantNet.some((e) => e.method === 'POST'))
+                ? '未检测到发送请求发出，请检查该账号登录或网络状态后重试'
+                : ('发送后未检测到新回复（已等待 ' + waitedSec + ' 秒），可前往查看或点击重试');
+          return JSON.stringify({ state: 'error', text: '', error: msg });
+        }
+
+        return JSON.stringify({ state: 'streaming', text: progressText, transient: Boolean(progressText), error: '' });
+      } catch (err) {
+        return JSON.stringify({ state: 'error', text: '', error: String(err && (err.message || err)) });
+      }
+    })();"####
+    .replace("__ADAPTER__", &a_json)
+    .replace("__JOB_ID__", &j_json)
+    .replace("__ALIAS__", &alias_json)
+}
+
+pub fn build_inject_composer_js(text: &str, auto_submit: bool) -> String {
+  let t_json = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into());
+  r####"    (() => {
+      try {
+        const text = __TEXT__;
+        const autoSubmit = __AUTO_SUBMIT__;
+        const list = Array.from(document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]'))
+          .filter((el) => !el.disabled && !el.readOnly && el.getBoundingClientRect().width >= 80);
+        const el = list.sort((a, b) => b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom)[0];
+        if (!el) return JSON.stringify({ ok: false, error: '未在当前页面找到 Muse 输入框' });
+        el.focus();
+        if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+          const desc = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
+          const cur = (el.value || '').trim();
+          const next = cur ? (cur + '\n\n' + text) : text;
+          if (desc && desc.set) desc.set.call(el, next); else el.value = next;
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        } else {
+          const cur = (el.textContent || '').trim();
+          el.textContent = cur ? (cur + '\n\n' + text) : text;
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        if (autoSubmit) {
+          setTimeout(() => {
+            const btn = document.querySelector('button[aria-label*="发送"], button[aria-label*="Send" i], button[type="submit"]');
+            if (btn && !btn.disabled) btn.click();
+          }, 120);
+        }
+        return JSON.stringify({ ok: true });
+      } catch (err) {
+        return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
+      }
+    })();"####
+    .replace("__TEXT__", &t_json)
+    .replace("__AUTO_SUBMIT__", if auto_submit { "true" } else { "false" })
+}

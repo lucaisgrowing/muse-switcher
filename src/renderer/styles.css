@@ -150,6 +150,10 @@ html, body, #app {
   flex-shrink: 0;
 }
 
+:root[data-platform="win32"] .topbar {
+  padding-left: 14px;
+}
+
 .topbar-left {
   display: flex;
   align-items: center;

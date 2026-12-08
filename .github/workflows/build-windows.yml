@@ -1,0 +1,97 @@
+name: Build Windows Client
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional existing GitHub Release tag (e.g. v1.5.0) to attach the Windows installer to"
+        required: false
+        default: ""
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust build cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: windows/src-tauri
+
+      - name: Install dependencies and build shared UI
+        shell: pwsh
+        run: |
+          npm ci
+          npm run build:ui
+
+      - name: Build Windows NSIS installer
+        shell: pwsh
+        working-directory: windows
+        run: |
+          npx --yes @tauri-apps/cli@2 build --bundles nsis
+
+      - name: Package standardized installer & checksum
+        shell: pwsh
+        run: |
+          $ver = (node -p "require('./package.json').version").Trim()
+          $nsisDir = "windows/src-tauri/target/release/bundle/nsis"
+          $exe = Get-ChildItem -Path $nsisDir -Filter "*-setup.exe" | Select-Object -First 1
+          if (-not $exe) {
+            throw "NSIS installer not found in $nsisDir"
+          }
+          New-Item -ItemType Directory -Force -Path "dist-windows" | Out-Null
+          $outName = "Muse-Switcher-$ver-Windows-x64-setup.exe"
+          $outPath = Join-Path "dist-windows" $outName
+          Copy-Item -Path $exe.FullName -Destination $outPath -Force
+          $hash = (Get-FileHash -Path $outPath -Algorithm SHA256).Hash.ToLower()
+          "$hash  $outName" | Out-File -FilePath "$outPath.sha256" -Encoding ascii -NoNewline
+          Write-Host "Built: $outPath ($(([math]::Round($exe.Length / 1MB, 2))) MB)"
+          Write-Host "SHA256: $hash"
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: muse-switcher-windows-x64
+          path: dist-windows/*
+          if-no-files-found: error
+
+      - name: Upload to GitHub Release (if release exists)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = ""
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $tag = "${{ github.ref_name }}"
+          } elseif ("${{ inputs.release_tag }}" -ne "") {
+            $tag = "${{ inputs.release_tag }}"
+          }
+          if ($tag -eq "") {
+            Write-Host "No release tag specified; skipping release upload."
+            exit 0
+          }
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "Release $tag does not exist yet; skipping release upload (download from workflow artifacts instead)."
+            exit 0
+          }
+          $exe = Get-ChildItem -Path "dist-windows" -Filter "*.exe" | Select-Object -First 1
+          gh release upload $tag $exe.FullName --clobber
+          Write-Host "Uploaded $($exe.Name) to GitHub Release $tag"

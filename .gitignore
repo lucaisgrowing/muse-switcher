@@ -7,3 +7,6 @@ dist-tests/
 *.musebackup
 muse-accounts-*.json
 icons/AppIcon.iconset/
+icons/dmg-bg.png
+windows/src-tauri/target/
+dist-windows/
