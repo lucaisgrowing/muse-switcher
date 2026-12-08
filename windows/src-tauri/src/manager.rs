@@ -2070,7 +2070,7 @@ impl AppManager {
         if let Some(path) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file() {
           let raw = fs::read_to_string(&path).map_err(|e| e.to_string())?;
           let pl = validate_custom_plugin_manifest(&raw)?;
-          let snap = self.dispatch(app, "installCustomPlugin", vec![Value::String(raw)]).await?;
+          let snap = Box::pin(self.dispatch(app, "installCustomPlugin", vec![Value::String(raw)])).await?;
           return Ok(json!({ "snapshot": snap, "pluginName": pl.name }));
         }
         let snap = self.emit_snapshot(app).await;
@@ -2982,7 +2982,7 @@ impl AppManager {
     for attempt in 0..20 {
       if let Some(v) = Self::eval_json(&wv, &send_js).await {
         let ok = v.get("ok").and_then(|b| b.as_bool()).unwrap_or(false);
-        let st = v.get("status").and_then(|s| s.as_str()).unwrap_or("error");
+        let st = v.get("status").and_then(|s| s.as_str()).unwrap_or("error").to_string();
         send_obj = v;
         if ok || (st != "no_composer" && st != "retry_soon") || attempt == 19 {
           break;
