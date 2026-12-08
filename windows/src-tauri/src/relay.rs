@@ -123,6 +123,219 @@ fn mime_type(path: &Path) -> &'static str {
   }
 }
 
+pub fn normalize_relay_base_url(raw: &str) -> Option<(String, String)> {
+  let trimmed = raw.trim();
+  if trimmed.is_empty() {
+    return None;
+  }
+  let mut candidate = trimmed.to_string();
+  for token in trimmed.split_whitespace() {
+    let low = token.to_ascii_lowercase();
+    if low.starts_with("wss://") || low.starts_with("ws://") || low.starts_with("https://") || low.starts_with("http://") {
+      candidate = token.trim_matches(|c| c == '"' || c == '\'' || c == '<' || c == '>').to_string();
+      break;
+    }
+  }
+  if !candidate.contains("://") && candidate.contains('.') && !candidate.contains(' ') {
+    candidate = format!("wss://{candidate}");
+  }
+  let mut parsed = url::Url::parse(&candidate).ok()?;
+  let scheme = parsed.scheme().to_ascii_lowercase();
+  if !matches!(scheme.as_str(), "ws" | "wss" | "http" | "https") {
+    return None;
+  }
+  let host = parsed.host_str()?;
+  if host.is_empty() {
+    return None;
+  }
+  parsed.set_query(None);
+  parsed.set_fragment(None);
+  let mut path = parsed.path().trim_end_matches('/').to_string();
+  if path.to_ascii_lowercase().ends_with("/ws") {
+    path.truncate(path.len() - 3);
+  } else if path.to_ascii_lowercase().ends_with("/health") {
+    path.truncate(path.len() - 7);
+  }
+  parsed.set_path(&path);
+  let is_secure = scheme == "wss" || scheme == "https";
+  let _ = parsed.set_scheme(if is_secure { "wss" } else { "ws" });
+  let ws_base = parsed.to_string().trim_end_matches('/').to_string();
+  let _ = parsed.set_scheme(if is_secure { "https" } else { "http" });
+  let http_base = parsed.to_string().trim_end_matches('/').to_string();
+  Some((ws_base, http_base))
+}
+
+pub async fn test_relay_endpoint(raw_url: &str) -> Value {
+  let mut steps: Vec<Value> = Vec::new();
+  let Some((ws_base, http_base)) = normalize_relay_base_url(raw_url) else {
+    steps.push(json!({
+      "id": "format",
+      "label": "中继地址格式",
+      "ok": false,
+      "detail": "地址格式不正确，请填写如 wss://muse-switcher-relay.xxx.workers.dev"
+    }));
+    return json!({
+      "ok": false,
+      "normalizedUrl": "",
+      "summary": "中继地址格式无效",
+      "hint": "请填写 Cloudflare Worker 部署完成后显示的 workers.dev 域名（支持直接粘贴 https:// 或 wss://）。",
+      "steps": steps
+    });
+  };
+  steps.push(json!({
+    "id": "format",
+    "label": "中继地址格式",
+    "ok": true,
+    "detail": format!("已规范化为 {ws_base}")
+  }));
+
+  let client = match reqwest::Client::builder().timeout(Duration::from_secs(8)).build() {
+    Ok(c) => c,
+    Err(e) => {
+      steps.push(json!({ "id": "health", "label": "中继服务可达性 (/health)", "ok": false, "detail": e.to_string() }));
+      return json!({ "ok": false, "normalizedUrl": ws_base, "summary": "初始化网络检测失败", "hint": "请检查系统网络配置", "steps": steps });
+    }
+  };
+  let t0 = std::time::Instant::now();
+  let health_url = format!("{http_base}/health");
+  match client.get(&health_url).send().await {
+    Ok(resp) => {
+      let ms = t0.elapsed().as_millis() as u64;
+      let code = resp.status().as_u16();
+      let body = resp.text().await.unwrap_or_default();
+      let parsed_json: Value = serde_json::from_str(&body).unwrap_or_else(|_| json!({}));
+      let service = parsed_json.get("service").and_then(|v| v.as_str()).unwrap_or("");
+      if code == 200 && service == "muse-switcher-relay" {
+        steps.push(json!({
+          "id": "health",
+          "label": "中继服务可达性 (/health)",
+          "ok": true,
+          "ms": ms,
+          "detail": format!("已检测到 Muse Switcher 中继服务（{ms}ms）")
+        }));
+      } else if code == 404 {
+        steps.push(json!({
+          "id": "health",
+          "label": "中继服务可达性 (/health)",
+          "ok": false,
+          "ms": ms,
+          "detail": "返回 HTTP 404（未找到中继路由）"
+        }));
+        return json!({
+          "ok": false,
+          "normalizedUrl": ws_base,
+          "summary": "该域名上未部署 Muse 中继服务（HTTP 404）",
+          "hint": "请确认已进入仓库的 relay-worker 目录执行 npx wrangler deploy，而不是在根目录或 Cloudflare Pages 部署。",
+          "steps": steps
+        });
+      } else {
+        steps.push(json!({
+          "id": "health",
+          "label": "中继服务可达性 (/health)",
+          "ok": false,
+          "ms": ms,
+          "detail": format!("HTTP {code}，未检测到 Muse 中继服务")
+        }));
+        return json!({
+          "ok": false,
+          "normalizedUrl": ws_base,
+          "summary": format!("中继服务返回异常（HTTP {code}）"),
+          "hint": "请检查是否填错了域名，或 Worker 是否已正常上线。",
+          "steps": steps
+        });
+      }
+    }
+    Err(e) => {
+      let ms = t0.elapsed().as_millis() as u64;
+      steps.push(json!({
+        "id": "health",
+        "label": "中继服务可达性 (/health)",
+        "ok": false,
+        "ms": ms,
+        "detail": format!("连接失败：{e}")
+      }));
+      return json!({
+        "ok": false,
+        "normalizedUrl": ws_base,
+        "summary": "无法连接到中继服务器",
+        "hint": "请确认电脑网络/代理畅通，且域名拼写正确。",
+        "steps": steps
+      });
+    }
+  }
+
+  let ws_t0 = std::time::Instant::now();
+  let diag_room = format!("diag{:x}", now_ms() & 0xffff_ffff);
+  let ws_url = format!("{ws_base}/ws?room={diag_room}&role=host");
+  let ws_res = tokio::time::timeout(Duration::from_secs(6), async {
+    let (mut stream, _) = tokio_tungstenite::connect_async(&ws_url).await.map_err(|e| e.to_string())?;
+    stream
+      .send(Message::Text(r#"{"type":"ping"}"#.into()))
+      .await
+      .map_err(|e| e.to_string())?;
+    if let Some(msg) = stream.next().await {
+      let _ = msg.map_err(|e| e.to_string())?;
+      let _ = stream.close(None).await;
+      Ok::<(), String>(())
+    } else {
+      Err("连接被服务器立即关闭".into())
+    }
+  })
+  .await;
+
+  let ws_ms = ws_t0.elapsed().as_millis() as u64;
+  match ws_res {
+    Ok(Ok(())) => {
+      steps.push(json!({
+        "id": "ws",
+        "label": "实时加密通道握手 (WebSocket)",
+        "ok": true,
+        "ms": ws_ms,
+        "detail": format!("双向加密通道正常（握手 {ws_ms}ms，房间隔离已就绪）")
+      }));
+      json!({
+        "ok": true,
+        "normalizedUrl": ws_base,
+        "summary": format!("中继服务完全正常（延迟 {ws_ms}ms），可以扫码配对手机！"),
+        "hint": "",
+        "steps": steps
+      })
+    }
+    Ok(Err(e)) => {
+      steps.push(json!({
+        "id": "ws",
+        "label": "实时加密通道握手 (WebSocket)",
+        "ok": false,
+        "ms": ws_ms,
+        "detail": format!("WebSocket 握手失败：{e}")
+      }));
+      json!({
+        "ok": false,
+        "normalizedUrl": ws_base,
+        "summary": "HTTP 可达但 WebSocket 通道握手失败",
+        "hint": "常见原因：1) 本地代理未开启 WebSocket 转发；2) Worker 未包含 Durable Objects（请在 relay-worker 目录重新执行 npx wrangler deploy）。",
+        "steps": steps
+      })
+    }
+    Err(_) => {
+      steps.push(json!({
+        "id": "ws",
+        "label": "实时加密通道握手 (WebSocket)",
+        "ok": false,
+        "ms": ws_ms,
+        "detail": "等待中继握手响应超时（6秒）"
+      }));
+      json!({
+        "ok": false,
+        "normalizedUrl": ws_base,
+        "summary": "WebSocket 握手超时",
+        "hint": "请检查代理/防火墙是否阻止了 WebSocket 连接。",
+        "steps": steps
+      })
+    }
+  }
+}
+
 pub fn apply_relay_config(mgr: Arc<AppManager>, app: AppHandle, cfg: RelayConfig) {
   let gen = RELAY_GEN.fetch_add(1, Ordering::SeqCst) + 1;
   tauri::async_runtime::spawn(async move {

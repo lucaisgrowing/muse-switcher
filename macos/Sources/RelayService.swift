@@ -363,6 +363,226 @@ final class RelayService: @unchecked Sendable {
     }
   }
 
+  // MARK: - Remote Relay Diagnostics (Format + /health + Real WSS Handshake)
+
+  static func normalizeRelayBaseUrl(_ raw: String) -> (wsBase: String, httpBase: String)? {
+    var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !s.isEmpty else { return nil }
+    // If user pasted a full terminal line containing https://...workers.dev, extract the URL
+    if let range = s.range(of: #"(?:wss?|https?)://[^\s"'<>]+"#, options: .regularExpression) {
+      s = String(s[range])
+    } else if !s.contains("://") && s.contains(".") && !s.contains(" ") {
+      s = "wss://" + s
+    }
+    guard var comps = URLComponents(string: s),
+          let scheme = comps.scheme?.lowercased(),
+          ["ws", "wss", "http", "https"].contains(scheme),
+          let host = comps.host, !host.isEmpty else {
+      return nil
+    }
+    comps.query = nil
+    comps.fragment = nil
+    var path = comps.path
+    while path.hasSuffix("/") { path.removeLast() }
+    if path.lowercased().hasSuffix("/ws") {
+      path = String(path.dropLast(3))
+    } else if path.lowercased().hasSuffix("/health") {
+      path = String(path.dropLast(7))
+    }
+    comps.path = path
+    let isSecure = (scheme == "wss" || scheme == "https")
+    comps.scheme = isSecure ? "wss" : "ws"
+    guard let wsBase = comps.string else { return nil }
+    comps.scheme = isSecure ? "https" : "http"
+    guard let httpBase = comps.string else { return nil }
+    return (wsBase, httpBase)
+  }
+
+  static func testRelayEndpoint(rawUrl: String) async -> [String: Any] {
+    var steps: [[String: Any]] = []
+    guard let norm = normalizeRelayBaseUrl(rawUrl) else {
+      steps.append([
+        "id": "format",
+        "label": "中继地址格式",
+        "ok": false,
+        "detail": "地址格式不正确，请填写如 wss://muse-switcher-relay.xxx.workers.dev",
+      ])
+      return [
+        "ok": false,
+        "normalizedUrl": "",
+        "summary": "中继地址格式无效",
+        "hint": "请填写 Cloudflare Worker 部署完成后显示的 workers.dev 域名（支持直接粘贴 https:// 或 wss://）。",
+        "steps": steps,
+      ]
+    }
+    steps.append([
+      "id": "format",
+      "label": "中继地址格式",
+      "ok": true,
+      "detail": "已规范化为 \(norm.wsBase)",
+    ])
+
+    // Step 2: HTTP /health reachability
+    let healthUrlStr = "\(norm.httpBase)/health"
+    let t0 = Date()
+    let cfg = URLSessionConfiguration.ephemeral
+    cfg.timeoutIntervalForRequest = 8
+    cfg.timeoutIntervalForResource = 10
+    let session = URLSession(configuration: cfg)
+    defer { session.invalidateAndCancel() }
+
+    guard let healthUrl = URL(string: healthUrlStr) else {
+      steps.append(["id": "health", "label": "中继服务可达性 (/health)", "ok": false, "detail": "无法构建检测链接"])
+      return ["ok": false, "normalizedUrl": norm.wsBase, "summary": "中继检测失败", "hint": "请检查地址拼写", "steps": steps]
+    }
+
+    do {
+      let (data, resp) = try await session.data(from: healthUrl)
+      let ms = Int(Date().timeIntervalSince(t0) * 1000)
+      let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 0
+      let bodyText = String(data: data, encoding: .utf8) ?? ""
+      let json = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+      let service = (json["service"] as? String) ?? ""
+      if statusCode == 200 && service == "muse-switcher-relay" {
+        steps.append([
+          "id": "health",
+          "label": "中继服务可达性 (/health)",
+          "ok": true,
+          "ms": ms,
+          "detail": "已检测到 Muse Switcher 中继服务（\(ms)ms）",
+        ])
+      } else if statusCode == 404 {
+        steps.append([
+          "id": "health",
+          "label": "中继服务可达性 (/health)",
+          "ok": false,
+          "ms": ms,
+          "detail": "返回 HTTP 404（未找到中继路由）",
+        ])
+        return [
+          "ok": false,
+          "normalizedUrl": norm.wsBase,
+          "summary": "该域名上未部署 Muse 中继服务（HTTP 404）",
+          "hint": "请确认已进入仓库的 relay-worker 目录执行 npx wrangler deploy，而不是在根目录或 Cloudflare Pages 部署。",
+          "steps": steps,
+        ]
+      } else if statusCode >= 400 {
+        steps.append([
+          "id": "health",
+          "label": "中继服务可达性 (/health)",
+          "ok": false,
+          "ms": ms,
+          "detail": "HTTP \(statusCode)：\(String(bodyText.prefix(100)))",
+        ])
+        return [
+          "ok": false,
+          "normalizedUrl": norm.wsBase,
+          "summary": "中继服务返回异常（HTTP \(statusCode)）",
+          "hint": "请检查 Cloudflare Worker 是否正常上线、自定义域名/代理是否拦截了访问。",
+          "steps": steps,
+        ]
+      } else {
+        steps.append([
+          "id": "health",
+          "label": "中继服务可达性 (/health)",
+          "ok": false,
+          "ms": ms,
+          "detail": "HTTP \(statusCode)，但返回内容不是 Muse 中继服务",
+        ])
+        return [
+          "ok": false,
+          "normalizedUrl": norm.wsBase,
+          "summary": "该地址不是 Muse Relay Worker",
+          "hint": "请检查是否填错了域名，正确部署的 Worker 访问 /health 应返回 muse-switcher-relay。",
+          "steps": steps,
+        ]
+      }
+    } catch {
+      let ms = Int(Date().timeIntervalSince(t0) * 1000)
+      let errMsg = error.localizedDescription
+      steps.append([
+        "id": "health",
+        "label": "中继服务可达性 (/health)",
+        "ok": false,
+        "ms": ms,
+        "detail": "连接失败：\(errMsg)",
+      ])
+      return [
+        "ok": false,
+        "normalizedUrl": norm.wsBase,
+        "summary": "无法连接到中继服务器",
+        "hint": "如果这是刚部署的 workers.dev 域名，部分地区直连可能较慢或受限，请确认电脑网络/代理畅通，或检查域名是否拼写正确。",
+        "steps": steps,
+      ]
+    }
+
+    // Step 3: Real WebSocket handshake + ping/pong
+    let diagRoom = "diag\(generateRandomHex(6))"
+    guard let wsUrl = URL(string: "\(norm.wsBase)/ws?room=\(diagRoom)&role=host") else {
+      steps.append(["id": "ws", "label": "实时加密通道握手 (WebSocket)", "ok": false, "detail": "WebSocket 地址无效"])
+      return ["ok": false, "normalizedUrl": norm.wsBase, "summary": "WebSocket 通道不可用", "hint": "请检查地址格式", "steps": steps]
+    }
+
+    let wsStart = Date()
+    let wsTask = session.webSocketTask(with: wsUrl)
+    wsTask.resume()
+    defer { wsTask.cancel(with: .normalClosure, reason: nil) }
+
+    do {
+      try await wsTask.send(.string("{\"type\":\"ping\"}"))
+      let gotReply: String = try await withThrowingTaskGroup(of: String.self) { group in
+        group.addTask {
+          let msg = try await wsTask.receive()
+          switch msg {
+          case .string(let s): return s
+          case .data(let d): return String(data: d, encoding: .utf8) ?? ""
+          @unknown default: return ""
+          }
+        }
+        group.addTask {
+          try await Task.sleep(nanoseconds: 6_000_000_000)
+          throw AppError("等待中继握手响应超时（6秒）")
+        }
+        let first = try await group.next() ?? ""
+        group.cancelAll()
+        return first
+      }
+      let wsMs = Int(Date().timeIntervalSince(wsStart) * 1000)
+      steps.append([
+        "id": "ws",
+        "label": "实时加密通道握手 (WebSocket)",
+        "ok": true,
+        "ms": wsMs,
+        "detail": "双向加密通道正常（握手 \(wsMs)ms，房间隔离已就绪）",
+      ])
+      let _ = gotReply
+      return [
+        "ok": true,
+        "normalizedUrl": norm.wsBase,
+        "summary": "中继服务完全正常（延迟 \(wsMs)ms），可以扫码配对手机！",
+        "hint": "",
+        "steps": steps,
+      ]
+    } catch {
+      let wsMs = Int(Date().timeIntervalSince(wsStart) * 1000)
+      let errMsg = error.localizedDescription
+      steps.append([
+        "id": "ws",
+        "label": "实时加密通道握手 (WebSocket)",
+        "ok": false,
+        "ms": wsMs,
+        "detail": "WebSocket 握手失败：\(errMsg)",
+      ])
+      return [
+        "ok": false,
+        "normalizedUrl": norm.wsBase,
+        "summary": "HTTP 可达但 WebSocket 通道握手失败",
+        "hint": "常见原因：1) 本地代理未开启 WebSocket 转发；2) Worker 部署时未包含 Durable Objects（请确认使用仓库自带的 relay-worker/wrangler.toml 重新执行 npx wrangler deploy）。",
+        "steps": steps,
+      ]
+    }
+  }
+
   // MARK: - Remote E2EE WebSocket Relay Client
 
   private static func decodeBase64Url(_ str: String) -> Data? {

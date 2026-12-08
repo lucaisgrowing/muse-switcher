@@ -9,7 +9,7 @@
 - License: MIT
 - Platforms: macOS 14.0+ (Apple Silicon), Windows 10/11 (x64)
 - Tech Stack: macOS (Swift 6, AppKit, WebKit `WKWebView` / `WKWebsiteDataStore`, CryptoKit) + Windows (Tauri v2, Rust, Edge WebView2) + shared Vite + TypeScript UI
-- Installer Size: ~3.3 MB macOS `.dmg`, ~3.8 MB Windows `.exe` (no Electron or bundled Chromium)
+- Installer Size: ~3.4 MB macOS `.dmg`, ~4 MB Windows `.exe` (no Electron or bundled Chromium)
 
 ## Core Capabilities
 
@@ -20,7 +20,7 @@
 5. **Multi-Account Group Chat Orchestration**: Combine multiple isolated Muse accounts with OpenAI-compatible APIs (OpenAI, DeepSeek, Ollama) and local CLIs (Claude Code, Codex CLI) in Parallel, Review Pipeline, or A2A Relay (1–3 hops) workflows with `@Muse` quota-aware auto-routing.
 6. **SKILL.md & Declarative Plugin Hub**: Import/export standard `SKILL.md` files, scan local skills directories, trigger in-page `/slash` completion, auto-approve safe single-use tool prompts (strictly blocking destructive actions), export conversations to Markdown, and install custom JSON plugins.
 7. **End-to-End Encrypted Backup & WebDAV Sync**: Local `.musebackup` export/import (PBKDF2-SHA256 + AES-256-GCM) and WebDAV cloud sync (Jianguoyun, Nextcloud, AList/OpenList, NAS), plus one-click migration from legacy Chrome extension backups and built-in GitHub Releases auto-updater.
-8. **Mobile Companion (Muse Relay)**: Built-in LAN/Tailscale HTTP server and optional self-hosted Cloudflare Worker E2EE (`AES-256-GCM`) WebSocket relay (`relay-worker/`) allowing iOS/Android users to scan an offline QR code and manage all desktop Muse accounts, live quotas, 1-on-1 chats, cross-account handoffs, tool approvals, and group chats from a standalone mobile PWA.
+8. **Mobile Companion (Muse Relay)**: Built-in LAN/Tailscale HTTP server and optional self-hosted Cloudflare Worker E2EE (`AES-256-GCM`) WebSocket relay (`relay-worker/`) allowing iOS/Android users to scan an offline QR code and manage all desktop Muse accounts from a standalone mobile PWA — including real desktop `muse.ai` chat history sync (with images & load-earlier), native iOS-style bottom-sheet account switching, live quotas, cross-account handoffs, tool approvals, group chats, plus a desktop 3-step live relay self-check and paste-to-diagnose deployment troubleshooter.
 
 ## Frequently Asked Questions
 

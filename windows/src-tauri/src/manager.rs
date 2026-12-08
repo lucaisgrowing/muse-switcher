@@ -1605,7 +1605,14 @@ impl AppManager {
             }
           }
           if let Some(u) = arg0.get("relayUrl").and_then(|v| v.as_str()) {
-            st.store.settings.relay.relay_url = u.trim().to_string();
+            let trimmed = u.trim();
+            if trimmed.is_empty() {
+              st.store.settings.relay.relay_url.clear();
+            } else if let Some((ws_base, _)) = crate::relay::normalize_relay_base_url(trimmed) {
+              st.store.settings.relay.relay_url = ws_base;
+            } else {
+              st.store.settings.relay.relay_url = trimmed.to_string();
+            }
           }
           if let Some(m) = arg0.get("mobileBaseUrl").and_then(|v| v.as_str()) {
             let trimmed = m.trim();
@@ -1624,6 +1631,23 @@ impl AppManager {
         };
         crate::relay::apply_relay_config(Arc::clone(self), app.clone(), cfg);
         Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
+      }
+
+      "testRelayEndpoint" => {
+        let raw_url = arg0
+          .as_str()
+          .map(|s| s.trim().to_string())
+          .filter(|s| !s.is_empty())
+          .unwrap_or_else(|| {
+            // fallback handled below if empty
+            String::new()
+          });
+        let target = if raw_url.is_empty() {
+          self.inner.lock().await.store.settings.relay.relay_url.clone()
+        } else {
+          raw_url
+        };
+        Ok(crate::relay::test_relay_endpoint(&target).await)
       }
 
       "resetRelaySecrets" => {
@@ -3204,8 +3228,56 @@ impl AppManager {
       "relay.getChat" => {
         let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
         let label = self.ensure_account_view(app, acc_id, false).await?;
+        for _ in 0..24 {
+          let ready = self.inner.lock().await.warm_pool.get(acc_id).map(|e| e.ready).unwrap_or(false);
+          if ready {
+            break;
+          }
+          tokio::time::sleep(Duration::from_millis(250)).await;
+        }
         let wv = app.get_webview(&label).ok_or("账号视图不可用")?;
         let _ = wv.eval(muse_scripts::WAKE_GROUP_WEBVIEW_JS);
+        let mut obj = json!({});
+        for attempt in 0..6 {
+          obj = Self::eval_json(&wv, muse_scripts::RELAY_READ_CHAT_JS)
+            .await
+            .unwrap_or_else(|| json!({}));
+          let has_msgs = obj.get("messages").and_then(|v| v.as_array()).map(|a| !a.is_empty()).unwrap_or(false);
+          let has_comp = obj.get("hasComposer").and_then(|v| v.as_bool()).unwrap_or(false);
+          let body_len = obj.get("bodyLen").and_then(|v| v.as_u64()).unwrap_or(0);
+          if has_msgs || (has_comp && body_len >= 80 && attempt >= 2) {
+            break;
+          }
+          if attempt < 5 {
+            tokio::time::sleep(Duration::from_millis(450)).await;
+          }
+        }
+        let bot_state = self
+          .inner
+          .lock()
+          .await
+          .account_bot_states
+          .get(acc_id)
+          .cloned()
+          .unwrap_or_else(|| "idle".into());
+        let url_str = wv.url().ok().map(|u| u.to_string()).unwrap_or_else(|| "https://muse.ai/".into());
+        Ok(json!({
+          "accountId": acc_id,
+          "title": obj.get("title").and_then(|v| v.as_str()).unwrap_or("Muse"),
+          "url": obj.get("url").and_then(|v| v.as_str()).unwrap_or(&url_str),
+          "isGenerating": obj.get("isGenerating").and_then(|v| v.as_bool()).unwrap_or(bot_state == "working"),
+          "hasPendingApproval": obj.get("hasPendingApproval").and_then(|v| v.as_bool()).unwrap_or(bot_state == "needs_auth"),
+          "messages": obj.get("messages").cloned().unwrap_or_else(|| json!([])),
+        }))
+      }
+
+      "relay.loadEarlierChat" => {
+        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
+        let label = self.ensure_account_view(app, acc_id, false).await?;
+        let wv = app.get_webview(&label).ok_or("账号视图不可用")?;
+        let _ = wv.eval(muse_scripts::WAKE_GROUP_WEBVIEW_JS);
+        let _ = Self::eval_json(&wv, muse_scripts::RELAY_SCROLL_EARLIER_JS).await;
+        tokio::time::sleep(Duration::from_millis(700)).await;
         let obj = Self::eval_json(&wv, muse_scripts::RELAY_READ_CHAT_JS)
           .await
           .unwrap_or_else(|| json!({}));

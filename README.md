@@ -7,15 +7,34 @@
   <a href="https://lucaisgrowing.github.io/muse-switcher/llms.txt">llms.txt</a>
 </p>
 
-**Muse Switcher** (`muse-switcher`) is an ultra-light (**~3 MB on macOS / ~3.8 MB Windows installer**, zero Electron / Chromium bloat) native desktop client for **Meta Muse ([muse.ai](https://muse.ai))**:
-- **macOS 14+ (Apple Silicon)**: Built natively with **Swift 6 + AppKit + WebKit**.
-- **Windows 10 / 11 (x64)**: Built natively with **Tauri v2 (Rust) + Edge WebView2**, with per-account isolated profile directories, per-account proxies, and full `.musebackup` encrypted backup interoperability with macOS.
-
-It delivers OS-level multi-account container isolation, instant switching, per-account proxies, live quota sync with cross-account conversation handoff, multi-account group chat orchestration, a `SKILL.md` & plugin hub, and AES-256-GCM encrypted WebDAV sync.
+**Muse Switcher** (`muse-switcher`) is an ultra-light (**~3.4 MB on macOS / ~4 MB Windows installer**, zero Electron / Chromium bloat) native desktop client for **Meta Muse ([muse.ai](https://muse.ai))** built around two flagship workflows:
+1. **Native Desktop Multi-Account Workstation**: OS-level isolated containers on **macOS 14+ (Swift 6 + AppKit + WebKit)** and **Windows 10/11 (Rust + Tauri v2 + Edge WebView2)** with per-account proxies, live quota tracking, one-click cross-account handoff, multi-account group chats, `SKILL.md` workflows, and cross-platform encrypted `.musebackup` / WebDAV sync.
+2. **Mobile Companion (`Muse Relay`)**: Pair your iPhone or Android in 3 seconds via offline QR code to carry every desktop Muse account in your pocket — sync real `muse.ai` chat history, switch accounts one-handed via an iOS-style bottom sheet, connect directly over LAN/Tailscale or remotely over 4G/5G using your own free **AES-256-GCM end-to-end encrypted** Cloudflare Worker relay, complete with a built-in 3-step self-check and deployment troubleshooter.
 
 ---
 
-## Key Features
+## Flagship Feature: Mobile Companion (`Muse Relay`)
+
+Stop logging in and out on mobile Safari. Control every isolated Muse account running on your desktop from one clean, full-screen mobile app:
+
+- **Full-Screen PWA & Persistent Home Screen Pairing**: Enable **Muse Relay** from the desktop toolbar and scan the offline QR code. Add it to your iOS/Android Home Screen to launch full-screen without browser chrome — pairing stays preserved across launches.
+- **Live Desktop Chat History Sync**: Open any account to pull its real `muse.ai` conversation history (including images & earlier turns) directly from desktop, automatically waking background accounts when needed.
+- **One-Thumb Native Bottom-Sheet Switcher**: Tap the circular account avatar next to the composer (or the top header) to slide up a full-width native-style sheet with live base/extra quota bars, instant switching, **⚡ Best Quota**, and **↪ Continue** context handoff.
+- **Dual Connection Modes (LAN Direct + 4G/5G E2EE Relay)**:
+
+| Mode | Best For | Setup | Privacy & Isolation |
+| --- | --- | --- | --- |
+| **LAN / Tailscale Direct** | Home / office Wi-Fi or Tailscale | Zero config — scan offline QR | Local direct connection + random Bearer token |
+| **4G/5G Self-Hosted E2EE Relay** | Commuting & remote mobile access | 1-min deploy via [`relay-worker/`](./relay-worker/README.md) (100k free Cloudflare Worker requests/day) | Per-desktop random room ID + 256-bit `AES-256-GCM` E2EE; relay sees only ciphertext, stores zero chats, 1-click key rotation |
+
+- **Built-in 3-Step Self-Check & Deployment Troubleshooter**:
+  - Saving a relay URL runs a live 3-step check (**Format → HTTP `/health` → real WSS handshake + latency**) so you know immediately whether your relay works.
+  - Hit a CLI error while deploying? Paste the terminal output directly into the desktop troubleshooter to identify the exact issue and copy a 1-click fix command.
+- **Remote Group Chats & Tool Approvals**: Steer multi-account group chats from your phone and approve pending Muse tool-execution prompts in one tap.
+
+---
+
+## Desktop Capabilities
 
 ### 1. OS-Level Multi-Account Isolation & Instant Switching
 - **True Container Isolation**: Each Muse account gets its own UUID-backed macOS `WKWebsiteDataStore(forIdentifier:)`, completely isolating cookies, `localStorage`, and `IndexedDB`.
@@ -36,13 +55,6 @@ It delivers OS-level multi-account container isolation, instant switching, per-a
 ### 4. `SKILL.md` Library, Plugins & Encrypted Sync
 - **SKILL.md & Declarative Plugins**: Import/export standard YAML-frontmatter `SKILL.md` files, scan local skill directories, enable safe single-use tool auto-approval, export Muse chats to Markdown, inject custom CSS, or install JSON plugins with webhooks.
 - **End-to-End Encrypted Backup & WebDAV Sync**: Local `.musebackup` export/import (PBKDF2-SHA256 + `AES-256-GCM`) and WebDAV sync (Jianguoyun, Nextcloud, AList/OpenList, NAS), plus legacy Chrome extension migration and built-in GitHub Releases auto-updater.
-
-### 5. Mobile Companion (`Muse Relay`, `v1.6.0`)
-- **Control All Muse Accounts from One Mobile PWA**: Enable **Muse Relay** from the desktop top bar and scan the offline QR code on iOS or Android to open the mobile web app (addable to your Home Screen as a standalone app).
-- **LAN Direct + 4G/5G E2EE Self-Hosted Relay**:
-  - Works out of the box over local Wi-Fi or Tailscale with Bearer-token pairing;
-  - For 4G/5G remote access, deploy your own free Cloudflare Worker relay in 1 minute using [`relay-worker/`](./relay-worker/README.md). Every desktop generates its own random room ID and 256-bit `AES-256-GCM` key — the relay only forwards opaque ciphertext, never shares rooms across users, and supports 1-click key rotation.
-- **Full Remote Control**: Inspect live quotas and working status across all accounts, chat 1-on-1, switch or handoff to the best-quota account, participate in multi-account group chats, and approve pending tool prompts remotely.
 
 ---
 

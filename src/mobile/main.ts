@@ -83,6 +83,7 @@ interface RelaySnapshot {
 interface ChatMessage {
   role: "user" | "assistant";
   content: string;
+  images?: string[];
 }
 
 interface RelayChatData {
@@ -277,15 +278,28 @@ function buildAccountMessagesHtml(acc: MobileAccount): { html: string; fp: strin
 
   const body =
     msgs.length === 0
-      ? `<div class="empty-state">当前会话暂无消息，直接发一条消息开始吧</div>`
-      : msgs
-          .map(
-            (m) => `
+      ? `<div class="empty-state">
+          <div>当前会话暂无消息，直接发一条消息开始吧</div>
+          <button class="btn sm" id="btn-sync-history-empty" style="margin-top:12px">↻ 重新同步历史记录</button>
+        </div>`
+      : `<div class="history-top-bar">
+            <button class="history-pill-btn" id="btn-load-earlier">↑ 加载更早历史</button>
+          </div>` +
+        msgs
+          .map((m) => {
+            const imgsHtml =
+              Array.isArray(m.images) && m.images.length > 0
+                ? `<div class="msg-imgs">${m.images
+                    .map((src) => `<img class="msg-img" src="${esc(src)}" alt="" loading="lazy" />`)
+                    .join("")}</div>`
+                : "";
+            const textHtml = m.content ? renderMarkdownLite(m.content) : "";
+            return `
             <div class="msg-row ${m.role}">
-              <div class="bubble">${renderMarkdownLite(m.content)}</div>
+              <div class="bubble">${textHtml}${imgsHtml}</div>
             </div>
-          `
-          )
+          `;
+          })
           .join("");
 
   const workingHtml = isWorking
@@ -357,121 +371,112 @@ function renderPairingScreen(): string {
   `;
 }
 
-function renderFloatingAccountSwitcher(): string {
+function renderAccountSwitcherSheet(): string {
+  if (!switcherOpen) return "";
   const sorted = getSortedAccounts();
-  const activeAcc = sorted.find((a) => a.id === openAccountId) || sorted[0] || null;
-  const peers = sorted.filter((a) => !activeAcc || a.id !== activeAcc.id).slice(0, 2);
-  const hasAnyNeedsAuth = sorted.some((a) => a.botState === "needs_auth");
   const grpCount = snapshot?.groups.length ?? 0;
 
-  const stackAvatars = [
-    ...(activeAcc
-      ? [
-          `<div class="stack-av primary">${
-            activeAcc.avatarUrl ? `<img src="${esc(activeAcc.avatarUrl)}" alt="" />` : esc(initials(activeAcc.alias))
-          }</div>`,
-        ]
-      : [`<div class="stack-av primary">M</div>`]),
-    ...peers.map(
-      (p) =>
-        `<div class="stack-av">${p.avatarUrl ? `<img src="${esc(p.avatarUrl)}" alt="" />` : esc(initials(p.alias))}</div>`
-    ),
-  ].join("");
-
-  const panelHtml = switcherOpen
-    ? `
-      <div class="switcher-panel" role="dialog" aria-label="切换 Muse 账号">
-        <div class="switcher-panel-head">
-          <div class="switcher-panel-title">
-            <span class="conn-dot ${connDotClass()}"></span>
-            <span>切换 Muse 账号 (${sorted.length})</span>
-          </div>
-          <button class="icon-btn" id="btn-sw-refresh" style="width:30px;height:30px" title="同步状态与额度" aria-label="同步状态">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-          </button>
-        </div>
-        ${
-          sorted.length > 0
-            ? `<div class="avatar-rail">
-                ${sorted
-                  .map((acc) => {
-                    const isCur = viewMode === "account_chat" && openAccountId === acc.id;
-                    return `
-                      <button class="avatar-rail-btn ${isCur ? "active" : ""}" data-switch-account="${esc(acc.id)}">
-                        <div class="sw-av-wrap">
-                          <div class="avatar lg">${
-                            acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" />` : esc(initials(acc.alias))
-                          }</div>
-                          <span class="sw-status-dot ${accountDotClass(acc)}"></span>
-                        </div>
-                        <span class="avatar-rail-name">${esc(acc.alias)}</span>
-                      </button>
-                    `;
-                  })
-                  .join("")}
-              </div>`
-            : ""
-        }
-        <div class="switcher-list">
-          ${
-            sorted.length === 0
-              ? `<div class="empty-state" style="padding:20px 10px">暂无账号，请先在电脑端添加</div>`
-              : sorted
-                  .map((acc) => {
-                    const isCur = viewMode === "account_chat" && openAccountId === acc.id;
-                    const qb = accountQuotaBrief(acc);
-                    const statusLabel =
-                      acc.botState === "needs_auth"
-                        ? `<span class="badge warn">待授权</span>`
-                        : acc.botState === "working"
-                          ? `<span class="badge working"><span class="pulse-dot"></span>工作中</span>`
-                          : "";
-                    return `
-                      <button class="switcher-item ${isCur ? "active" : ""}" data-switch-account="${esc(acc.id)}">
-                        <div class="sw-meta">
-                          <div class="sw-name-row">
-                            <span class="sw-name">${acc.pinned ? "📌 " : ""}${esc(acc.alias)}</span>
-                            ${statusLabel}
-                          </div>
-                          <div class="sw-quota-mini">
-                            <div class="quota-bar"><div class="quota-fill ${qb.isExtra ? "extra" : qb.pct >= 98 ? "full" : ""}" style="width:${Math.min(100, Math.max(0, qb.pct))}%"></div></div>
-                            <span>${esc(qb.label)}</span>
-                          </div>
-                        </div>
-                        ${
-                          isCur
-                            ? `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--primary)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`
-                            : ""
-                        }
-                      </button>
-                    `;
-                  })
-                  .join("")
-          }
-        </div>
-        <div class="switcher-foot">
-          <button class="sw-foot-btn" id="btn-sw-best">⚡ 最充裕</button>
-          <button class="sw-foot-btn ${viewMode === "groups" || viewMode === "group_chat" ? "active" : ""}" id="btn-sw-groups">💬 群聊${grpCount ? ` (${grpCount})` : ""}</button>
-          <button class="sw-foot-btn ${viewMode === "connection" ? "active" : ""}" id="btn-sw-conn">⚙️ 连接</button>
-        </div>
-      </div>
-    `
-    : "";
-
-  const isListScreen = viewMode === "groups" || viewMode === "connection";
   return `
-    ${switcherOpen ? `<div class="switcher-backdrop" id="switcher-backdrop"></div>` : ""}
-    <div class="switcher-dock ${isListScreen ? "on-list" : ""}">
-      ${panelHtml}
-      <button class="switcher-pill" id="btn-toggle-switcher" aria-expanded="${switcherOpen ? "true" : "false"}" aria-label="展开切换账号">
-        <div class="avatar-stack">${stackAvatars}</div>
-        <div class="pill-label">
-          <span>${esc(activeAcc?.alias || "账号")}</span>
-          ${hasAnyNeedsAuth ? `<span class="pill-alert-dot" title="有账号待授权"></span>` : ""}
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;transform:${switcherOpen ? "rotate(180deg)" : "none"}"><polyline points="18 15 12 9 6 15"/></svg>
+    <div class="switcher-backdrop" id="switcher-backdrop"></div>
+    <div class="switcher-sheet" role="dialog" aria-modal="true" aria-label="切换 Muse 账号">
+      <div class="sheet-grabber-wrap" id="btn-close-sheet">
+        <div class="sheet-grabber"></div>
+      </div>
+      <div class="switcher-panel-head">
+        <div class="switcher-panel-title">
+          <span class="conn-dot ${connDotClass()}"></span>
+          <span>切换 Muse 账号 (${sorted.length})</span>
         </div>
-      </button>
+        <button class="icon-btn" id="btn-sw-refresh" style="width:30px;height:30px" title="同步状态与额度" aria-label="同步状态">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+        </button>
+      </div>
+      ${
+        sorted.length > 0
+          ? `<div class="avatar-rail">
+              ${sorted
+                .map((acc) => {
+                  const isCur = viewMode === "account_chat" && openAccountId === acc.id;
+                  return `
+                    <button class="avatar-rail-btn ${isCur ? "active" : ""}" data-switch-account="${esc(acc.id)}">
+                      <div class="sw-av-wrap">
+                        <div class="avatar lg">${
+                          acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" />` : esc(initials(acc.alias))
+                        }</div>
+                        <span class="sw-status-dot ${accountDotClass(acc)}"></span>
+                      </div>
+                      <span class="avatar-rail-name">${esc(acc.alias)}</span>
+                    </button>
+                  `;
+                })
+                .join("")}
+            </div>`
+          : ""
+      }
+      <div class="switcher-list">
+        ${
+          sorted.length === 0
+            ? `<div class="empty-state" style="padding:20px 10px">暂无账号，请先在电脑端添加</div>`
+            : sorted
+                .map((acc) => {
+                  const isCur = viewMode === "account_chat" && openAccountId === acc.id;
+                  const qb = accountQuotaBrief(acc);
+                  const statusLabel =
+                    acc.botState === "needs_auth"
+                      ? `<span class="badge warn">待授权</span>`
+                      : acc.botState === "working"
+                        ? `<span class="badge working"><span class="pulse-dot"></span>工作中</span>`
+                        : "";
+                  return `
+                    <button class="switcher-item ${isCur ? "active" : ""}" data-switch-account="${esc(acc.id)}">
+                      <div class="sw-meta">
+                        <div class="sw-name-row">
+                          <span class="sw-name">${acc.pinned ? "📌 " : ""}${esc(acc.alias)}</span>
+                          ${statusLabel}
+                        </div>
+                        <div class="sw-quota-mini">
+                          <div class="quota-bar"><div class="quota-fill ${qb.isExtra ? "extra" : qb.pct >= 98 ? "full" : ""}" style="width:${Math.min(100, Math.max(0, qb.pct))}%"></div></div>
+                          <span>${esc(qb.label)}</span>
+                        </div>
+                      </div>
+                      ${
+                        isCur
+                          ? `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--primary)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`
+                          : ""
+                      }
+                    </button>
+                  `;
+                })
+                .join("")
+        }
+      </div>
+      <div class="switcher-foot">
+        <button class="sw-foot-btn" id="btn-sw-best">⚡ 最充裕</button>
+        <button class="sw-foot-btn ${viewMode === "groups" || viewMode === "group_chat" ? "active" : ""}" id="btn-sw-groups">💬 群聊${grpCount ? ` (${grpCount})` : ""}</button>
+        <button class="sw-foot-btn ${viewMode === "connection" ? "active" : ""}" id="btn-sw-conn">⚙️ 连接</button>
+      </div>
     </div>
+  `;
+}
+
+function renderComposerAccountBtn(): string {
+  const sorted = getSortedAccounts();
+  const activeAcc = sorted.find((a) => a.id === openAccountId) || sorted[0] || null;
+  const hasAnyNeedsAuth = sorted.some((a) => a.botState === "needs_auth");
+  const count = sorted.length;
+  return `
+    <button class="composer-av-btn" data-open-switcher="1" aria-expanded="${switcherOpen ? "true" : "false"}" aria-label="切换 Muse 账号">
+      <div class="composer-av-circle">
+        ${activeAcc?.avatarUrl ? `<img src="${esc(activeAcc.avatarUrl)}" alt="" />` : esc(initials(activeAcc?.alias || "M"))}
+      </div>
+      ${
+        hasAnyNeedsAuth
+          ? `<span class="composer-av-badge warn">!</span>`
+          : count > 1
+            ? `<span class="composer-av-badge">${count}</span>`
+            : ""
+      }
+    </button>
   `;
 }
 
@@ -496,7 +501,7 @@ function renderAccountChatScreen(accountId: string | null): string {
       <main class="main-scroll">
         <div class="empty-state">${snapshot ? "电脑端还没有添加 Muse 账号" : "正在连接电脑端 Muse Switcher…"}</div>
       </main>
-      ${renderFloatingAccountSwitcher()}
+      ${renderAccountSwitcherSheet()}
     `;
   }
 
@@ -512,16 +517,19 @@ function renderAccountChatScreen(accountId: string | null): string {
 
   return `
     <header class="app-header">
-      <div class="header-left">
+      <button class="header-account-btn" data-open-switcher="1" aria-label="切换 Muse 账号">
         <div class="sw-av-wrap">
           <div class="avatar sm">${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" />` : esc(initials(acc.alias))}</div>
           <span class="sw-status-dot ${accountDotClass(acc)}"></span>
         </div>
-        <div style="min-width:0">
-          <div class="header-title">${esc(acc.alias)}</div>
+        <div style="min-width:0;text-align:left">
+          <div class="header-title-row">
+            <span class="header-title">${esc(acc.alias)}</span>
+            <svg class="header-chevron ${switcherOpen ? "open" : ""}" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+          </div>
           <div class="header-sub" id="chat-header-sub">${esc(subText)}</div>
         </div>
-      </div>
+      </button>
       <div class="header-actions">
         <button class="btn sm" id="btn-handoff-chat" title="带上下文切到最充裕号继续聊">↪ 续聊</button>
         <button class="icon-btn" id="btn-new-chat" title="新对话" aria-label="新对话">
@@ -553,21 +561,22 @@ function renderAccountChatScreen(accountId: string | null): string {
         : ""
     }
     <div class="composer-bar">
-      ${
-        quickPrompts.length
-          ? `<button class="composer-aux-btn ${quickPromptsOpen ? "active" : ""}" id="btn-toggle-prompts" title="快捷指令" aria-label="快捷指令">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3L12 3Z"/></svg>
-            </button>`
-          : ""
-      }
+      ${renderComposerAccountBtn()}
       <div class="composer-pill">
+        ${
+          quickPrompts.length
+            ? `<button class="composer-inline-btn ${quickPromptsOpen ? "active" : ""}" id="btn-toggle-prompts" title="快捷指令" aria-label="快捷指令">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3L12 3Z"/></svg>
+              </button>`
+            : ""
+        }
         <textarea id="chat-input" class="composer-input" rows="1" enterkeyhint="send" placeholder="给 ${esc(acc.alias)} 发消息…"></textarea>
         <button id="btn-send-chat" class="send-btn" ${sending ? "disabled" : ""} aria-label="发送">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
         </button>
       </div>
     </div>
-    ${renderFloatingAccountSwitcher()}
+    ${renderAccountSwitcherSheet()}
   `;
 }
 
@@ -576,7 +585,9 @@ function renderGroupsScreen(): string {
   return `
     <header class="app-header">
       <div class="header-left">
-        <span class="conn-dot ${connDotClass()}"></span>
+        <button class="icon-btn" data-open-switcher="1" aria-label="切换账号">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+        </button>
         <div>
           <div class="header-title">多账号群聊</div>
           <div class="header-sub">支持 @成员 与 @Muse 自动选号</div>
@@ -615,7 +626,7 @@ function renderGroupsScreen(): string {
             </div>`
       }
     </main>
-    ${renderFloatingAccountSwitcher()}
+    ${renderAccountSwitcherSheet()}
   `;
 }
 
@@ -648,6 +659,7 @@ function renderGroupChatScreen(groupId: string): string {
       ${members.map((m) => `<button class="chip" data-mention="@${esc(m.name)} ">@${esc(m.name)}</button>`).join("")}
     </div>
     <div class="composer-bar">
+      ${renderComposerAccountBtn()}
       <div class="composer-pill">
         <textarea id="group-input" class="composer-input" rows="1" enterkeyhint="send" placeholder="在群里发言，可 @成员 或 @Muse…"></textarea>
         <button id="btn-send-group" class="send-btn" ${sending ? "disabled" : ""} aria-label="发送">
@@ -655,7 +667,7 @@ function renderGroupChatScreen(groupId: string): string {
         </button>
       </div>
     </div>
-    ${renderFloatingAccountSwitcher()}
+    ${renderAccountSwitcherSheet()}
   `;
 }
 
@@ -664,7 +676,9 @@ function renderConnectionScreen(): string {
   return `
     <header class="app-header">
       <div class="header-left">
-        <span class="conn-dot ${connDotClass()}"></span>
+        <button class="icon-btn" data-open-switcher="1" aria-label="切换账号">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+        </button>
         <div>
           <div class="header-title">连接状态</div>
           <div class="header-sub">${transportStatus.hostOnline ? "电脑端在线" : transportStatus.error || "等待连接"}</div>
@@ -690,7 +704,7 @@ function renderConnectionScreen(): string {
         <p style="margin-bottom:0">• <strong>iPhone Safari</strong>：点底部「分享」按钮 →「添加到主屏幕」，即可全屏秒开并永久记住配对。<br/>• <strong>Android Chrome</strong>：点右上角菜单 →「安装应用 / 添加到主屏幕」。</p>
       </div>
     </main>
-    ${renderFloatingAccountSwitcher()}
+    ${renderAccountSwitcherSheet()}
   `;
 }
 
@@ -705,6 +719,7 @@ function patchAccountChatInPlace(accountId: string): boolean {
   const nearBottom = scrollBox.scrollHeight - scrollBox.scrollTop - scrollBox.clientHeight < 120;
   lastRenderedChatFp = built.fp;
   scrollBox.innerHTML = built.html;
+  bindChatStreamButtons();
   if (nearBottom) scrollBox.scrollTop = scrollBox.scrollHeight;
 
   const subEl = document.getElementById("chat-header-sub");
@@ -902,7 +917,42 @@ async function approvePendingNow(): Promise<void> {
   }
 }
 
+async function loadEarlierChatNow(): Promise<void> {
+  if (!openAccountId || !transport) return;
+  const targetId = openAccountId;
+  const btn = document.getElementById("btn-load-earlier") as HTMLButtonElement | null;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "正在加载更早历史…";
+  }
+  try {
+    const data = await transport.rpc<RelayChatData>("relay.loadEarlierChat", { accountId: targetId }, 20000);
+    chatCache.set(targetId, data);
+    if (viewMode === "account_chat" && openAccountId === targetId) {
+      lastRenderedChatFp = "";
+      patchAccountChatInPlace(targetId);
+    }
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "加载更早历史失败");
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "↑ 加载更早历史";
+    }
+  }
+}
+
+function bindChatStreamButtons(): void {
+  document.getElementById("btn-load-earlier")?.addEventListener("click", () => void loadEarlierChatNow());
+  document.getElementById("btn-sync-history-empty")?.addEventListener("click", () => {
+    if (!openAccountId) return;
+    showToast("正在同步当前账号历史记录…", 1600);
+    lastRenderedChatFp = "";
+    void fetchAccountChat(openAccountId, false);
+  });
+}
+
 function bindEvents(): void {
+  bindChatStreamButtons();
   document.getElementById("btn-pair-submit")?.addEventListener("click", () => {
     const raw = (document.getElementById("pair-url-input") as HTMLTextAreaElement | null)?.value || "";
     const parsed = parsePairingInput(raw, window.location.origin);
@@ -919,11 +969,17 @@ function bindEvents(): void {
     showToast("配对成功，正在连接电脑端…");
   });
 
-  document.getElementById("btn-toggle-switcher")?.addEventListener("click", () => {
-    switcherOpen = !switcherOpen;
-    render(false);
+  document.querySelectorAll<HTMLElement>("[data-open-switcher]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      switcherOpen = !switcherOpen;
+      render(false);
+    });
   });
   document.getElementById("switcher-backdrop")?.addEventListener("click", () => {
+    switcherOpen = false;
+    render(false);
+  });
+  document.getElementById("btn-close-sheet")?.addEventListener("click", () => {
     switcherOpen = false;
     render(false);
   });

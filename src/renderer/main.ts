@@ -132,7 +132,126 @@ type ModalState =
       selectedLanIdx: number;
       portInput: string;
       relayUrlInput: string;
+      testing?: boolean;
+      diagResult?: {
+        ok: boolean;
+        normalizedUrl: string;
+        summary: string;
+        hint: string;
+        steps: Array<{ id: string; label: string; ok: boolean; detail: string; ms?: number }>;
+      } | null;
+      troubleshootOpen?: boolean;
+      troubleshootInput?: string;
+      troubleshootOutcome?: {
+        status: "ok" | "warn" | "err";
+        title: string;
+        reason: string;
+        solution: string;
+        fixCommand?: string;
+        extractedUrl?: string;
+      } | null;
     };
+
+function diagnoseRelayLogText(raw: string): {
+  status: "ok" | "warn" | "err";
+  title: string;
+  reason: string;
+  solution: string;
+  fixCommand?: string;
+  extractedUrl?: string;
+} {
+  const txt = (raw || "").trim();
+  const urlMatch = txt.match(/(?:wss?|https?):\/\/[a-z0-9._-]+(?::\d+)?(?:\/[^\s"'<>]*)?/i);
+  const extractedUrl = urlMatch ? urlMatch[0].replace(/[.,;)]+$/, "") : undefined;
+
+  if (/Could not detect a directory containing static files/i.test(txt)) {
+    return {
+      status: "err",
+      title: "部署目录或命令不对（误触发了静态网站检测）",
+      reason: "你在错误的目录下执行了部署命令（没有读到 relay-worker/wrangler.toml），导致 Wrangler 误以为你要部署一个静态网页。",
+      solution: "请先 cd 进入仓库里的 relay-worker 文件夹，再执行 npx wrangler deploy（不要用 pages deploy）。",
+      fixCommand: "cd relay-worker && npx wrangler deploy",
+    };
+  }
+  if (/new_sqlite_classes|must use.*sqlite|Durable Objects.*free plan|10097/i.test(txt)) {
+    return {
+      status: "err",
+      title: "Cloudflare 免费版需使用 SQLite Durable Object 迁移",
+      reason: "免费账号部署 Durable Objects 必须使用 new_sqlite_classes（本仓库最新版本已内置此配置）。",
+      solution: "请确保拉取了最新的 relay-worker/wrangler.toml，并在 relay-worker 目录重新执行部署。",
+      fixCommand: "cd relay-worker && npx wrangler deploy",
+    };
+  }
+  if (/workers\.dev subdomain|register a workers\.dev|10063/i.test(txt)) {
+    return {
+      status: "warn",
+      title: "Cloudflare 账号尚未开通 workers.dev 子域名",
+      reason: "新注册的 Cloudflare 账号首次部署 Worker 前，需要先在网页后台免费领取一个 workers.dev 子域名。",
+      solution: "打开 dash.cloudflare.com → 左侧「Workers & Pages」→ 按提示设置一次免费子域名，然后重新运行部署命令即可。",
+      fixCommand: "cd relay-worker && npx wrangler deploy",
+    };
+  }
+  if (/Authentication error|not logged in|CLOUDFLARE_API_TOKEN|10000|Unable to authenticate/i.test(txt)) {
+    return {
+      status: "err",
+      title: "尚未登录 Cloudflare 账号或登录已过期",
+      reason: "终端里的 Wrangler 没有拿到 Cloudflare 授权令牌。",
+      solution: "先运行登录命令在浏览器点「Allow」授权，再执行部署。",
+      fixCommand: "cd relay-worker && npx wrangler login && npx wrangler deploy",
+    };
+  }
+  if (/Missing entry-point|No wrangler\.(toml|json)|Could not resolve.*index\.js/i.test(txt)) {
+    return {
+      status: "err",
+      title: "当前目录缺少中继配置文件（wrangler.toml）",
+      reason: "终端没有处于 relay-worker 目录内。",
+      solution: "请先进入 muse-switcher 仓库的 relay-worker 目录再执行部署。",
+      fixCommand: "cd relay-worker && npx wrangler deploy",
+    };
+  }
+  if (/ENOTFOUND|ETIMEDOUT|ECONNRESET|ECONNREFUSED|fetch failed|certificate/i.test(txt)) {
+    return {
+      status: "err",
+      title: "终端网络无法连接 Cloudflare 接口",
+      reason: "当前终端未走代理，或本地网络屏蔽了 api.cloudflare.com。",
+      solution: "请在终端开启代理环境变量（HTTPS_PROXY）或开启系统增强模式后重试部署。",
+    };
+  }
+  if (/Uploaded|Published|Deployed/i.test(txt) && extractedUrl) {
+    return {
+      status: "ok",
+      title: "日志显示已部署成功！正在自动为你实测连通性…",
+      reason: `已从日志中识别到中继地址：${extractedUrl}`,
+      solution: "已自动填入上方输入框并开始实测 /health 与加密通道握手，请看上方检测结果。",
+      extractedUrl,
+    };
+  }
+  if (extractedUrl) {
+    return {
+      status: "ok",
+      title: "已识别到中继地址，正在自动实测是否可用…",
+      reason: `识别到地址：${extractedUrl}`,
+      solution: "已自动填入上方输入框并开始 3 项连通性自检，几秒后就能看到到底好没好。",
+      extractedUrl,
+    };
+  }
+  if (/ERROR|✘|failed|Exception|TypeError/i.test(txt)) {
+    return {
+      status: "err",
+      title: "检测到终端报错",
+      reason: "这条日志包含错误输出，尚未完成 Worker 部署。",
+      solution: "请确认：1) Node.js >= 18；2) 终端当前目录是 relay-worker；3) 已运行 npx wrangler login 登录 Cloudflare。",
+      fixCommand: "cd relay-worker && npx wrangler login && npx wrangler deploy",
+    };
+  }
+  return {
+    status: "warn",
+    title: "未识别到具体错误或中继域名",
+    reason: "你可以粘贴完整的终端输出（含报错行或 workers.dev 网址），或直接在上方输入中继地址点「测试中继」。",
+    solution: "标准一键部署命令如下：",
+    fixCommand: "cd relay-worker && npx wrangler login && npx wrangler deploy",
+  };
+}
 
 function makeQrSvg(text: string): string {
   try {
@@ -847,7 +966,7 @@ function renderAccountsStage(): string {
                 <button class="btn" id="btn-empty-legacy">${ICO.upload} 迁移旧版扩展备份</button>
               </div>
               <div class="hint-text" style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                <span>当前版本 v${esc(snapshot?.appVersion || "1.6.0")}</span>
+                <span>当前版本 v${esc(snapshot?.appVersion || "1.6.1")}</span>
                 <span>·</span>
                 <button class="btn xs ghost" id="btn-empty-check-update" style="padding:1px 6px">检查更新</button>
                 <span>·</span>
@@ -1600,14 +1719,79 @@ function renderModal(): string {
                 : `
               <div class="field" style="margin:0">
                 <label>Cloudflare Worker 中继地址（AES-256-GCM 端到端加密，服务器看不到明文）</label>
-                <div style="display:flex;gap:8px">
-                  <input id="m-relay-url" class="input mono" value="${esc(rm.relayUrlInput)}" placeholder="例如：wss://muse-switcher-relay.your-name.workers.dev" style="flex:1" />
-                  <button class="btn sm primary" id="btn-save-relay-url">保存并连接</button>
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <input id="m-relay-url" class="input mono" value="${esc(rm.relayUrlInput)}" placeholder="例如：wss://muse-switcher-relay.your-name.workers.dev" style="flex:1;min-width:220px" />
+                  <button class="btn sm" id="btn-test-relay-url" ${rm.testing ? "disabled" : ""}>${rm.testing ? "检测中…" : "测试中继"}</button>
+                  <button class="btn sm primary" id="btn-save-relay-url" ${rm.testing ? "disabled" : ""}>保存并连接</button>
                 </div>
                 <div class="hint-text">
-                  仓库内置零成本免费部署脚本（<code>relay-worker/</code>，每天免费 10 万次请求）：
+                  免费自建（每天 10 万次免费请求，支持直接粘贴 https:// 或 wss://）：
                   <a href="#" data-open-url="https://github.com/lucaisgrowing/muse-switcher/tree/main/relay-worker">查看 1 分钟部署说明</a>
                 </div>
+              </div>
+
+              ${
+                rm.diagResult
+                  ? `<div class="relay-diag-card ${rm.diagResult.ok ? "ok" : "err"}">
+                      <div class="relay-diag-head">
+                        <span>${rm.diagResult.ok ? "✅" : "❌"} ${esc(rm.diagResult.summary)}</span>
+                      </div>
+                      <div class="relay-diag-steps">
+                        ${rm.diagResult.steps
+                          .map(
+                            (step) => `
+                            <div class="relay-diag-step ${step.ok ? "ok" : "err"}">
+                              <span class="relay-diag-dot">${step.ok ? "✓" : "✕"}</span>
+                              <span class="relay-diag-lbl">${esc(step.label)}</span>
+                              <span class="relay-diag-det">${esc(step.detail)}</span>
+                            </div>`
+                          )
+                          .join("")}
+                      </div>
+                      ${rm.diagResult.hint ? `<div class="relay-diag-hint">💡 ${esc(rm.diagResult.hint)}</div>` : ""}
+                    </div>`
+                  : ""
+              }
+
+              <div class="relay-trouble-box">
+                <button class="relay-trouble-toggle" id="btn-toggle-troubleshoot" type="button">
+                  <span>🔧 部署报错 / 不确定好没好？粘贴终端输出一键排障</span>
+                  <span>${rm.troubleshootOpen ? "▴" : "▾"}</span>
+                </button>
+                ${
+                  rm.troubleshootOpen
+                    ? `<div class="relay-trouble-body">
+                        <textarea id="m-relay-troubleshoot" class="input textarea mono" rows="3" placeholder="把终端的报错信息（如 ✘ [ERROR] ...）或部署后打印的网址整段粘贴到这里…">${esc(rm.troubleshootInput || "")}</textarea>
+                        <div style="display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap">
+                          <span class="hint-text">自动识别常见部署报错，或自动提取网址并实测连通性</span>
+                          <button class="btn sm primary" id="btn-run-troubleshoot" ${rm.testing ? "disabled" : ""}>立即诊断</button>
+                        </div>
+                        ${
+                          rm.troubleshootOutcome
+                            ? `<div class="relay-diag-card ${rm.troubleshootOutcome.status}">
+                                <div class="relay-diag-head">${
+                                  rm.troubleshootOutcome.status === "ok"
+                                    ? "✅"
+                                    : rm.troubleshootOutcome.status === "warn"
+                                      ? "⚠️"
+                                      : "❌"
+                                } ${esc(rm.troubleshootOutcome.title)}</div>
+                                <div class="relay-diag-hint" style="margin-top:4px"><strong>原因：</strong>${esc(rm.troubleshootOutcome.reason)}</div>
+                                <div class="relay-diag-hint" style="margin-top:4px"><strong>解决：</strong>${esc(rm.troubleshootOutcome.solution)}</div>
+                                ${
+                                  rm.troubleshootOutcome.fixCommand
+                                    ? `<div class="relay-cmd-row">
+                                        <code>${esc(rm.troubleshootOutcome.fixCommand)}</code>
+                                        <button class="btn sm" id="btn-copy-fix-cmd" data-cmd="${esc(rm.troubleshootOutcome.fixCommand)}">复制命令</button>
+                                      </div>`
+                                    : ""
+                                }
+                              </div>`
+                            : ""
+                        }
+                      </div>`
+                    : ""
+                }
               </div>
               ${
                 cfg.enabled && remotePairUrl
@@ -2348,6 +2532,11 @@ function bindEvents(): void {
       selectedLanIdx: 0,
       portInput: String(cfg?.port || 17420),
       relayUrlInput: cfg?.relayUrl || "",
+      testing: false,
+      diagResult: null,
+      troubleshootOpen: false,
+      troubleshootInput: "",
+      troubleshootOutcome: null,
     });
   });
 
@@ -2982,12 +3171,83 @@ function bindEvents(): void {
       }
       void runAction(() => api.updateRelayConfig({ port: Math.round(p) }));
     });
+    const runRelayTest = async (targetUrl: string): Promise<void> => {
+      const clean = targetUrl.trim();
+      if (!clean) {
+        rm.diagResult = {
+          ok: false,
+          normalizedUrl: "",
+          summary: "请先输入中继地址",
+          hint: "填好 Cloudflare Worker 地址后再点测试，或点下方排障助手粘贴部署日志。",
+          steps: [],
+        };
+        render();
+        return;
+      }
+      rm.testing = true;
+      render();
+      try {
+        const res = await api.testRelayEndpoint(clean);
+        rm.diagResult = res;
+        if (res.normalizedUrl) {
+          rm.relayUrlInput = res.normalizedUrl;
+        }
+        showToast(res.ok ? res.summary : `检测未通过：${res.summary}`, !res.ok);
+      } catch (err) {
+        rm.diagResult = {
+          ok: false,
+          normalizedUrl: clean,
+          summary: "检测执行失败",
+          hint: String((err as Error)?.message || err),
+          steps: [],
+        };
+      } finally {
+        rm.testing = false;
+        render();
+      }
+    };
     document.getElementById("m-relay-url")?.addEventListener("input", (e) => {
       rm.relayUrlInput = (e.target as HTMLInputElement).value;
     });
+    document.getElementById("btn-test-relay-url")?.addEventListener("click", () => {
+      void runRelayTest(rm.relayUrlInput);
+    });
     document.getElementById("btn-save-relay-url")?.addEventListener("click", () => {
       const url = rm.relayUrlInput.trim();
-      void runAction(() => api.updateRelayConfig({ relayUrl: url, enabled: true }));
+      void (async () => {
+        await runAction(() => api.updateRelayConfig({ relayUrl: url, enabled: true }));
+        if (url) {
+          await runRelayTest(url);
+        } else {
+          rm.diagResult = null;
+          render();
+        }
+      })();
+    });
+    document.getElementById("btn-toggle-troubleshoot")?.addEventListener("click", () => {
+      rm.troubleshootOpen = !rm.troubleshootOpen;
+      render();
+    });
+    document.getElementById("m-relay-troubleshoot")?.addEventListener("input", (e) => {
+      rm.troubleshootInput = (e.target as HTMLTextAreaElement).value;
+    });
+    document.getElementById("btn-run-troubleshoot")?.addEventListener("click", () => {
+      const outcome = diagnoseRelayLogText(rm.troubleshootInput || "");
+      rm.troubleshootOutcome = outcome;
+      if (outcome.extractedUrl) {
+        rm.relayUrlInput = outcome.extractedUrl;
+        render();
+        void runRelayTest(outcome.extractedUrl);
+      } else {
+        render();
+      }
+    });
+    document.getElementById("btn-copy-fix-cmd")?.addEventListener("click", (e) => {
+      const cmd = (e.currentTarget as HTMLElement).dataset.cmd || "";
+      if (cmd) {
+        void navigator.clipboard?.writeText(cmd).catch(() => {});
+        showToast("已复制修复命令到剪贴板");
+      }
     });
     document.getElementById("btn-copy-lan-pair")?.addEventListener("click", () => {
       const lanUrls = snapshot?.relayState?.lanUrls || [];

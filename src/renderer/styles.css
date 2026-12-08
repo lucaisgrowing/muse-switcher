@@ -2283,6 +2283,126 @@ code {
   color: #4ade80;
 }
 
+.relay-diag-card {
+  padding: 11px 13px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--panel-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 12.5px;
+}
+.relay-diag-card.ok {
+  border-color: rgba(22, 163, 74, 0.35);
+  background: rgba(22, 163, 74, 0.07);
+}
+.relay-diag-card.warn {
+  border-color: rgba(217, 119, 6, 0.35);
+  background: rgba(217, 119, 6, 0.08);
+}
+.relay-diag-card.err {
+  border-color: rgba(220, 38, 38, 0.35);
+  background: rgba(220, 38, 38, 0.07);
+}
+.relay-diag-head {
+  font-weight: 650;
+  font-size: 13px;
+  color: var(--text-main);
+}
+.relay-diag-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.relay-diag-step {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.relay-diag-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 99px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10.5px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.relay-diag-step.ok .relay-diag-dot {
+  background: rgba(22, 163, 74, 0.16);
+  color: #15803d;
+}
+.relay-diag-step.err .relay-diag-dot {
+  background: rgba(220, 38, 38, 0.16);
+  color: #dc2626;
+}
+[data-theme="dark"] .relay-diag-step.ok .relay-diag-dot { color: #4ade80; }
+[data-theme="dark"] .relay-diag-step.err .relay-diag-dot { color: #f87171; }
+.relay-diag-lbl {
+  font-weight: 600;
+  color: var(--text-main);
+  white-space: nowrap;
+}
+.relay-diag-det {
+  color: var(--text-sub);
+  word-break: break-word;
+}
+.relay-diag-hint {
+  font-size: 12px;
+  color: var(--text-sub);
+  line-height: 1.5;
+}
+.relay-trouble-box {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel-subtle);
+  overflow: hidden;
+}
+.relay-trouble-toggle {
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 9px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-sub);
+  cursor: pointer;
+}
+.relay-trouble-toggle:hover {
+  color: var(--text-main);
+}
+.relay-trouble-body {
+  padding: 0 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.relay-cmd-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  margin-top: 4px;
+}
+.relay-cmd-row code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  color: var(--text-main);
+  word-break: break-all;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

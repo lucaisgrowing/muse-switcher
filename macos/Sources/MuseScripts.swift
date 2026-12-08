@@ -2072,22 +2072,73 @@ enum MuseScripts {
   })();
   """#
 
+  static let relayScrollEarlierJs: String = #"""
+  (() => {
+    try {
+      const composers = Array.from(document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]'))
+        .filter((el) => el.getBoundingClientRect().width >= 80)
+        .sort((a, b) => b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom);
+      const comp = composers[0] || null;
+      const winH = window.innerHeight || document.documentElement.clientHeight || 800;
+      let chatCol = document.querySelector('main, [role="main"]') || document.body;
+      if (comp) {
+        let cur = comp.parentElement;
+        while (cur && cur !== document.body && cur !== document.documentElement) {
+          const r = cur.getBoundingClientRect();
+          if (r.height >= winH * 0.45 && r.width >= 220) { chatCol = cur; break; }
+          cur = cur.parentElement;
+        }
+      }
+      let best = null;
+      let bestScore = 0;
+      const all = [chatCol, ...Array.from(chatCol.querySelectorAll('div, section, main'))];
+      for (const el of all) {
+        if (comp && (el === comp || el.contains(comp) && el !== chatCol)) continue;
+        const sh = el.scrollHeight || 0;
+        const ch = el.clientHeight || 0;
+        if (sh > ch + 24 && ch >= 160) {
+          const st = getComputedStyle(el);
+          if (/(auto|scroll|overlay)/.test(st.overflowY || st.overflow || '')) {
+            const score = sh - ch + ch * 0.25;
+            if (score > bestScore) { bestScore = score; best = el; }
+          }
+        }
+      }
+      if (best) {
+        best.scrollTop = 0;
+        best.dispatchEvent(new Event('scroll', { bubbles: true }));
+        return JSON.stringify({ ok: true, scrolled: true, scrollHeight: best.scrollHeight });
+      }
+      window.scrollTo(0, 0);
+      return JSON.stringify({ ok: true, scrolled: true, scrollHeight: document.documentElement.scrollHeight });
+    } catch (err) {
+      return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
+    }
+  })();
+  """#
+
   static let relayReadChatJs: String = #"""
   (() => {
     try {
-      const isVis = (el, minW = 14, minH = 12) => {
+      const isLayoutVisible = (el, minW = 10, minH = 10) => {
         if (!el || !el.isConnected) return false;
         const r = el.getBoundingClientRect();
         if (r.width < minW || r.height < minH) return false;
-        try {
-          const st = getComputedStyle(el);
-          if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) < 0.05) return false;
-        } catch (_) {}
+        let cur = el;
+        for (let d = 0; cur && cur.nodeType === 1 && d < 6; d++) {
+          try {
+            const st = getComputedStyle(cur);
+            if (st.display === 'none' || st.visibility === 'hidden') return false;
+            const op = parseFloat(st.opacity);
+            if (!Number.isNaN(op) && op < 0.05) return false;
+          } catch (_) {}
+          cur = cur.parentElement;
+        }
         return true;
       };
 
       const composers = Array.from(document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]'))
-        .filter((el) => isVis(el, 80, 16))
+        .filter((el) => isLayoutVisible(el, 80, 14))
         .sort((a, b) => b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom);
       const comp = composers[0] || null;
       const winH = window.innerHeight || document.documentElement.clientHeight || 800;
@@ -2097,91 +2148,347 @@ enum MuseScripts {
         let cur = comp.parentElement;
         while (cur && cur !== document.body && cur !== document.documentElement) {
           const r = cur.getBoundingClientRect();
-          if (r.height >= winH * 0.5 && r.width >= 220) { chatCol = cur; break; }
+          if (r.height >= winH * 0.45 && r.width >= 220) { chatCol = cur; break; }
           cur = cur.parentElement;
         }
       }
+      let composerBar = null;
+      if (comp) {
+        composerBar = comp;
+        let cur = comp.parentElement;
+        while (cur && cur !== chatCol && cur !== document.body) {
+          const r = cur.getBoundingClientRect();
+          if (r.height >= winH * 0.32) break;
+          composerBar = cur;
+          cur = cur.parentElement;
+        }
+      }
+
       const colRect = chatCol.getBoundingClientRect();
-      const compTop = comp ? comp.getBoundingClientRect().top - 10 : winH;
+      const compTop = composerBar ? composerBar.getBoundingClientRect().top : (comp ? comp.getBoundingClientRect().top - 8 : winH + 9999);
+
+      // Find the scrollable message feed inside chatCol (so scrolled-off history is still read!)
+      let feedRoot = chatCol;
+      let bestScrollScore = 0;
+      for (const el of chatCol.querySelectorAll('div, section, ul, ol')) {
+        if (composerBar && (el === composerBar || el.contains(composerBar))) continue;
+        if (el.closest('nav, aside, header, footer, form')) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width < colRect.width * 0.45 || r.height < 140) continue;
+        const sh = el.scrollHeight || 0;
+        const ch = el.clientHeight || 0;
+        try {
+          const st = getComputedStyle(el);
+          if (sh > ch + 16 && /(auto|scroll|overlay)/.test(st.overflowY || st.overflow || '')) {
+            const score = sh + r.width * 0.3;
+            if (score > bestScrollScore) { bestScrollScore = score; feedRoot = el; }
+          }
+        } catch (_) {}
+      }
 
       let isGenerating = false;
       const stopEls = document.querySelectorAll('button[aria-label*="Stop" i], button[aria-label*="停止"], button[data-testid*="stop" i]');
       for (const s of stopEls) {
         if (s.closest && s.closest('nav, aside, header')) continue;
-        if (isVis(s, 12, 12) && !s.disabled) { isGenerating = true; break; }
+        if (isLayoutVisible(s, 12, 12) && !s.disabled) { isGenerating = true; break; }
       }
       if (!isGenerating && typeof window.__museIsWorking === 'function' && window.__museIsWorking()) {
         isGenerating = true;
       }
-
       const hasPendingApproval = Boolean(
         (typeof window.__museHasPendingApproval === 'function' && window.__museHasPendingApproval()) ||
         (typeof window.__museFindAuthPrompt === 'function' && window.__museFindAuthPrompt())
       );
 
-      const messages = [];
-      const seenTexts = new Set();
+      const isOutOfColX = (r) => {
+        if (!colRect || colRect.width < 120) return false;
+        return r.right < colRect.left - 20 || r.left > colRect.right + 20;
+      };
+      const isExcluded = (el) => {
+        if (!el || !el.isConnected) return true;
+        if (composerBar && (el === composerBar || composerBar.contains(el) || el.contains(composerBar))) return true;
+        if (comp && (el === comp || el.contains(comp) || comp.contains(el))) return true;
+        if (el.closest && el.closest('nav, aside, header, footer, form, [role="navigation"], [role="banner"], [role="dialog"]')) return true;
+        const r = el.getBoundingClientRect();
+        if (isOutOfColX(r)) return true;
+        // Skip fixed/sticky top bars inside chatCol
+        if (r.top >= colRect.top - 4 && r.bottom <= colRect.top + 66 && r.height < 64 && r.width > colRect.width * 0.7) {
+          try {
+            const pos = getComputedStyle(el).position;
+            if (pos === 'sticky' || pos === 'fixed') return true;
+          } catch (_) {}
+        }
+        return false;
+      };
 
-      const explicit = Array.from(chatCol.querySelectorAll('[data-message-author-role], [data-testid*="message" i], article'))
-        .filter((n) => isVis(n, 24, 16) && (!comp || !n.contains(comp)));
+      const CHROME_LINE_RE = /^(?:Muse|已阅读|已读|已发送|已送达|已连接|空闲中|连接中|正在连接|消息|发送|发送消息|停止|复制|Copy|Copy code|Regenerate|重新生成|重试|Retry|Share|分享|Edit|编辑|Like|Dislike|留下心情|回复|共享页面|更多选项|附加文件|开始听写|添加附件|检查下载|Spaces|设置|新建|新对话|New chat|Today|Yesterday|今天|昨天|\d{1,2}:\d{2}|(?:上午|下午|AM|PM)?\s*\d{1,2}:\d{2}|(?:\d{4}年)?\d{1,2}月\d{1,2}日(?:\s+\d{1,2}:\d{2})?|星期[一二三四五六日天](?:\s+\d{1,2}:\d{2})?)$/i;
 
-      if (explicit.length > 0) {
-        for (const n of explicit) {
-          if (n.closest('nav, aside, header, form')) continue;
-          const r = n.getBoundingClientRect();
-          if (r.top >= compTop) continue;
-          const txt = (n.innerText || '').trim();
-          if (!txt || txt.length < 1 || seenTexts.has(txt)) continue;
-          seenTexts.add(txt);
-          const attrRole = (n.getAttribute('data-message-author-role') || '').toLowerCase();
-          const role = (attrRole === 'user' || n.matches('[data-testid*="user" i]') || r.left > colRect.left + colRect.width * 0.36)
-            ? 'user'
-            : 'assistant';
-          messages.push({ role, content: txt });
+      const extractCleanText = (rootNode) => {
+        if (!rootNode) return '';
+        const skipSel = 'nav, aside, header, footer, form, button, script, style, svg, noscript, template, [hidden], [aria-hidden="true"]';
+        const blockSel = 'p, div, li, tr, h1, h2, h3, h4, h5, h6, pre, blockquote, article, section';
+        const parts = [];
+        let lastBlk = null, lastRow = null, lastCell = null;
+        try {
+          const walker = document.createTreeWalker(rootNode, 4);
+          let n;
+          while ((n = walker.nextNode())) {
+            const v = n.nodeValue;
+            if (!v || !v.trim()) continue;
+            const p = n.parentElement;
+            if (!p || (p.closest && p.closest(skipSel))) continue;
+            if (composerBar && composerBar.contains(p)) continue;
+            const row = p.closest ? p.closest('tr') : null;
+            const cell = p.closest ? p.closest('td, th') : null;
+            const blk = (p.closest && p.closest(blockSel)) || p;
+            if (parts.length > 0) {
+              if (row && row === lastRow && cell && cell !== lastCell) parts.push(' | ');
+              else if (blk !== lastBlk) parts.push('\n');
+            }
+            parts.push(v.trim());
+            lastBlk = blk; lastRow = row; lastCell = cell;
+          }
+        } catch (_) {}
+        let raw = parts.join('').replace(/\n{3,}/g, '\n\n').trim();
+        if (!raw) raw = (rootNode.innerText || '').trim();
+        const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+        while (lines.length && CHROME_LINE_RE.test(lines[0])) lines.shift();
+        while (lines.length && CHROME_LINE_RE.test(lines[lines.length - 1])) lines.pop();
+        return lines.join('\n').trim();
+      };
+
+      const extractImages = (rootNode) => {
+        const imgs = [];
+        if (!rootNode || !rootNode.querySelectorAll) return imgs;
+        for (const img of rootNode.querySelectorAll('img')) {
+          const src = img.currentSrc || img.src || '';
+          if (!src || (!src.startsWith('http') && !src.startsWith('data:image/'))) continue;
+          const r = img.getBoundingClientRect();
+          const nw = img.naturalWidth || r.width || 0;
+          const nh = img.naturalHeight || r.height || 0;
+          // Exclude small circular avatars (<= 56px square)
+          if (Math.max(r.width, nw) < 72 || Math.max(r.height, nh) < 56) continue;
+          if (!imgs.includes(src)) imgs.push(src);
+          if (imgs.length >= 4) break;
+        }
+        return imgs;
+      };
+
+      const parseRgb = (bg) => {
+        const m = String(bg || '').match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+        if (!m) return null;
+        const a = m[4] === undefined ? 1 : parseFloat(m[4]);
+        if (a < 0.12) return null;
+        return { r: +m[1], g: +m[2], b: +m[3], a };
+      };
+      const isAccentUserBg = (bg) => {
+        const c = parseRgb(bg);
+        if (!c) return false;
+        // Purple / indigo / vivid blue user bubbles (Meta Muse / Messenger / iMessage)
+        const maxC = Math.max(c.r, c.g, c.b);
+        const minC = Math.min(c.r, c.g, c.b);
+        const sat = maxC - minC;
+        if (sat >= 36 && (c.b >= 145 || (c.r >= 100 && c.b >= 130))) return true;
+        return false;
+      };
+      const maxCornerRadius = (st) => Math.max(
+        parseFloat(st.borderTopLeftRadius || '0') || 0,
+        parseFloat(st.borderTopRightRadius || '0') || 0,
+        parseFloat(st.borderBottomLeftRadius || '0') || 0,
+        parseFloat(st.borderBottomRightRadius || '0') || 0
+      );
+
+      const feedBg = (() => {
+        try { return getComputedStyle(feedRoot).backgroundColor || ''; } catch (_) { return ''; }
+      })();
+      const bodyBg = (() => {
+        try { return getComputedStyle(document.body).backgroundColor || ''; } catch (_) { return ''; }
+      })();
+      const hasDistinctBg = (st) => {
+        const bg = st.backgroundColor || '';
+        const c = parseRgb(bg);
+        if (!c) return false;
+        if (bg === feedBg || bg === bodyBg) return false;
+        return true;
+      };
+
+      const detectRole = (el, bubbleEl) => {
+        const checkEl = el;
+        const attrRole = (checkEl.getAttribute('data-message-author-role') || checkEl.getAttribute('data-role') || '').toLowerCase();
+        if (attrRole === 'user' || attrRole === 'human') return 'user';
+        if (attrRole === 'assistant' || attrRole === 'bot' || attrRole === 'model') return 'assistant';
+        const tid = (checkEl.getAttribute('data-testid') || '').toLowerCase();
+        if (/(?:^|[-_])(user|human|outgoing|self)(?:$|[-_])/.test(tid)) return 'user';
+        if (/(?:^|[-_])(assistant|bot|incoming|muse|ai)(?:$|[-_])/.test(tid)) return 'assistant';
+
+        const probe = bubbleEl || el;
+        // Walk up/down briefly to check accent user bubble background
+        let cur = probe;
+        for (let d = 0; cur && cur !== feedRoot && d < 4; d++) {
+          try {
+            const st = getComputedStyle(cur);
+            if (isAccentUserBg(st.backgroundColor)) return 'user';
+          } catch (_) {}
+          cur = cur.parentElement;
+        }
+        const r = probe.getBoundingClientRect();
+        if (colRect && colRect.width >= 180 && r.width > 0 && r.width < colRect.width * 0.84) {
+          const leftGap = r.left - colRect.left;
+          const rightGap = colRect.right - r.right;
+          const centerX = r.left + r.width * 0.5;
+          const colMid = colRect.left + colRect.width * 0.5;
+          if (leftGap > rightGap + 36 && centerX > colMid + colRect.width * 0.04) {
+            return 'user';
+          }
+        }
+        return 'assistant';
+      };
+
+      const isMessageWrapper = (el) => {
+        const tid = (el.getAttribute('data-testid') || '').toLowerCase();
+        if (/list|container|scroll|wrapper|feed|history|timestamp|time|date|header|footer|avatar/.test(tid)) return true;
+        const nested = el.querySelectorAll('[data-message-author-role], [data-role="user"], [data-role="assistant"], [data-testid="message-bubble"], [data-testid="message-text"], article').length;
+        return nested > 1;
+      };
+
+      const rawItems = [];
+
+      // Tier 1: Explicit semantic message nodes
+      const explicitSel = '[data-message-author-role], [data-role="user"], [data-role="assistant"], [data-testid="message-bubble"], [data-testid="message-text"], [data-testid*="message-item" i], [data-testid*="chat-message" i], [data-testid*="turn" i], article';
+      const explicit = Array.from(feedRoot.querySelectorAll(explicitSel))
+        .filter((n) => !isExcluded(n) && !isMessageWrapper(n) && isLayoutVisible(n, 16, 12));
+      const keptExplicit = explicit.filter((n) => !explicit.some((o) => o !== n && o.contains(n)));
+      for (const n of keptExplicit) {
+        const r = n.getBoundingClientRect();
+        if (r.top >= compTop) continue;
+        const txt = extractCleanText(n);
+        const imgs = extractImages(n);
+        if (!txt && imgs.length === 0) continue;
+        rawItems.push({ el: n, top: r.top, role: detectRole(n, n), content: txt, images: imgs });
+      }
+
+      // Tier 2: Meta Messenger / Muse row-based DOM ([role="row"], [role="listitem"], [role="gridcell"])
+      if (rawItems.length < 2) {
+        const rowItems = [];
+        const rows = Array.from(feedRoot.querySelectorAll('[role="row"], [role="listitem"], [role="gridcell"]'))
+          .filter((n) => !isExcluded(n) && isLayoutVisible(n, 24, 16));
+        const keptRows = rows.filter((n) => !rows.some((o) => o !== n && o.contains(n) && o.querySelectorAll('[role="row"], [role="listitem"]').length === 0));
+        // Prefer innermost rows that don't contain other rows
+        const leafRows = rows.filter((n) => !rows.some((o) => o !== n && n.contains(o)));
+        const useRows = leafRows.length >= keptRows.length ? leafRows : keptRows;
+        for (const row of useRows) {
+          const rr = row.getBoundingClientRect();
+          if (rr.top >= compTop) continue;
+          // Find inner styled bubble or [dir="auto"] box for accurate left/right role detection
+          let innerBubble = null;
+          for (const sub of row.querySelectorAll('div, span, p')) {
+            if (!isLayoutVisible(sub, 16, 14)) continue;
+            const sr = sub.getBoundingClientRect();
+            if (sr.width >= colRect.width * 0.9) continue;
+            try {
+              const st = getComputedStyle(sub);
+              if (isAccentUserBg(st.backgroundColor) || (hasDistinctBg(st) && maxCornerRadius(st) >= 6)) {
+                innerBubble = sub;
+                break;
+              }
+            } catch (_) {}
+          }
+          if (!innerBubble) {
+            innerBubble = row.querySelector('[dir="auto"], [class*="markdown" i], [class*="prose" i]') || row;
+          }
+          const txt = extractCleanText(row);
+          const imgs = extractImages(row);
+          if (!txt && imgs.length === 0) continue;
+          rowItems.push({ el: row, top: rr.top, role: detectRole(row, innerBubble), content: txt, images: imgs });
+        }
+        if (rowItems.length > rawItems.length) {
+          rawItems.length = 0;
+          rawItems.push(...rowItems);
         }
       }
 
-      if (messages.length === 0) {
-        // Fallback: geometric bubble detection tailored for Meta Muse's left/right chat bubbles
-        const candidates = [];
-        const all = chatCol.querySelectorAll('div, p, section');
-        const colMid = colRect.left + colRect.width * 0.5;
-        for (const el of all) {
-          if (el.closest('nav, aside, header, form')) continue;
-          if (comp && (el.contains(comp) || comp.contains(el))) continue;
-          if (!isVis(el, 28, 22)) continue;
+      // Tier 3: Universal visual bubble + text block extraction (catches both styled bubbles & un-bubbled markdown replies)
+      if (rawItems.length === 0) {
+        const bubbles = [];
+        for (const el of feedRoot.querySelectorAll('div, section, span')) {
+          if (isExcluded(el) || !isLayoutVisible(el, 20, 18)) continue;
           const r = el.getBoundingClientRect();
-          if (r.top < colRect.top + 36 || r.bottom > compTop) continue;
-          if (r.width > colRect.width * 0.92 || r.height > winH * 1.8) continue;
-          const st = getComputedStyle(el);
-          const bg = st.backgroundColor || '';
-          const radius = parseFloat(st.borderTopLeftRadius || '0') || 0;
-          const hasBg = bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent';
-          if (!hasBg || radius < 10) continue;
-          const txt = (el.innerText || '').trim();
-          if (!txt || txt.length < 1) continue;
-          if (/^(消息|发送|停止|新建|Spaces|设置|已连接|空闲中)$/i.test(txt)) continue;
-          candidates.push({ el, r, txt, bg });
+          if (r.top >= compTop || r.width > colRect.width * 0.92) continue;
+          try {
+            const st = getComputedStyle(el);
+            const rad = maxCornerRadius(st);
+            if ((isAccentUserBg(st.backgroundColor) && rad >= 4) || (hasDistinctBg(st) && rad >= 6)) {
+              const txt = extractCleanText(el);
+              const imgs = extractImages(el);
+              if (txt || imgs.length > 0) {
+                bubbles.push({ el, r, txt, imgs, isAccent: isAccentUserBg(st.backgroundColor) });
+              }
+            }
+          } catch (_) {}
         }
-        // Keep outermost bubble containers (drop nested children inside already-matched bubbles)
-        const kept = candidates.filter((c) => !candidates.some((other) => other.el !== c.el && other.el.contains(c.el)));
-        kept.sort((a, b) => a.r.top - b.r.top);
-        for (const item of kept) {
-          if (seenTexts.has(item.txt)) continue;
-          seenTexts.add(item.txt);
-          const centerX = item.r.left + item.r.width * 0.5;
-          const isRight = centerX > colMid + colRect.width * 0.08 && item.r.left > colRect.left + colRect.width * 0.25;
-          messages.push({ role: isRight ? 'user' : 'assistant', content: item.txt });
+        const keptBubbles = bubbles.filter((b) => !bubbles.some((o) => o.el !== b.el && o.el.contains(b.el)));
+        for (const b of keptBubbles) {
+          rawItems.push({ el: b.el, top: b.r.top, role: b.isAccent ? 'user' : detectRole(b.el, b.el), content: b.txt, images: b.imgs });
+        }
+
+        // Also capture un-bubbled text blocks ([dir="auto"], markdown, prose, paragraphs) not inside any kept bubble
+        const textBlocks = [];
+        for (const el of feedRoot.querySelectorAll('[dir="auto"], [class*="markdown" i], [class*="prose" i]')) {
+          if (isExcluded(el) || !isLayoutVisible(el, 16, 14)) continue;
+          if (keptBubbles.some((b) => b.el === el || b.el.contains(el) || el.contains(b.el))) continue;
+          const r = el.getBoundingClientRect();
+          if (r.top >= compTop) continue;
+          const txt = extractCleanText(el);
+          const imgs = extractImages(el);
+          if (!txt && imgs.length === 0) continue;
+          textBlocks.push({ el, r, txt, imgs });
+        }
+        const keptBlocks = textBlocks.filter((b) => !textBlocks.some((o) => o.el !== b.el && o.el.contains(b.el)));
+        for (const b of keptBlocks) {
+          rawItems.push({ el: b.el, top: b.r.top, role: detectRole(b.el, b.el), content: b.txt, images: b.imgs });
         }
       }
 
+      // Sort strictly in visual / document order & deduplicate
+      rawItems.sort((a, b) => {
+        if (Math.abs(a.top - b.top) > 6) return a.top - b.top;
+        if (a.el && b.el && a.el !== b.el) {
+          const pos = a.el.compareDocumentPosition(b.el);
+          if (pos & 4) return -1;
+          if (pos & 2) return 1;
+        }
+        return 0;
+      });
+
+      const messages = [];
+      for (const item of rawItems) {
+        const content = (item.content || '').trim();
+        const images = Array.isArray(item.images) ? item.images : [];
+        if (!content && images.length === 0) continue;
+        const prev = messages[messages.length - 1];
+        // Avoid exact duplicate of immediately previous item
+        if (prev && prev.role === item.role && prev.content === content && (prev.images || []).join(',') === images.join(',')) {
+          continue;
+        }
+        // Drop substring duplicate from nested extraction
+        if (prev && prev.role === item.role && content && prev.content && prev.content.includes(content) && images.length === 0) {
+          continue;
+        }
+        const msg = { role: item.role, content };
+        if (images.length > 0) msg.images = images;
+        messages.push(msg);
+      }
+
+      const bodyLen = ((document.body && document.body.innerText) || '').trim().length;
       return JSON.stringify({
         ok: true,
         title: (document.title || 'Muse').replace(/\s*[-|·]\s*Muse.*$/i, '').trim() || 'Muse',
         url: location.href,
         isGenerating,
         hasPendingApproval,
-        messages: messages.slice(-60),
+        hasComposer: Boolean(comp),
+        bodyLen,
+        messages: messages.slice(-80),
       });
     } catch (err) {
       return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });

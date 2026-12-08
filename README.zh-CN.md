@@ -7,15 +7,34 @@
   <a href="https://lucaisgrowing.github.io/muse-switcher/llms.txt">llms.txt</a>
 </p>
 
-**Muse Switcher**（`muse-switcher`）是专注 **Meta Muse（[muse.ai](https://muse.ai)）** 的超轻量原生桌面客户端（**macOS 仅 ~3 MB / Windows 安装包仅 ~3.8 MB，无 Electron / Chromium 冗余**）：
-- **macOS 14+（Apple Silicon）**：原生 **Swift 6 + AppKit + WebKit** 构建。
-- **Windows 10 / 11（x64）**：原生 **Tauri v2（Rust）+ Edge WebView2** 构建，独立账号目录与独立代理，并与 macOS 共享同一套加密备份 `.musebackup` 格式。
-
-提供系统级多账号隔离秒切、独立代理、实时额度追踪与跨号续聊、多账号群聊协作、`SKILL.md` 插件管理与加密 WebDAV 云同步。
+**Muse Switcher**（`muse-switcher`）是专注 **Meta Muse（[muse.ai](https://muse.ai)）** 的超轻量原生桌面客户端（**macOS 仅 ~3.4 MB / Windows 安装包仅 ~4 MB，无 Electron / Chromium 冗余**），核心涵盖两大高频场景：
+1. **桌面端多账号专业工作台**：macOS 14+（原生 **Swift 6 + AppKit + WebKit**）与 Windows 10/11（原生 **Tauri v2 + Edge WebView2**）双端提供系统级多账号容器隔离、独立代理、实时额度追踪、一键跨号续聊、多号群聊与 `SKILL.md` 插件生态。
+2. **手机互联（Muse Relay）随身遥控终端**：扫码 3 秒将电脑上的全部 Muse 账号同步到手机，像原生 App 一样全屏查看真实对话记录、单手切号、跨号续聊、参与群聊与远程批准工具授权；支持在家局域网零配置直连，也支持出门 4G/5G 免费自建 **AES-256-GCM 端到端加密** 中继，并自带一键体检与报错排障助手。
 
 ---
 
-## 核心特性
+## 亮点主打：手机互联（Muse Relay）
+
+无需在手机浏览器里反复登录和切换多个 Muse 账号，用一台手机即可随时操控电脑端已经隔离登录好的全部账号：
+
+- **全屏原生体验 & 自动记住配对**：在电脑端顶栏点击手机图标开启服务，用手机相机扫描离线生成的二维码即可连接；支持 iOS Safari / Android Chrome「添加到主屏幕」以独立全屏 App 运行，重开自动恢复配对不掉线。
+- **同步电脑端真实聊天记录**：点选任意账号即自动拉取该账号在 `muse.ai` 上的真实对话历史（含图片消息），支持向上拉取更早历史记录；哪怕该账号在电脑后台休眠也能自动唤醒同步。
+- **iOS 风格单手底部抽屉切号**：点击输入框左下角圆形头像或顶栏账号名即可弹出底部抽屉，直观查看所有账号的在线状态与基础/额外额度进度条，一键切换、直达「⚡ 最充裕号」或带上下文「↪ 续聊」。
+- **双模连接，兼顾速度与随时随地**：
+
+| 连接模式 | 适用场景 | 配置难度 | 加密与隔离 |
+| --- | --- | --- | --- |
+| **局域网 / Tailscale 直连** | 在家、办公室同一 Wi-Fi 或 Tailscale 内网 | 零配置，扫码即用 | 本地直连 + 随机 Bearer Token |
+| **4G/5G 公网加密中继** | 出门通勤、跨网络远程使用 | 1 分钟免费部署个人 [`relay-worker/`](./relay-worker/README.md)（CF Worker 每天 10 万次免费额度） | 每台电脑独立随机房间号 + 256 位 `AES-256-GCM` 端到端加密，中继仅转发密文、零存储、绝不串号 |
+
+- **内置中继三步体检 & 终端报错排障助手**：
+  - 填写中继地址保存时自动实测 **① 地址格式 → ② `/health` 连通性 → ③ 真实加密 WebSocket 握手与延迟**，通不通一目了然；
+  - 自建部署遇到终端报错（例如未先进入 `relay-worker` 目录、未登录 Cloudflare 等），无需发给 AI 盲猜——直接把报错日志粘贴进电脑端「一键排障」框，自动定位问题并生成可一键复制的修复命令。
+- **多号群聊 & 远程工具授权**：随时在手机端给多账号群聊发指令、查看各成员回复进度，并一键远程批准电脑上 Muse 弹出的工具执行确认。
+
+---
+
+## 桌面端核心特性
 
 ### 1. Muse 原生多账号容器隔离与快速切换
 - **OS 级会话隔离**：每个 Muse 账号对应独立 UUID 的 `WKWebsiteDataStore`，Cookie、`localStorage`、`IndexedDB` 完全隔离不串号。
@@ -36,13 +55,6 @@
 ### 4. `SKILL.md`、插件中心与加密同步
 - **Skill 技能库与插件管理**：支持导入/导出标准 `SKILL.md`、扫描本地 Skills 目录、页内 `/slash` 补全、安全单次自动审批、对话一键导出 Markdown 与自定义 JSON 插件。
 - **端到端加密备份与自动更新**：本地 `.musebackup`（PBKDF2-SHA256 + `AES-256-GCM`）与 WebDAV 同步（坚果云 / Nextcloud / AList / NAS）、旧版 Chrome 扩展一键迁移以及 GitHub Releases 应用内一键更新。
-
-### 5. 手机互联（Muse Relay，`v1.6.0`）
-- **一个移动网页 App 管理全部 Muse 账号**：桌面端点击顶栏手机图标开启「手机互联」，手机扫码即可打开专属 PWA 移动界面（iOS Safari / Android Chrome 均支持添加到主屏幕全屏使用）。
-- **局域网直连 + 4G/5G 端到端加密中继**：
-  - 同一 Wi-Fi / Tailscale 环境下开箱直连，离线生成配对二维码；
-  - 出门在外可用仓库内置的 [`relay-worker/`](./relay-worker/README.md) 1 分钟部署自己的免费 Cloudflare Worker 中继（每天 10 万次免费额度），全程 `AES-256-GCM` 端到端加密，每台设备独立随机房间号与密钥，绝不串号，支持随时一键重置密钥作废旧设备。
-- **完整远程操控**：实时查看多号额度与在线/工作中状态、1v1 发送消息与查看回复、一键切最充裕号或带上下文跨号续聊、参与多账号群聊及远程一键批准工具授权。
 
 ---
 

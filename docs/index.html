@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="google-site-verification" content="a18g4CIbBMvACPnMSNbiMg5_VfHyQmsDq9dES4-oIf8" />
   <title>Muse Switcher — Native macOS &amp; Windows Multi-Account Client for Meta Muse (muse.ai)</title>
-  <meta name="description" content="Muse Switcher is an ultra-light native macOS 14+ (~3 MB) and Windows 10/11 (~3.8 MB) desktop client for Meta Muse (muse.ai). OS-level multi-account isolation, instant switching, per-account proxy, quota tracking, cross-account handoff, group chat, SKILL.md &amp; encrypted WebDAV sync." />
-  <meta name="keywords" content="Muse Switcher, muse-switcher, Meta Muse, muse.ai, macOS multi-account client, Windows Muse client, WKWebsiteDataStore, WebView2, Muse proxy, Muse quota tracker, Muse group chat, SKILL.md" />
+  <meta name="description" content="Muse Switcher is an ultra-light native macOS 14+ (~3.4 MB) &amp; Windows 10/11 (~4 MB) client for Meta Muse (muse.ai) featuring OS-level multi-account isolation, instant switching, per-account proxy, quota handoff, and built-in Muse Relay mobile companion with real chat history sync, AES-256-GCM E2EE 4G/5G relay &amp; 1-click self-check diagnostics." />
+  <meta name="keywords" content="Muse Switcher, muse-switcher, Meta Muse, muse.ai, Muse Relay, mobile companion, macOS multi-account client, Windows Muse client, Muse proxy, Muse quota tracker, Muse group chat, SKILL.md, E2EE Cloudflare Worker relay" />
   <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large" />
   <link rel="canonical" href="https://lucaisgrowing.github.io/muse-switcher/" />
   <link rel="alternate" hreflang="en" href="https://lucaisgrowing.github.io/muse-switcher/" />
@@ -39,8 +39,8 @@
         "description": "Ultra-light native macOS 14+ (~3 MB) and Windows 10/11 (~3.8 MB) desktop client for Meta Muse (muse.ai) featuring OS-level multi-account isolation, per-account HTTP/SOCKS5 proxies, live quota sync, cross-account conversation handoff, multi-account group chat orchestration, SKILL.md & plugins, and AES-256-GCM encrypted WebDAV sync.",
         "applicationCategory": "UtilitiesApplication",
         "operatingSystem": "macOS 14.0+ (Apple Silicon), Windows 10/11 (x64)",
-        "softwareVersion": "1.6.0",
-        "fileSize": "3.3MB",
+        "softwareVersion": "1.6.1",
+        "fileSize": "3.4MB",
         "url": "https://lucaisgrowing.github.io/muse-switcher/",
         "downloadUrl": "https://github.com/lucaisgrowing/muse-switcher/releases/latest",
         "codeRepository": "https://github.com/lucaisgrowing/muse-switcher",
@@ -76,6 +76,11 @@
             "@type": "Question",
             "name": "Are my Muse cookies and cloud backups encrypted locally?",
             "acceptedAnswer": { "@type": "Answer", "text": "Yes. Local .musebackup exports and WebDAV sync files are end-to-end encrypted locally using PBKDF2-SHA256 and AES-256-GCM via Apple CryptoKit before leaving your Mac." }
+          },
+          {
+            "@type": "Question",
+            "name": "Does Muse Relay sync real chat history to my phone and work over 4G/5G safely?",
+            "acceptedAnswer": { "@type": "Answer", "text": "Yes. Scan the offline QR code to sync real muse.ai chat history and live quotas across all desktop accounts with a native iOS-style bottom-sheet switcher. It connects directly over LAN/Tailscale or remotely over 4G/5G via your own free Cloudflare Worker relay using AES-256-GCM end-to-end encryption, complete with a built-in 3-step self-check and deployment troubleshooter." }
           }
         ]
       }
@@ -95,6 +100,7 @@
         <span>Muse Switcher</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
+        <a href="#relay">Mobile Relay</a>
         <a href="#features">Features</a>
         <a href="#compare">Compare</a>
         <a href="#faq">FAQ</a>
@@ -108,34 +114,34 @@
     <section class="hero">
       <div class="hero-badge">
         <span class="dot-live"></span>
-        <span><strong>v1.6.0</strong> · Native macOS (~3.4 MB) &amp; Windows (~4 MB) · Mobile Relay</span>
+        <span><strong>v1.6.1</strong> · macOS (~3.4 MB) &amp; Windows (~4 MB) · Desktop Multi-Account + E2EE Mobile Relay</span>
       </div>
-      <h1>Run Multiple <span class="grad-text">Meta Muse</span><br/>Accounts on Desktop — Effortlessly.</h1>
+      <h1>Run Multiple <span class="grad-text">Meta Muse</span> on Desktop<br/>Control Every Account from Your Phone.</h1>
       <p class="lead">
-        Stop juggling browser profiles and cookie conflicts. <strong>Muse Switcher</strong> gives every <strong>muse.ai</strong> account OS-level container isolation, its own proxy, live quota sync, one-click conversation handoff, group chats, and <code>SKILL.md</code> workflows.
+        Stop juggling browser profiles and cookie conflicts. Give every <strong>muse.ai</strong> account OS-level isolation, per-account proxies, live quota handoff — plus built-in <strong>Muse Relay</strong> to sync real chat history and chat securely over LAN or 4G/5G from your pocket.
       </p>
       <div class="cta-row">
-        <a class="btn primary" href="https://github.com/lucaisgrowing/muse-switcher/releases/download/v1.6.0/Muse-Switcher-1.6.0-macOS-arm64.dmg" target="_blank" rel="noopener">
+        <a class="btn primary" href="https://github.com/lucaisgrowing/muse-switcher/releases/download/v1.6.1/Muse-Switcher-1.6.1-macOS-arm64.dmg" target="_blank" rel="noopener">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
           Download for macOS (.dmg)
         </a>
-        <a class="btn primary" href="https://github.com/lucaisgrowing/muse-switcher/releases/download/v1.6.0/Muse-Switcher-1.6.0-Windows-x64-setup.exe" target="_blank" rel="noopener">
+        <a class="btn primary" href="https://github.com/lucaisgrowing/muse-switcher/releases/download/v1.6.1/Muse-Switcher-1.6.1-Windows-x64-setup.exe" target="_blank" rel="noopener">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
           Download for Windows (.exe)
         </a>
-        <a class="btn" href="https://github.com/lucaisgrowing/muse-switcher" target="_blank" rel="noopener">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55v-1.94c-3.2.7-3.87-1.54-3.87-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.03 1.76 2.69 1.25 3.35.96.1-.74.4-1.25.73-1.54-2.55-.29-5.23-1.28-5.23-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a10.9 10.9 0 0 1 5.76 0c2.2-1.49 3.17-1.18 3.17-1.18.62 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.06.78 2.13v3.16c0 .31.21.66.79.55A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
-          View on GitHub
+        <a class="btn" href="#relay">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/></svg>
+          Explore Mobile Relay
         </a>
       </div>
       <p class="install-note">
         Windows first-launch tip: Open-source builds are currently unsigned. If Windows SmartScreen appears, click <strong>"More info" → "Run anyway"</strong> to install.
       </p>
       <div class="stat-strip">
-        <span><strong>~3 MB</strong> Zero Electron</span>
-        <span><strong>macOS 14+ &amp; Win 10/11</strong> Native</span>
-        <span><strong>⌘ / Ctrl+1–9</strong> Instant Switch</span>
-        <span><strong>AES-256-GCM</strong> Cross-Platform Sync</span>
+        <span><strong>~3.4 MB</strong> Zero Electron</span>
+        <span><strong>macOS &amp; Windows</strong> Native</span>
+        <span><strong>Muse Relay</strong> Mobile History &amp; Chat</span>
+        <span><strong>AES-256-GCM</strong> End-to-End Encrypted</span>
         <span><strong>MIT</strong> Open Source</span>
       </div>
 
@@ -245,6 +251,153 @@
       </div>
     </section>
 
+    <section id="relay" class="relay-section">
+      <div class="sec-head">
+        <div class="sec-kicker">Flagship Feature · Muse Relay</div>
+        <h2>Carry Every Desktop Muse Account in Your Pocket</h2>
+        <p class="sec-sub">No more logging in and out on mobile Safari. Scan the offline QR code in 3 seconds and add to your Home Screen for full-screen synced chat, live quotas, and one-thumb account switching.</p>
+      </div>
+      <div class="relay-showcase">
+        <div>
+          <div class="relay-points">
+            <div class="relay-point">
+              <div class="relay-pt-ico">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+              </div>
+              <div>
+                <h3>Real Chat History Sync &amp; Native iOS Sheet Switcher</h3>
+                <p>Select any account to pull its live <code>muse.ai</code> conversation history (including images &amp; earlier turns) straight from desktop. Tap the composer avatar or header to open a full-width native bottom sheet for live quota bars, instant switching, and cross-account handoff.</p>
+              </div>
+            </div>
+            <div class="relay-point">
+              <div class="relay-pt-ico">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+              </div>
+              <div>
+                <h3>AES-256-GCM End-to-End Encrypted, Zero Server Storage</h3>
+                <p>Each desktop generates its own random room ID and 256-bit key locally. Messages are encrypted before leaving your device — the relay sees only opaque ciphertext, stores zero chats or cookies, and lets you revoke paired phones with 1-click key rotation. Home Screen launches stay paired automatically.</p>
+              </div>
+            </div>
+            <div class="relay-point">
+              <div class="relay-pt-ico">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
+              </div>
+              <div>
+                <h3>Built-in 3-Step Self-Check &amp; Deployment Troubleshooter</h3>
+                <p>Saving a relay URL automatically verifies format, HTTP <code>/health</code>, and a real encrypted WebSocket handshake with live millisecond latency. Hit a terminal error while deploying? Paste the log directly into the desktop troubleshooter to pinpoint the cause and copy the exact fix command.</p>
+              </div>
+            </div>
+            <div class="relay-point">
+              <div class="relay-pt-ico">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+              </div>
+              <div>
+                <h3>Remote Multi-Account Group Chat &amp; Tool Approvals</h3>
+                <p>Steer multi-account group chats on the move and remotely approve pending Muse tool-execution prompts in one tap while your desktop does the heavy lifting.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="relay-mode-strip">
+            <div class="relay-mode-card">
+              <strong>At Home / Office · LAN Direct</strong>
+              <span>Zero-config direct pairing over local Wi-Fi or Tailscale via offline QR code with ultra-low latency.</span>
+            </div>
+            <div class="relay-mode-card alt">
+              <strong>On the Go · Free 4G/5G E2EE Relay</strong>
+              <span>1-minute deploy from <code>relay-worker/</code> to your own Cloudflare Worker (100k free requests/day).</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="phone-col">
+          <div class="phone-frame" aria-label="Interactive Muse Relay mobile preview">
+            <div class="phone-screen">
+              <div class="phone-status">
+                <span>9:41</span>
+                <div class="phone-island"></div>
+                <span class="phone-e2ee"><i></i>E2EE · 38ms</span>
+              </div>
+              <div class="phone-head">
+                <button type="button" class="phone-acc-btn" id="phone-open-sheet-head" title="Switch Muse account">
+                  <div class="phone-av" id="phone-head-av" style="background:linear-gradient(135deg,#0058d6,#2589ff)">1</div>
+                  <div class="phone-acc-meta">
+                    <div class="phone-acc-name"><span id="phone-head-name">Muse 1</span><span style="font-size:10px;opacity:.6">⌄</span></div>
+                    <div class="phone-acc-sub" id="phone-head-sub">Free 42% · Online</div>
+                  </div>
+                </button>
+                <span class="phone-head-pill">↪ Continue</span>
+                <span class="phone-head-pill">+</span>
+              </div>
+              <div class="phone-chat">
+                <div class="phone-history-pill">↑ Synced desktop chat history</div>
+                <div class="phone-bubble user" id="phone-q">Condense that research memo from my Mac into 3 action items I can read on my phone.</div>
+                <div class="phone-bubble bot">
+                  <div class="phone-sync-tag" id="phone-bot-tag">● Muse 1 · Live Sync</div>
+                  <div id="phone-a">Synced &amp; ready: 1) Pull real chat history to mobile; 2) Enable E2EE 4G/5G relay; 3) Verify latency with the built-in 3-step self-check.</div>
+                </div>
+                <div class="phone-bubble user" id="phone-q2">Which account has the most quota left right now?</div>
+                <div class="phone-bubble bot">
+                  <div id="phone-a2"><strong>Muse 3</strong> is at just 18%. Tap the bottom-left avatar to switch one-handed, or tap ↪ Continue to hand off context automatically.</div>
+                </div>
+              </div>
+              <div class="phone-composer">
+                <button type="button" class="phone-av-trigger" id="phone-open-sheet-btn" style="background:linear-gradient(135deg,#0058d6,#2589ff)" title="Switch account">
+                  <span id="phone-btn-label">1</span>
+                  <span class="phone-av-count">3</span>
+                </button>
+                <div class="phone-input-pill">
+                  <span>✦</span>
+                  <span id="phone-placeholder">Message Muse 1…</span>
+                </div>
+                <div class="phone-send">↑</div>
+              </div>
+
+              <!-- Native iOS Bottom Sheet -->
+              <div class="phone-sheet-backdrop" id="phone-sheet-backdrop">
+                <div class="phone-sheet" role="dialog" aria-label="Switch Muse account">
+                  <div class="phone-grabber"></div>
+                  <div class="phone-sheet-title">
+                    <span>Switch Muse Account (3)</span>
+                    <button type="button" class="phone-sheet-close" id="phone-sheet-close">×</button>
+                  </div>
+                  <div class="phone-sheet-list">
+                    <button type="button" class="phone-sheet-item active" data-pmock="muse1">
+                      <div class="phone-av" style="background:linear-gradient(135deg,#0058d6,#2589ff)">1</div>
+                      <div style="flex:1;min-width:0">
+                        <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:720"><span>Muse 1</span><span style="color:var(--primary)">42%</span></div>
+                        <div class="phone-sheet-bar"><i style="width:42%"></i></div>
+                      </div>
+                    </button>
+                    <button type="button" class="phone-sheet-item" data-pmock="muse2">
+                      <div class="phone-av" style="background:linear-gradient(135deg,#059669,#10b981)">2</div>
+                      <div style="flex:1;min-width:0">
+                        <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:720"><span>Muse 2</span><span style="color:var(--danger)">Base full · Extra 8%</span></div>
+                        <div class="phone-sheet-bar"><i class="danger" style="width:100%"></i></div>
+                      </div>
+                    </button>
+                    <button type="button" class="phone-sheet-item" data-pmock="muse3">
+                      <div class="phone-av" style="background:linear-gradient(135deg,#4f46e5,#6366f1)">3</div>
+                      <div style="flex:1;min-width:0">
+                        <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:720"><span>Muse 3 · Best</span><span style="color:var(--ok)">18%</span></div>
+                        <div class="phone-sheet-bar"><i style="width:18%"></i></div>
+                      </div>
+                    </button>
+                  </div>
+                  <div class="phone-sheet-foot">
+                    <span>⚡ Best</span>
+                    <span>💬 Groups</span>
+                    <span>⚙️ Link</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="phone-caption">Tap the bottom-left avatar or "Muse 1 ⌄" above to try the native bottom-sheet switcher</div>
+        </div>
+      </div>
+    </section>
+
     <section id="features">
       <div class="sec-head">
         <div class="sec-kicker">Features</div>
@@ -287,17 +440,6 @@
           <h3>Group Chats + SKILL.md &amp; Sync</h3>
           <p>Orchestrate multiple Muse accounts with OpenAI APIs, Claude Code &amp; Codex CLI; manage <code>SKILL.md</code> files, plugins, and AES-256-GCM WebDAV backups.</p>
         </article>
-        <article class="bento-card wide" style="grid-column: 1 / -1">
-          <div class="bento-ico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/></svg></div>
-          <h3>Mobile Companion (Muse Relay) — Control All Muse Accounts from Your Phone</h3>
-          <p>Enable <strong>Muse Relay</strong> on your desktop and scan the offline QR code from iPhone or Android to launch the dedicated mobile PWA (addable to Home Screen). Connects directly over LAN / Tailscale with zero config, or remotely over 4G/5G via your own free Cloudflare Worker relay (1-minute deploy in <code>relay-worker/</code>) with end-to-end <code>AES-256-GCM</code> encryption — check quotas, chat, handoff, join group chats, and approve tool prompts on the go.</p>
-          <div class="bento-chips">
-            <span class="bento-chip">QR Pair · Native-Feel PWA</span>
-            <span class="bento-chip">LAN / Tailscale Direct</span>
-            <span class="bento-chip">E2EE 4G/5G Relay</span>
-            <span class="bento-chip">Remote Chat &amp; Group Control</span>
-          </div>
-        </article>
       </div>
     </section>
 
@@ -327,7 +469,7 @@
           <thead>
             <tr>
               <th>Capability</th>
-              <th>Muse Switcher (v1.6.0)</th>
+              <th>Muse Switcher (v1.6.1)</th>
               <th>Browser Profiles</th>
               <th>Electron Wrappers</th>
             </tr>
@@ -336,7 +478,7 @@
             <tr><td>Installer Size</td><td class="yes">3.4 MB macOS / 4 MB Windows</td><td>500+ MB</td><td>180–350 MB</td></tr>
             <tr><td>Per-Account Proxy &amp; Timezone</td><td class="yes">Built-in HTTP / SOCKS5</td><td>Requires extensions</td><td>Usually global only</td></tr>
             <tr><td>Live Quota &amp; Cross-Account Continue</td><td class="yes">Automatic + 1-click handoff</td><td>Manual check</td><td>Not supported</td></tr>
-            <tr><td>Mobile Companion (Muse Relay)</td><td class="yes">QR PWA + E2EE Remote Relay</td><td>Not supported</td><td>Not supported</td></tr>
+            <tr><td>Mobile Companion (Muse Relay)</td><td class="yes">Synced History + Sheet Switcher + E2EE Diagnostics</td><td>Not supported</td><td>Not supported</td></tr>
             <tr><td>Multi-Account Group Chat &amp; SKILL.md</td><td class="yes">Native orchestration</td><td>Not supported</td><td>Not supported</td></tr>
             <tr><td>Encrypted WebDAV Cloud Sync</td><td class="yes">AES-256-GCM cross-platform</td><td>Vendor cloud lock-in</td><td>Rarely supported</td></tr>
           </tbody>
@@ -367,8 +509,8 @@
           <p>Yes. Both <code>.musebackup</code> files and WebDAV sync payloads are end-to-end encrypted locally using PBKDF2-SHA256 and AES-256-GCM. Your passphrase never leaves your device, and backups are 100% compatible between macOS and Windows.</p>
         </details>
         <details>
-          <summary>Is Mobile Relay private? Can other users ever see my accounts?</summary>
-          <p>Never. No shared public relay is hardcoded in the app. LAN mode stays strictly inside your local Wi-Fi / Tailscale network. For 4G/5G remote access, you deploy your own free Cloudflare Worker from <code>relay-worker/</code>, and every desktop generates its own random room ID and 256-bit <code>AES-256-GCM</code> key. The relay only forwards opaque ciphertext and you can rotate keys anytime to revoke paired phones.</p>
+          <summary>Is Mobile Relay private? What if my self-hosted relay deployment hits an error?</summary>
+          <p>Completely private. No shared public relay is hardcoded in the app. LAN mode stays strictly inside your local Wi-Fi / Tailscale network. For 4G/5G remote access, you deploy your own free Cloudflare Worker from <code>relay-worker/</code>, and every desktop generates its own random room ID and 256-bit <code>AES-256-GCM</code> key. The desktop app also includes a 3-step live relay self-check (format → <code>/health</code> → encrypted WSS handshake) and a paste-to-diagnose troubleshooter that recognizes common deployment errors and gives 1-click copyable fix commands.</p>
         </details>
         <details>
           <summary>What if Windows SmartScreen warns me when installing the .exe?</summary>
@@ -382,8 +524,8 @@
         <h2>Ready for a faster Meta Muse workflow on macOS &amp; Windows?</h2>
         <p>Free, open-source native installers with built-in one-click auto-updates.</p>
         <div class="cta-row" style="margin-bottom:0">
-          <a class="btn primary" href="https://github.com/lucaisgrowing/muse-switcher/releases/download/v1.6.0/Muse-Switcher-1.6.0-macOS-arm64.dmg" target="_blank" rel="noopener">Download macOS v1.6.0 (.dmg)</a>
-          <a class="btn primary" href="https://github.com/lucaisgrowing/muse-switcher/releases/download/v1.6.0/Muse-Switcher-1.6.0-Windows-x64-setup.exe" target="_blank" rel="noopener">Download Windows v1.6.0 (.exe)</a>
+          <a class="btn primary" href="https://github.com/lucaisgrowing/muse-switcher/releases/download/v1.6.1/Muse-Switcher-1.6.1-macOS-arm64.dmg" target="_blank" rel="noopener">Download macOS v1.6.1 (.dmg)</a>
+          <a class="btn primary" href="https://github.com/lucaisgrowing/muse-switcher/releases/download/v1.6.1/Muse-Switcher-1.6.1-Windows-x64-setup.exe" target="_blank" rel="noopener">Download Windows v1.6.1 (.exe)</a>
           <a class="btn" href="https://github.com/lucaisgrowing/muse-switcher" target="_blank" rel="noopener">Star on GitHub</a>
         </div>
         <p class="install-note">Windows tip: If SmartScreen appears on first launch, click "More info" → "Run anyway".</p>
@@ -438,6 +580,71 @@
         document.getElementById("mock-best-btn").textContent = d.best;
         document.getElementById("mock-q").textContent = d.q;
         document.getElementById("mock-a").textContent = d.a;
+      });
+    });
+
+    const PHONE_MOCK = {
+      muse1: {
+        num: "1",
+        bg: "linear-gradient(135deg,#0058d6,#2589ff)",
+        name: "Muse 1",
+        sub: "Free 42% · Online",
+        tag: "● Muse 1 · Live Sync",
+        q: "Condense that research memo from my Mac into 3 action items I can read on my phone.",
+        a: "Synced & ready: 1) Pull real chat history to mobile; 2) Enable E2EE 4G/5G relay; 3) Verify latency with the built-in 3-step self-check.",
+        q2: "Which account has the most quota left right now?",
+        a2: "<strong>Muse 3</strong> is at just 18%. Tap the bottom-left avatar to switch one-handed, or tap ↪ Continue to hand off context automatically."
+      },
+      muse2: {
+        num: "2",
+        bg: "linear-gradient(135deg,#059669,#10b981)",
+        name: "Muse 2",
+        sub: "Base full · Extra 8%",
+        tag: "● Muse 2 · Live Sync",
+        q: "Show me the quick summary of that background comparison table.",
+        a: "Pulled live from Muse 2 on desktop: native ~3.4 MB client with isolated containers plus full E2EE mobile relay.",
+        q2: "Did Muse 2 hit its base limit?",
+        a2: "Yes — base quota is at 100% (8% extra used). Tap ↪ Continue in the top bar to seamlessly carry context into Muse 3."
+      },
+      muse3: {
+        num: "3",
+        bg: "linear-gradient(135deg,#4f46e5,#6366f1)",
+        name: "Muse 3",
+        sub: "Free 18% · Dedicated Proxy",
+        tag: "● Muse 3 · Best Quota",
+        q: "Continuing from Muse 2, draft concise release highlights for our users.",
+        a: "Picked up the context cleanly — highlighting live chat history sync, native iOS bottom-sheet switching, and the built-in relay troubleshooter.",
+        q2: "Super snappy over 5G on the subway!",
+        a2: "All traffic flows through your own Cloudflare Worker encrypted with AES-256-GCM — zero plaintext ever touches the relay."
+      }
+    };
+    const sheetBackdrop = document.getElementById("phone-sheet-backdrop");
+    const openPhoneSheet = () => sheetBackdrop && sheetBackdrop.classList.add("open");
+    const closePhoneSheet = () => sheetBackdrop && sheetBackdrop.classList.remove("open");
+    document.getElementById("phone-open-sheet-head")?.addEventListener("click", openPhoneSheet);
+    document.getElementById("phone-open-sheet-btn")?.addEventListener("click", openPhoneSheet);
+    document.getElementById("phone-sheet-close")?.addEventListener("click", closePhoneSheet);
+    sheetBackdrop?.addEventListener("click", (e) => { if (e.target === sheetBackdrop) closePhoneSheet(); });
+    document.querySelectorAll(".phone-sheet-item").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const d = PHONE_MOCK[btn.dataset.pmock];
+        if (!d) return;
+        document.querySelectorAll(".phone-sheet-item").forEach((i) => i.classList.remove("active"));
+        btn.classList.add("active");
+        const headAv = document.getElementById("phone-head-av");
+        const trigBtn = document.getElementById("phone-open-sheet-btn");
+        if (headAv) { headAv.textContent = d.num; headAv.style.background = d.bg; }
+        if (trigBtn) { trigBtn.style.background = d.bg; }
+        document.getElementById("phone-btn-label").textContent = d.num;
+        document.getElementById("phone-head-name").textContent = d.name;
+        document.getElementById("phone-head-sub").textContent = d.sub;
+        document.getElementById("phone-bot-tag").textContent = d.tag;
+        document.getElementById("phone-q").textContent = d.q;
+        document.getElementById("phone-a").textContent = d.a;
+        document.getElementById("phone-q2").textContent = d.q2;
+        document.getElementById("phone-a2").innerHTML = d.a2;
+        document.getElementById("phone-placeholder").textContent = `Message ${d.name}…`;
+        closePhoneSheet();
       });
     });
   </script>

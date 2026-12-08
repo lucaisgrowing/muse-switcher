@@ -440,6 +440,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   private var liveDownloads: [String: WKDownload] = [:]
   private var relayService: RelayService?
   private var relayState: RelayState = RelayState.idle()
+  private var relayActiveUntilMs: [String: Int64] = [:]
+  private var relayCleanupTask: Task<Void, Never>?
   private var metaEmailProbedAtMs: [String: Int64] = [:]
   private var metaEmailProbeInflight: Set<String> = []
   private var coldSyncInflight: Bool = false
@@ -1118,6 +1120,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
             self.warmPool[accId] === entry,
             !entry.isForeground,
             !self.busyMembers.contains("muse:\(accId)"),
+            (self.relayActiveUntilMs[accId] ?? 0) <= nowMs(),
             !self.syncingAccountIds.contains(accId),
             self.accountBotStates[accId] != "working" else { return }
       self.setBackgroundSuspended(entry, true)
@@ -1182,14 +1185,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         }
         entry.isForeground = false
         let isGroupWorking = busyMembers.contains("muse:\(accId)")
-        // Keep isHidden = false ONLY during initial off-screen paint OR while actively executing a group-chat turn
-        // behind uiWebView (so macOS WebKit does not throttle JS timers / React DOM / network during group chat!).
+        let isRelayActive = (relayActiveUntilMs[accId] ?? 0) > nowMs()
+        // Keep isHidden = false ONLY during initial off-screen paint OR while actively executing a group-chat/relay turn
+        // behind uiWebView (so macOS WebKit does not throttle JS timers / React DOM / getBoundingClientRect()!).
         // Once idle & painted, hide it to drop background GPU/CPU usage to ~0% (instant reveal on switch!).
-        let shouldHide = entry.hasPaintedOnce && !isGroupWorking
+        let shouldHide = entry.hasPaintedOnce && !isGroupWorking && !isRelayActive
         if entry.webView.isHidden != shouldHide {
           entry.webView.isHidden = shouldHide
         }
-        if isGroupWorking {
+        if isGroupWorking || isRelayActive {
           setBackgroundSuspended(entry, false)
         } else if entry.ready && !entry.bgSuspended && entry.suspendTask == nil && store.settings.pauseBackgroundConnections {
           scheduleBackgroundHibernate(for: entry, delaySeconds: 2.0)
@@ -2403,7 +2407,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       if let en = p["enabled"] as? Bool { store.settings.relay.enabled = en }
       if let port = p["port"] as? Int, port >= 1024 && port <= 65535 { store.settings.relay.port = port }
       if let rUrl = p["relayUrl"] as? String {
-        store.settings.relay.relayUrl = rUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = rUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+          store.settings.relay.relayUrl = ""
+        } else if let norm = RelayService.normalizeRelayBaseUrl(trimmed) {
+          store.settings.relay.relayUrl = norm.wsBase
+        } else {
+          store.settings.relay.relayUrl = trimmed
+        }
       }
       if let mBase = p["mobileBaseUrl"] as? String {
         let trimmed = mBase.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2412,6 +2423,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       relayService?.applyConfig(store.settings.relay)
       notice = store.settings.relay.enabled ? "已开启手机互联（Muse Relay）" : "已关闭手机互联"
       return try toJsonObj(persistAndEmit())
+
+    case "testRelayEndpoint":
+      let rawUrl = ((args.first as? String) ?? store.settings.relay.relayUrl).trimmingCharacters(in: .whitespacesAndNewlines)
+      return await RelayService.testRelayEndpoint(rawUrl: rawUrl)
 
     case "resetRelaySecrets":
       store.settings.relay.token = generateRandomHex(16)
@@ -3466,6 +3481,59 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     return store.externalAgents.first(where: { $0.id == key.id })?.name ?? key.id
   }
 
+  private func markAccountRelayActive(_ accId: String, ttlMs: Int64 = 18_000) {
+    relayActiveUntilMs[accId] = max(relayActiveUntilMs[accId] ?? 0, nowMs() + ttlMs)
+    relayCleanupTask?.cancel()
+    relayCleanupTask = Task { @MainActor [weak self] in
+      try? await Task.sleep(nanoseconds: UInt64(max(1, ttlMs + 800)) * 1_000_000)
+      guard let self, !Task.isCancelled, !self.isQuitting else { return }
+      let now = nowMs()
+      self.relayActiveUntilMs = self.relayActiveUntilMs.filter { $0.value > now }
+      self.layoutWebViews()
+    }
+  }
+
+  private func prepareAccountViewForRelay(_ accId: String) async throws -> WarmMuseView {
+    markAccountRelayActive(accId)
+    let existed = warmPool[accId] != nil
+    let entry = try await ensureAccountView(accId, foreground: false)
+    let wasHidden = entry.webView.isHidden
+    setBackgroundSuspended(entry, false)
+    layoutWebViews()
+    if !entry.ready {
+      for _ in 0..<24 where !entry.ready {
+        try? await Task.sleep(nanoseconds: 250_000_000)
+      }
+    }
+    if wasHidden || !existed {
+      _ = try? await entry.webView.evaluateJavaScript(MuseScripts.wakeGroupWebViewJs)
+      _ = try? await entry.webView.evaluateJavaScript(MuseScripts.foregroundResumeReflowJs)
+      try? await Task.sleep(nanoseconds: 260_000_000)
+    } else {
+      _ = try? await entry.webView.evaluateJavaScript(MuseScripts.wakeGroupWebViewJs)
+    }
+    return entry
+  }
+
+  private func readChatWithHydrationRetry(_ entry: WarmMuseView) async -> [String: Any] {
+    var lastObj: [String: Any] = [:]
+    for attempt in 0..<6 {
+      let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayReadChatJs)) as? String ?? "{}"
+      let obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
+      lastObj = obj
+      let msgs = (obj["messages"] as? [[String: Any]]) ?? []
+      let hasComposer = (obj["hasComposer"] as? Bool) ?? false
+      let bodyLen = (obj["bodyLen"] as? Int) ?? 0
+      if !msgs.isEmpty { break }
+      // If composer is ready and page body has settled after 1 extra pass, accept empty conversation
+      if hasComposer && bodyLen >= 80 && attempt >= 2 { break }
+      if attempt < 5 {
+        try? await Task.sleep(nanoseconds: 450_000_000)
+      }
+    }
+    return lastObj
+  }
+
   private func handleRelayRpc(method: String, params: [String: Any]) async -> (ok: Bool, data: Any?, error: String?) {
     do {
       switch method {
@@ -3522,10 +3590,27 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
               store.accounts.contains(where: { $0.id == accId }) else {
           return (false, nil, "账号不存在")
         }
-        let entry = try await ensureAccountView(accId, foreground: false)
-        _ = try? await entry.webView.evaluateJavaScript(MuseScripts.wakeGroupWebViewJs)
-        let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayReadChatJs)) as? String ?? "{}"
-        let obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
+        let entry = try await prepareAccountViewForRelay(accId)
+        let obj = await readChatWithHydrationRetry(entry)
+        let data: [String: Any] = [
+          "accountId": accId,
+          "title": (obj["title"] as? String) ?? "Muse",
+          "url": (obj["url"] as? String) ?? (entry.webView.url?.absoluteString ?? "https://muse.ai/"),
+          "isGenerating": (obj["isGenerating"] as? Bool) ?? (accountBotStates[accId] == "working"),
+          "hasPendingApproval": (obj["hasPendingApproval"] as? Bool) ?? (accountBotStates[accId] == "needs_auth"),
+          "messages": (obj["messages"] as? [[String: Any]]) ?? [],
+        ]
+        return (true, data, nil)
+
+      case "relay.loadEarlierChat":
+        guard let accId = params["accountId"] as? String,
+              store.accounts.contains(where: { $0.id == accId }) else {
+          return (false, nil, "账号不存在")
+        }
+        let entry = try await prepareAccountViewForRelay(accId)
+        _ = try? await entry.webView.evaluateJavaScript(MuseScripts.relayScrollEarlierJs)
+        try? await Task.sleep(nanoseconds: 700_000_000)
+        let obj = await readChatWithHydrationRetry(entry)
         let data: [String: Any] = [
           "accountId": accId,
           "title": (obj["title"] as? String) ?? "Muse",
@@ -3543,8 +3628,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         }
         let text = ((params["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return (false, nil, "消息内容不能为空") }
-        let entry = try await ensureAccountView(accId, foreground: false)
-        _ = try? await entry.webView.evaluateJavaScript(MuseScripts.wakeGroupWebViewJs)
+        let entry = try await prepareAccountViewForRelay(accId)
         let host = entry.webView.url?.host ?? "muse.ai"
         let adapter = resolveAdapterForHost(store.siteAdapterOverrides, host: host)
         let jobId = "relay_\(UUID().uuidString.prefix(8))"
