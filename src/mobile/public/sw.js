@@ -1,4 +1,4 @@
-const CACHE_NAME = "muse-relay-pwa-v3";
+const CACHE_NAME = "muse-relay-pwa-v4";
 self.addEventListener("install", (event) => {
   self.skipWaiting();
   event.waitUntil(
