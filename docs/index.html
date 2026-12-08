@@ -4,9 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="google-site-verification" content="a18g4CIbBMvACPnMSNbiMg5_VfHyQmsDq9dES4-oIf8" />
-  <title>Muse Switcher — Native macOS Multi-Account Client for Meta Muse (muse.ai)</title>
-  <meta name="description" content="Muse Switcher is an ultra-light (2.7 MB) native macOS 14+ desktop client for Meta Muse (muse.ai). OS-level multi-account isolation, instant switching, per-account proxy, quota tracking, cross-account handoff, group chat, SKILL.md & encrypted WebDAV sync." />
-  <meta name="keywords" content="Muse Switcher, muse-switcher, Meta Muse, muse.ai, macOS multi-account client, WKWebsiteDataStore, Muse proxy, Muse quota tracker, Muse group chat, SKILL.md, Apple Silicon macOS app" />
+  <title>Muse Switcher — Native macOS &amp; Windows Multi-Account Client for Meta Muse (muse.ai)</title>
+  <meta name="description" content="Muse Switcher is an ultra-light native macOS 14+ (~3 MB) and Windows 10/11 (~3.8 MB) desktop client for Meta Muse (muse.ai). OS-level multi-account isolation, instant switching, per-account proxy, quota tracking, cross-account handoff, group chat, SKILL.md &amp; encrypted WebDAV sync." />
+  <meta name="keywords" content="Muse Switcher, muse-switcher, Meta Muse, muse.ai, macOS multi-account client, Windows Muse client, WKWebsiteDataStore, WebView2, Muse proxy, Muse quota tracker, Muse group chat, SKILL.md" />
   <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large" />
   <link rel="canonical" href="https://lucaisgrowing.github.io/muse-switcher/" />
   <link rel="alternate" hreflang="en" href="https://lucaisgrowing.github.io/muse-switcher/" />
@@ -16,15 +16,15 @@
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='8' y='8' width='48' height='48' rx='13' fill='%230058d6'/%3E%3Cpath d='M16 37 C19 31,22 25,24 25 C26 25,22 41,24 43 C26 39,33 27,36 27 C38 27,34 41,36 43 C38 39,43 30,45 30 C47 30,44 41,46 42 C47 43,50 39,52 36' fill='none' stroke='%23fff' stroke-width='4.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
 
   <meta property="og:type" content="website" />
-  <meta property="og:title" content="Muse Switcher — Native macOS Multi-Account Client for Meta Muse" />
-  <meta property="og:description" content="Ultra-light 2.7 MB Swift 6 macOS app for Meta Muse (muse.ai): isolated multi-account containers, per-account proxies, quota handoff, group chats, SKILL.md & encrypted WebDAV sync." />
+  <meta property="og:title" content="Muse Switcher — Native macOS &amp; Windows Multi-Account Client for Meta Muse" />
+  <meta property="og:description" content="Ultra-light (~3 MB) native macOS &amp; Windows client for Meta Muse (muse.ai): isolated multi-account containers, per-account proxies, quota handoff, group chats, SKILL.md &amp; encrypted WebDAV sync." />
   <meta property="og:url" content="https://lucaisgrowing.github.io/muse-switcher/" />
   <meta property="og:image" content="https://lucaisgrowing.github.io/muse-switcher/og-card.svg" />
   <meta property="og:site_name" content="Muse Switcher" />
 
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="Muse Switcher — Native macOS Multi-Account Client for Meta Muse" />
-  <meta name="twitter:description" content="Ultra-light 2.7 MB native macOS client for Meta Muse (muse.ai) with OS-level container isolation, instant switching, quota handoff & group chats." />
+  <meta name="twitter:title" content="Muse Switcher — Native macOS &amp; Windows Multi-Account Client for Meta Muse" />
+  <meta name="twitter:description" content="Ultra-light native macOS &amp; Windows client for Meta Muse (muse.ai) with OS-level container isolation, instant switching, quota handoff &amp; group chats." />
   <meta name="twitter:image" content="https://lucaisgrowing.github.io/muse-switcher/og-card.svg" />
 
   <script type="application/ld+json">
@@ -35,11 +35,11 @@
         "@type": "SoftwareApplication",
         "name": "Muse Switcher",
         "alternateName": ["muse-switcher", "Muse Switcher for macOS"],
-        "description": "Ultra-light (~2.7 MB) native macOS 14+ desktop client for Meta Muse (muse.ai) featuring OS-level multi-account WKWebsiteDataStore isolation, per-account HTTP/SOCKS5 proxies, live quota sync, cross-account conversation handoff, multi-account group chat orchestration, SKILL.md & plugins, and AES-256-GCM encrypted WebDAV sync.",
+        "description": "Ultra-light native macOS 14+ (~3 MB) and Windows 10/11 (~3.8 MB) desktop client for Meta Muse (muse.ai) featuring OS-level multi-account isolation, per-account HTTP/SOCKS5 proxies, live quota sync, cross-account conversation handoff, multi-account group chat orchestration, SKILL.md & plugins, and AES-256-GCM encrypted WebDAV sync.",
         "applicationCategory": "UtilitiesApplication",
-        "operatingSystem": "macOS 14.0+ (Apple Silicon)",
-        "softwareVersion": "1.3.0",
-        "fileSize": "2.7MB",
+        "operatingSystem": "macOS 14.0+ (Apple Silicon), Windows 10/11 (x64)",
+        "softwareVersion": "1.5.0",
+        "fileSize": "3.3MB",
         "url": "https://lucaisgrowing.github.io/muse-switcher/",
         "downloadUrl": "https://github.com/lucaisgrowing/muse-switcher/releases/latest",
         "codeRepository": "https://github.com/lucaisgrowing/muse-switcher",
@@ -107,27 +107,34 @@
     <section class="hero">
       <div class="hero-badge">
         <span class="dot-live"></span>
-        <span><strong>v1.3.0</strong> · Native Swift 6 macOS App · Only 2.7 MB</span>
+        <span><strong>v1.5.0</strong> · Native macOS (~3 MB) &amp; Windows (~3.8 MB)</span>
       </div>
-      <h1>Run Multiple <span class="grad-text">Meta Muse</span><br/>Accounts on macOS — Effortlessly.</h1>
+      <h1>Run Multiple <span class="grad-text">Meta Muse</span><br/>Accounts on Desktop — Effortlessly.</h1>
       <p class="lead">
         Stop juggling browser profiles and cookie conflicts. <strong>Muse Switcher</strong> gives every <strong>muse.ai</strong> account OS-level container isolation, its own proxy, live quota sync, one-click conversation handoff, group chats, and <code>SKILL.md</code> workflows.
       </p>
       <div class="cta-row">
-        <a class="btn primary" href="https://github.com/lucaisgrowing/muse-switcher/releases/latest" target="_blank" rel="noopener">
+        <a class="btn primary" href="https://github.com/lucaisgrowing/muse-switcher/releases/download/v1.5.0/Muse-Switcher-1.5.0-macOS-arm64.dmg" target="_blank" rel="noopener">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
           Download for macOS (.dmg)
+        </a>
+        <a class="btn primary" href="https://github.com/lucaisgrowing/muse-switcher/releases/download/v1.5.0/Muse-Switcher-1.5.0-Windows-x64-setup.exe" target="_blank" rel="noopener">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          Download for Windows (.exe)
         </a>
         <a class="btn" href="https://github.com/lucaisgrowing/muse-switcher" target="_blank" rel="noopener">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55v-1.94c-3.2.7-3.87-1.54-3.87-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.03 1.76 2.69 1.25 3.35.96.1-.74.4-1.25.73-1.54-2.55-.29-5.23-1.28-5.23-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a10.9 10.9 0 0 1 5.76 0c2.2-1.49 3.17-1.18 3.17-1.18.62 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.06.78 2.13v3.16c0 .31.21.66.79.55A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
           View on GitHub
         </a>
       </div>
+      <p class="install-note">
+        Windows first-launch tip: Open-source builds are currently unsigned. If Windows SmartScreen appears, click <strong>"More info" → "Run anyway"</strong> to install.
+      </p>
       <div class="stat-strip">
-        <span><strong>2.7 MB</strong> Zero Electron</span>
-        <span><strong>macOS 14+</strong> Apple Silicon</span>
-        <span><strong>⌘1–9</strong> Instant Switch</span>
-        <span><strong>AES-256-GCM</strong> Encrypted Sync</span>
+        <span><strong>~3 MB</strong> Zero Electron</span>
+        <span><strong>macOS 14+ &amp; Win 10/11</strong> Native</span>
+        <span><strong>⌘ / Ctrl+1–9</strong> Instant Switch</span>
+        <span><strong>AES-256-GCM</strong> Cross-Platform Sync</span>
         <span><strong>MIT</strong> Open Source</span>
       </div>
 
@@ -343,20 +350,26 @@
           <p>Click <strong>Continue</strong> in the account toolbar. Muse Switcher extracts recent conversation context from the active chat, switches to the authenticated account with the most remaining base or top-up quota, and pre-fills the composer (while keeping a copy in your clipboard).</p>
         </details>
         <details>
-          <summary>Are my Muse cookies and cloud backups encrypted locally?</summary>
-          <p>Yes. Both <code>.musebackup</code> files and WebDAV sync payloads are end-to-end encrypted locally on your Mac using PBKDF2-SHA256 and AES-256-GCM (Apple CryptoKit). Your passphrase never leaves your device.</p>
+          <summary>Are my Muse cookies and cloud backups encrypted locally, and cross-platform compatible?</summary>
+          <p>Yes. Both <code>.musebackup</code> files and WebDAV sync payloads are end-to-end encrypted locally using PBKDF2-SHA256 and AES-256-GCM. Your passphrase never leaves your device, and backups are 100% compatible between macOS and Windows.</p>
+        </details>
+        <details>
+          <summary>What if Windows SmartScreen warns me when installing the .exe?</summary>
+          <p>Muse Switcher is free and open-source and does not yet use a paid commercial EV code-signing certificate. Every Windows installer is built transparently via GitHub Actions with published SHA-256 checksums. If SmartScreen appears, click <strong>"More info" → "Run anyway"</strong> to complete installation.</p>
         </details>
       </div>
     </section>
 
     <section>
       <div class="bottom-cta">
-        <h2>Ready for a faster Meta Muse workflow on macOS?</h2>
-        <p>Free, open-source, drag-to-Applications DMG installer with built-in one-click auto-updates.</p>
+        <h2>Ready for a faster Meta Muse workflow on macOS &amp; Windows?</h2>
+        <p>Free, open-source native installers with built-in one-click auto-updates.</p>
         <div class="cta-row" style="margin-bottom:0">
-          <a class="btn primary" href="https://github.com/lucaisgrowing/muse-switcher/releases/latest" target="_blank" rel="noopener">Download v1.3.0 (.dmg)</a>
+          <a class="btn primary" href="https://github.com/lucaisgrowing/muse-switcher/releases/download/v1.5.0/Muse-Switcher-1.5.0-macOS-arm64.dmg" target="_blank" rel="noopener">Download macOS v1.5.0 (.dmg)</a>
+          <a class="btn primary" href="https://github.com/lucaisgrowing/muse-switcher/releases/download/v1.5.0/Muse-Switcher-1.5.0-Windows-x64-setup.exe" target="_blank" rel="noopener">Download Windows v1.5.0 (.exe)</a>
           <a class="btn" href="https://github.com/lucaisgrowing/muse-switcher" target="_blank" rel="noopener">Star on GitHub</a>
         </div>
+        <p class="install-note">Windows tip: If SmartScreen appears on first launch, click "More info" → "Run anyway".</p>
       </div>
     </section>
   </main>

@@ -45,6 +45,8 @@
 - **macOS (Apple Silicon)**：`Muse-Switcher-*-macOS-arm64.dmg`
 - **Windows (x64)**：`Muse-Switcher-*-Windows-x64-setup.exe`（基于系统内置 Edge WebView2，开箱即用）
 
+> **Windows 首次安装提示**：开源项目暂未购买商业 EV 代码签名证书，首次双击 `.exe` 安装程序时若弹出 Windows SmartScreen 提示，点击 **「更多信息 → 仍要运行」** 即可正常安装。
+
 或本地源码构建：
 
 ```bash

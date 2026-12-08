@@ -45,6 +45,8 @@ Download the latest installers from **[GitHub Releases](https://github.com/lucai
 - **macOS (Apple Silicon)**: `Muse-Switcher-*-macOS-arm64.dmg`
 - **Windows (x64)**: `Muse-Switcher-*-Windows-x64-setup.exe` (uses built-in Edge WebView2)
 
+> **Windows first-launch tip**: Because this open-source build is not yet signed with a commercial EV certificate, Windows SmartScreen may appear on first run — click **"More info" → "Run anyway"** to proceed.
+
 Or build from source:
 
 ```bash

@@ -1,15 +1,15 @@
 # Muse Switcher
 
-> Ultra-light (~2.7 MB) native macOS 14+ desktop client for Meta Muse (muse.ai) with OS-level multi-account container isolation, instant switching, quota tracking & cross-account handoff, multi-account group chat orchestration, SKILL.md & plugins, and encrypted WebDAV sync. Zero Electron, open-source (MIT).
+> Ultra-light native macOS 14+ (~3 MB) & Windows 10/11 (~3.8 MB) desktop client for Meta Muse (muse.ai) with OS-level multi-account container isolation, instant switching, quota tracking & cross-account handoff, multi-account group chat orchestration, SKILL.md & plugins, and encrypted WebDAV sync. Zero Electron, open-source (MIT).
 
 - Homepage (English): https://lucaisgrowing.github.io/muse-switcher/
 - Homepage (中文): https://lucaisgrowing.github.io/muse-switcher/zh.html
 - GitHub Repository: https://github.com/lucaisgrowing/muse-switcher
 - Latest Release: https://github.com/lucaisgrowing/muse-switcher/releases/latest
 - License: MIT
-- Platform: macOS 14.0+ (Apple Silicon)
-- Tech Stack: Swift 6, AppKit, WebKit (`WKWebView`, `WKWebsiteDataStore(forIdentifier:)`), CryptoKit (AES-256-GCM), UserNotifications, Vite + TypeScript UI
-- Bundle Size: ~2.7 MB `.app` (no Electron or bundled Chromium)
+- Platforms: macOS 14.0+ (Apple Silicon), Windows 10/11 (x64)
+- Tech Stack: macOS (Swift 6, AppKit, WebKit `WKWebView` / `WKWebsiteDataStore`, CryptoKit) + Windows (Tauri v2, Rust, Edge WebView2) + shared Vite + TypeScript UI
+- Installer Size: ~3.3 MB macOS `.dmg`, ~3.8 MB Windows `.exe` (no Electron or bundled Chromium)
 
 ## Core Capabilities
 
@@ -29,3 +29,5 @@
   It is compiled directly as a native macOS Swift 6 + AppKit binary using macOS's system WebKit engine instead of bundling Electron/Chromium.
 - **How do I avoid same-IP rate limits when switching multiple Muse accounts?**
   You can assign an independent HTTP or SOCKS5 proxy per account, or keep the default same-IP warm cap (2 accounts) with background quiet mode enabled.
+- **What if Windows SmartScreen appears when running the Windows installer?**
+  Open-source Windows builds are currently unsigned (built transparently on GitHub Actions with SHA-256 checksums). Click "More info" -> "Run anyway" to install.
