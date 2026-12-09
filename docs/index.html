@@ -20,13 +20,13 @@
   <meta property="og:title" content="Muse Switcher — Native macOS &amp; Windows Multi-Account Client for Meta Muse" />
   <meta property="og:description" content="Ultra-light (~3 MB) native macOS &amp; Windows client for Meta Muse (muse.ai): isolated multi-account containers, per-account proxies, quota handoff, group chats, SKILL.md &amp; encrypted WebDAV sync." />
   <meta property="og:url" content="https://lucaisgrowing.github.io/muse-switcher/" />
-  <meta property="og:image" content="https://lucaisgrowing.github.io/muse-switcher/og-card.svg" />
+  <meta property="og:image" content="https://lucaisgrowing.github.io/muse-switcher/assets/showcase-en.png" />
   <meta property="og:site_name" content="Muse Switcher" />
 
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="Muse Switcher — Native macOS &amp; Windows Multi-Account Client for Meta Muse" />
   <meta name="twitter:description" content="Ultra-light native macOS &amp; Windows client for Meta Muse (muse.ai) with OS-level container isolation, instant switching, quota handoff &amp; group chats." />
-  <meta name="twitter:image" content="https://lucaisgrowing.github.io/muse-switcher/og-card.svg" />
+  <meta name="twitter:image" content="https://lucaisgrowing.github.io/muse-switcher/assets/showcase-en.png" />
 
   <script type="application/ld+json">
   {
@@ -145,109 +145,18 @@
         <span><strong>MIT</strong> Open Source</span>
       </div>
 
-      <!-- Interactive macOS Window Preview -->
+      <!-- macOS Desktop + iPhone Mobile Relay Composite Hero Showcase -->
       <div class="showcase-wrap">
-        <div class="mac-win" aria-label="Muse Switcher interactive preview">
-          <div class="mac-topbar">
-            <div class="mac-dots"><i></i><i></i><i></i></div>
-            <div class="mac-tabs">
-              <span class="mac-tab active">Workspace 3</span>
-              <span class="mac-tab">Group Chat</span>
-              <span class="mac-tab">Skills &amp; Plugins</span>
-            </div>
-            <span class="mac-add-btn">+ Add Account</span>
-          </div>
-          <div class="mac-body">
-            <aside class="mac-sidebar">
-              <div class="mac-tags">
-                <span class="mac-tag active">All</span>
-                <span class="mac-tag">Primary</span>
-                <span class="mac-tag">Research</span>
-                <span class="mac-tag">Backup</span>
-              </div>
-              <div class="mock-card active" data-mock="muse1">
-                <div class="mock-card-head">
-                  <div class="mock-av" style="background:linear-gradient(135deg,#0058d6,#2589ff)">1</div>
-                  <div style="flex:1;min-width:0">
-                    <div class="mock-name-row"><span>Muse 1</span><span class="mock-pill ok">Online</span><span class="mock-kbd">⌘1</span></div>
-                    <div class="mock-sub">muse1@example.com · Primary</div>
-                  </div>
-                </div>
-                <div class="mock-quota">
-                  <div class="mock-q-row"><span>Free Plan</span><strong>42% used</strong></div>
-                  <div class="mock-q-bar"><div class="mock-q-fill" style="width:42%"></div></div>
-                </div>
-                <div class="mock-compact-bar"><div class="mock-q-bar"><div class="mock-q-fill" style="width:42%"></div></div><span>Free 42%</span></div>
-              </div>
-              <div class="mock-card" data-mock="muse2">
-                <div class="mock-card-head">
-                  <div class="mock-av" style="background:linear-gradient(135deg,#059669,#10b981)">2</div>
-                  <div style="flex:1;min-width:0">
-                    <div class="mock-name-row"><span>Muse 2</span><span class="mock-pill">Warm</span><span class="mock-kbd">⌘2</span></div>
-                    <div class="mock-sub">muse2@example.com · Research</div>
-                  </div>
-                </div>
-                <div class="mock-quota">
-                  <div class="mock-q-row"><span>Base Full · Extra 8%</span><strong>100%</strong></div>
-                  <div class="mock-q-bar"><div class="mock-q-fill danger" style="width:100%"></div></div>
-                </div>
-                <div class="mock-compact-bar"><div class="mock-q-bar"><div class="mock-q-fill" style="width:8%"></div></div><span>Base full · Extra 8%</span></div>
-              </div>
-              <div class="mock-card" data-mock="muse3">
-                <div class="mock-card-head">
-                  <div class="mock-av" style="background:linear-gradient(135deg,#4f46e5,#6366f1)">3</div>
-                  <div style="flex:1;min-width:0">
-                    <div class="mock-name-row"><span>Muse 3</span><span class="mock-pill ok">Proxy</span><span class="mock-kbd">⌘3</span></div>
-                    <div class="mock-sub">muse3@example.com · Backup</div>
-                  </div>
-                </div>
-                <div class="mock-quota">
-                  <div class="mock-q-row"><span>Free Plan</span><strong>18% used</strong></div>
-                  <div class="mock-q-bar"><div class="mock-q-fill" style="width:18%"></div></div>
-                </div>
-                <div class="mock-compact-bar"><div class="mock-q-bar"><div class="mock-q-fill" style="width:18%"></div></div><span>Free 18%</span></div>
-              </div>
-              <div class="mac-sidebar-foot">
-                <span>3 accounts · 2 warm</span>
-                <span>⌘1–9 switch</span>
-              </div>
-            </aside>
-            <div class="mac-stage">
-              <div class="mac-subbar">
-                <span class="mac-sub-btn">←</span>
-                <span class="mac-sub-btn">→</span>
-                <span class="mac-sub-btn">Home</span>
-                <strong id="mock-stage-title" style="margin-left:4px">Muse 1</strong>
-                <span style="flex:1"></span>
-                <span class="mac-sub-btn highlight" id="mock-best-btn">⚡ Best Quota</span>
-                <span class="mac-sub-btn">↪ Continue</span>
-                <span class="mac-sub-btn">Spaces</span>
-                <span class="mac-sub-btn">Export</span>
-              </div>
-              <div class="mac-promptbar">
-                <span style="font-weight:700">✦ Prompts</span>
-                <span class="mac-qp">Summarize</span>
-                <span class="mac-qp">Verify Sources</span>
-                <span class="mac-qp">Make Table</span>
-                <span class="mac-qp">Deep Dive</span>
-              </div>
-              <div class="mac-canvas">
-                <div style="display:flex;flex-direction:column;gap:12px">
-                  <div class="mock-msg user" id="mock-q">Compare the 3 architecture proposals in a concise table and rank rollout priorities.</div>
-                  <div class="mock-msg bot">
-                    <div class="mock-msg-meta"><span id="mock-bot-label">Muse 1 · Isolated WKWebsiteDataStore</span></div>
-                    <div id="mock-a">Done! Muse 1 still has 58% base quota left. If you hit the limit mid-task, click ↪ Continue to carry recent context straight into Muse 3.</div>
-                  </div>
-                </div>
-                <div class="mock-composer">
-                  <span>Ask Muse, or type / to trigger SKILL.md commands…</span>
-                  <span class="mock-send-dot">↑</span>
-                </div>
-              </div>
-            </div>
-          </div>
+        <div class="hero-composite">
+          <img
+            src="assets/showcase-en.png"
+            alt="Muse Switcher — macOS multi-account workstation paired with iPhone Muse Relay E2EE mobile sync"
+            width="2400"
+            height="1530"
+            decoding="async"
+          />
         </div>
-        <div class="showcase-caption">Click Muse 1, Muse 2, or Muse 3 in the sidebar above to preview instant account switching</div>
+        <div class="showcase-caption">Isolated desktop multi-account workstation &amp; live quota tracking · Paired with iPhone Muse Relay over AES-256-GCM E2EE sync</div>
       </div>
     </section>
 

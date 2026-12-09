@@ -7,6 +7,10 @@
   <a href="https://lucaisgrowing.github.io/muse-switcher/llms.txt">llms.txt</a>
 </p>
 
+<p align="center">
+  <img src="./docs/assets/showcase-en.png" alt="Muse Switcher — macOS & Windows multi-account desktop client paired with iPhone Muse Relay" width="100%" />
+</p>
+
 **Muse Switcher** (`muse-switcher`) is an ultra-light (**~3.4 MB on macOS / ~4 MB Windows installer**, zero Electron / Chromium bloat) native desktop client for **Meta Muse ([muse.ai](https://muse.ai))** built around two flagship workflows:
 1. **Native Desktop Multi-Account Workstation**: OS-level isolated containers on **macOS 14+ (Swift 6 + AppKit + WebKit)** and **Windows 10/11 (Rust + Tauri v2 + Edge WebView2)** with per-account proxies, live quota tracking, one-click cross-account handoff, multi-account group chats, `SKILL.md` workflows, and cross-platform encrypted `.musebackup` / WebDAV sync.
 2. **Mobile Companion (`Muse Relay`)**: Pair your iPhone or Android in 3 seconds via offline QR code to carry every desktop Muse account in your pocket — sync real `muse.ai` chat history, switch accounts one-handed via an iOS-style bottom sheet, connect directly over LAN/Tailscale or remotely over 4G/5G using your own free **AES-256-GCM end-to-end encrypted** Cloudflare Worker relay, complete with a built-in 3-step self-check and deployment troubleshooter.

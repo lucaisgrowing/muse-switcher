@@ -266,11 +266,28 @@ h1 {
 }
 .stat-strip strong { color: var(--text); font-weight: 680; }
 
-/* ==================== Interactive macOS App Showcase Mockup ==================== */
+/* ==================== Hero Desktop + iPhone Composite Showcase ==================== */
 .showcase-wrap {
-  margin: 44px auto 0;
-  max-width: 980px;
-  text-align: left;
+  margin: 40px auto 0;
+  max-width: 1080px;
+  text-align: center;
+}
+
+.hero-composite {
+  border-radius: 22px;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-window);
+  background: var(--surface);
+  transition: transform 240ms ease, box-shadow 240ms ease;
+}
+.hero-composite:hover {
+  transform: translateY(-2px);
+}
+.hero-composite img {
+  display: block;
+  width: 100%;
+  height: auto;
 }
 
 .mac-win {
