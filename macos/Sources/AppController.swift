@@ -3472,6 +3472,17 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     )
     self.relayService = svc
     svc.applyConfig(store.settings.relay)
+
+    let wsNc = NSWorkspace.shared.notificationCenter
+    wsNc.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak svc] _ in
+      svc?.handleSystemSleep()
+    }
+    wsNc.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak svc] _ in
+      svc?.handleSystemWake()
+    }
+    wsNc.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak svc] _ in
+      svc?.ensureConnectedOnScreenWake()
+    }
   }
 
   private func resolveMemberDisplayName(_ key: MemberKey) -> String {

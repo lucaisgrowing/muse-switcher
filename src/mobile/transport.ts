@@ -171,6 +171,8 @@ export class RelayTransport {
   >();
   private reconnectTimer: number | null = null;
   private pingTimer: number | null = null;
+  private lastRxAt = 0;
+  private onWakeBound: (() => void) | null = null;
   private destroyed = false;
   public status: TransportStatus = {
     connected: false,
@@ -211,6 +213,55 @@ export class RelayTransport {
         "decrypt",
       ]);
     }
+    this.attachWakeListeners();
+    this.openWebSocket();
+  }
+
+  private attachWakeListeners(): void {
+    if (this.onWakeBound || typeof window === "undefined") return;
+    this.onWakeBound = () => {
+      if (this.destroyed || this.cfg.mode !== "relay") return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      const stale = this.lastRxAt > 0 && Date.now() - this.lastRxAt > 20000;
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN || stale) {
+        this.forceReconnect();
+      } else {
+        try {
+          this.ws.send(JSON.stringify({ type: "ping", ts: Date.now() }));
+        } catch {
+          this.forceReconnect();
+        }
+      }
+    };
+    window.addEventListener("online", this.onWakeBound);
+    window.addEventListener("focus", this.onWakeBound);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", this.onWakeBound);
+    }
+  }
+
+  private forceReconnect(): void {
+    if (this.destroyed || this.cfg.mode !== "relay") return;
+    if (this.reconnectTimer) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.pingTimer) {
+      window.clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    const old = this.ws;
+    this.ws = null;
+    if (old) {
+      old.onclose = null;
+      old.onerror = null;
+      old.onmessage = null;
+      try {
+        old.close();
+      } catch {
+        // ignore
+      }
+    }
     this.openWebSocket();
   }
 
@@ -224,29 +275,45 @@ export class RelayTransport {
     try {
       const ws = new WebSocket(wsUrl);
       this.ws = ws;
+      this.lastRxAt = Date.now();
       ws.onopen = () => {
+        if (this.ws !== ws) return;
+        this.lastRxAt = Date.now();
         this.emitStatus({ connected: true, error: null });
         if (this.pingTimer) window.clearInterval(this.pingTimer);
         this.pingTimer = window.setInterval(() => {
-          if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-            this.ws.send(JSON.stringify({ type: "ping", ts: Date.now() }));
+          if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
+          if (Date.now() - this.lastRxAt > 34000) {
+            this.forceReconnect();
+            return;
           }
-        }, 22000);
+          try {
+            ws.send(JSON.stringify({ type: "ping", ts: Date.now() }));
+          } catch {
+            this.forceReconnect();
+          }
+        }, 15000);
       };
       ws.onmessage = (ev) => {
+        if (this.ws !== ws) return;
+        this.lastRxAt = Date.now();
         void this.handleWsMessage(String(ev.data || ""));
       };
       ws.onerror = () => {
+        if (this.ws !== ws) return;
         this.emitStatus({ error: "中继连接异常，正在重试…" });
       };
       ws.onclose = () => {
+        if (this.ws !== ws) return;
+        this.ws = null;
         this.emitStatus({ connected: false, hostOnline: false });
         if (this.pingTimer) {
           window.clearInterval(this.pingTimer);
           this.pingTimer = null;
         }
         if (!this.destroyed) {
-          this.reconnectTimer = window.setTimeout(() => this.openWebSocket(), 2500);
+          if (this.reconnectTimer) window.clearTimeout(this.reconnectTimer);
+          this.reconnectTimer = window.setTimeout(() => this.openWebSocket(), 2200);
         }
       };
     } catch (e) {
@@ -392,6 +459,14 @@ export class RelayTransport {
 
   destroy(): void {
     this.destroyed = true;
+    if (this.onWakeBound && typeof window !== "undefined") {
+      window.removeEventListener("online", this.onWakeBound);
+      window.removeEventListener("focus", this.onWakeBound);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", this.onWakeBound);
+      }
+      this.onWakeBound = null;
+    }
     if (this.reconnectTimer) window.clearTimeout(this.reconnectTimer);
     if (this.pingTimer) window.clearInterval(this.pingTimer);
     for (const p of this.pending.values()) {

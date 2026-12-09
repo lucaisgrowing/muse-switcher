@@ -615,8 +615,9 @@ async fn run_remote_ws_loop(mgr: Arc<AppManager>, app: AppHandle, cfg: RelayConf
   let ws_url = format!("{base}/ws?room={}&role=host", cfg.room_id);
 
   while RELAY_GEN.load(Ordering::SeqCst) == gen {
-    match tokio_tungstenite::connect_async(&ws_url).await {
-      Ok((ws_stream, _)) => {
+    let connect_res = tokio::time::timeout(Duration::from_secs(15), tokio_tungstenite::connect_async(&ws_url)).await;
+    match connect_res {
+      Ok(Ok((ws_stream, _))) => {
         mgr
           .update_relay_state(&app, |st| {
             st.remote_connected = true;
@@ -637,7 +638,7 @@ async fn run_remote_ws_loop(mgr: Arc<AppManager>, app: AppHandle, cfg: RelayConf
         let tx_ping = tx.clone();
         let ping_task = tauri::async_runtime::spawn(async move {
           loop {
-            tokio::time::sleep(Duration::from_secs(22)).await;
+            tokio::time::sleep(Duration::from_secs(15)).await;
             if RELAY_GEN.load(Ordering::SeqCst) != gen {
               break;
             }
@@ -648,11 +649,11 @@ async fn run_remote_ws_loop(mgr: Arc<AppManager>, app: AppHandle, cfg: RelayConf
         });
 
         while RELAY_GEN.load(Ordering::SeqCst) == gen {
-          let next_msg = tokio::time::timeout(Duration::from_secs(35), read.next()).await;
+          // Ping fires every 15s; if nothing arrives for 34s (e.g. half-open socket after sleep), break & reconnect!
+          let next_msg = tokio::time::timeout(Duration::from_secs(34), read.next()).await;
           let msg = match next_msg {
             Ok(Some(Ok(m))) => m,
-            Ok(None) | Ok(Some(Err(_))) => break,
-            Err(_) => continue,
+            Ok(None) | Ok(Some(Err(_))) | Err(_) => break,
           };
           let raw_text = match msg {
             Message::Text(s) => s.to_string(),
@@ -737,7 +738,7 @@ async fn run_remote_ws_loop(mgr: Arc<AppManager>, app: AppHandle, cfg: RelayConf
           })
           .await;
       }
-      Err(e) => {
+      Ok(Err(e)) => {
         mgr
           .update_relay_state(&app, |st| {
             st.remote_connected = false;
@@ -746,7 +747,16 @@ async fn run_remote_ws_loop(mgr: Arc<AppManager>, app: AppHandle, cfg: RelayConf
           })
           .await;
       }
+      Err(_) => {
+        mgr
+          .update_relay_state(&app, |st| {
+            st.remote_connected = false;
+            st.connected_peers = 0;
+            st.error = Some("公网中继连接超时，正在重连…".into());
+          })
+          .await;
+      }
     }
-    tokio::time::sleep(Duration::from_secs(4)).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
   }
 }

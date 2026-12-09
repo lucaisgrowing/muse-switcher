@@ -11,6 +11,10 @@ final class RelayService: @unchecked Sendable {
 
   private let queue = DispatchQueue(label: "com.lucaisgrowing.muse-switcher.relay", qos: .userInitiated)
   private var listener: NWListener?
+  private var lanRestartTimer: DispatchSourceTimer?
+  private var pathMonitor: NWPathMonitor?
+  private var lastPathSatisfied: Bool = true
+  private var lastPathSignature: String = ""
   private var config = RelayConfig()
   private var state = RelayState.idle()
   private let rpcHandler: RpcHandler
@@ -22,7 +26,11 @@ final class RelayService: @unchecked Sendable {
   private var wsTask: URLSessionWebSocketTask?
   private var wsPingTimer: DispatchSourceTimer?
   private var wsReconnectTimer: DispatchSourceTimer?
+  private var wsWakeTimer: DispatchSourceTimer?
   private var wsActiveGen: Int = 0
+  private var wsLastRecvAtMs: Int64 = 0
+  private var wsDisconnectHandledGen: Int = -1
+  private var isSystemSleeping: Bool = false
 
   init(
     mobileDistDir: URL,
@@ -48,6 +56,7 @@ final class RelayService: @unchecked Sendable {
         self.publishStateLocked()
         return
       }
+      self.startPathMonitorLocked()
       self.startLanServerLocked()
       if !newConfig.relayUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
         self.startRemoteWsLocked()
@@ -65,7 +74,81 @@ final class RelayService: @unchecked Sendable {
     }
   }
 
+  /// Called when macOS is about to sleep (e.g. laptop lid closed): cleanly close the remote WS
+  /// so Cloudflare Worker drops the host immediately instead of leaving a half-open zombie socket.
+  func handleSystemSleep() {
+    queue.async { [weak self] in
+      guard let self, self.config.enabled else { return }
+      self.isSystemSleeping = true
+      self.wsWakeTimer?.cancel()
+      self.wsWakeTimer = nil
+      self.tearDownRemoteWsLocked()
+      self.state.remoteConnected = false
+      self.state.connectedPeers = 0
+      self.publishStateLocked()
+    }
+  }
+
+  /// Called when macOS wakes from sleep (e.g. laptop lid opened): wait briefly for Wi-Fi/DHCP,
+  /// revive the LAN listener if needed, refresh LAN IPs, and immediately reconnect the remote WS.
+  func handleSystemWake() {
+    queue.async { [weak self] in
+      guard let self, self.config.enabled else { return }
+      self.isSystemSleeping = false
+      self.wsWakeTimer?.cancel()
+      let timer = DispatchSource.makeTimerSource(queue: self.queue)
+      timer.schedule(deadline: .now() + 1.5)
+      timer.setEventHandler { [weak self] in
+        guard let self, self.config.enabled, !self.isSystemSleeping else { return }
+        self.wsWakeTimer = nil
+        self.refreshLanAddressesLocked()
+        if !self.state.running || self.listener == nil {
+          self.restartLanServerLocked()
+        }
+        if !self.config.relayUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+          self.forceReconnectRemoteWsLocked(delaySeconds: 0.2)
+        }
+      }
+      self.wsWakeTimer = timer
+      timer.resume()
+    }
+  }
+
+  /// Called on screen unlock/wake: only reconnects if LAN listener is down or remote WS is disconnected/stale.
+  func ensureConnectedOnScreenWake() {
+    queue.async { [weak self] in
+      guard let self, self.config.enabled else { return }
+      self.isSystemSleeping = false
+      self.refreshLanAddressesLocked()
+      if !self.state.running || self.listener == nil {
+        self.restartLanServerLocked()
+      }
+      let hasRemote = !self.config.relayUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      guard hasRemote else { return }
+      let stale = self.wsLastRecvAtMs > 0 && (nowMs() - self.wsLastRecvAtMs > 20_000)
+      if !self.state.remoteConnected || stale {
+        self.forceReconnectRemoteWsLocked(delaySeconds: 0.4)
+      }
+    }
+  }
+
   private func stopLocked() {
+    isSystemSleeping = false
+    wsWakeTimer?.cancel()
+    wsWakeTimer = nil
+    lanRestartTimer?.cancel()
+    lanRestartTimer = nil
+    pathMonitor?.cancel()
+    pathMonitor = nil
+    lastPathSignature = ""
+    tearDownRemoteWsLocked()
+    listener?.stateUpdateHandler = nil
+    listener?.newConnectionHandler = nil
+    listener?.cancel()
+    listener = nil
+  }
+
+  private func tearDownRemoteWsLocked() {
     wsActiveGen += 1
     wsPingTimer?.cancel()
     wsPingTimer = nil
@@ -75,10 +158,73 @@ final class RelayService: @unchecked Sendable {
     wsTask = nil
     wsSession?.invalidateAndCancel()
     wsSession = nil
+  }
+
+  private func startPathMonitorLocked() {
+    pathMonitor?.cancel()
+    let mon = NWPathMonitor()
+    mon.pathUpdateHandler = { [weak self] path in
+      guard let self, self.config.enabled, !self.isSystemSleeping else { return }
+      let satisfied = (path.status == .satisfied)
+      let ifaces = path.availableInterfaces.map { "\($0.name):\($0.type)" }.joined(separator: ",")
+      let ips = Self.discoverLanIPv4Addresses().joined(separator: ",")
+      let sig = "\(satisfied)|\(ifaces)|\(ips)"
+      let wasSatisfied = self.lastPathSatisfied
+      let prevSig = self.lastPathSignature
+      self.lastPathSatisfied = satisfied
+      self.lastPathSignature = sig
+
+      if !satisfied {
+        if self.state.remoteConnected {
+          self.tearDownRemoteWsLocked()
+          self.state.remoteConnected = false
+          self.state.connectedPeers = 0
+          self.state.error = "网络已断开，等待网络恢复后自动重连…"
+          self.publishStateLocked()
+        }
+        return
+      }
+
+      self.refreshLanAddressesLocked()
+      if !self.state.running || self.listener == nil {
+        self.restartLanServerLocked()
+      }
+
+      let hasRemote = !self.config.relayUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      guard hasRemote else { return }
+      let stale = self.wsLastRecvAtMs > 0 && (nowMs() - self.wsLastRecvAtMs > 12_000)
+      let changed = !prevSig.isEmpty && prevSig != sig
+      if !wasSatisfied || !self.state.remoteConnected || changed || stale {
+        self.forceReconnectRemoteWsLocked(delaySeconds: 0.8)
+      }
+    }
+    mon.start(queue: queue)
+    pathMonitor = mon
+  }
+
+  private func refreshLanAddressesLocked() {
+    let portVal = UInt16(clamping: max(1024, min(65535, config.port)))
+    let ips = Self.discoverLanIPv4Addresses()
+    let urls = ips.map { "http://\($0):\(portVal)" }
+    let nextUrls = urls.isEmpty ? ["http://127.0.0.1:\(portVal)"] : urls
+    if state.lanUrls != nextUrls {
+      state.lanUrls = nextUrls
+      if let primary = nextUrls.first {
+        state.pairUrl = "\(primary)/#pair=\(config.token)"
+      }
+      state.remotePairUrl = buildRemotePairUrlLocked()
+      publishStateLocked()
+    }
+  }
+
+  private func restartLanServerLocked() {
+    lanRestartTimer?.cancel()
+    lanRestartTimer = nil
     listener?.stateUpdateHandler = nil
     listener?.newConnectionHandler = nil
     listener?.cancel()
     listener = nil
+    startLanServerLocked()
   }
 
   private func publishStateLocked() {
@@ -171,8 +317,9 @@ final class RelayService: @unchecked Sendable {
           self.publishStateLocked()
         case .failed(let err):
           self.state.running = false
-          self.state.error = "局域网服务启动失败：\(err.localizedDescription)"
+          self.state.error = "局域网服务异常（\(err.localizedDescription)），正在自动恢复…"
           self.publishStateLocked()
+          self.scheduleLanRestartLocked()
         default:
           break
         }
@@ -186,7 +333,22 @@ final class RelayService: @unchecked Sendable {
     } catch {
       state.running = false
       state.error = "无法监听端口 \(portVal)：\(error.localizedDescription)"
+      scheduleLanRestartLocked()
     }
+  }
+
+  private func scheduleLanRestartLocked() {
+    guard config.enabled, !isSystemSleeping else { return }
+    lanRestartTimer?.cancel()
+    let t = DispatchSource.makeTimerSource(queue: queue)
+    t.schedule(deadline: .now() + 3.0)
+    t.setEventHandler { [weak self] in
+      guard let self, self.config.enabled, !self.isSystemSleeping else { return }
+      self.lanRestartTimer = nil
+      self.restartLanServerLocked()
+    }
+    lanRestartTimer = t
+    t.resume()
   }
 
   private func handleHttpConnection(_ conn: NWConnection) {
@@ -592,7 +754,33 @@ final class RelayService: @unchecked Sendable {
     return Data(base64Encoded: b64)
   }
 
+  private func forceReconnectRemoteWsLocked(delaySeconds: Double) {
+    guard config.enabled, !isSystemSleeping else { return }
+    let raw = config.relayUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !raw.isEmpty else { return }
+    tearDownRemoteWsLocked()
+    state.remoteConnected = false
+    state.connectedPeers = 0
+    state.error = "正在重连公网中继…"
+    publishStateLocked()
+    let targetGen = wsActiveGen
+    if delaySeconds <= 0.05 {
+      startRemoteWsLocked()
+      return
+    }
+    let timer = DispatchSource.makeTimerSource(queue: queue)
+    timer.schedule(deadline: .now() + delaySeconds)
+    timer.setEventHandler { [weak self] in
+      guard let self, self.wsActiveGen == targetGen, self.config.enabled, !self.isSystemSleeping else { return }
+      self.wsReconnectTimer = nil
+      self.startRemoteWsLocked()
+    }
+    wsReconnectTimer = timer
+    timer.resume()
+  }
+
   private func startRemoteWsLocked() {
+    guard config.enabled, !isSystemSleeping else { return }
     let raw = config.relayUrl.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !raw.isEmpty else { return }
     var wsBase = raw
@@ -607,8 +795,23 @@ final class RelayService: @unchecked Sendable {
       return
     }
 
+    wsPingTimer?.cancel()
+    wsPingTimer = nil
+    wsReconnectTimer?.cancel()
+    wsReconnectTimer = nil
+    wsTask?.cancel(with: .normalClosure, reason: nil)
+    wsTask = nil
+    wsSession?.invalidateAndCancel()
+    wsSession = nil
+
+    wsActiveGen += 1
     let gen = wsActiveGen
-    let session = URLSession(configuration: .default)
+    wsLastRecvAtMs = nowMs()
+
+    let sessionCfg = URLSessionConfiguration.ephemeral
+    sessionCfg.timeoutIntervalForRequest = 15
+    sessionCfg.waitsForConnectivity = false
+    let session = URLSession(configuration: sessionCfg)
     self.wsSession = session
     let task = session.webSocketTask(with: url)
     self.wsTask = task
@@ -617,16 +820,42 @@ final class RelayService: @unchecked Sendable {
     state.remotePairUrl = buildRemotePairUrlLocked()
     publishStateLocked()
 
+    // Active heartbeat + half-open zombie socket watchdog:
+    // Sends ping every 15s, checks send errors, and forces reconnect if >34s elapse with zero RX/pong.
     let ping = DispatchSource.makeTimerSource(queue: queue)
-    ping.schedule(deadline: .now() + 18, repeating: 22)
+    ping.schedule(deadline: .now() + 12, repeating: 15)
     ping.setEventHandler { [weak self] in
-      guard let self, self.wsActiveGen == gen, let t = self.wsTask else { return }
-      t.send(.string("{\"type\":\"ping\"}")) { _ in }
+      guard let self, self.wsActiveGen == gen, !self.isSystemSleeping, let t = self.wsTask else { return }
+      let idleMs = nowMs() - self.wsLastRecvAtMs
+      if idleMs > 34_000 {
+        self.handleWsDisconnectLocked(gen: gen, reason: "心跳超时（休眠或网络切换）")
+        return
+      }
+      t.send(.string("{\"type\":\"ping\"}")) { [weak self] err in
+        guard let self, let err else { return }
+        self.queue.async {
+          self.handleWsDisconnectLocked(gen: gen, reason: err.localizedDescription)
+        }
+      }
     }
     ping.resume()
     wsPingTimer = ping
 
     receiveWsLoop(task: task, gen: gen)
+  }
+
+  private func handleWsDisconnectLocked(gen: Int, reason: String) {
+    guard wsActiveGen == gen, wsDisconnectHandledGen != gen else { return }
+    wsDisconnectHandledGen = gen
+    state.remoteConnected = false
+    state.connectedPeers = 0
+    if !isSystemSleeping {
+      state.error = "公网中继断开（\(reason)），正在自动重连…"
+    }
+    publishStateLocked()
+    if !isSystemSleeping {
+      scheduleWsReconnectLocked(gen: gen)
+    }
   }
 
   private func receiveWsLoop(task: URLSessionWebSocketTask, gen: Int) {
@@ -636,6 +865,7 @@ final class RelayService: @unchecked Sendable {
         guard self.wsActiveGen == gen else { return }
         switch result {
         case .success(let message):
+          self.wsLastRecvAtMs = nowMs()
           if !self.state.remoteConnected {
             self.state.remoteConnected = true
             self.state.error = nil
@@ -650,11 +880,7 @@ final class RelayService: @unchecked Sendable {
           self.handleRemoteWsTextLocked(rawText, task: task)
           self.receiveWsLoop(task: task, gen: gen)
         case .failure(let err):
-          self.state.remoteConnected = false
-          self.state.connectedPeers = 0
-          self.state.error = "公网中继断开（\(err.localizedDescription)），正在重连…"
-          self.publishStateLocked()
-          self.scheduleWsReconnectLocked(gen: gen)
+          self.handleWsDisconnectLocked(gen: gen, reason: err.localizedDescription)
         }
       }
     }
@@ -670,9 +896,10 @@ final class RelayService: @unchecked Sendable {
 
     wsReconnectTimer?.cancel()
     let timer = DispatchSource.makeTimerSource(queue: queue)
-    timer.schedule(deadline: .now() + 4.0)
+    timer.schedule(deadline: .now() + 3.0)
     timer.setEventHandler { [weak self] in
-      guard let self, self.wsActiveGen == gen, self.config.enabled else { return }
+      guard let self, self.wsActiveGen == gen, self.config.enabled, !self.isSystemSleeping else { return }
+      self.wsReconnectTimer = nil
       self.startRemoteWsLocked()
     }
     timer.resume()
