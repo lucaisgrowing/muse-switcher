@@ -8,7 +8,11 @@
 </p>
 
 <p align="center">
-  <img src="./docs/assets/showcase-zh.png" alt="Muse Switcher — macOS / Windows 桌面多账号工作台与 iPhone 手机端 Muse Relay 端到端加密实时同步" width="100%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/showcase-zh-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/showcase-zh.png" />
+    <img src="./docs/assets/showcase-zh.png" alt="Muse Switcher — macOS / Windows 桌面多账号工作台与 iPhone 手机端 Muse Relay 端到端加密实时同步" width="100%" />
+  </picture>
 </p>
 
 **Muse Switcher**（`muse-switcher`）是专注 **Meta Muse（[muse.ai](https://muse.ai)）** 的超轻量原生桌面客户端（**macOS 仅 ~3.4 MB / Windows 安装包仅 ~4 MB，无 Electron / Chromium 冗余**），核心涵盖两大高频场景：

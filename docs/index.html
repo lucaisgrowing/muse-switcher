@@ -147,16 +147,35 @@
 
       <!-- macOS Desktop + iPhone Mobile Relay Composite Hero Showcase -->
       <div class="showcase-wrap">
-        <div class="hero-composite">
+        <div class="hero-composite" id="hero-composite" data-preview-theme="light">
+          <div class="showcase-theme-switch" role="group" aria-label="Switch preview light or dark theme">
+            <button type="button" class="showcase-theme-btn active" data-set-showcase-theme="light" aria-pressed="true">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+              <span>Light</span>
+            </button>
+            <button type="button" class="showcase-theme-btn" data-set-showcase-theme="dark" aria-pressed="false">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+              <span>Dark</span>
+            </button>
+          </div>
           <img
+            class="hero-composite-img light-layer"
             src="assets/showcase-en.png"
-            alt="Muse Switcher — macOS multi-account workstation paired with iPhone Muse Relay E2EE mobile sync"
+            alt="Muse Switcher Light UI — macOS multi-account workstation paired with iPhone Muse Relay E2EE mobile sync"
+            width="2400"
+            height="1530"
+            decoding="async"
+          />
+          <img
+            class="hero-composite-img dark-layer"
+            src="assets/showcase-en-dark.png"
+            alt="Muse Switcher Dark UI — macOS multi-account workstation paired with iPhone Muse Relay E2EE mobile sync"
             width="2400"
             height="1530"
             decoding="async"
           />
         </div>
-        <div class="showcase-caption">Isolated desktop multi-account workstation &amp; live quota tracking · Paired with iPhone Muse Relay over AES-256-GCM E2EE sync</div>
+        <div class="showcase-caption">Isolated desktop multi-account workstation &amp; live quota tracking · Paired with iPhone Muse Relay over AES-256-GCM E2EE sync (toggle Light / Dark top-right)</div>
       </div>
     </section>
 
@@ -555,6 +574,25 @@
         document.getElementById("phone-placeholder").textContent = `Message ${d.name}…`;
         closePhoneSheet();
       });
+    });
+
+    const heroComposite = document.getElementById("hero-composite");
+    const showcaseBtns = document.querySelectorAll("[data-set-showcase-theme]");
+    const applyShowcaseTheme = (mode) => {
+      if (!heroComposite) return;
+      const t = mode === "dark" ? "dark" : "light";
+      heroComposite.setAttribute("data-preview-theme", t);
+      showcaseBtns.forEach((b) => {
+        const isOn = b.getAttribute("data-set-showcase-theme") === t;
+        b.classList.toggle("active", isOn);
+        b.setAttribute("aria-pressed", isOn ? "true" : "false");
+      });
+    };
+    if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {
+      applyShowcaseTheme("dark");
+    }
+    showcaseBtns.forEach((b) => {
+      b.addEventListener("click", () => applyShowcaseTheme(b.getAttribute("data-set-showcase-theme")));
     });
   </script>
 </body>
