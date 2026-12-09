@@ -12,7 +12,7 @@
   <link rel="alternate" hreflang="en" href="https://lucaisgrowing.github.io/muse-switcher/" />
   <link rel="alternate" hreflang="zh-Hans" href="https://lucaisgrowing.github.io/muse-switcher/zh.html" />
   <link rel="alternate" hreflang="x-default" href="https://lucaisgrowing.github.io/muse-switcher/" />
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="style.css?v=20261209" />
   <link rel="icon" type="image/png" href="favicon.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png" />
 
@@ -147,7 +147,7 @@
 
       <!-- macOS Desktop + iPhone Mobile Relay Composite Hero Showcase -->
       <div class="showcase-wrap">
-        <div class="hero-composite" id="hero-composite" data-preview-theme="light">
+        <div class="hero-composite" id="hero-composite" data-preview-theme="light" style="position:relative">
           <div class="showcase-theme-switch" role="group" aria-label="Switch preview light or dark theme">
             <button type="button" class="showcase-theme-btn active" data-set-showcase-theme="light" aria-pressed="true">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
@@ -173,6 +173,7 @@
             width="2400"
             height="1530"
             decoding="async"
+            style="position:absolute;inset:0;opacity:0;pointer-events:none"
           />
         </div>
         <div class="showcase-caption">Isolated desktop multi-account workstation &amp; live quota tracking · Paired with iPhone Muse Relay over AES-256-GCM E2EE sync (toggle Light / Dark top-right)</div>
@@ -577,11 +578,13 @@
     });
 
     const heroComposite = document.getElementById("hero-composite");
+    const darkImgLayer = heroComposite ? heroComposite.querySelector(".dark-layer") : null;
     const showcaseBtns = document.querySelectorAll("[data-set-showcase-theme]");
     const applyShowcaseTheme = (mode) => {
       if (!heroComposite) return;
       const t = mode === "dark" ? "dark" : "light";
       heroComposite.setAttribute("data-preview-theme", t);
+      if (darkImgLayer) darkImgLayer.style.opacity = t === "dark" ? "1" : "0";
       showcaseBtns.forEach((b) => {
         const isOn = b.getAttribute("data-set-showcase-theme") === t;
         b.classList.toggle("active", isOn);
