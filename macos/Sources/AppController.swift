@@ -2194,6 +2194,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
             let idx = store.accounts.firstIndex(where: { $0.id == id }) else { throw AppError("账号不存在") }
       let removed = store.accounts.remove(at: idx)
       if let entry = warmPool.removeValue(forKey: id) { entry.webView.removeFromSuperview() }
+      if let mv = mobileMirrorPool.removeValue(forKey: id) { mv.webView.stopLoading(); mv.webView.removeFromSuperview() }
       if let uuid = UUID(uuidString: id) {
         try? await WKWebsiteDataStore.remove(forIdentifier: uuid)
       }
@@ -2231,6 +2232,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       store.accounts[idx].cookieSessionOnly = false
       accountErrors.removeValue(forKey: id)
       warmPool[id]?.webView.load(URLRequest(url: URL(string: "https://muse.ai/")!))
+      if let mv = mobileMirrorPool.removeValue(forKey: id) { mv.webView.stopLoading(); mv.webView.removeFromSuperview() }
       notice = "已清理「\(store.accounts[idx].alias)」会话数据，请重新登录"
       return try toJsonObj(persistAndEmit())
 
@@ -3875,7 +3877,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       throw AppError("账号不存在")
     }
     let mirrorW: CGFloat = 390
-    let mirrorH: CGFloat = 760
+    let mirrorH: CGFloat = 680
     if mobileMirrorWindow == nil {
       let win = NSWindow(
         contentRect: NSRect(x: 0, y: 0, width: mirrorW, height: mirrorH),
@@ -4523,7 +4525,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           let ry = max(0, min(1, (params["ry"] as? NSNumber)?.doubleValue ?? 0.5))
           let vx = rx * mw
           let vy = ry * mh
-          dispatchNativeWebViewClick(entry.webView, vx: vx, vy: vy)
+          let tapRaw = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildRelayTapPointJs(x: vx, y: vy))) as? String ?? "{}"
+          let tapObj = (try? JSONSerialization.jsonObject(with: Data(tapRaw.utf8)) as? [String: Any]) ?? [:]
+          if (tapObj["hitCrossOriginIframe"] as? Bool) == true || (tapObj["ok"] as? Bool) != true {
+            dispatchNativeWebViewClick(entry.webView, vx: vx, vy: vy)
+          }
           try? await Task.sleep(nanoseconds: 520_000_000)
         case "scroll":
           let rx = max(0, min(1, (params["rx"] as? NSNumber)?.doubleValue ?? 0.5))
