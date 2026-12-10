@@ -207,6 +207,8 @@ interface RelayMobileMirrorData {
   width: number;
   height: number;
   snapshotDataUrl?: string;
+  frameHash?: string;
+  unchanged?: boolean;
 }
 
 type ViewMode = "account_chat" | "spaces" | "groups" | "group_chat" | "account_settings" | "relay_settings";
@@ -232,6 +234,9 @@ let spacesListCache = new Map<string, RelaySpacesListData>();
 let mobileMirrorCache = new Map<string, RelayMobileMirrorData>();
 let mobileMirrorSupported: boolean | null = null;
 let mobileMirrorBusy = false;
+let mobileMirrorInFlight = false;
+let mobileMirrorSeq = 0;
+let mobileMirrorFollowupTimer: number | null = null;
 let activeSpaceDetail: RelaySpaceDetailData | null = null;
 let spaceViewMode: "native" | "snapshot" = "native";
 let spaceInteracting = false;
@@ -1657,8 +1662,10 @@ function schedulePolling(): void {
     if (viewMode === "account_chat" && openAccountId) {
       void fetchAccountChat(openAccountId, true);
       if (tick % 4 === 0) void fetchSnapshot(true);
-    } else if (viewMode === "spaces" && openAccountId && mobileMirrorSupported !== false && !mobileMirrorBusy) {
-      void runMobileMirror(openAccountId, "refresh", undefined, true);
+    } else if (viewMode === "spaces" && openAccountId && mobileMirrorSupported !== false && !mobileMirrorBusy && !mobileMirrorInFlight) {
+      if (tick % 2 === 0) {
+        void runMobileMirror(openAccountId, "refresh", undefined, true);
+      }
     } else if (viewMode === "group_chat" && openGroupId) {
       void fetchGroupDetail(openGroupId, true);
     } else {
@@ -1732,14 +1739,22 @@ async function runMobileMirror(
   silent = false
 ): Promise<void> {
   if (!transport) return;
-  if (mobileMirrorBusy && silent) return;
+  if (silent && (mobileMirrorBusy || mobileMirrorInFlight)) return;
+  if (mobileMirrorFollowupTimer) {
+    window.clearTimeout(mobileMirrorFollowupTimer);
+    mobileMirrorFollowupTimer = null;
+  }
+  const seq = ++mobileMirrorSeq;
   const setBusy = (on: boolean) => {
     mobileMirrorBusy = on;
     const el = document.getElementById("mobile-mirror-busy");
     if (el) el.style.display = on ? "flex" : "none";
   };
+  mobileMirrorInFlight = true;
   if (!silent) setBusy(true);
   try {
+    const prev = mobileMirrorCache.get(accountId);
+    const timeoutMs = action === "openSpaces" || action === "reload" ? 18000 : 11000;
     const data = await transport.rpc<RelayMobileMirrorData>(
       "relay.mobileMirror",
       {
@@ -1748,33 +1763,56 @@ async function runMobileMirror(
         rx: extra?.rx,
         ry: extra?.ry,
         deltaY: extra?.deltaY,
+        lastHash: action === "refresh" ? prev?.frameHash : undefined,
       },
-      26000
+      timeoutMs
     );
     mobileMirrorSupported = true;
-    const hadImg = Boolean(mobileMirrorCache.get(accountId)?.snapshotDataUrl);
-    mobileMirrorCache.set(accountId, data);
+    // Ignore stale silent poll if a newer interactive tap/scroll was issued
+    if (silent && seq < mobileMirrorSeq) return;
+    if (data.unchanged && prev) {
+      mobileMirrorCache.set(accountId, { ...prev, title: data.title || prev.title, url: data.url || prev.url });
+      return;
+    }
+    const hadImg = Boolean(prev?.snapshotDataUrl);
+    const merged: RelayMobileMirrorData = data.snapshotDataUrl
+      ? data
+      : { ...data, snapshotDataUrl: prev?.snapshotDataUrl, frameHash: data.frameHash || prev?.frameHash };
+    mobileMirrorCache.set(accountId, merged);
+    if (!silent && seq === mobileMirrorSeq) setBusy(false);
     if (viewMode === "spaces" && openAccountId === accountId) {
       const img = document.getElementById("mobile-mirror-img") as HTMLImageElement | null;
-      if (img && hadImg && data.snapshotDataUrl) {
-        img.src = data.snapshotDataUrl;
+      if (img && hadImg && merged.snapshotDataUrl) {
+        img.src = merged.snapshotDataUrl;
       } else {
         render(false);
       }
+    }
+    if (action === "tap" || action === "openSpaces" || action === "back") {
+      mobileMirrorFollowupTimer = window.setTimeout(() => {
+        mobileMirrorFollowupTimer = null;
+        if (viewMode === "spaces" && openAccountId === accountId && !mobileMirrorBusy && !mobileMirrorInFlight) {
+          void runMobileMirror(accountId, "refresh", undefined, true);
+        }
+      }, 950);
     }
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     if (/未知 Relay 指令|unknown/i.test(msg)) {
       mobileMirrorSupported = false;
       if (viewMode === "spaces" && openAccountId === accountId) {
+        if (seq === mobileMirrorSeq) setBusy(false);
         render(false);
         void fetchSpacesList(accountId, false);
       }
-    } else if (!silent) {
-      showToast(msg || "空间同步失败");
+    } else if (!silent && seq === mobileMirrorSeq) {
+      showToast(msg || "空间同步超时，请重试");
     }
   } finally {
-    if (!silent) setBusy(false);
+    if (seq === mobileMirrorSeq) {
+      mobileMirrorInFlight = false;
+      if (!silent) setBusy(false);
+    }
   }
 }
 

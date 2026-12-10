@@ -433,6 +433,7 @@ private final class MobileMirrorView: NSObject, WKNavigationDelegate {
       ucc.addUserScript(WKUserScript(source: MuseScripts.timezoneOverrideJs(tz), injectionTime: .atDocumentStart, forMainFrameOnly: false))
     }
     ucc.addUserScript(WKUserScript(source: MuseScripts.backgroundRafInitJs, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+    ucc.addUserScript(WKUserScript(source: MuseScripts.mobileMirrorChildFrameJs, injectionTime: .atDocumentStart, forMainFrameOnly: false))
     cfg.userContentController = ucc
 
     self.webView = WKWebView(frame: frame, configuration: cfg)
@@ -3923,15 +3924,32 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     mobileMirrorWindow?.orderBack(nil)
 
     if !entry.ready {
-      for _ in 0..<28 where !entry.ready {
-        try? await Task.sleep(nanoseconds: 250_000_000)
+      for _ in 0..<24 where !entry.ready {
+        try? await Task.sleep(nanoseconds: 220_000_000)
       }
-      try? await Task.sleep(nanoseconds: 750_000_000)
+      try? await Task.sleep(nanoseconds: 350_000_000)
     }
     return entry
   }
 
-  private func captureMobileMirrorFrame(_ webView: WKWebView) async -> String? {
+  private func fastFrameHash(_ data: Data) -> String {
+    var h: UInt64 = 14695981039346656037
+    let step = max(1, data.count / 512)
+    var i = 0
+    data.withUnsafeBytes { raw in
+      guard let ptr = raw.bindMemory(to: UInt8.self).baseAddress else { return }
+      while i < data.count {
+        h ^= UInt64(ptr[i])
+        h &*= 1099511628211
+        i += step
+      }
+    }
+    h ^= UInt64(data.count)
+    h &*= 1099511628211
+    return String(h, radix: 16)
+  }
+
+  private func captureMobileMirrorFrame(_ webView: WKWebView) async -> (dataUrl: String, hash: String)? {
     let bounds = webView.bounds
     guard bounds.width >= 100, bounds.height >= 100 else { return nil }
     webView.isHidden = false
@@ -3939,35 +3957,30 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     webView.needsDisplay = true
     webView.layoutSubtreeIfNeeded()
 
-    let makeSnap = { (targetWidth: Int, quality: CGFloat) async -> Data? in
-      let cfg = WKSnapshotConfiguration()
-      cfg.rect = bounds
-      cfg.snapshotWidth = NSNumber(value: targetWidth)
-      cfg.afterScreenUpdates = true
-      guard let img = try? await webView.takeSnapshot(configuration: cfg),
-            let cgImg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-        return nil
-      }
-      let rep = NSBitmapImageRep(cgImage: cgImg)
-      return rep.representation(using: .jpeg, properties: [.compressionFactor: quality])
+    let cfg = WKSnapshotConfiguration()
+    cfg.rect = bounds
+    cfg.snapshotWidth = NSNumber(value: 520)
+    // afterScreenUpdates = false prevents WebKit from stalling for seconds on occluded/orderBack windows!
+    cfg.afterScreenUpdates = false
+    guard let img = try? await webView.takeSnapshot(configuration: cfg),
+          let cgImg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+      return nil
     }
-
-    var jpegData = await makeSnap(780, 0.76)
-    if let d = jpegData, d.count < 8_000 {
-      _ = try? await webView.evaluateJavaScript(MuseScripts.foregroundResumeReflowJs)
-      try? await Task.sleep(nanoseconds: 550_000_000)
-      if let retried = await makeSnap(780, 0.76), retried.count > d.count {
-        jpegData = retried
+    let rep = NSBitmapImageRep(cgImage: cgImg)
+    var jpegData = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.58])
+    if let d = jpegData, d.count > 85_000 {
+      if let smaller = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.42]) {
+        jpegData = smaller
       }
     }
-    if let d = jpegData, d.count > 165_000 {
-      if let smaller = await makeSnap(660, 0.60) { jpegData = smaller }
-    }
-    if let d = jpegData, d.count > 220_000 {
-      if let smaller = await makeSnap(540, 0.50) { jpegData = smaller }
+    if let d = jpegData, d.count > 130_000 {
+      if let smaller = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.32]) {
+        jpegData = smaller
+      }
     }
     guard let finalData = jpegData, !finalData.isEmpty else { return nil }
-    return "data:image/jpeg;base64,\(finalData.base64EncodedString())"
+    let hash = fastFrameHash(finalData)
+    return ("data:image/jpeg;base64,\(finalData.base64EncodedString())", hash)
   }
 
   private func readChatWithHydrationRetry(_ entry: WarmMuseView, maxAttempts: Int = 6) async -> [String: Any] {
@@ -4508,15 +4521,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
             let obj = (try? JSONSerialization.jsonObject(with: Data(clickRes.utf8)) as? [String: Any]) ?? [:]
             if (obj["ok"] as? Bool) == true {
               entry.openedSpacesOnce = true
-              try? await Task.sleep(nanoseconds: 650_000_000)
+              try? await Task.sleep(nanoseconds: 380_000_000)
             } else {
-              // Retry once after hydration
-              try? await Task.sleep(nanoseconds: 700_000_000)
+              try? await Task.sleep(nanoseconds: 450_000_000)
               let retryRes = (try? await entry.webView.evaluateJavaScript(MuseScripts.mobileWebOpenSpacesTabJs)) as? String ?? "{}"
               let retryObj = (try? JSONSerialization.jsonObject(with: Data(retryRes.utf8)) as? [String: Any]) ?? [:]
               if (retryObj["ok"] as? Bool) == true {
                 entry.openedSpacesOnce = true
-                try? await Task.sleep(nanoseconds: 650_000_000)
+                try? await Task.sleep(nanoseconds: 380_000_000)
               }
             }
           }
@@ -4527,38 +4539,42 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           let vy = ry * mh
           let tapRaw = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildRelayTapPointJs(x: vx, y: vy))) as? String ?? "{}"
           let tapObj = (try? JSONSerialization.jsonObject(with: Data(tapRaw.utf8)) as? [String: Any]) ?? [:]
-          if (tapObj["hitCrossOriginIframe"] as? Bool) == true || (tapObj["ok"] as? Bool) != true {
+          if (tapObj["ok"] as? Bool) != true {
             dispatchNativeWebViewClick(entry.webView, vx: vx, vy: vy)
           }
-          try? await Task.sleep(nanoseconds: 520_000_000)
+          try? await Task.sleep(nanoseconds: 260_000_000)
         case "scroll":
           let rx = max(0, min(1, (params["rx"] as? NSNumber)?.doubleValue ?? 0.5))
           let ry = max(0, min(1, (params["ry"] as? NSNumber)?.doubleValue ?? 0.5))
           let dy = (params["deltaY"] as? NSNumber)?.doubleValue ?? 360
           let vx = rx * mw
           let vy = ry * mh
-          _ = try? await entry.webView.evaluateJavaScript(MuseScripts.buildRelayScrollSpaceJs(x: vx, y: vy, deltaY: dy))
-          dispatchNativeWebViewScroll(entry.webView, vx: vx, vy: vy, deltaY: dy)
-          try? await Task.sleep(nanoseconds: 240_000_000)
+          let scrRaw = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildRelayScrollSpaceJs(x: vx, y: vy, deltaY: dy))) as? String ?? "{}"
+          let scrObj = (try? JSONSerialization.jsonObject(with: Data(scrRaw.utf8)) as? [String: Any]) ?? [:]
+          if (scrObj["ok"] as? Bool) != true {
+            dispatchNativeWebViewScroll(entry.webView, vx: vx, vy: vy, deltaY: dy)
+          }
+          try? await Task.sleep(nanoseconds: 120_000_000)
         case "back":
           if entry.webView.canGoBack {
             entry.webView.goBack()
-            try? await Task.sleep(nanoseconds: 500_000_000)
+            try? await Task.sleep(nanoseconds: 320_000_000)
           } else {
             _ = try? await entry.webView.evaluateJavaScript(MuseScripts.mobileWebOpenSpacesTabJs)
-            try? await Task.sleep(nanoseconds: 500_000_000)
+            try? await Task.sleep(nanoseconds: 320_000_000)
           }
         case "reload":
           entry.openedSpacesOnce = false
           entry.webView.reload()
-          try? await Task.sleep(nanoseconds: 1_100_000_000)
+          try? await Task.sleep(nanoseconds: 900_000_000)
           _ = try? await entry.webView.evaluateJavaScript(MuseScripts.mobileWebOpenSpacesTabJs)
           entry.openedSpacesOnce = true
-          try? await Task.sleep(nanoseconds: 650_000_000)
+          try? await Task.sleep(nanoseconds: 400_000_000)
         default:
           break
         }
 
+        let lastHash = (params["lastHash"] as? String) ?? ""
         let snap = await captureMobileMirrorFrame(entry.webView)
         let title = (entry.webView.title ?? "Muse 空间").replacingOccurrences(of: " - Muse", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
         var data: [String: Any] = [
@@ -4568,7 +4584,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           "width": Int(mw),
           "height": Int(mh),
         ]
-        if let snap { data["snapshotDataUrl"] = snap }
+        if let snap {
+          data["frameHash"] = snap.hash
+          if action == "refresh" && !lastHash.isEmpty && lastHash == snap.hash {
+            data["unchanged"] = true
+          } else {
+            data["snapshotDataUrl"] = snap.dataUrl
+          }
+        }
         return (true, data, nil)
 
       case "relay.refreshQuota":

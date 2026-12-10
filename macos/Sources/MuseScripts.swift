@@ -3568,19 +3568,33 @@ enum MuseScripts {
         const hit = document.elementFromPoint(vx, vy);
         if (!hit) return JSON.stringify({ ok: false, error: '点击位置超出页面范围' });
         if (hit.tagName === 'IFRAME') {
+          const ir = hit.getBoundingClientRect();
+          const ix = vx - ir.left;
+          const iy = vy - ir.top;
           try {
-            const ir = hit.getBoundingClientRect();
             const doc = hit.contentDocument;
             if (doc) {
-              const inner = doc.elementFromPoint(vx - ir.left, vy - ir.top);
+              const inner = doc.elementFromPoint(ix, iy);
               if (inner) {
                 const target = inner.closest('a, button, [role="button"], [role="tab"], input, label, [tabindex]') || inner;
+                const opts = { bubbles: true, cancelable: true, view: hit.contentWindow || window, clientX: ix, clientY: iy };
+                try { target.dispatchEvent(new PointerEvent('pointerdown', opts)); } catch (_) {}
+                try { target.dispatchEvent(new MouseEvent('mousedown', opts)); } catch (_) {}
+                try { target.dispatchEvent(new PointerEvent('pointerup', opts)); } catch (_) {}
+                try { target.dispatchEvent(new MouseEvent('mouseup', opts)); } catch (_) {}
+                if (typeof target.focus === 'function') { try { target.focus(); } catch (_) {} }
                 target.click();
                 return JSON.stringify({ ok: true, method: 'iframe_dom_click', tag: target.tagName });
               }
             }
           } catch (_) {}
-          return JSON.stringify({ ok: true, hitCrossOriginIframe: true, x: vx, y: vy });
+          try {
+            if (hit.contentWindow) {
+              hit.contentWindow.postMessage({ type: '__muse_mirror_tap__', x: ix, y: iy }, '*');
+              return JSON.stringify({ ok: true, method: 'iframe_postmessage', hitCrossOriginIframe: true, x: vx, y: vy });
+            }
+          } catch (_) {}
+          return JSON.stringify({ ok: false, hitCrossOriginIframe: true, x: vx, y: vy });
         }
         const target = hit.closest('a, button, [role="button"], [role="tab"], [role="menuitem"], [role="switch"], input, textarea, label, [tabindex]') || hit;
         const opts = { bubbles: true, cancelable: true, view: window, clientX: vx, clientY: vy };
@@ -3628,17 +3642,25 @@ enum MuseScripts {
         };
         const hit = document.elementFromPoint(vx, vy);
         if (hit && hit.tagName === 'IFRAME') {
+          const ir = hit.getBoundingClientRect();
+          const ix = vx - ir.left;
+          const iy = vy - ir.top;
           try {
-            const ir = hit.getBoundingClientRect();
             const doc = hit.contentDocument;
             const iWin = hit.contentWindow;
             if (doc && iWin) {
-              const inner = doc.elementFromPoint(vx - ir.left, vy - ir.top) || doc.body;
+              const inner = doc.elementFromPoint(ix, iy) || doc.body;
               scrollNearest(inner, iWin);
               return JSON.stringify({ ok: true, method: 'iframe_scroll' });
             }
           } catch (_) {}
-          return JSON.stringify({ ok: true, hitCrossOriginIframe: true, x: vx, y: vy, deltaY: dy });
+          try {
+            if (hit.contentWindow) {
+              hit.contentWindow.postMessage({ type: '__muse_mirror_scroll__', x: ix, y: iy, deltaY: dy }, '*');
+              return JSON.stringify({ ok: true, method: 'iframe_postmessage_scroll', hitCrossOriginIframe: true, x: vx, y: vy, deltaY: dy });
+            }
+          } catch (_) {}
+          return JSON.stringify({ ok: false, hitCrossOriginIframe: true, x: vx, y: vy, deltaY: dy });
         }
         const ok = scrollNearest(hit || document.querySelector('main, [role="main"]') || document.body, window);
         if (!ok) {
@@ -4361,6 +4383,77 @@ enum MuseScripts {
     })();
     """
   }
+
+  /// Injected into ALL child iframes of MobileMirrorView (`forMainFrameOnly: false`) so taps & scrolls
+  /// forwarded via postMessage work inside cross-origin / sandboxed Muse Space mini-apps reliably!
+  static let mobileMirrorChildFrameJs: String = #"""
+  (() => {
+    try {
+      if (window.self === window.top) return;
+      if (window.__museMirrorChildInstalled) return;
+      window.__museMirrorChildInstalled = true;
+
+      const scrollNearest = (startEl, dy) => {
+        let cur = startEl;
+        while (cur && cur !== document.documentElement) {
+          try {
+            const st = getComputedStyle(cur);
+            if (/(auto|scroll|overlay)/.test(st.overflowY || '') && cur.scrollHeight > cur.clientHeight + 16) {
+              const before = cur.scrollTop;
+              cur.scrollBy({ top: dy, behavior: 'instant' });
+              if (Math.abs(cur.scrollTop - before) > 2) return true;
+            }
+          } catch (_) {}
+          cur = cur.parentElement;
+        }
+        const se = document.scrollingElement || document.documentElement;
+        if (se && se.scrollHeight > se.clientHeight + 12) {
+          const before = se.scrollTop;
+          window.scrollBy(0, dy);
+          return Math.abs(se.scrollTop - before) > 2;
+        }
+        return false;
+      };
+
+      window.addEventListener('message', (ev) => {
+        try {
+          const d = ev && ev.data;
+          if (!d || typeof d !== 'object') return;
+          if (d.type === '__muse_mirror_tap__') {
+            const x = Number(d.x || 0);
+            const y = Number(d.y || 0);
+            const hit = document.elementFromPoint(x, y);
+            if (!hit) return;
+            if (hit.tagName === 'IFRAME' && hit.contentWindow) {
+              const ir = hit.getBoundingClientRect();
+              hit.contentWindow.postMessage({ type: '__muse_mirror_tap__', x: x - ir.left, y: y - ir.top }, '*');
+              return;
+            }
+            const target = hit.closest('a, button, [role="button"], [role="tab"], [role="menuitem"], [role="switch"], input, textarea, select, label, [tabindex]') || hit;
+            const opts = { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y };
+            try { target.dispatchEvent(new PointerEvent('pointerdown', opts)); } catch (_) {}
+            try { target.dispatchEvent(new MouseEvent('mousedown', opts)); } catch (_) {}
+            try { target.dispatchEvent(new PointerEvent('pointerup', opts)); } catch (_) {}
+            try { target.dispatchEvent(new MouseEvent('mouseup', opts)); } catch (_) {}
+            if (typeof target.focus === 'function') { try { target.focus(); } catch (_) {} }
+            if (typeof target.click === 'function') target.click();
+          } else if (d.type === '__muse_mirror_scroll__') {
+            const x = Number(d.x || 0);
+            const y = Number(d.y || 0);
+            const dy = Number(d.deltaY || 320);
+            const hit = document.elementFromPoint(x, y) || document.body;
+            if (hit && hit.tagName === 'IFRAME' && hit.contentWindow) {
+              const ir = hit.getBoundingClientRect();
+              hit.contentWindow.postMessage({ type: '__muse_mirror_scroll__', x: x - ir.left, y: y - ir.top, deltaY: dy }, '*');
+              return;
+            }
+            scrollNearest(hit, dy);
+          }
+        } catch (_) {}
+      });
+    } catch (_) {}
+  })();
+  """#
 
   /// Clicks the 2nd bottom-navigation tab (Spaces / 空间) in muse.ai's 390px mobile web UI.
   static let mobileWebOpenSpacesTabJs: String = #"""
