@@ -1025,8 +1025,8 @@ function renderSpacesScreen(): string {
                 <div style="font-size:12px;color:var(--text-muted)">首次打开会同步该账号的 Muse 手机网页，约需 2–3 秒</div>
               </div>`
         }
-        <div id="mobile-mirror-busy" class="space-mirror-busy" style="display:${mobileMirrorBusy ? "flex" : "none"}">
-          <span class="space-mirror-busy-pill">同步中…</span>
+        <div id="mobile-mirror-busy" class="space-mirror-progress" style="display:${mobileMirrorBusy ? "block" : "none"}">
+          <div class="space-mirror-progress-bar"></div>
         </div>
       </div>
       ${renderBottomTabBar()}
@@ -1748,7 +1748,7 @@ async function runMobileMirror(
   const setBusy = (on: boolean) => {
     mobileMirrorBusy = on;
     const el = document.getElementById("mobile-mirror-busy");
-    if (el) el.style.display = on ? "flex" : "none";
+    if (el) el.style.display = on ? "block" : "none";
   };
   mobileMirrorInFlight = true;
   if (!silent) setBusy(true);
@@ -1783,6 +1783,8 @@ async function runMobileMirror(
     if (viewMode === "spaces" && openAccountId === accountId) {
       const img = document.getElementById("mobile-mirror-img") as HTMLImageElement | null;
       if (img && hadImg && merged.snapshotDataUrl) {
+        img.style.transition = "";
+        img.style.transform = "";
         img.src = merged.snapshotDataUrl;
       } else {
         render(false);
@@ -2262,13 +2264,25 @@ function bindEvents(): void {
         touchActive = true;
         touchStartX = ev.touches[0].clientX;
         touchStartY = ev.touches[0].clientY;
+        const img = document.getElementById("mobile-mirror-img");
+        if (img) img.style.transition = "none";
       },
       { passive: true }
     );
     mirrorStage.addEventListener(
       "touchmove",
       (ev) => {
-        if (touchActive) ev.preventDefault();
+        if (!touchActive || ev.touches.length !== 1) return;
+        ev.preventDefault();
+        const dy = ev.touches[0].clientY - touchStartY;
+        const dx = ev.touches[0].clientX - touchStartX;
+        if (Math.abs(dy) > 8 && Math.abs(dy) >= Math.abs(dx)) {
+          const img = document.getElementById("mobile-mirror-img");
+          if (img) {
+            const shift = Math.max(-68, Math.min(68, Math.round(dy * 0.35)));
+            img.style.transform = `translateY(${shift}px)`;
+          }
+        }
       },
       { passive: false }
     );
@@ -2276,18 +2290,41 @@ function bindEvents(): void {
       if (!touchActive || !openAccountId) return;
       touchActive = false;
       lastTouchAt = Date.now();
+      const img = document.getElementById("mobile-mirror-img");
       const t = ev.changedTouches[0];
-      if (!t) return;
+      if (!t) {
+        if (img) {
+          img.style.transition = "transform 160ms ease";
+          img.style.transform = "";
+        }
+        return;
+      }
       const dx = t.clientX - touchStartX;
       const dy = t.clientY - touchStartY;
       const rel = calcRel(t.clientX, t.clientY);
-      if (!rel) return;
-      if (Math.abs(dy) >= 22 && Math.abs(dy) >= Math.abs(dx)) {
-        const scrollDelta = Math.round(-dy * 1.7);
+      if (!rel) {
+        if (img) {
+          img.style.transition = "transform 160ms ease";
+          img.style.transform = "";
+        }
+        return;
+      }
+      if (Math.abs(dy) >= 20 && Math.abs(dy) >= Math.abs(dx)) {
+        const scrollDelta = Math.round(-dy * 1.8);
+        if (img) {
+          img.style.transition = "transform 180ms ease";
+          img.style.transform = "";
+        }
         void runMobileMirror(openAccountId, "scroll", { rx: rel.rx, ry: rel.ry, deltaY: scrollDelta });
-      } else if (Math.hypot(dx, dy) < 16) {
-        showRipple(t.clientX, t.clientY);
-        void runMobileMirror(openAccountId, "tap", { rx: rel.rx, ry: rel.ry });
+      } else {
+        if (img) {
+          img.style.transition = "transform 120ms ease";
+          img.style.transform = "";
+        }
+        if (Math.hypot(dx, dy) < 18) {
+          showRipple(t.clientX, t.clientY);
+          void runMobileMirror(openAccountId, "tap", { rx: rel.rx, ry: rel.ry });
+        }
       }
     });
     mirrorStage.addEventListener("click", (ev) => {
@@ -2675,8 +2712,22 @@ window.addEventListener("message", (ev) => {
 });
 
 if ("serviceWorker" in navigator && window.location.protocol !== "file:") {
+  let swReloaded = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (swReloaded) return;
+    swReloaded = true;
+    window.location.reload();
+  });
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("./sw.js").catch(() => {});
+    navigator.serviceWorker
+      .register("./sw.js", { updateViaCache: "none" })
+      .then((reg) => {
+        void reg.update().catch(() => {});
+        document.addEventListener("visibilitychange", () => {
+          if (!document.hidden) void reg.update().catch(() => {});
+        });
+      })
+      .catch(() => {});
   });
 }
 
