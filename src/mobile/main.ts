@@ -200,6 +200,15 @@ interface RelaySectionData {
   summaryText?: string;
 }
 
+interface RelayMobileMirrorData {
+  accountId: string;
+  title: string;
+  url: string;
+  width: number;
+  height: number;
+  snapshotDataUrl?: string;
+}
+
 type ViewMode = "account_chat" | "spaces" | "groups" | "group_chat" | "account_settings" | "relay_settings";
 
 const LAST_ACC_KEY = "muse_mobile_last_account_v1";
@@ -220,6 +229,9 @@ let quickPromptsOpen = false;
 let chatCache = new Map<string, RelayChatData>();
 let threadsCache = new Map<string, RelayThreadsData>();
 let spacesListCache = new Map<string, RelaySpacesListData>();
+let mobileMirrorCache = new Map<string, RelayMobileMirrorData>();
+let mobileMirrorSupported: boolean | null = null;
+let mobileMirrorBusy = false;
 let activeSpaceDetail: RelaySpaceDetailData | null = null;
 let spaceViewMode: "native" | "snapshot" = "native";
 let spaceInteracting = false;
@@ -966,7 +978,58 @@ ${clickBridgeScript}
 function renderSpacesScreen(): string {
   const acc = openAccountId ? snapshot?.accounts.find((a) => a.id === openAccountId) : null;
 
-  // Detail screen when a Space is opened — ONE unified, finger-scrollable mobile-adapted Space view
+  // Primary mode (macOS v1.7.1+): Real 390px Muse Mobile Web live interactive mirror!
+  if (mobileMirrorSupported !== false && openAccountId) {
+    const mirror = mobileMirrorCache.get(openAccountId);
+    const hasImg = Boolean(mirror?.snapshotDataUrl);
+    return `
+      <header class="app-header">
+        ${renderBrandBar()}
+        <div class="header-main-row">
+          <button class="header-account-btn" data-open-switcher="1" aria-label="切换 Muse 账号">
+            <div class="sw-av-wrap">
+              <div class="avatar sm">${acc?.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" />` : esc(initials(acc?.alias || "M"))}</div>
+              ${acc ? `<span class="sw-status-dot ${accountDotClass(acc)}"></span>` : ""}
+            </div>
+            <div style="min-width:0;text-align:left">
+              <div class="header-title-row">
+                <span class="header-title">空间 · ${esc(acc?.alias || "Muse")}</span>
+                <svg class="header-chevron ${switcherOpen ? "open" : ""}" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+              </div>
+              <div class="header-sub">Muse 手机网页同步 · 点按与滑动直控</div>
+            </div>
+          </button>
+          <div class="header-actions">
+            <button class="icon-btn" id="btn-mirror-back" title="返回上一页" aria-label="返回">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+            </button>
+            <button class="icon-btn" id="btn-mirror-refresh" title="刷新画面" aria-label="刷新画面">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            </button>
+          </div>
+        </div>
+      </header>
+      <div class="space-full-wrap" style="background:#f5f7fa;touch-action:none">
+        ${
+          hasImg
+            ? `<div id="mobile-mirror-stage" style="position:relative;width:100%;height:100%;display:flex;align-items:center;justify-content:center;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none">
+                <img id="mobile-mirror-img" src="${mirror!.snapshotDataUrl}" alt="Muse 空间" draggable="false" style="max-width:100%;max-height:100%;width:auto;height:100%;object-fit:contain;display:block;pointer-events:none;background:#fff" />
+              </div>`
+            : `<div class="empty-state" style="padding:36px 20px">
+                <div style="font-size:14px;font-weight:600;margin-bottom:6px">正在加载 ${esc(acc?.alias || "Muse")} 手机空间…</div>
+                <div style="font-size:12px;color:var(--text-muted)">首次打开会同步该账号的 Muse 手机网页，约需 2–3 秒</div>
+              </div>`
+        }
+        <div id="mobile-mirror-busy" class="space-mirror-busy" style="display:${mobileMirrorBusy ? "flex" : "none"}">
+          <span class="space-mirror-busy-pill">同步中…</span>
+        </div>
+      </div>
+      ${renderBottomTabBar()}
+      ${renderAccountSwitcherSheet()}
+    `;
+  }
+
+  // Detail screen when a Space is opened (fallback for hosts without mobileMirror)
   if (activeSpaceDetail && activeSpaceDetail.accountId === openAccountId) {
     const sp = activeSpaceDetail;
     const tabs = sp.tabs ?? [];
@@ -1594,6 +1657,8 @@ function schedulePolling(): void {
     if (viewMode === "account_chat" && openAccountId) {
       void fetchAccountChat(openAccountId, true);
       if (tick % 4 === 0) void fetchSnapshot(true);
+    } else if (viewMode === "spaces" && openAccountId && mobileMirrorSupported !== false && !mobileMirrorBusy) {
+      void runMobileMirror(openAccountId, "refresh", undefined, true);
     } else if (viewMode === "group_chat" && openGroupId) {
       void fetchGroupDetail(openGroupId, true);
     } else {
@@ -1642,7 +1707,11 @@ function switchToAccount(id: string): void {
   activeSpaceDetail = null;
   if (viewMode === "spaces") {
     render(false);
-    void fetchSpacesList(id, false);
+    if (mobileMirrorSupported !== false) {
+      void runMobileMirror(id, "openSpaces");
+    } else {
+      void fetchSpacesList(id, false);
+    }
     return;
   }
   if (viewMode === "account_settings") {
@@ -1654,6 +1723,59 @@ function switchToAccount(id: string): void {
   lastRenderedChatFp = "";
   render(true);
   void fetchAccountChat(id, false);
+}
+
+async function runMobileMirror(
+  accountId: string,
+  action: "openSpaces" | "tap" | "scroll" | "refresh" | "back" | "reload",
+  extra?: { rx?: number; ry?: number; deltaY?: number },
+  silent = false
+): Promise<void> {
+  if (!transport) return;
+  if (mobileMirrorBusy && silent) return;
+  const setBusy = (on: boolean) => {
+    mobileMirrorBusy = on;
+    const el = document.getElementById("mobile-mirror-busy");
+    if (el) el.style.display = on ? "flex" : "none";
+  };
+  if (!silent) setBusy(true);
+  try {
+    const data = await transport.rpc<RelayMobileMirrorData>(
+      "relay.mobileMirror",
+      {
+        accountId,
+        action,
+        rx: extra?.rx,
+        ry: extra?.ry,
+        deltaY: extra?.deltaY,
+      },
+      26000
+    );
+    mobileMirrorSupported = true;
+    const hadImg = Boolean(mobileMirrorCache.get(accountId)?.snapshotDataUrl);
+    mobileMirrorCache.set(accountId, data);
+    if (viewMode === "spaces" && openAccountId === accountId) {
+      const img = document.getElementById("mobile-mirror-img") as HTMLImageElement | null;
+      if (img && hadImg && data.snapshotDataUrl) {
+        img.src = data.snapshotDataUrl;
+      } else {
+        render(false);
+      }
+    }
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (/未知 Relay 指令|unknown/i.test(msg)) {
+      mobileMirrorSupported = false;
+      if (viewMode === "spaces" && openAccountId === accountId) {
+        render(false);
+        void fetchSpacesList(accountId, false);
+      }
+    } else if (!silent) {
+      showToast(msg || "空间同步失败");
+    }
+  } finally {
+    if (!silent) setBusy(false);
+  }
 }
 
 async function fetchThreads(accountId: string, silent = true): Promise<void> {
@@ -1840,7 +1962,13 @@ function navigateTab(tab: ViewMode): void {
     activeSpaceDetail = null;
     viewMode = "spaces";
     render(false);
-    if (openAccountId) void fetchSpacesList(openAccountId, false);
+    if (openAccountId) {
+      if (mobileMirrorSupported !== false) {
+        void runMobileMirror(openAccountId, "openSpaces");
+      } else {
+        void fetchSpacesList(openAccountId, false);
+      }
+    }
     return;
   }
   if (tab === "account_settings") {
@@ -2058,6 +2186,100 @@ function bindEvents(): void {
       }
     }
   });
+  document.getElementById("btn-mirror-back")?.addEventListener("click", () => {
+    if (openAccountId) void runMobileMirror(openAccountId, "back");
+  });
+  document.getElementById("btn-mirror-refresh")?.addEventListener("click", () => {
+    if (openAccountId) void runMobileMirror(openAccountId, "reload");
+  });
+  const mirrorStage = document.getElementById("mobile-mirror-stage");
+  if (mirrorStage) {
+    let touchStartX = 0;
+    let touchStartY = 0;
+    let touchActive = false;
+    let lastTouchAt = 0;
+    const calcRel = (clientX: number, clientY: number) => {
+      const img = document.getElementById("mobile-mirror-img");
+      const rect = (img || mirrorStage).getBoundingClientRect();
+      if (rect.width < 20 || rect.height < 20) return null;
+      return {
+        rx: Math.max(0, Math.min(1, (clientX - rect.left) / rect.width)),
+        ry: Math.max(0, Math.min(1, (clientY - rect.top) / rect.height)),
+        rect,
+      };
+    };
+    const showRipple = (clientX: number, clientY: number) => {
+      const sRect = mirrorStage.getBoundingClientRect();
+      const dot = document.createElement("span");
+      dot.className = "space-tap-dot";
+      dot.style.left = `${clientX - sRect.left}px`;
+      dot.style.top = `${clientY - sRect.top}px`;
+      mirrorStage.appendChild(dot);
+      window.setTimeout(() => dot.remove(), 420);
+    };
+    mirrorStage.addEventListener(
+      "touchstart",
+      (ev) => {
+        if (ev.touches.length !== 1) return;
+        touchActive = true;
+        touchStartX = ev.touches[0].clientX;
+        touchStartY = ev.touches[0].clientY;
+      },
+      { passive: true }
+    );
+    mirrorStage.addEventListener(
+      "touchmove",
+      (ev) => {
+        if (touchActive) ev.preventDefault();
+      },
+      { passive: false }
+    );
+    mirrorStage.addEventListener("touchend", (ev) => {
+      if (!touchActive || !openAccountId) return;
+      touchActive = false;
+      lastTouchAt = Date.now();
+      const t = ev.changedTouches[0];
+      if (!t) return;
+      const dx = t.clientX - touchStartX;
+      const dy = t.clientY - touchStartY;
+      const rel = calcRel(t.clientX, t.clientY);
+      if (!rel) return;
+      if (Math.abs(dy) >= 22 && Math.abs(dy) >= Math.abs(dx)) {
+        const scrollDelta = Math.round(-dy * 1.7);
+        void runMobileMirror(openAccountId, "scroll", { rx: rel.rx, ry: rel.ry, deltaY: scrollDelta });
+      } else if (Math.hypot(dx, dy) < 16) {
+        showRipple(t.clientX, t.clientY);
+        void runMobileMirror(openAccountId, "tap", { rx: rel.rx, ry: rel.ry });
+      }
+    });
+    mirrorStage.addEventListener("click", (ev) => {
+      if (Date.now() - lastTouchAt < 500 || !openAccountId) return;
+      const rel = calcRel(ev.clientX, ev.clientY);
+      if (!rel) return;
+      showRipple(ev.clientX, ev.clientY);
+      void runMobileMirror(openAccountId, "tap", { rx: rel.rx, ry: rel.ry });
+    });
+    let wheelTimer: number | null = null;
+    let wheelAccum = 0;
+    mirrorStage.addEventListener(
+      "wheel",
+      (ev) => {
+        ev.preventDefault();
+        if (!openAccountId) return;
+        wheelAccum += ev.deltaY;
+        const rel = calcRel(ev.clientX, ev.clientY) || { rx: 0.5, ry: 0.5 };
+        if (wheelTimer) window.clearTimeout(wheelTimer);
+        wheelTimer = window.setTimeout(() => {
+          const dy = Math.round(wheelAccum);
+          wheelAccum = 0;
+          if (openAccountId && Math.abs(dy) >= 10) {
+            void runMobileMirror(openAccountId, "scroll", { rx: rel.rx, ry: rel.ry, deltaY: dy });
+          }
+        }, 120);
+      },
+      { passive: false }
+    );
+  }
   const liveSpaceFrame = document.getElementById("space-live-iframe") as HTMLIFrameElement | null;
   if (liveSpaceFrame && activeSpaceDetail && activeSpaceDetail.spaceHtml) {
     liveSpaceFrame.srcdoc = buildSpaceSrcDoc(activeSpaceDetail);

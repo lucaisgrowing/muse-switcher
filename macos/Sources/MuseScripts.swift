@@ -3062,8 +3062,9 @@ enum MuseScripts {
       }
 
       // Column propagation:
-      // 1) Anything sitting in the same primary left-rail column as 主聊天/动态 (and not a popped-out overlay) is a Space!
-      // 2) Anything in a second column to the right (r.left > mainRailLeft + 56) or popped-out side-chat drawer is a Side Chat!
+      // 1) Anything in the primary left-rail column (not inside a popped-out Side Chat dialog) is a Space!
+      // 2) ONLY items explicitly inside a Side Chat drawer/section or matching side-chat URLs are Side Chats!
+      //    NEVER default unknown left-sidebar items to side_chat (prevents Spaces from leaking into 旁聊!).
       const colStats = new Map();
       for (const row of parsedRows) {
         if (row.kind !== 'space' && row.kind !== 'side_chat') continue;
@@ -3073,20 +3074,33 @@ enum MuseScripts {
       }
       for (const row of parsedRows) {
         if (row.kind) continue;
+        if (row.inDialogOrDrawer) {
+          // Check if the dialog/drawer heading says "旁聊" / "Side chat" vs "空间" / "Spaces"
+          const dlg = row.el.closest('[role="dialog"], [aria-modal="true"], [role="menu"], [role="listbox"]');
+          const dlgHead = dlg ? cleanLine((dlg.innerText || '').slice(0, 120)) : '';
+          if (SPACE_HEADING_RE.test(dlgHead) && !SIDE_HEADING_RE.test(dlgHead)) {
+            row.kind = 'space';
+          } else if (SIDE_HEADING_RE.test(dlgHead)) {
+            row.kind = 'side_chat';
+          } else {
+            row.kind = 'space';
+          }
+          continue;
+        }
         if (mainRailLeft !== null) {
-          if (Math.abs(row.r.left - mainRailLeft) <= 44 && !row.inDialogOrDrawer) {
+          if (Math.abs(row.r.left - mainRailLeft) <= 48) {
             row.kind = 'space';
             continue;
           }
-          if (row.r.left > mainRailLeft + 56) {
-            row.kind = 'side_chat';
+          if (row.r.left > mainRailLeft + 60) {
+            const st = colStats.get(row.colBucket);
+            row.kind = (st && st.side_chat > 0) ? 'side_chat' : 'space';
             continue;
           }
         }
         const st = colStats.get(row.colBucket);
-        if (st && st.space > 0 && st.side_chat === 0) row.kind = 'space';
-        else if (st && st.side_chat > 0 && st.space === 0) row.kind = 'side_chat';
-        else row.kind = 'side_chat';
+        if (st && st.side_chat > 0 && st.space === 0) row.kind = 'side_chat';
+        else row.kind = 'space';
       }
 
       const sortRows = (arr) => arr.sort((a, b) => (a.colBucket !== b.colBucket ? a.colBucket - b.colBucket : a.r.top - b.r.top));
@@ -4347,4 +4361,48 @@ enum MuseScripts {
     })();
     """
   }
+
+  /// Clicks the 2nd bottom-navigation tab (Spaces / 空间) in muse.ai's 390px mobile web UI.
+  static let mobileWebOpenSpacesTabJs: String = #"""
+  (() => {
+    try {
+      const winH = window.innerHeight || 760;
+      const winW = window.innerWidth || 390;
+      if (/^\/spaces\b/i.test(location.pathname)) {
+        return JSON.stringify({ ok: true, alreadyOnSpaces: true });
+      }
+      const isVis = (el) => {
+        if (!el || !el.isConnected) return false;
+        const r = el.getBoundingClientRect();
+        return r.width >= 18 && r.height >= 18;
+      };
+      // 1) Direct link/button with /spaces href or aria-label containing 空间 / Spaces
+      const direct = Array.from(document.querySelectorAll('a, button, [role="tab"], [role="button"]')).find((el) => {
+        if (!isVis(el)) return false;
+        const href = (el.getAttribute('href') || '').toLowerCase();
+        const lbl = ((el.getAttribute('aria-label') || el.getAttribute('title') || el.innerText || '') + '').trim();
+        return href === '/spaces' || href.startsWith('/spaces?') || /^(?:空间|Spaces)$/i.test(lbl);
+      });
+      if (direct) {
+        direct.click();
+        return JSON.stringify({ ok: true, method: 'direct' });
+      }
+      // 2) Bottom 6-icon nav bar on muse.ai mobile web: 2nd button from left (x ~ 16%..34%, y > winH - 96)
+      const bottomBtns = Array.from(document.querySelectorAll('a, button, [role="tab"], [role="button"]'))
+        .filter((el) => {
+          if (!isVis(el)) return false;
+          const r = el.getBoundingClientRect();
+          return r.top >= winH - 96 && r.bottom <= winH + 6 && r.width <= 96 && r.height <= 76 && r.left >= 0 && r.right <= winW + 4;
+        })
+        .sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+      if (bottomBtns.length >= 4) {
+        bottomBtns[1].click();
+        return JSON.stringify({ ok: true, method: 'bottom_nav_index_1', count: bottomBtns.length });
+      }
+      return JSON.stringify({ ok: false, count: bottomBtns.length });
+    } catch (err) {
+      return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
+    }
+  })();
+  """#
 }

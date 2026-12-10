@@ -408,6 +408,46 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
 }
 
 @MainActor
+private final class MobileMirrorView: NSObject, WKNavigationDelegate {
+  let accountId: String
+  let webView: WKWebView
+  var ready: Bool = false
+  var lastUsedMs: Int64 = nowMs()
+  var openedSpacesOnce: Bool = false
+
+  init(accountId: String, account: MuseAccountRecord, frame: NSRect) {
+    self.accountId = accountId
+    let uuid = UUID(uuidString: accountId) ?? UUID()
+    let store = WKWebsiteDataStore(forIdentifier: uuid)
+    if let proxyUrl = account.proxyUrl, let proxyCfg = makeProxyConfiguration(from: proxyUrl) {
+      store.proxyConfigurations = [proxyCfg]
+    } else {
+      store.proxyConfigurations = []
+    }
+    let cfg = WKWebViewConfiguration()
+    cfg.websiteDataStore = store
+    cfg.preferences.javaScriptCanOpenWindowsAutomatically = true
+    cfg.mediaTypesRequiringUserActionForPlayback = []
+    let ucc = WKUserContentController()
+    if let tz = account.timezone, !tz.isEmpty {
+      ucc.addUserScript(WKUserScript(source: MuseScripts.timezoneOverrideJs(tz), injectionTime: .atDocumentStart, forMainFrameOnly: false))
+    }
+    ucc.addUserScript(WKUserScript(source: MuseScripts.backgroundRafInitJs, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+    cfg.userContentController = ucc
+
+    self.webView = WKWebView(frame: frame, configuration: cfg)
+    super.init()
+    self.webView.navigationDelegate = self
+    self.webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.15.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+    self.webView.load(URLRequest(url: URL(string: "https://muse.ai/")!))
+  }
+
+  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    ready = true
+  }
+}
+
+@MainActor
 final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandlerWithReply, WKNavigationDelegate, WKUIDelegate, UNUserNotificationCenterDelegate {
   private var window: NSWindow!
   var mainWindow: NSWindow? { window }
@@ -456,6 +496,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   private var relayCleanupTask: Task<Void, Never>?
   private var childSpaceFrames: [String: [String: [String: Any]]] = [:]
   private var lastOpenedSpaceKey: [String: String] = [:]
+  private var mobileMirrorWindow: NSWindow?
+  private var mobileMirrorContainer: NSView?
+  private var mobileMirrorPool: [String: MobileMirrorView] = [:]
+  private var activeMobileMirrorAccountId: String?
   private var metaEmailProbedAtMs: [String: Int64] = [:]
   private var metaEmailProbeInflight: Set<String> = []
   private var coldSyncInflight: Bool = false
@@ -3810,6 +3854,120 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     }
   }
 
+  private func dispatchNativeWebViewScroll(_ webView: WKWebView, vx: Double, vy: Double, deltaY: Double) {
+    guard let win = webView.window else { return }
+    // Convert DOM deltaY (positive = scroll down) into macOS wheel delta (negative = scroll down)
+    let wheelPixels = Int32(max(-600, min(600, -deltaY)))
+    guard let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: wheelPixels, wheel2: 0, wheel3: 0) else { return }
+    let localY = webView.isFlipped ? CGFloat(vy) : (webView.bounds.height - CGFloat(vy))
+    let winPt = webView.convert(NSPoint(x: CGFloat(vx), y: localY), to: nil)
+    let screenPt = win.convertPoint(toScreen: winPt)
+    if let mainH = NSScreen.screens.first?.frame.height {
+      cg.location = CGPoint(x: screenPt.x, y: mainH - screenPt.y)
+    }
+    if let ev = NSEvent(cgEvent: cg) {
+      webView.scrollWheel(with: ev)
+    }
+  }
+
+  private func ensureMobileMirrorView(_ accId: String) async throws -> MobileMirrorView {
+    guard let acc = store.accounts.first(where: { $0.id == accId }) else {
+      throw AppError("账号不存在")
+    }
+    let mirrorW: CGFloat = 390
+    let mirrorH: CGFloat = 760
+    if mobileMirrorWindow == nil {
+      let win = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: mirrorW, height: mirrorH),
+        styleMask: [.borderless],
+        backing: .buffered,
+        defer: false
+      )
+      win.isOpaque = false
+      win.backgroundColor = .white
+      win.alphaValue = 0.01
+      win.ignoresMouseEvents = true
+      win.isExcludedFromWindowsMenu = true
+      win.hasShadow = false
+      win.collectionBehavior = [.canJoinAllSpaces, .ignoresCycle, .stationary]
+      let cv = NSView(frame: NSRect(x: 0, y: 0, width: mirrorW, height: mirrorH))
+      cv.wantsLayer = true
+      win.contentView = cv
+      win.orderBack(nil)
+      mobileMirrorWindow = win
+      mobileMirrorContainer = cv
+    }
+
+    let entry: MobileMirrorView
+    if let existing = mobileMirrorPool[accId] {
+      existing.lastUsedMs = nowMs()
+      entry = existing
+    } else {
+      if mobileMirrorPool.count >= 3,
+         let victim = mobileMirrorPool.values.filter({ $0.accountId != accId }).min(by: { $0.lastUsedMs < $1.lastUsedMs }) {
+        victim.webView.stopLoading()
+        victim.webView.removeFromSuperview()
+        mobileMirrorPool.removeValue(forKey: victim.accountId)
+      }
+      entry = MobileMirrorView(accountId: accId, account: acc, frame: NSRect(x: 0, y: 0, width: mirrorW, height: mirrorH))
+      mobileMirrorPool[accId] = entry
+      mobileMirrorContainer?.addSubview(entry.webView)
+    }
+
+    activeMobileMirrorAccountId = accId
+    for (id, mv) in mobileMirrorPool {
+      mv.webView.isHidden = (id != accId)
+    }
+    mobileMirrorWindow?.orderBack(nil)
+
+    if !entry.ready {
+      for _ in 0..<28 where !entry.ready {
+        try? await Task.sleep(nanoseconds: 250_000_000)
+      }
+      try? await Task.sleep(nanoseconds: 750_000_000)
+    }
+    return entry
+  }
+
+  private func captureMobileMirrorFrame(_ webView: WKWebView) async -> String? {
+    let bounds = webView.bounds
+    guard bounds.width >= 100, bounds.height >= 100 else { return nil }
+    webView.isHidden = false
+    webView.needsLayout = true
+    webView.needsDisplay = true
+    webView.layoutSubtreeIfNeeded()
+
+    let makeSnap = { (targetWidth: Int, quality: CGFloat) async -> Data? in
+      let cfg = WKSnapshotConfiguration()
+      cfg.rect = bounds
+      cfg.snapshotWidth = NSNumber(value: targetWidth)
+      cfg.afterScreenUpdates = true
+      guard let img = try? await webView.takeSnapshot(configuration: cfg),
+            let cgImg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+        return nil
+      }
+      let rep = NSBitmapImageRep(cgImage: cgImg)
+      return rep.representation(using: .jpeg, properties: [.compressionFactor: quality])
+    }
+
+    var jpegData = await makeSnap(780, 0.76)
+    if let d = jpegData, d.count < 8_000 {
+      _ = try? await webView.evaluateJavaScript(MuseScripts.foregroundResumeReflowJs)
+      try? await Task.sleep(nanoseconds: 550_000_000)
+      if let retried = await makeSnap(780, 0.76), retried.count > d.count {
+        jpegData = retried
+      }
+    }
+    if let d = jpegData, d.count > 165_000 {
+      if let smaller = await makeSnap(660, 0.60) { jpegData = smaller }
+    }
+    if let d = jpegData, d.count > 220_000 {
+      if let smaller = await makeSnap(540, 0.50) { jpegData = smaller }
+    }
+    guard let finalData = jpegData, !finalData.isEmpty else { return nil }
+    return "data:image/jpeg;base64,\(finalData.base64EncodedString())"
+  }
+
   private func readChatWithHydrationRetry(_ entry: WarmMuseView, maxAttempts: Int = 6) async -> [String: Any] {
     var lastObj: [String: Any] = [:]
     let tries = max(1, maxAttempts)
@@ -4330,6 +4488,82 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         guard !text.isEmpty else { return (false, nil, "消息不能为空") }
         _ = try await sendGroupMessage(groupId: gid, content: text, targetMembers: nil, autoChannels: nil)
         return (true, ["ok": true], nil)
+
+      case "relay.mobileMirror":
+        guard let accId = params["accountId"] as? String,
+              store.accounts.contains(where: { $0.id == accId }) else {
+          return (false, nil, "账号不存在")
+        }
+        let action = ((params["action"] as? String) ?? "refresh").lowercased()
+        let entry = try await ensureMobileMirrorView(accId)
+        let mw = Double(entry.webView.bounds.width)
+        let mh = Double(entry.webView.bounds.height)
+
+        switch action {
+        case "openspaces":
+          if !entry.openedSpacesOnce {
+            let clickRes = (try? await entry.webView.evaluateJavaScript(MuseScripts.mobileWebOpenSpacesTabJs)) as? String ?? "{}"
+            let obj = (try? JSONSerialization.jsonObject(with: Data(clickRes.utf8)) as? [String: Any]) ?? [:]
+            if (obj["ok"] as? Bool) == true {
+              entry.openedSpacesOnce = true
+              try? await Task.sleep(nanoseconds: 650_000_000)
+            } else {
+              // Retry once after hydration
+              try? await Task.sleep(nanoseconds: 700_000_000)
+              let retryRes = (try? await entry.webView.evaluateJavaScript(MuseScripts.mobileWebOpenSpacesTabJs)) as? String ?? "{}"
+              let retryObj = (try? JSONSerialization.jsonObject(with: Data(retryRes.utf8)) as? [String: Any]) ?? [:]
+              if (retryObj["ok"] as? Bool) == true {
+                entry.openedSpacesOnce = true
+                try? await Task.sleep(nanoseconds: 650_000_000)
+              }
+            }
+          }
+        case "tap":
+          let rx = max(0, min(1, (params["rx"] as? NSNumber)?.doubleValue ?? 0.5))
+          let ry = max(0, min(1, (params["ry"] as? NSNumber)?.doubleValue ?? 0.5))
+          let vx = rx * mw
+          let vy = ry * mh
+          dispatchNativeWebViewClick(entry.webView, vx: vx, vy: vy)
+          try? await Task.sleep(nanoseconds: 520_000_000)
+        case "scroll":
+          let rx = max(0, min(1, (params["rx"] as? NSNumber)?.doubleValue ?? 0.5))
+          let ry = max(0, min(1, (params["ry"] as? NSNumber)?.doubleValue ?? 0.5))
+          let dy = (params["deltaY"] as? NSNumber)?.doubleValue ?? 360
+          let vx = rx * mw
+          let vy = ry * mh
+          _ = try? await entry.webView.evaluateJavaScript(MuseScripts.buildRelayScrollSpaceJs(x: vx, y: vy, deltaY: dy))
+          dispatchNativeWebViewScroll(entry.webView, vx: vx, vy: vy, deltaY: dy)
+          try? await Task.sleep(nanoseconds: 240_000_000)
+        case "back":
+          if entry.webView.canGoBack {
+            entry.webView.goBack()
+            try? await Task.sleep(nanoseconds: 500_000_000)
+          } else {
+            _ = try? await entry.webView.evaluateJavaScript(MuseScripts.mobileWebOpenSpacesTabJs)
+            try? await Task.sleep(nanoseconds: 500_000_000)
+          }
+        case "reload":
+          entry.openedSpacesOnce = false
+          entry.webView.reload()
+          try? await Task.sleep(nanoseconds: 1_100_000_000)
+          _ = try? await entry.webView.evaluateJavaScript(MuseScripts.mobileWebOpenSpacesTabJs)
+          entry.openedSpacesOnce = true
+          try? await Task.sleep(nanoseconds: 650_000_000)
+        default:
+          break
+        }
+
+        let snap = await captureMobileMirrorFrame(entry.webView)
+        let title = (entry.webView.title ?? "Muse 空间").replacingOccurrences(of: " - Muse", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var data: [String: Any] = [
+          "accountId": accId,
+          "title": title.isEmpty ? "Muse 空间" : title,
+          "url": entry.webView.url?.absoluteString ?? "https://muse.ai/",
+          "width": Int(mw),
+          "height": Int(mh),
+        ]
+        if let snap { data["snapshotDataUrl"] = snap }
+        return (true, data, nil)
 
       case "relay.refreshQuota":
         for acc in store.accounts where warmPool[acc.id] != nil {

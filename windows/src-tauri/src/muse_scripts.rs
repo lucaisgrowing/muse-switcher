@@ -2903,14 +2903,24 @@ pub const RELAY_LIST_THREADS_JS: &str = r####"(() => {
     }
     for (const row of parsedRows) {
       if (row.kind) continue;
+      if (row.inDialogOrDrawer) {
+        const dlg = row.el.closest('[role="dialog"], [aria-modal="true"], [role="menu"], [role="listbox"]');
+        const dlgHead = dlg ? cleanLine((dlg.innerText || '').slice(0, 120)) : '';
+        if (SIDE_HEADING_RE.test(dlgHead) && !SPACE_HEADING_RE.test(dlgHead)) row.kind = 'side_chat';
+        else row.kind = 'space';
+        continue;
+      }
       if (mainRailLeft !== null) {
-        if (Math.abs(row.r.left - mainRailLeft) <= 44 && !row.inDialogOrDrawer) { row.kind = 'space'; continue; }
-        if (row.r.left > mainRailLeft + 56) { row.kind = 'side_chat'; continue; }
+        if (Math.abs(row.r.left - mainRailLeft) <= 48) { row.kind = 'space'; continue; }
+        if (row.r.left > mainRailLeft + 60) {
+          const st = colStats.get(row.colBucket);
+          row.kind = (st && st.side_chat > 0) ? 'side_chat' : 'space';
+          continue;
+        }
       }
       const st = colStats.get(row.colBucket);
-      if (st && st.space > 0 && st.side_chat === 0) row.kind = 'space';
-      else if (st && st.side_chat > 0 && st.space === 0) row.kind = 'side_chat';
-      else row.kind = 'side_chat';
+      if (st && st.side_chat > 0 && st.space === 0) row.kind = 'side_chat';
+      else row.kind = 'space';
     }
     parsedRows.sort((a, b) => (a.colBucket !== b.colBucket ? a.colBucket - b.colBucket : a.r.top - b.r.top));
 
