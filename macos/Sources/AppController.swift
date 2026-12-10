@@ -20,6 +20,16 @@ final class ShellWebView: WKWebView {
 }
 
 @MainActor
+private final class WeakSpaceBridgeHandler: NSObject, WKScriptMessageHandler {
+  weak var controller: AppController?
+  init(controller: AppController) { self.controller = controller }
+  func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+    guard message.name == "museSpaceBridge", let body = message.body as? [String: Any] else { return }
+    controller?.handleChildSpaceBridgeMessage(body)
+  }
+}
+
+@MainActor
 final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
   let accountId: String
   let webView: WKWebView
@@ -61,6 +71,8 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
     ucc.addUserScript(WKUserScript(source: MuseScripts.backgroundSuspendInitJs, injectionTime: .atDocumentStart, forMainFrameOnly: true))
     ucc.addUserScript(WKUserScript(source: MuseScripts.netHookInitJs, injectionTime: .atDocumentStart, forMainFrameOnly: true))
     ucc.addUserScript(WKUserScript(source: MuseScripts.runtimeInitJs, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    ucc.addUserScript(WKUserScript(source: MuseScripts.spaceChildFrameBridgeJs(accountId: accountId), injectionTime: .atDocumentEnd, forMainFrameOnly: false))
+    ucc.add(WeakSpaceBridgeHandler(controller: controller), name: "museSpaceBridge")
     cfg.userContentController = ucc
 
     self.webView = WKWebView(frame: frame, configuration: cfg)
@@ -442,6 +454,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   private var relayState: RelayState = RelayState.idle()
   private var relayActiveUntilMs: [String: Int64] = [:]
   private var relayCleanupTask: Task<Void, Never>?
+  private var latestChildSpaceData: [String: [String: Any]] = [:]
   private var metaEmailProbedAtMs: [String: Int64] = [:]
   private var metaEmailProbeInflight: Set<String> = []
   private var coldSyncInflight: Bool = false
@@ -3526,6 +3539,113 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     return entry
   }
 
+  func handleChildSpaceBridgeMessage(_ payload: [String: Any]) {
+    guard let accId = payload["accountId"] as? String, !accId.isEmpty else { return }
+    var enriched = payload
+    enriched["receivedAtMs"] = nowMs()
+    latestChildSpaceData[accId] = enriched
+  }
+
+  private func collectSpaceDetailPayload(
+    accId: String,
+    entry: WarmMuseView,
+    fallbackTitle: String?,
+    startedAtMs: Int64,
+    wantSnapshot: Bool,
+    maxWaitAttempts: Int
+  ) async -> [String: Any] {
+    var htmlObj: [String: Any] = [:]
+    var chosenChild: [String: Any]? = nil
+    let tries = max(1, maxWaitAttempts)
+
+    for attempt in 0..<tries {
+      let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayCaptureSpaceHtmlJs)) as? String ?? "{}"
+      htmlObj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
+      if let child = latestChildSpaceData[accId],
+         let recAt = child["receivedAtMs"] as? Int64,
+         recAt >= startedAtMs - 1500 {
+        let cTextLen = (child["textLen"] as? Int) ?? 0
+        let cHtmlLen = ((child["html"] as? String) ?? "").count
+        if cTextLen >= 10 || cHtmlLen >= 160 {
+          chosenChild = child
+          break
+        }
+      }
+      let mainTextLen = (htmlObj["textLen"] as? Int) ?? 0
+      let iframeCount = (htmlObj["iframeCount"] as? Int) ?? 0
+      if iframeCount == 0 && mainTextLen >= 30 && attempt >= 1 {
+        break
+      }
+      if iframeCount > 0 && mainTextLen >= 80 && attempt >= 5 {
+        break
+      }
+      if attempt < tries - 1 {
+        try? await Task.sleep(nanoseconds: 450_000_000)
+      }
+    }
+
+    // Re-check child frame one last time in case postMessage resolved during the last sleep
+    if chosenChild == nil,
+       let child = latestChildSpaceData[accId],
+       let recAt = child["receivedAtMs"] as? Int64,
+       recAt >= startedAtMs - 2000 {
+      let cTextLen = (child["textLen"] as? Int) ?? 0
+      let cHtmlLen = ((child["html"] as? String) ?? "").count
+      if cTextLen >= 6 || cHtmlLen >= 120 {
+        chosenChild = child
+      }
+    }
+
+    let viewRaw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayReadSectionViewJs)) as? String ?? "{}"
+    let viewObj = (try? JSONSerialization.jsonObject(with: Data(viewRaw.utf8)) as? [String: Any]) ?? [:]
+    let chatObj = await readChatWithHydrationRetry(entry, maxAttempts: 1)
+
+    let mainHtml = (htmlObj["html"] as? String) ?? ""
+    let mainCss = (htmlObj["css"] as? String) ?? ""
+    let mainSummary = (htmlObj["summaryText"] as? String) ?? ""
+    let childHtml = (chosenChild?["html"] as? String) ?? ""
+    let childCss = (chosenChild?["css"] as? String) ?? ""
+    let childSummary = (chosenChild?["summaryText"] as? String) ?? ""
+
+    let useChild = !childHtml.isEmpty
+    let finalHtml = useChild ? childHtml : mainHtml
+    let finalCss = useChild ? childCss : mainCss
+    let finalBg = useChild ? ((chosenChild?["bodyBg"] as? String) ?? "") : ((htmlObj["bodyBg"] as? String) ?? "")
+    let finalColor = useChild ? ((chosenChild?["bodyColor"] as? String) ?? "") : ((htmlObj["bodyColor"] as? String) ?? "")
+    let finalSummary = !childSummary.isEmpty ? childSummary : (!mainSummary.isEmpty ? mainSummary : ((viewObj["summaryText"] as? String) ?? ""))
+    let cropDict = (htmlObj["cropRect"] as? [String: Any]) ?? (viewObj["cropRect"] as? [String: Any])
+
+    var payload: [String: Any] = [
+      "accountId": accId,
+      "title": (fallbackTitle?.isEmpty == false ? fallbackTitle! : ((chosenChild?["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (viewObj["title"] as? String) ?? "空间")),
+      "url": (viewObj["url"] as? String) ?? (entry.webView.url?.absoluteString ?? "https://muse.ai/"),
+      "tabs": (viewObj["tabs"] as? [[String: Any]]) ?? [],
+      "items": (viewObj["items"] as? [[String: Any]]) ?? [],
+      "actions": (viewObj["actions"] as? [[String: Any]]) ?? [],
+      "summaryText": finalSummary,
+      "spaceHtml": finalHtml,
+      "spaceCss": finalCss,
+      "spaceBg": finalBg,
+      "spaceColor": finalColor,
+      "spaceSource": useChild ? "child_iframe" : ((htmlObj["sourceKind"] as? String) ?? "main"),
+      "hasIframe": ((htmlObj["iframeCount"] as? Int) ?? 0) > 0 || ((viewObj["hasIframe"] as? Bool) ?? false),
+      "hasCrossOriginIframe": (viewObj["hasCrossOriginIframe"] as? Bool) ?? false,
+      "hasComposer": (chatObj["hasComposer"] as? Bool) ?? false,
+      "isGenerating": (chatObj["isGenerating"] as? Bool) ?? false,
+      "messages": (chatObj["messages"] as? [[String: Any]]) ?? [],
+    ]
+    if let cropDict {
+      payload["cropRect"] = cropDict
+    }
+    if wantSnapshot || finalHtml.count < 80 {
+      if let snap = await captureSpaceSnapshot(entry.webView, cropRectDict: cropDict) {
+        payload["snapshotDataUrl"] = snap.dataUrl
+        payload["cropRect"] = snap.crop
+      }
+    }
+    return payload
+  }
+
   private func captureSpaceSnapshot(_ webView: WKWebView, cropRectDict: [String: Any]?) async -> (dataUrl: String, crop: [String: Double])? {
     let bounds = webView.bounds
     guard bounds.width >= 100, bounds.height >= 100 else { return nil }
@@ -3842,9 +3962,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         }
         let href = (params["href"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let label = (params["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let wantSnap = (params["wantSnapshot"] as? Bool) ?? false
         let entry = try await prepareAccountViewForRelay(accId)
         let hasTarget = (href?.isEmpty == false) || (label?.isEmpty == false)
+        let startedAt = nowMs()
         if hasTarget {
+          latestChildSpaceData.removeValue(forKey: accId)
           let clickJs = MuseScripts.buildRelayClickItemJs(href: href, label: label)
           var raw = (try? await entry.webView.evaluateJavaScript(clickJs)) as? String ?? "{}"
           var res = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
@@ -3862,32 +3985,18 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
              let host = u.host?.lowercased(), host == "muse.ai" || host.hasSuffix(".muse.ai") {
             entry.webView.load(URLRequest(url: u))
           }
-          try? await Task.sleep(nanoseconds: 1_050_000_000)
+          try? await Task.sleep(nanoseconds: 650_000_000)
         } else {
-          try? await Task.sleep(nanoseconds: 250_000_000)
+          try? await Task.sleep(nanoseconds: 200_000_000)
         }
-        let viewRaw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayReadSectionViewJs)) as? String ?? "{}"
-        let viewObj = (try? JSONSerialization.jsonObject(with: Data(viewRaw.utf8)) as? [String: Any]) ?? [:]
-        let snap = await captureSpaceSnapshot(entry.webView, cropRectDict: viewObj["cropRect"] as? [String: Any])
-        let chatObj = await readChatWithHydrationRetry(entry, maxAttempts: 2)
-        var payload: [String: Any] = [
-          "accountId": accId,
-          "title": (label?.isEmpty == false ? label! : ((viewObj["title"] as? String) ?? "空间")),
-          "url": (viewObj["url"] as? String) ?? (entry.webView.url?.absoluteString ?? "https://muse.ai/"),
-          "tabs": (viewObj["tabs"] as? [[String: Any]]) ?? [],
-          "items": (viewObj["items"] as? [[String: Any]]) ?? [],
-          "actions": (viewObj["actions"] as? [[String: Any]]) ?? [],
-          "summaryText": (viewObj["summaryText"] as? String) ?? "",
-          "hasIframe": (viewObj["hasIframe"] as? Bool) ?? false,
-          "hasCrossOriginIframe": (viewObj["hasCrossOriginIframe"] as? Bool) ?? false,
-          "hasComposer": (chatObj["hasComposer"] as? Bool) ?? false,
-          "isGenerating": (chatObj["isGenerating"] as? Bool) ?? false,
-          "messages": (chatObj["messages"] as? [[String: Any]]) ?? [],
-        ]
-        if let snap {
-          payload["snapshotDataUrl"] = snap.dataUrl
-          payload["cropRect"] = snap.crop
-        }
+        let payload = await collectSpaceDetailPayload(
+          accId: accId,
+          entry: entry,
+          fallbackTitle: label,
+          startedAtMs: startedAt,
+          wantSnapshot: wantSnap,
+          maxWaitAttempts: hasTarget ? 10 : 3
+        )
         return (true, payload, nil)
 
       case "relay.interactSpace":
@@ -3896,14 +4005,21 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           return (false, nil, "账号不存在")
         }
         let action = ((params["action"] as? String) ?? "refresh").lowercased()
+        let wantSnap = (params["wantSnapshot"] as? Bool) ?? (action == "tap" || action == "scroll" || action == "snapshot")
         let entry = try await prepareAccountViewForRelay(accId)
         let cropDict = params["cropRect"] as? [String: Any]
         let cx = (cropDict?["x"] as? NSNumber)?.doubleValue ?? 0
         let cy = (cropDict?["y"] as? NSNumber)?.doubleValue ?? 0
         let cw = (cropDict?["w"] as? NSNumber)?.doubleValue ?? Double(entry.webView.bounds.width)
         let ch = (cropDict?["h"] as? NSNumber)?.doubleValue ?? Double(entry.webView.bounds.height)
+        let startedAt = nowMs()
 
-        if action == "tap" {
+        if action == "clickact" {
+          let actId = (params["actId"] as? String) ?? ""
+          let actLabel = (params["label"] as? String) ?? ""
+          _ = try? await entry.webView.evaluateJavaScript(MuseScripts.buildRelayClickActJs(actId: actId, label: actLabel))
+          try? await Task.sleep(nanoseconds: 600_000_000)
+        } else if action == "tap" {
           let rx = max(0, min(1, (params["rx"] as? NSNumber)?.doubleValue ?? 0.5))
           let ry = max(0, min(1, (params["ry"] as? NSNumber)?.doubleValue ?? 0.5))
           let vx = cx + rx * cw
@@ -3924,29 +4040,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           try? await Task.sleep(nanoseconds: 250_000_000)
         }
 
-        let viewRaw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayReadSectionViewJs)) as? String ?? "{}"
-        let viewObj = (try? JSONSerialization.jsonObject(with: Data(viewRaw.utf8)) as? [String: Any]) ?? [:]
-        let snap = await captureSpaceSnapshot(entry.webView, cropRectDict: viewObj["cropRect"] as? [String: Any])
-        let chatObj = await readChatWithHydrationRetry(entry, maxAttempts: 1)
         let prevTitle = (params["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        var payload: [String: Any] = [
-          "accountId": accId,
-          "title": (prevTitle?.isEmpty == false ? prevTitle! : ((viewObj["title"] as? String) ?? "空间")),
-          "url": (viewObj["url"] as? String) ?? (entry.webView.url?.absoluteString ?? "https://muse.ai/"),
-          "tabs": (viewObj["tabs"] as? [[String: Any]]) ?? [],
-          "items": (viewObj["items"] as? [[String: Any]]) ?? [],
-          "actions": (viewObj["actions"] as? [[String: Any]]) ?? [],
-          "summaryText": (viewObj["summaryText"] as? String) ?? "",
-          "hasIframe": (viewObj["hasIframe"] as? Bool) ?? false,
-          "hasCrossOriginIframe": (viewObj["hasCrossOriginIframe"] as? Bool) ?? false,
-          "hasComposer": (chatObj["hasComposer"] as? Bool) ?? false,
-          "isGenerating": (chatObj["isGenerating"] as? Bool) ?? false,
-          "messages": (chatObj["messages"] as? [[String: Any]]) ?? [],
-        ]
-        if let snap {
-          payload["snapshotDataUrl"] = snap.dataUrl
-          payload["cropRect"] = snap.crop
-        }
+        let payload = await collectSpaceDetailPayload(
+          accId: accId,
+          entry: entry,
+          fallbackTitle: prevTitle,
+          startedAtMs: startedAt,
+          wantSnapshot: wantSnap,
+          maxWaitAttempts: action == "clickact" ? 5 : 3
+        )
         return (true, payload, nil)
 
       case "relay.selectThread":

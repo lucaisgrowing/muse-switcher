@@ -3274,3 +3274,172 @@ pub fn build_relay_scroll_space_js(x: f64, y: f64, delta_y: f64) -> String {
 }})();"####
   )
 }
+
+pub const RELAY_CAPTURE_SPACE_HTML_JS: &str = r####"(() => {
+  try {
+    const winW = window.innerWidth || 1000;
+    const winH = window.innerHeight || 800;
+    const isVis = (el, minW = 16, minH = 16) => {
+      if (!el || !el.isConnected) return false;
+      const r = el.getBoundingClientRect();
+      if (r.width < minW || r.height < minH) return false;
+      try {
+        const st = getComputedStyle(el);
+        if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) < 0.05) return false;
+      } catch (_) {}
+      return true;
+    };
+    const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+
+    let iframeCount = 0;
+    let sameOriginIframe = null;
+    for (const f of Array.from(document.querySelectorAll('iframe')).filter((el) => isVis(el, 180, 140))) {
+      iframeCount++;
+      try {
+        if (f.contentDocument && f.contentDocument.body && (f.contentDocument.body.innerText || '').trim().length > 10) {
+          sameOriginIframe = f;
+        }
+      } catch (_) {}
+    }
+
+    let leftRailRight = 0;
+    for (const el of document.querySelectorAll('aside, nav, [role="navigation"], body > div, #__next > div, div')) {
+      if (!isVis(el, 36, Math.round(winH * 0.55))) continue;
+      const r = el.getBoundingClientRect();
+      if (r.left <= 12 && r.right >= 40 && r.right <= Math.min(300, winW * 0.34) && r.height >= winH * 0.58) {
+        if (el.querySelectorAll('a, button, [role="button"], svg').length >= 3) {
+          leftRailRight = Math.max(leftRailRight, Math.round(r.right));
+        }
+      }
+    }
+
+    const collectCssFromDoc = (doc) => {
+      const chunks = [];
+      let total = 0;
+      const MAX_CSS = 46000;
+      for (const st of doc.querySelectorAll('style')) {
+        const t = (st.textContent || '').trim();
+        if (!t) continue;
+        if (total + t.length > MAX_CSS) { chunks.push(t.slice(0, MAX_CSS - total)); break; }
+        chunks.push(t);
+        total += t.length;
+      }
+      if (total < MAX_CSS) {
+        try {
+          for (const sheet of Array.from(doc.styleSheets || [])) {
+            if (sheet.ownerNode && sheet.ownerNode.tagName === 'STYLE') continue;
+            try {
+              const rules = Array.from(sheet.cssRules || []).map((r) => r.cssText).join('\n');
+              if (!rules) continue;
+              if (total + rules.length > MAX_CSS) { chunks.push(rules.slice(0, MAX_CSS - total)); break; }
+              chunks.push(rules);
+              total += rules.length;
+            } catch (_) {}
+          }
+        } catch (_) {}
+      }
+      return chunks.join('\n');
+    };
+
+    let sourceDoc = document;
+    let targetRoot = null;
+    let sourceKind = 'main';
+    if (sameOriginIframe && sameOriginIframe.contentDocument && sameOriginIframe.contentDocument.body) {
+      sourceDoc = sameOriginIframe.contentDocument;
+      targetRoot = sourceDoc.body;
+      sourceKind = 'same_origin_iframe';
+    } else {
+      const mainEl = document.querySelector('main, [role="main"]');
+      if (mainEl && isVis(mainEl, 240, 200) && mainEl.getBoundingClientRect().left >= Math.max(0, leftRailRight - 12)) {
+        targetRoot = mainEl;
+      } else {
+        const cands = Array.from(document.querySelectorAll('main, [role="main"], section, div'))
+          .filter((el) => {
+            if (!isVis(el, 260, Math.round(winH * 0.45))) return false;
+            const r = el.getBoundingClientRect();
+            return r.left >= Math.max(36, leftRailRight - 10) && r.width >= winW * 0.42 && r.height >= winH * 0.45;
+          })
+          .sort((a, b) => (b.getBoundingClientRect().width * b.getBoundingClientRect().height) - (a.getBoundingClientRect().width * a.getBoundingClientRect().height));
+        targetRoot = cands[0] || mainEl || document.body;
+      }
+    }
+
+    let html = '', css = '', textLen = 0, summaryText = '', bodyBg = '', bodyColor = '';
+    if (targetRoot) {
+      let idx = 0;
+      for (const el of targetRoot.querySelectorAll('a, button, [role="button"], [role="tab"], [role="menuitem"], [role="switch"], input[type="checkbox"], input[type="radio"], summary, [tabindex="0"]')) {
+        if (sourceKind === 'main' && leftRailRight > 0 && el.getBoundingClientRect().right <= leftRailRight + 4) continue;
+        el.setAttribute('data-muse-act-id', 'mf_' + (idx++));
+      }
+      const clone = targetRoot.cloneNode(true);
+      for (const bad of clone.querySelectorAll('script, noscript, template, iframe, object, embed')) bad.remove();
+      if (targetRoot === document.body) {
+        for (const nav of clone.querySelectorAll('aside, nav, [role="navigation"]')) nav.remove();
+      }
+      for (const el of clone.querySelectorAll('*')) {
+        for (const attr of Array.from(el.attributes || [])) {
+          if (/^on/i.test(attr.name)) el.removeAttribute(attr.name);
+        }
+      }
+      const rawText = (targetRoot.innerText || '').trim();
+      textLen = rawText.length;
+      summaryText = rawText.split(/\r?\n/).map(clean).filter((l) => l.length >= 2).slice(0, 32).join('\n').slice(0, 1800);
+      html = (clone.innerHTML || '').trim().slice(0, 115000);
+      css = collectCssFromDoc(sourceDoc);
+      try {
+        bodyBg = getComputedStyle(targetRoot).backgroundColor || getComputedStyle(sourceDoc.body).backgroundColor || '';
+        bodyColor = getComputedStyle(targetRoot).color || getComputedStyle(sourceDoc.body).color || '';
+      } catch (_) {}
+    }
+
+    return JSON.stringify({
+      ok: true,
+      sourceKind,
+      iframeCount,
+      leftRailRight,
+      textLen,
+      html,
+      css,
+      bodyBg,
+      bodyColor,
+      summaryText,
+      url: location.href,
+    });
+  } catch (err) {
+    return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
+  }
+})();"####;
+
+pub fn build_relay_click_act_js(act_id: &str, label: &str) -> String {
+  let id_json = serde_json::to_string(act_id).unwrap_or_else(|_| "\"\"".into());
+  let lbl_json = serde_json::to_string(label).unwrap_or_else(|_| "\"\"".into());
+  format!(
+    r####"(() => {{
+  try {{
+    const actId = {id_json}.trim();
+    const label = {lbl_json}.trim().toLowerCase();
+    const tryDoc = (doc) => {{
+      if (!doc) return false;
+      let hit = actId ? doc.querySelector('[data-muse-act-id="' + actId.replace(/"/g, '') + '"]') : null;
+      if (!hit && label) {{
+        const els = Array.from(doc.querySelectorAll('a, button, [role="button"], [role="tab"], [role="switch"], label'));
+        hit = els.find((el) => String(el.innerText || el.getAttribute('aria-label') || '').trim().toLowerCase() === label)
+          || els.find((el) => String(el.innerText || el.getAttribute('aria-label') || '').trim().toLowerCase().includes(label));
+      }}
+      if (!hit) return false;
+      const toggle = hit.matches('input[type="checkbox"], [role="switch"]') ? hit : hit.querySelector('input[type="checkbox"], [role="switch"]');
+      if (toggle) toggle.click();
+      else hit.click();
+      return true;
+    }};
+    if (tryDoc(document)) return JSON.stringify({{ ok: true, method: 'main_act' }});
+    for (const f of document.querySelectorAll('iframe')) {{
+      try {{ if (tryDoc(f.contentDocument)) return JSON.stringify({{ ok: true, method: 'same_origin_iframe_act' }}); }} catch (_) {{}}
+    }}
+    return JSON.stringify({{ ok: false, error: '未找到对应交互元素' }});
+  }} catch (err) {{
+    return JSON.stringify({{ ok: false, error: String(err && (err.message || err)) }});
+  }}
+}})();"####
+  )
+}

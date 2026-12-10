@@ -3483,9 +3483,22 @@ impl AppManager {
               }
             }
           }
-          tokio::time::sleep(Duration::from_millis(1050)).await;
+          tokio::time::sleep(Duration::from_millis(700)).await;
         } else {
-          tokio::time::sleep(Duration::from_millis(250)).await;
+          tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let mut html_obj = json!({});
+        for attempt in 0..8 {
+          if let Some(o) = Self::eval_json(&wv, muse_scripts::RELAY_CAPTURE_SPACE_HTML_JS).await {
+            html_obj = o;
+            let tlen = html_obj.get("textLen").and_then(|v| v.as_u64()).unwrap_or(0);
+            if tlen >= 25 && attempt >= 1 {
+              break;
+            }
+          }
+          if attempt < 7 {
+            tokio::time::sleep(Duration::from_millis(450)).await;
+          }
         }
         let view_obj = Self::eval_json(&wv, muse_scripts::RELAY_READ_SECTION_VIEW_JS)
           .await
@@ -3497,6 +3510,12 @@ impl AppManager {
         let title_str = label_txt
           .or_else(|| view_obj.get("title").and_then(|v| v.as_str()))
           .unwrap_or("空间");
+        let summary_str = html_obj
+          .get("summaryText")
+          .and_then(|v| v.as_str())
+          .filter(|s| !s.is_empty())
+          .or_else(|| view_obj.get("summaryText").and_then(|v| v.as_str()))
+          .unwrap_or("");
         Ok(json!({
           "accountId": acc_id,
           "title": title_str,
@@ -3504,7 +3523,12 @@ impl AppManager {
           "tabs": view_obj.get("tabs").cloned().unwrap_or_else(|| json!([])),
           "items": view_obj.get("items").cloned().unwrap_or_else(|| json!([])),
           "actions": view_obj.get("actions").cloned().unwrap_or_else(|| json!([])),
-          "summaryText": view_obj.get("summaryText").and_then(|v| v.as_str()).unwrap_or(""),
+          "summaryText": summary_str,
+          "spaceHtml": html_obj.get("html").and_then(|v| v.as_str()).unwrap_or(""),
+          "spaceCss": html_obj.get("css").and_then(|v| v.as_str()).unwrap_or(""),
+          "spaceBg": html_obj.get("bodyBg").and_then(|v| v.as_str()).unwrap_or(""),
+          "spaceColor": html_obj.get("bodyColor").and_then(|v| v.as_str()).unwrap_or(""),
+          "spaceSource": html_obj.get("sourceKind").and_then(|v| v.as_str()).unwrap_or("main"),
           "hasIframe": view_obj.get("hasIframe").and_then(|v| v.as_bool()).unwrap_or(false),
           "hasCrossOriginIframe": view_obj.get("hasCrossOriginIframe").and_then(|v| v.as_bool()).unwrap_or(false),
           "cropRect": view_obj.get("cropRect").cloned().unwrap_or(serde_json::Value::Null),
@@ -3524,7 +3548,13 @@ impl AppManager {
         let cy = crop.and_then(|c| c.get("y")).and_then(|v| v.as_f64()).unwrap_or(0.0);
         let cw = crop.and_then(|c| c.get("w")).and_then(|v| v.as_f64()).unwrap_or(900.0);
         let ch = crop.and_then(|c| c.get("h")).and_then(|v| v.as_f64()).unwrap_or(700.0);
-        if action == "tap" {
+        if action == "clickact" {
+          let act_id = params.get("actId").and_then(|v| v.as_str()).unwrap_or("");
+          let act_lbl = params.get("label").and_then(|v| v.as_str()).unwrap_or("");
+          let js = muse_scripts::build_relay_click_act_js(act_id, act_lbl);
+          let _ = Self::eval_json(&wv, &js).await;
+          tokio::time::sleep(Duration::from_millis(600)).await;
+        } else if action == "tap" {
           let rx = params.get("rx").and_then(|v| v.as_f64()).unwrap_or(0.5).clamp(0.0, 1.0);
           let ry = params.get("ry").and_then(|v| v.as_f64()).unwrap_or(0.5).clamp(0.0, 1.0);
           let js = muse_scripts::build_relay_tap_point_js(cx + rx * cw, cy + ry * ch);
@@ -3538,6 +3568,9 @@ impl AppManager {
         } else {
           tokio::time::sleep(Duration::from_millis(250)).await;
         }
+        let html_obj = Self::eval_json(&wv, muse_scripts::RELAY_CAPTURE_SPACE_HTML_JS)
+          .await
+          .unwrap_or_else(|| json!({}));
         let view_obj = Self::eval_json(&wv, muse_scripts::RELAY_READ_SECTION_VIEW_JS)
           .await
           .unwrap_or_else(|| json!({}));
@@ -3551,6 +3584,12 @@ impl AppManager {
           .filter(|s| !s.trim().is_empty())
           .or_else(|| view_obj.get("title").and_then(|v| v.as_str()))
           .unwrap_or("空间");
+        let summary_str = html_obj
+          .get("summaryText")
+          .and_then(|v| v.as_str())
+          .filter(|s| !s.is_empty())
+          .or_else(|| view_obj.get("summaryText").and_then(|v| v.as_str()))
+          .unwrap_or("");
         Ok(json!({
           "accountId": acc_id,
           "title": title_str,
@@ -3558,7 +3597,12 @@ impl AppManager {
           "tabs": view_obj.get("tabs").cloned().unwrap_or_else(|| json!([])),
           "items": view_obj.get("items").cloned().unwrap_or_else(|| json!([])),
           "actions": view_obj.get("actions").cloned().unwrap_or_else(|| json!([])),
-          "summaryText": view_obj.get("summaryText").and_then(|v| v.as_str()).unwrap_or(""),
+          "summaryText": summary_str,
+          "spaceHtml": html_obj.get("html").and_then(|v| v.as_str()).unwrap_or(""),
+          "spaceCss": html_obj.get("css").and_then(|v| v.as_str()).unwrap_or(""),
+          "spaceBg": html_obj.get("bodyBg").and_then(|v| v.as_str()).unwrap_or(""),
+          "spaceColor": html_obj.get("bodyColor").and_then(|v| v.as_str()).unwrap_or(""),
+          "spaceSource": html_obj.get("sourceKind").and_then(|v| v.as_str()).unwrap_or("main"),
           "hasIframe": view_obj.get("hasIframe").and_then(|v| v.as_bool()).unwrap_or(false),
           "hasCrossOriginIframe": view_obj.get("hasCrossOriginIframe").and_then(|v| v.as_bool()).unwrap_or(false),
           "cropRect": view_obj.get("cropRect").cloned().unwrap_or(serde_json::Value::Null),
