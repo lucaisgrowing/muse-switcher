@@ -71,8 +71,8 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
     ucc.addUserScript(WKUserScript(source: MuseScripts.backgroundSuspendInitJs, injectionTime: .atDocumentStart, forMainFrameOnly: true))
     ucc.addUserScript(WKUserScript(source: MuseScripts.netHookInitJs, injectionTime: .atDocumentStart, forMainFrameOnly: true))
     ucc.addUserScript(WKUserScript(source: MuseScripts.runtimeInitJs, injectionTime: .atDocumentStart, forMainFrameOnly: true))
-    ucc.addUserScript(WKUserScript(source: MuseScripts.spaceChildFrameBridgeJs(accountId: accountId), injectionTime: .atDocumentEnd, forMainFrameOnly: false))
-    ucc.add(WeakSpaceBridgeHandler(controller: controller), name: "museSpaceBridge")
+    ucc.addUserScript(WKUserScript(source: MuseScripts.spaceChildFrameBridgeJs(accountId: accountId), injectionTime: .atDocumentEnd, forMainFrameOnly: false, in: .defaultClient))
+    ucc.add(WeakSpaceBridgeHandler(controller: controller), contentWorld: .defaultClient, name: "museSpaceBridge")
     cfg.userContentController = ucc
 
     self.webView = WKWebView(frame: frame, configuration: cfg)
@@ -454,7 +454,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   private var relayState: RelayState = RelayState.idle()
   private var relayActiveUntilMs: [String: Int64] = [:]
   private var relayCleanupTask: Task<Void, Never>?
-  private var latestChildSpaceData: [String: [String: Any]] = [:]
+  private var childSpaceFrames: [String: [String: [String: Any]]] = [:]
+  private var lastOpenedSpaceKey: [String: String] = [:]
   private var metaEmailProbedAtMs: [String: Int64] = [:]
   private var metaEmailProbeInflight: Set<String> = []
   private var coldSyncInflight: Bool = false
@@ -3541,9 +3542,43 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
   func handleChildSpaceBridgeMessage(_ payload: [String: Any]) {
     guard let accId = payload["accountId"] as? String, !accId.isEmpty else { return }
+    let w = (payload["frameW"] as? Int) ?? (payload["frameW"] as? NSNumber)?.intValue ?? 0
+    let h = (payload["frameH"] as? Int) ?? (payload["frameH"] as? NSNumber)?.intValue ?? 0
+    if w > 0 && h > 0 && (w < 180 || h < 140) { return }
+    let frameKey = ((payload["frameKey"] as? String) ?? (payload["url"] as? String) ?? "frame").trimmingCharacters(in: .whitespacesAndNewlines)
     var enriched = payload
     enriched["receivedAtMs"] = nowMs()
-    latestChildSpaceData[accId] = enriched
+    var bucket = childSpaceFrames[accId] ?? [:]
+    bucket[frameKey.isEmpty ? "frame" : frameKey] = enriched
+    if bucket.count > 12 {
+      let oldest = bucket.min { (($0.value["receivedAtMs"] as? Int64) ?? 0) < (($1.value["receivedAtMs"] as? Int64) ?? 0) }
+      if let k = oldest?.key { bucket.removeValue(forKey: k) }
+    }
+    childSpaceFrames[accId] = bucket
+  }
+
+  private func bestChildSpaceFrame(accId: String, minReceivedAtMs: Int64) -> [String: Any]? {
+    guard let bucket = childSpaceFrames[accId], !bucket.isEmpty else { return nil }
+    var best: [String: Any]? = nil
+    var bestScore: Double = -1
+    for (_, item) in bucket {
+      let recAt = (item["receivedAtMs"] as? Int64) ?? 0
+      if recAt < minReceivedAtMs { continue }
+      let htmlLen = ((item["html"] as? String) ?? "").count
+      let textLen = (item["visibleTextLen"] as? Int) ?? (item["textLen"] as? Int) ?? 0
+      let hasVisual = (item["hasVisual"] as? Bool) ?? false
+      if textLen < 6 && !hasVisual && htmlLen < 140 { continue }
+      let fw = Double((item["frameW"] as? Int) ?? (item["frameW"] as? NSNumber)?.intValue ?? 400)
+      let fh = Double((item["frameH"] as? Int) ?? (item["frameH"] as? NSNumber)?.intValue ?? 400)
+      let areaScore = min(fw * fh, 1_500_000) / 10_000.0
+      let contentScore = Double(min(textLen, 4000)) * 0.25 + (hasVisual ? 80.0 : 0.0) + Double(min(htmlLen, 40000)) * 0.004
+      let score = areaScore + contentScore
+      if score > bestScore {
+        bestScore = score
+        best = item
+      }
+    }
+    return best
   }
 
   private func collectSpaceDetailPayload(
@@ -3557,51 +3592,41 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     var htmlObj: [String: Any] = [:]
     var chosenChild: [String: Any]? = nil
     let tries = max(1, maxWaitAttempts)
+    let minRecAt = startedAtMs - 2500
 
     for attempt in 0..<tries {
       let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayCaptureSpaceHtmlJs)) as? String ?? "{}"
       htmlObj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
-      if let child = latestChildSpaceData[accId],
-         let recAt = child["receivedAtMs"] as? Int64,
-         recAt >= startedAtMs - 1500 {
-        let cTextLen = (child["textLen"] as? Int) ?? 0
-        let cHtmlLen = ((child["html"] as? String) ?? "").count
-        if cTextLen >= 10 || cHtmlLen >= 160 {
-          chosenChild = child
-          break
-        }
+      if let child = bestChildSpaceFrame(accId: accId, minReceivedAtMs: minRecAt) {
+        chosenChild = child
+        break
+      }
+      let srcdocHtml = (htmlObj["srcdocHtml"] as? String) ?? ""
+      if srcdocHtml.count >= 120 && attempt >= 1 {
+        break
       }
       let mainVisLen = (htmlObj["visibleTextLen"] as? Int) ?? (htmlObj["textLen"] as? Int) ?? 0
       let mainHasVisual = (htmlObj["hasVisual"] as? Bool) ?? false
+      let mainIsChatLike = (htmlObj["isChatLike"] as? Bool) ?? false
       let mainSource = (htmlObj["sourceKind"] as? String) ?? "main"
       let iframeCount = (htmlObj["iframeCount"] as? Int) ?? 0
       if mainSource == "child_iframe" && (mainVisLen >= 10 || mainHasVisual) {
         break
       }
-      if iframeCount == 0 && (mainVisLen >= 40 || (mainVisLen >= 12 && mainHasVisual)) && attempt >= 2 {
+      if iframeCount == 0 && !mainIsChatLike && (mainVisLen >= 40 || (mainVisLen >= 12 && mainHasVisual)) && attempt >= 2 {
         break
       }
-      if iframeCount > 0 && mainVisLen >= 80 && attempt >= 6 {
-        break
-      }
-      if attempt == 2 {
+      if attempt == 2 || attempt == 5 {
         _ = try? await entry.webView.evaluateJavaScript(MuseScripts.foregroundResumeReflowJs)
       }
       if attempt < tries - 1 {
-        try? await Task.sleep(nanoseconds: 450_000_000)
+        try? await Task.sleep(nanoseconds: 480_000_000)
       }
     }
 
-    // Re-check child frame one last time in case postMessage resolved during the last sleep
-    if chosenChild == nil,
-       let child = latestChildSpaceData[accId],
-       let recAt = child["receivedAtMs"] as? Int64,
-       recAt >= startedAtMs - 2000 {
-      let cTextLen = (child["visibleTextLen"] as? Int) ?? (child["textLen"] as? Int) ?? 0
-      let cHtmlLen = ((child["html"] as? String) ?? "").count
-      if cTextLen >= 6 || cHtmlLen >= 120 {
-        chosenChild = child
-      }
+    // Re-check child frame one last time (including slightly older cached frame if same Space didn't reload)
+    if chosenChild == nil {
+      chosenChild = bestChildSpaceFrame(accId: accId, minReceivedAtMs: startedAtMs - 15_000)
     }
 
     let viewRaw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayReadSectionViewJs)) as? String ?? "{}"
@@ -3616,7 +3641,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     let mainHtmlTheme = (htmlObj["htmlTheme"] as? String) ?? ""
     let mainHtmlStyle = (htmlObj["htmlStyle"] as? String) ?? ""
     let mainVisTextLen = (htmlObj["visibleTextLen"] as? Int) ?? (htmlObj["textLen"] as? Int) ?? 0
+    let mainIsChatLike = (htmlObj["isChatLike"] as? Bool) ?? false
     let mainSummary = (htmlObj["summaryText"] as? String) ?? ""
+    let srcdocHtml = (htmlObj["srcdocHtml"] as? String) ?? ""
 
     let childHtml = (chosenChild?["html"] as? String) ?? ""
     let childCss = (chosenChild?["css"] as? String) ?? ""
@@ -3629,14 +3656,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     let childSummary = (chosenChild?["summaryText"] as? String) ?? ""
 
     let useChild = !childHtml.isEmpty
-    let finalHtml = useChild ? childHtml : mainHtml
-    let finalCss = useChild ? childCss : mainCss
-    let finalLinks = useChild ? childLinks : mainLinks
+    let useSrcdoc = !useChild && srcdocHtml.count >= 120
+    let finalHtml = useChild ? childHtml : (useSrcdoc ? srcdocHtml : (mainIsChatLike ? "" : mainHtml))
+    let finalCss = useChild ? childCss : (useSrcdoc ? "" : mainCss)
+    let finalLinks = useChild ? childLinks : (useSrcdoc ? [] : mainLinks)
     let finalBaseUrl = useChild ? childBaseUrl : mainBaseUrl
-    let finalHtmlClass = useChild ? childHtmlClass : mainHtmlClass
-    let finalHtmlTheme = useChild ? childHtmlTheme : mainHtmlTheme
-    let finalHtmlStyle = useChild ? childHtmlStyle : mainHtmlStyle
-    let finalVisTextLen = useChild ? childVisTextLen : mainVisTextLen
+    let finalHtmlClass = useChild ? childHtmlClass : (useSrcdoc ? "" : mainHtmlClass)
+    let finalHtmlTheme = useChild ? childHtmlTheme : (useSrcdoc ? "" : mainHtmlTheme)
+    let finalHtmlStyle = useChild ? childHtmlStyle : (useSrcdoc ? "" : mainHtmlStyle)
+    let finalVisTextLen = useChild ? childVisTextLen : (useSrcdoc ? srcdocHtml.count : (mainIsChatLike ? 0 : mainVisTextLen))
     let finalBg = useChild ? ((chosenChild?["bodyBg"] as? String) ?? "") : ((htmlObj["bodyBg"] as? String) ?? "")
     let finalColor = useChild ? ((chosenChild?["bodyColor"] as? String) ?? "") : ((htmlObj["bodyColor"] as? String) ?? "")
     let finalSummary = !childSummary.isEmpty ? childSummary : (!mainSummary.isEmpty ? mainSummary : ((viewObj["summaryText"] as? String) ?? ""))
@@ -3657,15 +3685,23 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       "spaceHtmlClass": finalHtmlClass,
       "spaceHtmlTheme": finalHtmlTheme,
       "spaceHtmlStyle": finalHtmlStyle,
+      "spaceIsFullDoc": useSrcdoc,
       "visibleTextLen": finalVisTextLen,
       "spaceBg": finalBg,
       "spaceColor": finalColor,
-      "spaceSource": useChild ? "child_iframe" : ((htmlObj["sourceKind"] as? String) ?? "main"),
+      "spaceSource": useChild ? "child_iframe" : (useSrcdoc ? "srcdoc_iframe" : ((htmlObj["sourceKind"] as? String) ?? "main")),
       "hasIframe": ((htmlObj["iframeCount"] as? Int) ?? 0) > 0 || ((viewObj["hasIframe"] as? Bool) ?? false),
       "hasCrossOriginIframe": (viewObj["hasCrossOriginIframe"] as? Bool) ?? false,
       "hasComposer": (chatObj["hasComposer"] as? Bool) ?? false,
       "isGenerating": (chatObj["isGenerating"] as? Bool) ?? false,
       "messages": (chatObj["messages"] as? [[String: Any]]) ?? [],
+      "diag": [
+        "iframeCount": (htmlObj["iframeCount"] as? Int) ?? 0,
+        "childFrames": childSpaceFrames[accId]?.count ?? 0,
+        "hasSrcdoc": useSrcdoc,
+        "mainIsChatLike": mainIsChatLike,
+        "source": useChild ? "child_iframe" : (useSrcdoc ? "srcdoc_iframe" : ((htmlObj["sourceKind"] as? String) ?? "main")),
+      ],
     ]
     if let cropDict {
       payload["cropRect"] = cropDict
@@ -4015,8 +4051,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         let hasTarget = (href?.isEmpty == false) || (label?.isEmpty == false)
         let startedAt = nowMs()
         if hasTarget {
-          latestChildSpaceData.removeValue(forKey: accId)
-          _ = try? await entry.webView.evaluateJavaScript("window.__museClearChildSpaces && window.__museClearChildSpaces();")
+          let targetKey = "\(href ?? "")|\(label ?? "")"
+          if lastOpenedSpaceKey[accId] != targetKey {
+            childSpaceFrames.removeValue(forKey: accId)
+            lastOpenedSpaceKey[accId] = targetKey
+            _ = try? await entry.webView.evaluateJavaScript("window.__museClearChildSpaces && window.__museClearChildSpaces();")
+          }
           let clickJs = MuseScripts.buildRelayClickItemJs(href: href, label: label)
           var raw = (try? await entry.webView.evaluateJavaScript(clickJs)) as? String ?? "{}"
           var res = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
@@ -4044,7 +4084,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           fallbackTitle: label,
           startedAtMs: startedAt,
           wantSnapshot: wantSnap,
-          maxWaitAttempts: hasTarget ? 10 : 3
+          maxWaitAttempts: hasTarget ? 12 : 4
         )
         return (true, payload, nil)
 

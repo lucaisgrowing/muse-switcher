@@ -3734,6 +3734,9 @@ enum MuseScripts {
         const captureAndPost = () => {
           try {
             if (!document.body) return;
+            const fw = window.innerWidth || 0;
+            const fh = window.innerHeight || 0;
+            if (fw > 0 && fh > 0 && (fw < 180 || fh < 140)) return;
             const bridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.museSpaceBridge;
 
             // Mark hidden / sr-only elements and snapshot readable canvases on live DOM before cloning
@@ -3826,6 +3829,9 @@ enum MuseScripts {
 
             const payload = {
               accountId: ACC_ID,
+              frameKey: (location.href && location.href !== 'about:blank' && location.href !== 'about:srcdoc') ? location.href : ('srcdoc_' + (document.title || fw + 'x' + fh)),
+              frameW: fw,
+              frameH: fh,
               url: location.href,
               baseUrl: location.href,
               title,
@@ -3864,6 +3870,9 @@ enum MuseScripts {
             if (!d || typeof d !== 'object') return;
             if (d.type === '__muse_space_capture__') {
               captureAndPost();
+              for (const nf of document.querySelectorAll('iframe')) {
+                try { nf.contentWindow && nf.contentWindow.postMessage({ type: '__muse_space_capture__' }, '*'); } catch (_) {}
+              }
             } else if (d.type === '__muse_space_act__') {
               const actId = String(d.actId || '');
               const label = String(d.label || '').trim().toLowerCase();
@@ -3878,6 +3887,10 @@ enum MuseScripts {
                 if (toggle) toggle.click();
                 else hit.click();
                 scheduleCapture(420);
+              } else {
+                for (const nf of document.querySelectorAll('iframe')) {
+                  try { nf.contentWindow && nf.contentWindow.postMessage(d, '*'); } catch (_) {}
+                }
               }
             }
           } catch (_) {}
@@ -3934,11 +3947,25 @@ enum MuseScripts {
       };
       const clean = (s) => String(s || '').replace(/\[\[hatch_widget:[^\]]+\]\]/gi, '').replace(/\s+/g, ' ').trim();
 
-      // 1) Broadcast capture trigger to ALL visible child iframes
+      // 1) Collect ALL visible iframes (including inside Shadow DOMs!) & broadcast capture trigger
+      const findAllIframes = (rootNode) => {
+        const found = [];
+        const walk = (node) => {
+          if (!node || !node.querySelectorAll) return;
+          for (const f of node.querySelectorAll('iframe')) found.push(f);
+          for (const el of node.querySelectorAll('*')) {
+            if (el.shadowRoot) walk(el.shadowRoot);
+          }
+        };
+        walk(rootNode);
+        return found;
+      };
+
       let iframeCount = 0;
       let sameOriginIframe = null;
       let primaryIframeRect = null;
-      const visibleIframes = Array.from(document.querySelectorAll('iframe')).filter((el) => isVis(el, 160, 120));
+      let srcdocHtml = '';
+      const visibleIframes = findAllIframes(document).filter((el) => isVis(el, 160, 120));
       for (let i = 0; i < visibleIframes.length; i++) {
         const f = visibleIframes[i];
         f.setAttribute('data-muse-frame-slot', String(i));
@@ -3951,6 +3978,8 @@ enum MuseScripts {
             w: Math.max(120, Math.round(Math.min(winW - Math.max(0, fr.left), fr.width))),
             h: Math.max(120, Math.round(Math.min(winH - Math.max(0, fr.top), fr.height))),
           };
+          const sd = (f.getAttribute('srcdoc') || '').trim();
+          if (sd.length >= 120) srcdocHtml = sd.slice(0, 220000);
         }
         try { f.contentWindow && f.contentWindow.postMessage({ type: '__muse_space_capture__' }, '*'); } catch (_) {}
         try {
@@ -4039,22 +4068,31 @@ enum MuseScripts {
         targetRoot = sourceDoc.body;
         sourceKind = 'same_origin_iframe';
       } else {
-        const mainEl = document.querySelector('main, [role="main"]');
-        if (mainEl && isVis(mainEl, 240, 200) && mainEl.getBoundingClientRect().left >= Math.max(0, leftRailRight - 12)) {
-          targetRoot = mainEl;
+        // Prefer an open large Space dialog/sheet over <main> (which may still hold the main chat!)
+        const openSpaceDialog = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]'))
+          .filter((d) => isVis(d, Math.round(winW * 0.42), Math.round(winH * 0.45)))
+          .sort((a, b) => (b.getBoundingClientRect().width * b.getBoundingClientRect().height) - (a.getBoundingClientRect().width * a.getBoundingClientRect().height))[0];
+        if (openSpaceDialog) {
+          targetRoot = openSpaceDialog;
+          sourceKind = 'dialog';
         } else {
-          const cands = Array.from(document.querySelectorAll('main, [role="main"], section, div'))
-            .filter((el) => {
-              if (!isVis(el, 260, Math.round(winH * 0.45))) return false;
-              const r = el.getBoundingClientRect();
-              return r.left >= Math.max(36, leftRailRight - 10) && r.width >= winW * 0.42 && r.height >= winH * 0.45;
-            })
-            .sort((a, b) => {
-              const ra = a.getBoundingClientRect();
-              const rb = b.getBoundingClientRect();
-              return (rb.width * rb.height) - (ra.width * ra.height);
-            });
-          targetRoot = cands[0] || mainEl || document.body;
+          const mainEl = document.querySelector('main, [role="main"]');
+          if (mainEl && isVis(mainEl, 240, 200) && mainEl.getBoundingClientRect().left >= Math.max(0, leftRailRight - 12)) {
+            targetRoot = mainEl;
+          } else {
+            const cands = Array.from(document.querySelectorAll('main, [role="main"], section, div'))
+              .filter((el) => {
+                if (!isVis(el, 260, Math.round(winH * 0.45))) return false;
+                const r = el.getBoundingClientRect();
+                return r.left >= Math.max(36, leftRailRight - 10) && r.width >= winW * 0.42 && r.height >= winH * 0.45;
+              })
+              .sort((a, b) => {
+                const ra = a.getBoundingClientRect();
+                const rb = b.getBoundingClientRect();
+                return (rb.width * rb.height) - (ra.width * ra.height);
+              });
+            targetRoot = cands[0] || mainEl || document.body;
+          }
         }
       }
 
@@ -4227,10 +4265,20 @@ enum MuseScripts {
         });
       }
 
+      const isChatLike = sourceKind === 'main' && Boolean(
+        targetRoot &&
+        (
+          /^\s*(?:助手消息：|用户消息：)/.test((targetRoot.textContent || '').trim()) ||
+          (targetRoot.querySelector('textarea, [contenteditable="true"]') && iframeCount > 0)
+        )
+      );
+
       return JSON.stringify({
         ok: true,
         sourceKind,
         iframeCount,
+        srcdocHtml,
+        isChatLike,
         leftRailRight,
         cropRect,
         textLen,

@@ -152,6 +152,7 @@ interface RelaySpaceDetailData {
   spaceHtmlClass?: string;
   spaceHtmlTheme?: string;
   spaceHtmlStyle?: string;
+  spaceIsFullDoc?: boolean;
   visibleTextLen?: number;
   spaceBg?: string;
   spaceColor?: string;
@@ -163,6 +164,13 @@ interface RelaySpaceDetailData {
   hasComposer?: boolean;
   isGenerating?: boolean;
   messages?: ChatMessage[];
+  diag?: {
+    iframeCount?: number;
+    childFrames?: number;
+    hasSrcdoc?: boolean;
+    mainIsChatLike?: boolean;
+    source?: string;
+  };
 }
 
 interface RelaySectionTab {
@@ -850,6 +858,64 @@ function renderAccountChatScreen(accountId: string | null): string {
 }
 
 function buildSpaceSrcDoc(sp: RelaySpaceDetailData): string {
+  const clickBridgeScript = `<script>
+document.addEventListener("click", function(ev) {
+  var t = ev.target && ev.target.closest ? ev.target.closest('[data-muse-act-id], a, button, [role="button"], [role="tab"], [role="switch"], input[type="checkbox"]') : null;
+  if (!t) return;
+  var actId = t.getAttribute("data-muse-act-id") || "";
+  var label = ((t.innerText || t.getAttribute("aria-label") || t.getAttribute("title") || "") + "").replace(/\\s+/g, " ").trim().slice(0, 80);
+  if (actId || label) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    window.parent.postMessage({ type: "__muse_phone_space_act__", actId: actId, label: label }, "*");
+  }
+}, true);
+</script>`;
+  const mobileResponsiveCss = `<style>
+  *, *::before, *::after { box-sizing: border-box !important; }
+  html, body {
+    margin: 0 !important;
+    padding: 12px 14px 36px !important;
+    width: 100% !important;
+    max-width: 100vw !important;
+    height: auto !important;
+    min-height: 100% !important;
+    overflow-x: hidden !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+  }
+  .sr-only, .visually-hidden, [hidden] { display: none !important; }
+  img, video, svg, canvas, table, pre { max-width: 100% !important; height: auto; }
+  table { display: block; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  pre { overflow-x: auto; white-space: pre-wrap; word-break: break-word; }
+  @media (max-width: 600px) {
+    [style*="min-width"] { min-width: 0 !important; }
+    [style*="grid-template-columns"] { grid-template-columns: minmax(0, 1fr) !important; }
+  }
+  a, button, [role="button"], [role="tab"], [data-muse-act-id] {
+    cursor: pointer !important;
+    -webkit-tap-highlight-color: rgba(0, 100, 224, 0.14);
+  }
+</style>`;
+
+  // Full srcdoc HTML document from Muse Space iframe: keep its own styles & layout intact, add mobile viewport & click bridge
+  if (sp.spaceIsFullDoc && sp.spaceHtml) {
+    let doc = sp.spaceHtml.replace(/\[\[hatch_widget:[^\]]+\]\]/gi, "");
+    const viewportMeta = `<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=yes" />`;
+    if (/<head[^>]*>/i.test(doc)) {
+      doc = doc.replace(/<head([^>]*)>/i, `<head$1>${viewportMeta}${mobileResponsiveCss}`);
+    } else {
+      doc = `${viewportMeta}${mobileResponsiveCss}${doc}`;
+    }
+    if (/<\/body>/i.test(doc)) {
+      doc = doc.replace(/<\/body>/i, `${clickBridgeScript}</body>`);
+    } else {
+      doc += clickBridgeScript;
+    }
+    return doc;
+  }
+
   const safeCss = (sp.spaceCss || "").replace(/<\/style/gi, "<\\/style");
   const safeHtml = (sp.spaceHtml || "")
     .replace(/<script\b[\s\S]*?<\/script>/gi, "")
@@ -878,23 +944,9 @@ function buildSpaceSrcDoc(sp: RelaySpaceDetailData): string {
 <base href="${esc(baseHref)}" target="_blank" />
 ${linkTags}
 <style>${safeCss}</style>
+${mobileResponsiveCss}
 <style>
-  *, *::before, *::after { box-sizing: border-box !important; }
-  html, body {
-    margin: 0 !important;
-    padding: 12px 14px 36px !important;
-    width: 100% !important;
-    max-width: 100vw !important;
-    height: auto !important;
-    min-height: 100% !important;
-    overflow-x: hidden !important;
-    overflow-y: auto !important;
-    -webkit-overflow-scrolling: touch !important;
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
-    ${bgStyle}
-    ${colorStyle}
-  }
-  .sr-only, .visually-hidden, [hidden] { display: none !important; }
+  html, body { ${bgStyle} ${colorStyle} }
   body > div, body > main, body > section {
     max-width: 100% !important;
     height: auto !important;
@@ -902,34 +954,11 @@ ${linkTags}
     position: static !important;
     transform: none !important;
   }
-  img, video, svg, canvas, table, pre { max-width: 100% !important; height: auto; }
-  table { display: block; overflow-x: auto; -webkit-overflow-scrolling: touch; }
-  pre { overflow-x: auto; white-space: pre-wrap; word-break: break-word; }
-  @media (max-width: 600px) {
-    [style*="min-width"] { min-width: 0 !important; }
-    [style*="grid-template-columns"] { grid-template-columns: minmax(0, 1fr) !important; }
-  }
-  a, button, [role="button"], [role="tab"], [data-muse-act-id] {
-    cursor: pointer !important;
-    -webkit-tap-highlight-color: rgba(0, 100, 224, 0.14);
-  }
 </style>
 </head>
 <body>
 ${safeHtml}
-<script>
-document.addEventListener("click", function(ev) {
-  var t = ev.target && ev.target.closest ? ev.target.closest('[data-muse-act-id], a, button, [role="button"], [role="tab"], [role="switch"], input[type="checkbox"]') : null;
-  if (!t) return;
-  var actId = t.getAttribute("data-muse-act-id") || "";
-  var label = ((t.innerText || t.getAttribute("aria-label") || t.getAttribute("title") || "") + "").replace(/\\s+/g, " ").trim().slice(0, 80);
-  if (actId || label) {
-    ev.preventDefault();
-    ev.stopPropagation();
-    window.parent.postMessage({ type: "__muse_phone_space_act__", actId: actId, label: label }, "*");
-  }
-}, true);
-</script>
+${clickBridgeScript}
 </body>
 </html>`;
 }
@@ -937,7 +966,7 @@ document.addEventListener("click", function(ev) {
 function renderSpacesScreen(): string {
   const acc = openAccountId ? snapshot?.accounts.find((a) => a.id === openAccountId) : null;
 
-  // Detail screen when a Space is opened
+  // Detail screen when a Space is opened — ONE unified, finger-scrollable mobile-adapted Space view
   if (activeSpaceDetail && activeSpaceDetail.accountId === openAccountId) {
     const sp = activeSpaceDetail;
     const tabs = sp.tabs ?? [];
@@ -945,11 +974,13 @@ function renderSpacesScreen(): string {
     const actions = sp.actions ?? [];
     const msgs = sp.messages ?? [];
     const rawHtml = (sp.spaceHtml || "").trim();
-    const hasVisualHtml = /<(?:img|svg|table|canvas|h1|h2|h3|article|card)/i.test(rawHtml);
+    const hasVisualHtml = /<(?:img|svg|table|canvas|h1|h2|h3|article|section|button)/i.test(rawHtml);
     const visLen = typeof sp.visibleTextLen === "number" ? sp.visibleTextLen : rawHtml.replace(/<[^>]+>/g, "").trim().length;
-    const hasHtml = rawHtml.length >= 40 && (visLen >= 10 || hasVisualHtml);
+    const hasHtml = rawHtml.length >= 40 && (visLen >= 10 || hasVisualHtml || Boolean(sp.spaceIsFullDoc));
     const hasSnapshot = Boolean(sp.snapshotDataUrl);
-    const showSnapshot = spaceViewMode === "snapshot" || (!hasHtml && !sp.summaryText && items.length === 0 && msgs.length === 0 && hasSnapshot);
+    const diagText = sp.diag
+      ? `来源: ${sp.diag.source || "main"} · 子帧: ${sp.diag.childFrames ?? 0}/${sp.diag.iframeCount ?? 0}`
+      : "";
 
     return `
       <header class="app-header">
@@ -961,17 +992,10 @@ function renderSpacesScreen(): string {
             </button>
             <div style="min-width:0">
               <div class="header-title">${esc(sp.title)}</div>
-              <div class="header-sub">${esc(acc?.alias || "Muse")} · ${showSnapshot ? "电脑实景" : "全屏同步"}</div>
+              <div class="header-sub">${esc(acc?.alias || "Muse")} · 空间</div>
             </div>
           </div>
           <div class="header-actions">
-            <button class="icon-btn" id="btn-toggle-space-view" title="${showSnapshot ? "切换手机全屏适配视图" : "切换电脑截屏视图"}" aria-label="切换视图">
-              ${
-                showSnapshot
-                  ? `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>`
-                  : `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>`
-              }
-            </button>
             ${sp.hasComposer || msgs.length > 0 ? `<button class="btn sm primary" id="btn-space-open-chat">💬 对话</button>` : ""}
             <button class="icon-btn" id="btn-refresh-space-detail" title="刷新空间" aria-label="刷新空间">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
@@ -980,31 +1004,20 @@ function renderSpacesScreen(): string {
         </div>
       </header>
       ${
-        showSnapshot
+        hasHtml
           ? `<div class="space-full-wrap">
-              <div class="space-snap-full">
-                ${
-                  hasSnapshot
-                    ? `<div class="space-snap-stage" id="space-mirror-stage">
-                        <img class="space-mirror-img" id="space-mirror-img" src="${sp.snapshotDataUrl}" alt="${esc(sp.title)}" draggable="false" />
-                      </div>`
-                    : `<div class="empty-state">正在截取电脑端空间画面…</div>`
-                }
-                <div class="space-snap-float">
-                  <button class="btn sm" id="btn-space-scroll-up" ${spaceInteracting ? "disabled" : ""}>↑ 上翻</button>
-                  <button class="btn sm" id="btn-space-scroll-down" ${spaceInteracting ? "disabled" : ""}>↓ 下翻</button>
-                  <button class="btn sm" id="btn-space-snap-refresh" ${spaceInteracting ? "disabled" : ""}>↻ 刷新</button>
-                </div>
-              </div>
+              <iframe id="space-live-iframe" class="space-full-iframe" sandbox="allow-scripts"></iframe>
               ${
                 spaceInteracting || sectionLoading
                   ? `<div class="space-mirror-busy"><span class="space-mirror-busy-pill">正在同步空间…</span></div>`
                   : ""
               }
             </div>`
-          : hasHtml
-            ? `<div class="space-full-wrap">
-                <iframe id="space-live-iframe" class="space-full-iframe" sandbox="allow-scripts"></iframe>
+          : hasSnapshot
+            ? `<div class="space-full-wrap" style="overflow-y:auto;-webkit-overflow-scrolling:touch">
+                <div class="space-snap-stage" id="space-mirror-stage" style="width:100%">
+                  <img class="space-mirror-img" id="space-mirror-img" src="${sp.snapshotDataUrl}" alt="${esc(sp.title)}" draggable="false" />
+                </div>
                 ${
                   spaceInteracting || sectionLoading
                     ? `<div class="space-mirror-busy"><span class="space-mirror-busy-pill">正在同步空间…</span></div>`
@@ -1053,38 +1066,15 @@ function renderSpacesScreen(): string {
                       </div>`
                     : ""
                 }
-                ${
-                  msgs.length > 0
-                    ? `<div class="card">
-                        <h2>空间内最近记录</h2>
-                        <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
-                          ${msgs
-                            .slice(-8)
-                            .map(
-                              (m) => `
-                            <div class="msg-row ${m.role}" style="max-width:100%">
-                              <div class="msg-sender ${m.role === "user" ? "user-side" : ""}"><span>${m.role === "user" ? "我" : esc(acc?.alias || "Muse")}</span></div>
-                              <div class="bubble">${renderMarkdownLite(m.content)}</div>
-                            </div>
-                          `
-                            )
-                            .join("")}
-                        </div>
-                      </div>`
-                    : sp.summaryText
-                      ? `<div class="card">
-                          <h2>${esc(sp.title)}</h2>
-                          <div class="summary-pre">${esc(sp.summaryText)}</div>
-                        </div>`
-                      : `<div class="card">
-                          <h2>${esc(sp.title)}</h2>
-                          <p style="margin-bottom:10px">空间内容还在加载中，可点下方重试，或在电脑端前台查看。</p>
-                          <div style="display:flex;gap:8px">
-                            <button class="btn primary sm" id="btn-refresh-space-empty" style="flex:1">↻ 重新同步</button>
-                            <button class="btn sm" id="btn-spaces-focus-desktop" style="flex:1">🖥️ 电脑端显示</button>
-                          </div>
-                        </div>`
-                }
+                <div class="card">
+                  <h2>${esc(sp.title)}</h2>
+                  <p style="margin-bottom:10px">空间内容正在电脑端加载，点击下方重新同步，或先在电脑端打开该空间。</p>
+                  ${diagText ? `<p style="font-size:11px;color:var(--text-muted);margin-bottom:10px">${esc(diagText)}</p>` : ""}
+                  <div style="display:flex;gap:8px">
+                    <button class="btn primary sm" id="btn-refresh-space-empty" style="flex:1">↻ 重新同步</button>
+                    <button class="btn sm" id="btn-spaces-focus-desktop" style="flex:1">🖥️ 电脑端显示</button>
+                  </div>
+                </div>
               </main>`
       }
       ${renderBottomTabBar()}

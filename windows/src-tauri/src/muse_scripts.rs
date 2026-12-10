@@ -3373,10 +3373,26 @@ pub const RELAY_CAPTURE_SPACE_HTML_JS: &str = r####"(() => {
     };
     const clean = (s) => String(s || '').replace(/\[\[hatch_widget:[^\]]+\]\]/gi, '').replace(/\s+/g, ' ').trim();
 
+    const findAllIframes = (rootNode) => {
+      const found = [];
+      const walk = (node) => {
+        if (!node || !node.querySelectorAll) return;
+        for (const f of node.querySelectorAll('iframe')) found.push(f);
+        for (const el of node.querySelectorAll('*')) {
+          if (el.shadowRoot) walk(el.shadowRoot);
+        }
+      };
+      walk(rootNode);
+      return found;
+    };
+
     let iframeCount = 0;
     let sameOriginIframe = null;
-    for (const f of Array.from(document.querySelectorAll('iframe')).filter((el) => isVis(el, 160, 120))) {
+    let srcdocHtml = '';
+    for (const f of findAllIframes(document).filter((el) => isVis(el, 160, 120))) {
       iframeCount++;
+      const sd = (f.getAttribute('srcdoc') || '').trim();
+      if (sd.length >= 120 && !srcdocHtml) srcdocHtml = sd.slice(0, 220000);
       try {
         if (f.contentDocument && f.contentDocument.body && (f.contentDocument.body.innerText || '').trim().length > 10) {
           sameOriginIframe = f;
@@ -3451,18 +3467,26 @@ pub const RELAY_CAPTURE_SPACE_HTML_JS: &str = r####"(() => {
       targetRoot = sourceDoc.body;
       sourceKind = 'same_origin_iframe';
     } else {
-      const mainEl = document.querySelector('main, [role="main"]');
-      if (mainEl && isVis(mainEl, 240, 200) && mainEl.getBoundingClientRect().left >= Math.max(0, leftRailRight - 12)) {
-        targetRoot = mainEl;
+      const openSpaceDialog = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]'))
+        .filter((d) => isVis(d, Math.round(winW * 0.42), Math.round(winH * 0.45)))
+        .sort((a, b) => (b.getBoundingClientRect().width * b.getBoundingClientRect().height) - (a.getBoundingClientRect().width * a.getBoundingClientRect().height))[0];
+      if (openSpaceDialog) {
+        targetRoot = openSpaceDialog;
+        sourceKind = 'dialog';
       } else {
-        const cands = Array.from(document.querySelectorAll('main, [role="main"], section, div'))
-          .filter((el) => {
-            if (!isVis(el, 260, Math.round(winH * 0.45))) return false;
-            const r = el.getBoundingClientRect();
-            return r.left >= Math.max(36, leftRailRight - 10) && r.width >= winW * 0.42 && r.height >= winH * 0.45;
-          })
-          .sort((a, b) => (b.getBoundingClientRect().width * b.getBoundingClientRect().height) - (a.getBoundingClientRect().width * a.getBoundingClientRect().height));
-        targetRoot = cands[0] || mainEl || document.body;
+        const mainEl = document.querySelector('main, [role="main"]');
+        if (mainEl && isVis(mainEl, 240, 200) && mainEl.getBoundingClientRect().left >= Math.max(0, leftRailRight - 12)) {
+          targetRoot = mainEl;
+        } else {
+          const cands = Array.from(document.querySelectorAll('main, [role="main"], section, div'))
+            .filter((el) => {
+              if (!isVis(el, 260, Math.round(winH * 0.45))) return false;
+              const r = el.getBoundingClientRect();
+              return r.left >= Math.max(36, leftRailRight - 10) && r.width >= winW * 0.42 && r.height >= winH * 0.45;
+            })
+            .sort((a, b) => (b.getBoundingClientRect().width * b.getBoundingClientRect().height) - (a.getBoundingClientRect().width * a.getBoundingClientRect().height));
+          targetRoot = cands[0] || mainEl || document.body;
+        }
       }
     }
 
@@ -3531,17 +3555,28 @@ pub const RELAY_CAPTURE_SPACE_HTML_JS: &str = r####"(() => {
       } catch (_) {}
     }
 
+    const isChatLike = sourceKind === 'main' && Boolean(
+      targetRoot &&
+      (
+        /^\s*(?:助手消息：|用户消息：)/.test((targetRoot.textContent || '').trim()) ||
+        (targetRoot.querySelector('textarea, [contenteditable="true"]') && iframeCount > 0)
+      )
+    );
+
     return JSON.stringify({
       ok: true,
-      sourceKind,
+      sourceKind: srcdocHtml.length >= 120 ? 'srcdoc_iframe' : sourceKind,
       iframeCount,
+      srcdocHtml,
+      isChatLike,
       leftRailRight,
-      textLen,
-      visibleTextLen,
+      textLen: srcdocHtml.length >= 120 ? srcdocHtml.length : textLen,
+      visibleTextLen: srcdocHtml.length >= 120 ? srcdocHtml.length : (isChatLike ? 0 : visibleTextLen),
       hasVisual,
-      html,
-      css,
-      links,
+      html: srcdocHtml.length >= 120 ? srcdocHtml : (isChatLike ? '' : html),
+      css: srcdocHtml.length >= 120 ? '' : css,
+      links: srcdocHtml.length >= 120 ? [] : links,
+      isFullDoc: srcdocHtml.length >= 120,
       baseUrl: sourceBaseUrl,
       htmlClass,
       htmlTheme,
