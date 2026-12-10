@@ -1018,7 +1018,7 @@ function renderSpacesScreen(): string {
         ${
           hasImg
             ? `<div id="mobile-mirror-stage" style="position:relative;width:100%;height:100%;display:flex;align-items:center;justify-content:center;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none">
-                <img id="mobile-mirror-img" src="${mirror!.snapshotDataUrl}" alt="Muse 空间" draggable="false" style="max-width:100%;max-height:100%;width:auto;height:100%;object-fit:contain;display:block;pointer-events:none;background:#fff" />
+                <img id="mobile-mirror-img" src="${mirror!.snapshotDataUrl}" alt="Muse 空间" draggable="false" style="max-width:100%;max-height:100%;width:auto;height:auto;display:block;pointer-events:none;background:#fff" />
               </div>`
             : `<div class="empty-state" style="padding:36px 20px">
                 <div style="font-size:14px;font-weight:600;margin-bottom:6px">正在加载 ${esc(acc?.alias || "Muse")} 手机空间…</div>

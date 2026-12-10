@@ -363,7 +363,7 @@ ${t}
       </header>
       <div class="space-full-wrap" style="background:#f5f7fa;touch-action:none">
         ${h?`<div id="mobile-mirror-stage" style="position:relative;width:100%;height:100%;display:flex;align-items:center;justify-content:center;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none">
-                <img id="mobile-mirror-img" src="${c.snapshotDataUrl}" alt="Muse 空间" draggable="false" style="max-width:100%;max-height:100%;width:auto;height:100%;object-fit:contain;display:block;pointer-events:none;background:#fff" />
+                <img id="mobile-mirror-img" src="${c.snapshotDataUrl}" alt="Muse 空间" draggable="false" style="max-width:100%;max-height:100%;width:auto;height:auto;display:block;pointer-events:none;background:#fff" />
               </div>`:`<div class="empty-state" style="padding:36px 20px">
                 <div style="font-size:14px;font-weight:600;margin-bottom:6px">正在加载 ${l(e?.alias||"Muse")} 手机空间…</div>
                 <div style="font-size:12px;color:var(--text-muted)">首次打开会同步该账号的 Muse 手机网页，约需 2–3 秒</div>

@@ -3565,19 +3565,37 @@ enum MuseScripts {
       try {
         const vx = \(x);
         const vy = \(y);
-        const hit = document.elementFromPoint(vx, vy);
+        const deepPoint = (root, px, py) => {
+          let el = root.elementFromPoint(px, py);
+          let guard = 0;
+          while (el && el.shadowRoot && guard++ < 8) {
+            const inner = el.shadowRoot.elementFromPoint(px, py);
+            if (!inner || inner === el) break;
+            el = inner;
+          }
+          return el;
+        };
+        const hit = deepPoint(document, vx, vy);
         if (!hit) return JSON.stringify({ ok: false, error: '点击位置超出页面范围' });
-        if (hit.tagName === 'IFRAME') {
-          const ir = hit.getBoundingClientRect();
+        let iframeHit = hit.tagName === 'IFRAME' ? hit : null;
+        if (!iframeHit && typeof document.elementsFromPoint === 'function') {
+          const stack = document.elementsFromPoint(vx, vy) || [];
+          const interactiveTop = hit.closest('a, button, [role="button"], [role="tab"], [role="menuitem"], [role="switch"], input, textarea, label');
+          if (!interactiveTop) {
+            iframeHit = stack.find((el) => el && el.tagName === 'IFRAME') || null;
+          }
+        }
+        if (iframeHit) {
+          const ir = iframeHit.getBoundingClientRect();
           const ix = vx - ir.left;
           const iy = vy - ir.top;
           try {
-            const doc = hit.contentDocument;
+            const doc = iframeHit.contentDocument;
             if (doc) {
-              const inner = doc.elementFromPoint(ix, iy);
+              const inner = deepPoint(doc, ix, iy);
               if (inner) {
                 const target = inner.closest('a, button, [role="button"], [role="tab"], input, label, [tabindex]') || inner;
-                const opts = { bubbles: true, cancelable: true, view: hit.contentWindow || window, clientX: ix, clientY: iy };
+                const opts = { bubbles: true, cancelable: true, view: iframeHit.contentWindow || window, clientX: ix, clientY: iy };
                 try { target.dispatchEvent(new PointerEvent('pointerdown', opts)); } catch (_) {}
                 try { target.dispatchEvent(new MouseEvent('mousedown', opts)); } catch (_) {}
                 try { target.dispatchEvent(new PointerEvent('pointerup', opts)); } catch (_) {}
@@ -3589,8 +3607,8 @@ enum MuseScripts {
             }
           } catch (_) {}
           try {
-            if (hit.contentWindow) {
-              hit.contentWindow.postMessage({ type: '__muse_mirror_tap__', x: ix, y: iy }, '*');
+            if (iframeHit.contentWindow) {
+              iframeHit.contentWindow.postMessage({ type: '__muse_mirror_tap__', x: ix, y: iy }, '*');
               return JSON.stringify({ ok: true, method: 'iframe_postmessage', hitCrossOriginIframe: true, x: vx, y: vy });
             }
           } catch (_) {}
@@ -3619,12 +3637,22 @@ enum MuseScripts {
         const vx = \(x);
         const vy = \(y);
         const dy = \(deltaY);
+        const deepPoint = (root, px, py) => {
+          let el = root.elementFromPoint(px, py);
+          let guard = 0;
+          while (el && el.shadowRoot && guard++ < 8) {
+            const inner = el.shadowRoot.elementFromPoint(px, py);
+            if (!inner || inner === el) break;
+            el = inner;
+          }
+          return el;
+        };
         const scrollNearest = (startEl, win) => {
           let cur = startEl;
           while (cur && cur !== win.document.documentElement) {
             try {
               const st = win.getComputedStyle(cur);
-              if (/(auto|scroll|overlay)/.test(st.overflowY || '') && cur.scrollHeight > cur.clientHeight + 24) {
+              if (/(auto|scroll|overlay)/.test(st.overflowY || '') && cur.scrollHeight > cur.clientHeight + 16) {
                 const before = cur.scrollTop;
                 cur.scrollBy({ top: dy, behavior: 'instant' });
                 if (Math.abs(cur.scrollTop - before) > 2) return true;
@@ -3633,52 +3661,58 @@ enum MuseScripts {
             cur = cur.parentElement;
           }
           const se = win.document.scrollingElement || win.document.documentElement;
-          if (se && se.scrollHeight > se.clientHeight + 16) {
+          if (se && se.scrollHeight > se.clientHeight + 12) {
             const before = se.scrollTop;
             win.scrollBy(0, dy);
             return Math.abs(se.scrollTop - before) > 2;
           }
           return false;
         };
-        const hit = document.elementFromPoint(vx, vy);
-        if (hit && hit.tagName === 'IFRAME') {
-          const ir = hit.getBoundingClientRect();
+        const hit = deepPoint(document, vx, vy);
+        let iframeHit = hit && hit.tagName === 'IFRAME' ? hit : null;
+        if (!iframeHit && typeof document.elementsFromPoint === 'function') {
+          const stack = document.elementsFromPoint(vx, vy) || [];
+          iframeHit = stack.find((el) => el && el.tagName === 'IFRAME') || null;
+        }
+        let scrolledIframe = false;
+        if (iframeHit) {
+          const ir = iframeHit.getBoundingClientRect();
           const ix = vx - ir.left;
           const iy = vy - ir.top;
           try {
-            const doc = hit.contentDocument;
-            const iWin = hit.contentWindow;
+            const doc = iframeHit.contentDocument;
+            const iWin = iframeHit.contentWindow;
             if (doc && iWin) {
-              const inner = doc.elementFromPoint(ix, iy) || doc.body;
-              scrollNearest(inner, iWin);
-              return JSON.stringify({ ok: true, method: 'iframe_scroll' });
+              const inner = deepPoint(doc, ix, iy) || doc.body;
+              scrolledIframe = scrollNearest(inner, iWin);
             }
           } catch (_) {}
-          try {
-            if (hit.contentWindow) {
-              hit.contentWindow.postMessage({ type: '__muse_mirror_scroll__', x: ix, y: iy, deltaY: dy }, '*');
-              return JSON.stringify({ ok: true, method: 'iframe_postmessage_scroll', hitCrossOriginIframe: true, x: vx, y: vy, deltaY: dy });
-            }
-          } catch (_) {}
-          return JSON.stringify({ ok: false, hitCrossOriginIframe: true, x: vx, y: vy, deltaY: dy });
+          if (!scrolledIframe) {
+            try {
+              if (iframeHit.contentWindow) {
+                iframeHit.contentWindow.postMessage({ type: '__muse_mirror_scroll__', x: ix, y: iy, deltaY: dy }, '*');
+                scrolledIframe = true;
+              }
+            } catch (_) {}
+          }
         }
-        const ok = scrollNearest(hit || document.querySelector('main, [role="main"]') || document.body, window);
-        if (!ok) {
-          // Fallback: find tallest scrollable container inside main/right pane
+        // Also try scrolling the outer main frame container (in case the iframe is full-height inside a scrollable wrapper!)
+        const scrolledOuter = scrollNearest(hit || document.querySelector('main, [role="main"]') || document.body, window);
+        if (!scrolledOuter && !scrolledIframe) {
           const scrollers = Array.from(document.querySelectorAll('main, [role="main"], div, section'))
             .filter((el) => {
               const r = el.getBoundingClientRect();
-              if (r.width < 240 || r.height < 220) return false;
+              if (r.width < 200 || r.height < 180) return false;
               try {
                 const st = getComputedStyle(el);
-                return /(auto|scroll|overlay)/.test(st.overflowY || '') && el.scrollHeight > el.clientHeight + 40;
+                return /(auto|scroll|overlay)/.test(st.overflowY || '') && el.scrollHeight > el.clientHeight + 24;
               } catch (_) { return false; }
             })
             .sort((a, b) => (b.scrollHeight - b.clientHeight) - (a.scrollHeight - a.clientHeight));
           if (scrollers[0]) scrollers[0].scrollBy({ top: dy, behavior: 'instant' });
           else window.scrollBy(0, dy);
         }
-        return JSON.stringify({ ok: true, method: 'dom_scroll' });
+        return JSON.stringify({ ok: true, method: scrolledIframe ? 'iframe_and_outer_scroll' : 'dom_scroll' });
       } catch (err) {
         return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
       }
@@ -4393,12 +4427,23 @@ enum MuseScripts {
       if (window.__museMirrorChildInstalled) return;
       window.__museMirrorChildInstalled = true;
 
+      const deepPoint = (px, py) => {
+        let el = document.elementFromPoint(px, py);
+        let guard = 0;
+        while (el && el.shadowRoot && guard++ < 8) {
+          const inner = el.shadowRoot.elementFromPoint(px, py);
+          if (!inner || inner === el) break;
+          el = inner;
+        }
+        return el;
+      };
+
       const scrollNearest = (startEl, dy) => {
         let cur = startEl;
         while (cur && cur !== document.documentElement) {
           try {
             const st = getComputedStyle(cur);
-            if (/(auto|scroll|overlay)/.test(st.overflowY || '') && cur.scrollHeight > cur.clientHeight + 16) {
+            if (/(auto|scroll|overlay)/.test(st.overflowY || '') && cur.scrollHeight > cur.clientHeight + 12) {
               const before = cur.scrollTop;
               cur.scrollBy({ top: dy, behavior: 'instant' });
               if (Math.abs(cur.scrollTop - before) > 2) return true;
@@ -4407,10 +4452,25 @@ enum MuseScripts {
           cur = cur.parentElement;
         }
         const se = document.scrollingElement || document.documentElement;
-        if (se && se.scrollHeight > se.clientHeight + 12) {
+        if (se && se.scrollHeight > se.clientHeight + 8) {
           const before = se.scrollTop;
           window.scrollBy(0, dy);
-          return Math.abs(se.scrollTop - before) > 2;
+          if (Math.abs(se.scrollTop - before) > 2) return true;
+        }
+        // Fallback: tallest scrollable container in child iframe
+        const scrollers = Array.from(document.querySelectorAll('main, section, div'))
+          .filter((el) => {
+            const r = el.getBoundingClientRect();
+            if (r.width < 160 || r.height < 140) return false;
+            try {
+              const st = getComputedStyle(el);
+              return /(auto|scroll|overlay)/.test(st.overflowY || '') && el.scrollHeight > el.clientHeight + 20;
+            } catch (_) { return false; }
+          })
+          .sort((a, b) => (b.scrollHeight - b.clientHeight) - (a.scrollHeight - a.clientHeight));
+        if (scrollers[0]) {
+          scrollers[0].scrollBy({ top: dy, behavior: 'instant' });
+          return true;
         }
         return false;
       };
@@ -4422,7 +4482,7 @@ enum MuseScripts {
           if (d.type === '__muse_mirror_tap__') {
             const x = Number(d.x || 0);
             const y = Number(d.y || 0);
-            const hit = document.elementFromPoint(x, y);
+            const hit = deepPoint(x, y);
             if (!hit) return;
             if (hit.tagName === 'IFRAME' && hit.contentWindow) {
               const ir = hit.getBoundingClientRect();
@@ -4441,7 +4501,7 @@ enum MuseScripts {
             const x = Number(d.x || 0);
             const y = Number(d.y || 0);
             const dy = Number(d.deltaY || 320);
-            const hit = document.elementFromPoint(x, y) || document.body;
+            const hit = deepPoint(x, y) || document.body;
             if (hit && hit.tagName === 'IFRAME' && hit.contentWindow) {
               const ir = hit.getBoundingClientRect();
               hit.contentWindow.postMessage({ type: '__muse_mirror_scroll__', x: x - ir.left, y: y - ir.top, deltaY: dy }, '*');

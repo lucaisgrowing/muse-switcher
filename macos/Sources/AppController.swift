@@ -433,7 +433,8 @@ private final class MobileMirrorView: NSObject, WKNavigationDelegate {
       ucc.addUserScript(WKUserScript(source: MuseScripts.timezoneOverrideJs(tz), injectionTime: .atDocumentStart, forMainFrameOnly: false))
     }
     ucc.addUserScript(WKUserScript(source: MuseScripts.backgroundRafInitJs, injectionTime: .atDocumentStart, forMainFrameOnly: false))
-    ucc.addUserScript(WKUserScript(source: MuseScripts.mobileMirrorChildFrameJs, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+    // Inject into isolated .defaultClient world so CSP/sandbox on Muse Space iframes NEVER blocks tap/scroll handlers!
+    ucc.addUserScript(WKUserScript(source: MuseScripts.mobileMirrorChildFrameJs, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .defaultClient))
     cfg.userContentController = ucc
 
     self.webView = WKWebView(frame: frame, configuration: cfg)
@@ -4554,7 +4555,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           if (scrObj["ok"] as? Bool) != true {
             dispatchNativeWebViewScroll(entry.webView, vx: vx, vy: vy, deltaY: dy)
           }
-          try? await Task.sleep(nanoseconds: 120_000_000)
+          try? await Task.sleep(nanoseconds: 220_000_000)
         case "back":
           if entry.webView.canGoBack {
             entry.webView.goBack()
