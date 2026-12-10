@@ -67,7 +67,7 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
     if let tz = account.timezone, !tz.isEmpty {
       ucc.addUserScript(WKUserScript(source: MuseScripts.timezoneOverrideJs(tz), injectionTime: .atDocumentStart, forMainFrameOnly: false))
     }
-    ucc.addUserScript(WKUserScript(source: MuseScripts.backgroundRafInitJs, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    ucc.addUserScript(WKUserScript(source: MuseScripts.backgroundRafInitJs, injectionTime: .atDocumentStart, forMainFrameOnly: false))
     ucc.addUserScript(WKUserScript(source: MuseScripts.backgroundSuspendInitJs, injectionTime: .atDocumentStart, forMainFrameOnly: true))
     ucc.addUserScript(WKUserScript(source: MuseScripts.netHookInitJs, injectionTime: .atDocumentStart, forMainFrameOnly: true))
     ucc.addUserScript(WKUserScript(source: MuseScripts.runtimeInitJs, injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -3571,13 +3571,21 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           break
         }
       }
-      let mainTextLen = (htmlObj["textLen"] as? Int) ?? 0
+      let mainVisLen = (htmlObj["visibleTextLen"] as? Int) ?? (htmlObj["textLen"] as? Int) ?? 0
+      let mainHasVisual = (htmlObj["hasVisual"] as? Bool) ?? false
+      let mainSource = (htmlObj["sourceKind"] as? String) ?? "main"
       let iframeCount = (htmlObj["iframeCount"] as? Int) ?? 0
-      if iframeCount == 0 && mainTextLen >= 30 && attempt >= 1 {
+      if mainSource == "child_iframe" && (mainVisLen >= 10 || mainHasVisual) {
         break
       }
-      if iframeCount > 0 && mainTextLen >= 80 && attempt >= 5 {
+      if iframeCount == 0 && (mainVisLen >= 40 || (mainVisLen >= 12 && mainHasVisual)) && attempt >= 2 {
         break
+      }
+      if iframeCount > 0 && mainVisLen >= 80 && attempt >= 6 {
+        break
+      }
+      if attempt == 2 {
+        _ = try? await entry.webView.evaluateJavaScript(MuseScripts.foregroundResumeReflowJs)
       }
       if attempt < tries - 1 {
         try? await Task.sleep(nanoseconds: 450_000_000)
@@ -3589,7 +3597,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
        let child = latestChildSpaceData[accId],
        let recAt = child["receivedAtMs"] as? Int64,
        recAt >= startedAtMs - 2000 {
-      let cTextLen = (child["textLen"] as? Int) ?? 0
+      let cTextLen = (child["visibleTextLen"] as? Int) ?? (child["textLen"] as? Int) ?? 0
       let cHtmlLen = ((child["html"] as? String) ?? "").count
       if cTextLen >= 6 || cHtmlLen >= 120 {
         chosenChild = child
@@ -3602,14 +3610,33 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
     let mainHtml = (htmlObj["html"] as? String) ?? ""
     let mainCss = (htmlObj["css"] as? String) ?? ""
+    let mainLinks = (htmlObj["links"] as? [String]) ?? []
+    let mainBaseUrl = (htmlObj["baseUrl"] as? String) ?? (viewObj["url"] as? String) ?? (entry.webView.url?.absoluteString ?? "https://muse.ai/")
+    let mainHtmlClass = (htmlObj["htmlClass"] as? String) ?? ""
+    let mainHtmlTheme = (htmlObj["htmlTheme"] as? String) ?? ""
+    let mainHtmlStyle = (htmlObj["htmlStyle"] as? String) ?? ""
+    let mainVisTextLen = (htmlObj["visibleTextLen"] as? Int) ?? (htmlObj["textLen"] as? Int) ?? 0
     let mainSummary = (htmlObj["summaryText"] as? String) ?? ""
+
     let childHtml = (chosenChild?["html"] as? String) ?? ""
     let childCss = (chosenChild?["css"] as? String) ?? ""
+    let childLinks = (chosenChild?["links"] as? [String]) ?? []
+    let childBaseUrl = (chosenChild?["baseUrl"] as? String) ?? (chosenChild?["url"] as? String) ?? mainBaseUrl
+    let childHtmlClass = (chosenChild?["htmlClass"] as? String) ?? ""
+    let childHtmlTheme = (chosenChild?["htmlTheme"] as? String) ?? ""
+    let childHtmlStyle = (chosenChild?["htmlStyle"] as? String) ?? ""
+    let childVisTextLen = (chosenChild?["visibleTextLen"] as? Int) ?? (chosenChild?["textLen"] as? Int) ?? 0
     let childSummary = (chosenChild?["summaryText"] as? String) ?? ""
 
     let useChild = !childHtml.isEmpty
     let finalHtml = useChild ? childHtml : mainHtml
     let finalCss = useChild ? childCss : mainCss
+    let finalLinks = useChild ? childLinks : mainLinks
+    let finalBaseUrl = useChild ? childBaseUrl : mainBaseUrl
+    let finalHtmlClass = useChild ? childHtmlClass : mainHtmlClass
+    let finalHtmlTheme = useChild ? childHtmlTheme : mainHtmlTheme
+    let finalHtmlStyle = useChild ? childHtmlStyle : mainHtmlStyle
+    let finalVisTextLen = useChild ? childVisTextLen : mainVisTextLen
     let finalBg = useChild ? ((chosenChild?["bodyBg"] as? String) ?? "") : ((htmlObj["bodyBg"] as? String) ?? "")
     let finalColor = useChild ? ((chosenChild?["bodyColor"] as? String) ?? "") : ((htmlObj["bodyColor"] as? String) ?? "")
     let finalSummary = !childSummary.isEmpty ? childSummary : (!mainSummary.isEmpty ? mainSummary : ((viewObj["summaryText"] as? String) ?? ""))
@@ -3625,6 +3652,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       "summaryText": finalSummary,
       "spaceHtml": finalHtml,
       "spaceCss": finalCss,
+      "spaceLinks": finalLinks,
+      "spaceBaseUrl": finalBaseUrl,
+      "spaceHtmlClass": finalHtmlClass,
+      "spaceHtmlTheme": finalHtmlTheme,
+      "spaceHtmlStyle": finalHtmlStyle,
+      "visibleTextLen": finalVisTextLen,
       "spaceBg": finalBg,
       "spaceColor": finalColor,
       "spaceSource": useChild ? "child_iframe" : ((htmlObj["sourceKind"] as? String) ?? "main"),
@@ -3679,8 +3712,23 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       return rep.representation(using: .jpeg, properties: [.compressionFactor: quality])
     }
 
+    webView.isHidden = false
+    webView.needsLayout = true
+    webView.needsDisplay = true
+    webView.layoutSubtreeIfNeeded()
+    _ = try? await webView.evaluateJavaScript(MuseScripts.foregroundResumeReflowJs)
+    try? await Task.sleep(nanoseconds: 140_000_000)
+
     let idealW = Int(min(max(cw, 380), 760))
     var jpegData = await makeSnap(idealW, 0.72)
+    // Detect near-blank white snapshot (< 10KB for a full pane) and retry once after reflow
+    if let d = jpegData, d.count < 10_000, cw >= 320, ch >= 320 {
+      _ = try? await webView.evaluateJavaScript(MuseScripts.foregroundResumeReflowJs)
+      try? await Task.sleep(nanoseconds: 720_000_000)
+      if let retried = await makeSnap(idealW, 0.72), retried.count > d.count {
+        jpegData = retried
+      }
+    }
     if let d = jpegData, d.count > 145_000 {
       if let smaller = await makeSnap(min(idealW, 640), 0.54) { jpegData = smaller }
     }
@@ -3968,6 +4016,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         let startedAt = nowMs()
         if hasTarget {
           latestChildSpaceData.removeValue(forKey: accId)
+          _ = try? await entry.webView.evaluateJavaScript("window.__museClearChildSpaces && window.__museClearChildSpaces();")
           let clickJs = MuseScripts.buildRelayClickItemJs(href: href, label: label)
           var raw = (try? await entry.webView.evaluateJavaScript(clickJs)) as? String ?? "{}"
           var res = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]

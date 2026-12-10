@@ -147,6 +147,12 @@ interface RelaySpaceDetailData {
   summaryText?: string;
   spaceHtml?: string;
   spaceCss?: string;
+  spaceLinks?: string[];
+  spaceBaseUrl?: string;
+  spaceHtmlClass?: string;
+  spaceHtmlTheme?: string;
+  spaceHtmlStyle?: string;
+  visibleTextLen?: number;
   spaceBg?: string;
   spaceColor?: string;
   spaceSource?: string;
@@ -229,7 +235,8 @@ function esc(s: string): string {
 }
 
 function renderMarkdownLite(raw: string): string {
-  let html = esc(raw);
+  const cleaned = String(raw || "").replace(/\[\[hatch_widget:[^\]]+\]\]/gi, "").trim();
+  let html = esc(cleaned);
   html = html.replace(/```([\s\S]*?)```/g, (_m, code) => `<pre><code>${code.trim()}</code></pre>`);
   html = html.replace(/`([^`\n]+)`/g, "<code>$1</code>");
   html = html.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
@@ -844,16 +851,32 @@ function renderAccountChatScreen(accountId: string | null): string {
 
 function buildSpaceSrcDoc(sp: RelaySpaceDetailData): string {
   const safeCss = (sp.spaceCss || "").replace(/<\/style/gi, "<\\/style");
-  const safeHtml = (sp.spaceHtml || "").replace(/<script\b[\s\S]*?<\/script>/gi, "");
+  const safeHtml = (sp.spaceHtml || "")
+    .replace(/<script\b[\s\S]*?<\/script>/gi, "")
+    .replace(/\[\[hatch_widget:[^\]]+\]\]/gi, "");
+  const linkTags = (sp.spaceLinks ?? [])
+    .filter((u) => /^https?:\/\//i.test(u))
+    .slice(0, 16)
+    .map((u) => `<link rel="stylesheet" href="${esc(u)}" />`)
+    .join("\n");
+  const baseHref = /^https?:\/\//i.test(sp.spaceBaseUrl || "")
+    ? sp.spaceBaseUrl!
+    : /^https?:\/\//i.test(sp.url || "")
+      ? sp.url
+      : "https://muse.ai/";
+  const htmlClassAttr = sp.spaceHtmlClass ? ` class="${esc(sp.spaceHtmlClass)}"` : "";
+  const htmlThemeAttr = sp.spaceHtmlTheme ? ` data-theme="${esc(sp.spaceHtmlTheme)}"` : "";
+  const htmlStyleAttr = sp.spaceHtmlStyle ? ` style="${esc(sp.spaceHtmlStyle)}"` : "";
   const isTransparent = !sp.spaceBg || sp.spaceBg === "rgba(0, 0, 0, 0)" || sp.spaceBg === "transparent";
   const bgStyle = isTransparent ? "" : `background:${sp.spaceBg};`;
   const colorStyle = sp.spaceColor ? `color:${sp.spaceColor};` : "";
   return `<!doctype html>
-<html>
+<html${htmlClassAttr}${htmlThemeAttr}${htmlStyleAttr}>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=yes" />
-<base href="https://muse.ai/" target="_blank" />
+<base href="${esc(baseHref)}" target="_blank" />
+${linkTags}
 <style>${safeCss}</style>
 <style>
   *, *::before, *::after { box-sizing: border-box !important; }
@@ -862,6 +885,7 @@ function buildSpaceSrcDoc(sp: RelaySpaceDetailData): string {
     padding: 12px 14px 36px !important;
     width: 100% !important;
     max-width: 100vw !important;
+    height: auto !important;
     min-height: 100% !important;
     overflow-x: hidden !important;
     overflow-y: auto !important;
@@ -869,6 +893,14 @@ function buildSpaceSrcDoc(sp: RelaySpaceDetailData): string {
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
     ${bgStyle}
     ${colorStyle}
+  }
+  .sr-only, .visually-hidden, [hidden] { display: none !important; }
+  body > div, body > main, body > section {
+    max-width: 100% !important;
+    height: auto !important;
+    min-height: 0 !important;
+    position: static !important;
+    transform: none !important;
   }
   img, video, svg, canvas, table, pre { max-width: 100% !important; height: auto; }
   table { display: block; overflow-x: auto; -webkit-overflow-scrolling: touch; }
@@ -912,9 +944,12 @@ function renderSpacesScreen(): string {
     const items = sp.items ?? [];
     const actions = sp.actions ?? [];
     const msgs = sp.messages ?? [];
-    const hasHtml = Boolean(sp.spaceHtml && sp.spaceHtml.trim().length >= 40);
+    const rawHtml = (sp.spaceHtml || "").trim();
+    const hasVisualHtml = /<(?:img|svg|table|canvas|h1|h2|h3|article|card)/i.test(rawHtml);
+    const visLen = typeof sp.visibleTextLen === "number" ? sp.visibleTextLen : rawHtml.replace(/<[^>]+>/g, "").trim().length;
+    const hasHtml = rawHtml.length >= 40 && (visLen >= 10 || hasVisualHtml);
     const hasSnapshot = Boolean(sp.snapshotDataUrl);
-    const showSnapshot = spaceViewMode === "snapshot" || (!hasHtml && !sp.summaryText && items.length === 0 && hasSnapshot);
+    const showSnapshot = spaceViewMode === "snapshot" || (!hasHtml && !sp.summaryText && items.length === 0 && msgs.length === 0 && hasSnapshot);
 
     return `
       <header class="app-header">

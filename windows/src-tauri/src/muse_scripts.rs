@@ -13,20 +13,33 @@ pub const BACKGROUND_RAF_INIT_JS: &str = r####"  (() => {
       window.requestAnimationFrame = (cb) => {
         if (typeof cb !== 'function') return 0;
         const id = nextId++;
-        if (document.visibilityState !== 'hidden') {
-          const nid = origRaf((ts) => { natives.delete(id); cb(ts); });
-          natives.set(id, nid);
+        if (document.visibilityState === 'hidden') {
+          const tid = setTimeout(() => { timers.delete(id); cb(performance.now()); }, 32);
+          timers.set(id, tid);
           return id;
         }
-        const tid = setTimeout(() => { timers.delete(id); cb(performance.now()); }, 32);
+        let fired = false;
+        const run = (ts) => {
+          if (fired) return;
+          fired = true;
+          const t = timers.get(id);
+          if (t !== undefined) { clearTimeout(t); timers.delete(id); }
+          const n = natives.get(id);
+          if (n !== undefined) { natives.delete(id); if (origCancel) origCancel(n); }
+          cb(ts);
+        };
+        const tid = setTimeout(() => run(performance.now()), 64);
         timers.set(id, tid);
+        const nid = origRaf((ts) => run(ts));
+        natives.set(id, nid);
         return id;
       };
       window.cancelAnimationFrame = (id) => {
         if (timers.has(id)) {
           clearTimeout(timers.get(id));
           timers.delete(id);
-        } else if (natives.has(id)) {
+        }
+        if (natives.has(id)) {
           const nid = natives.get(id);
           natives.delete(id);
           if (origCancel) origCancel(nid);
@@ -717,6 +730,59 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
           } catch (_) {}
         }, true);
         document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { const b = document.getElementById('__muse_slash_palette__'); if (b) b.style.display = 'none'; } }, true);
+      }
+
+      if (!window.__museChildSpaceListenerInstalled) {
+        window.__museChildSpaceListenerInstalled = true;
+        window.__museChildSpaces = {};
+        window.__museLatestChildSpace = null;
+        window.__museClearChildSpaces = () => {
+          window.__museChildSpaces = {};
+          window.__museLatestChildSpace = null;
+        };
+        window.addEventListener('message', (ev) => {
+          try {
+            const d = ev && ev.data;
+            if (!d || typeof d !== 'object' || d.type !== '__muse_space_child_payload__') return;
+            let slot = typeof d.slot === 'number' && d.slot >= 0 ? d.slot : -1;
+            if (slot < 0 && ev.source) {
+              const frames = Array.from(document.querySelectorAll('iframe'));
+              for (let i = 0; i < frames.length; i++) {
+                try {
+                  if (frames[i].contentWindow === ev.source) {
+                    const attr = frames[i].getAttribute('data-muse-frame-slot');
+                    slot = attr !== null && attr !== '' ? Number(attr) : i;
+                    break;
+                  }
+                } catch (_) {}
+              }
+            }
+            const entry = {
+              slot,
+              url: String(d.url || ''),
+              baseUrl: String(d.baseUrl || d.url || ''),
+              title: String(d.title || ''),
+              html: String(d.html || ''),
+              css: String(d.css || ''),
+              links: Array.isArray(d.links) ? d.links.slice(0, 12) : [],
+              htmlClass: String(d.htmlClass || ''),
+              htmlTheme: String(d.htmlTheme || ''),
+              htmlStyle: String(d.htmlStyle || ''),
+              bodyBg: String(d.bodyBg || ''),
+              bodyColor: String(d.bodyColor || ''),
+              visibleTextLen: Number(d.visibleTextLen || d.textLen || 0),
+              hasVisual: Boolean(d.hasVisual),
+              summaryText: String(d.summaryText || ''),
+              height: Number(d.height || 0),
+              ts: Number(d.ts || Date.now()),
+            };
+            const key = slot >= 0 ? ('slot_' + slot) : ('url_' + (entry.url || 'child'));
+            window.__museChildSpaces[key] = entry;
+            if (entry.visibleTextLen >= 6 || entry.html.length >= 160) {
+              window.__museLatestChildSpace = entry;
+            }
+          } catch (_) {}
+        });
       }
     } catch (_) {}
   })();"####;
@@ -3289,11 +3355,27 @@ pub const RELAY_CAPTURE_SPACE_HTML_JS: &str = r####"(() => {
       } catch (_) {}
       return true;
     };
-    const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+    const isHiddenNode = (el) => {
+      if (!el || el.nodeType !== 1) return false;
+      const tag = el.tagName;
+      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE' || tag === 'LINK' || tag === 'META') return false;
+      try {
+        const st = getComputedStyle(el);
+        if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) < 0.02) return true;
+        const r = el.getBoundingClientRect();
+        const cls = typeof el.className === 'string' ? el.className : '';
+        if (/\bsr-only\b/.test(cls)) return true;
+        if (r.width <= 2 && r.height <= 2 && (st.overflow === 'hidden' || st.clip === 'rect(0px, 0px, 0px, 0px)' || (st.clipPath && st.clipPath.includes('50%')))) {
+          return true;
+        }
+      } catch (_) {}
+      return false;
+    };
+    const clean = (s) => String(s || '').replace(/\[\[hatch_widget:[^\]]+\]\]/gi, '').replace(/\s+/g, ' ').trim();
 
     let iframeCount = 0;
     let sameOriginIframe = null;
-    for (const f of Array.from(document.querySelectorAll('iframe')).filter((el) => isVis(el, 180, 140))) {
+    for (const f of Array.from(document.querySelectorAll('iframe')).filter((el) => isVis(el, 160, 120))) {
       iframeCount++;
       try {
         if (f.contentDocument && f.contentDocument.body && (f.contentDocument.body.innerText || '').trim().length > 10) {
@@ -3313,16 +3395,36 @@ pub const RELAY_CAPTURE_SPACE_HTML_JS: &str = r####"(() => {
       }
     }
 
+    const collectLinksFromDoc = (doc, baseHref) => {
+      const out = [];
+      const seen = new Set();
+      for (const lk of doc.querySelectorAll('link[rel~="stylesheet"][href]')) {
+        try {
+          const u = new URL(lk.getAttribute('href') || '', baseHref);
+          if ((u.protocol === 'https:' || u.protocol === 'http:') && !seen.has(u.href)) {
+            seen.add(u.href);
+            out.push(u.href);
+            if (out.length >= 16) break;
+          }
+        } catch (_) {}
+      }
+      return out;
+    };
+
     const collectCssFromDoc = (doc) => {
       const chunks = [];
       let total = 0;
-      const MAX_CSS = 46000;
+      const MAX_CSS = 150000;
+      const appendCss = (raw) => {
+        if (!raw || total >= MAX_CSS) return;
+        const cleaned = raw.replace(/@font-face\s*\{[^}]*data:[^}]*\}/gi, '');
+        if (!cleaned) return;
+        if (total + cleaned.length > MAX_CSS) { chunks.push(cleaned.slice(0, MAX_CSS - total)); total = MAX_CSS; }
+        else { chunks.push(cleaned); total += cleaned.length; }
+      };
       for (const st of doc.querySelectorAll('style')) {
-        const t = (st.textContent || '').trim();
-        if (!t) continue;
-        if (total + t.length > MAX_CSS) { chunks.push(t.slice(0, MAX_CSS - total)); break; }
-        chunks.push(t);
-        total += t.length;
+        appendCss((st.textContent || '').trim());
+        if (total >= MAX_CSS) break;
       }
       if (total < MAX_CSS) {
         try {
@@ -3330,10 +3432,8 @@ pub const RELAY_CAPTURE_SPACE_HTML_JS: &str = r####"(() => {
             if (sheet.ownerNode && sheet.ownerNode.tagName === 'STYLE') continue;
             try {
               const rules = Array.from(sheet.cssRules || []).map((r) => r.cssText).join('\n');
-              if (!rules) continue;
-              if (total + rules.length > MAX_CSS) { chunks.push(rules.slice(0, MAX_CSS - total)); break; }
-              chunks.push(rules);
-              total += rules.length;
+              appendCss(rules);
+              if (total >= MAX_CSS) break;
             } catch (_) {}
           }
         } catch (_) {}
@@ -3342,10 +3442,12 @@ pub const RELAY_CAPTURE_SPACE_HTML_JS: &str = r####"(() => {
     };
 
     let sourceDoc = document;
+    let sourceBaseUrl = location.href;
     let targetRoot = null;
     let sourceKind = 'main';
     if (sameOriginIframe && sameOriginIframe.contentDocument && sameOriginIframe.contentDocument.body) {
       sourceDoc = sameOriginIframe.contentDocument;
+      sourceBaseUrl = sameOriginIframe.src || location.href;
       targetRoot = sourceDoc.body;
       sourceKind = 'same_origin_iframe';
     } else {
@@ -3364,28 +3466,65 @@ pub const RELAY_CAPTURE_SPACE_HTML_JS: &str = r####"(() => {
       }
     }
 
-    let html = '', css = '', textLen = 0, summaryText = '', bodyBg = '', bodyColor = '';
+    let html = '', css = '', links = [], textLen = 0, visibleTextLen = 0, hasVisual = false, summaryText = '', bodyBg = '', bodyColor = '', htmlClass = '', htmlTheme = '', htmlStyle = '';
     if (targetRoot) {
+      const hiddenMarked = [];
+      const railMarked = [];
       let idx = 0;
-      for (const el of targetRoot.querySelectorAll('a, button, [role="button"], [role="tab"], [role="menuitem"], [role="switch"], input[type="checkbox"], input[type="radio"], summary, [tabindex="0"]')) {
-        if (sourceKind === 'main' && leftRailRight > 0 && el.getBoundingClientRect().right <= leftRailRight + 4) continue;
-        el.setAttribute('data-muse-act-id', 'mf_' + (idx++));
+      for (const el of targetRoot.querySelectorAll('*')) {
+        if (isHiddenNode(el)) {
+          el.setAttribute('data-muse-strip-hidden', '1');
+          hiddenMarked.push(el);
+          continue;
+        }
+        if (sourceKind === 'main' && leftRailRight > 0) {
+          const er = el.getBoundingClientRect();
+          if (er.width > 0 && er.right <= leftRailRight + 6) {
+            el.setAttribute('data-muse-strip-rail', '1');
+            railMarked.push(el);
+            continue;
+          }
+        }
+        if (el.matches('a, button, [role="button"], [role="tab"], [role="menuitem"], [role="switch"], input[type="checkbox"], input[type="radio"], summary, [tabindex="0"]')) {
+          el.setAttribute('data-muse-act-id', 'mf_' + (idx++));
+        }
       }
       const clone = targetRoot.cloneNode(true);
-      for (const bad of clone.querySelectorAll('script, noscript, template, iframe, object, embed')) bad.remove();
+      for (const el of hiddenMarked) el.removeAttribute('data-muse-strip-hidden');
+      for (const el of railMarked) el.removeAttribute('data-muse-strip-rail');
+      for (const bad of clone.querySelectorAll('[data-muse-strip-hidden="1"], [data-muse-strip-rail="1"], script, noscript, template, iframe, object, embed')) bad.remove();
       if (targetRoot === document.body) {
         for (const nav of clone.querySelectorAll('aside, nav, [role="navigation"]')) nav.remove();
       }
+      try {
+        const tw = sourceDoc.createTreeWalker(clone, NodeFilter.SHOW_TEXT);
+        let tn;
+        while ((tn = tw.nextNode())) {
+          if (tn.nodeValue && tn.nodeValue.includes('[[hatch_widget:')) {
+            tn.nodeValue = tn.nodeValue.replace(/\[\[hatch_widget:[^\]]+\]\]/gi, '').trim();
+          }
+        }
+      } catch (_) {}
       for (const el of clone.querySelectorAll('*')) {
         for (const attr of Array.from(el.attributes || [])) {
-          if (/^on/i.test(attr.name)) el.removeAttribute(attr.name);
+          if (/^on/i.test(attr.name) || attr.name === 'data-muse-strip-hidden' || attr.name === 'data-muse-strip-rail') el.removeAttribute(attr.name);
         }
       }
-      const rawText = (targetRoot.innerText || '').trim();
-      textLen = rawText.length;
-      summaryText = rawText.split(/\r?\n/).map(clean).filter((l) => l.length >= 2).slice(0, 32).join('\n').slice(0, 1800);
-      html = (clone.innerHTML || '').trim().slice(0, 115000);
+      const visText = (clone.textContent || '').replace(/\s+/g, ' ').trim();
+      textLen = visText.length;
+      visibleTextLen = visText.length;
+      hasVisual = Boolean(clone.querySelector('svg, img, table, article, section, [role="grid"], [role="list"], h1, h2, h3'));
+      summaryText = (clone.textContent || '').split(/\r?\n/).map(clean).filter((l) => l.length >= 2).slice(0, 32).join('\n').slice(0, 1800);
+      if (clone.innerHTML.length > 180000) {
+        while (clone.children.length > 1 && clone.innerHTML.length > 175000) clone.removeChild(clone.lastElementChild);
+      }
+      html = (clone.innerHTML || '').trim();
       css = collectCssFromDoc(sourceDoc);
+      links = collectLinksFromDoc(sourceDoc, sourceBaseUrl);
+      const docHtml = sourceDoc.documentElement;
+      htmlClass = (docHtml && typeof docHtml.className === 'string') ? docHtml.className : '';
+      htmlTheme = (docHtml && (docHtml.getAttribute('data-theme') || docHtml.getAttribute('data-color-scheme'))) || '';
+      htmlStyle = (docHtml && docHtml.getAttribute('style')) || '';
       try {
         bodyBg = getComputedStyle(targetRoot).backgroundColor || getComputedStyle(sourceDoc.body).backgroundColor || '';
         bodyColor = getComputedStyle(targetRoot).color || getComputedStyle(sourceDoc.body).color || '';
@@ -3398,8 +3537,15 @@ pub const RELAY_CAPTURE_SPACE_HTML_JS: &str = r####"(() => {
       iframeCount,
       leftRailRight,
       textLen,
+      visibleTextLen,
+      hasVisual,
       html,
       css,
+      links,
+      baseUrl: sourceBaseUrl,
+      htmlClass,
+      htmlTheme,
+      htmlStyle,
       bodyBg,
       bodyColor,
       summaryText,
