@@ -1677,7 +1677,7 @@ impl AppManager {
       }
 
       "readActiveMuseLatestReply" => {
-        let active_id = { self.state.lock().await.active_account_id.clone() };
+        let active_id = { self.inner.lock().await.active_account_id.clone() };
         let Some(wv) = self.active_muse_webview(app).await else {
           return Ok(json!({ "ok": false, "text": "", "error": "当前未选中 Muse 账号" }));
         };
