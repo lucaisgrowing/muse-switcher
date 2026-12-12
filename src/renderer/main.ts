@@ -8,14 +8,22 @@ import type {
   GroupChatRecord,
   GroupSharedSkill,
   GroupWorkflowMode,
+  LanguageMode,
   ManagerSnapshot,
   MemberKey,
   MemberKind,
   MuseAccountRecord,
+  SharedCapabilityItem,
   SkillScope,
 } from "../shared/types";
 import type { MuseDesktopApi } from "./bridge";
 import { createNativeMuseApi } from "./bridge";
+import {
+  buildAuditCapabilitiesPrompt,
+  buildBatchImportCapabilitiesPrompt,
+  parseCapabilitiesReply,
+} from "./capability-sync";
+import { loadLanguagePref, resolveLang, saveLanguagePref, t } from "./i18n";
 import { BRAND_LOGO_SVG, ICO } from "./icons";
 
 const api: MuseDesktopApi = createNativeMuseApi();
@@ -28,8 +36,57 @@ let toastTimer: number | null = null;
 let sidebarCollapsed = false;
 let accountSearch = "";
 let selectedAccountTag = "";
-let skillsTab: "skills" | "plugins" = "skills";
+let skillsTab: "skills" | "plugins" | "sync_hub" = "skills";
 let skillSearch = "";
+let languagePref: LanguageMode = loadLanguagePref();
+const CAP_STORAGE_KEY = "muse_shared_capabilities_v1";
+let sharedCapabilities: SharedCapabilityItem[] = (() => {
+  try {
+    const raw = localStorage.getItem(CAP_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+})();
+let capSourceAccountId = "";
+let capTargetAccountId = "";
+let capPasteOpen = false;
+let capPasteText = "";
+
+function bi(zh: string, en: string): string {
+  return resolveLang(languagePref) === "en-US" ? en : zh;
+}
+
+function saveSharedCapabilities(): void {
+  try {
+    localStorage.setItem(CAP_STORAGE_KEY, JSON.stringify(sharedCapabilities));
+  } catch {
+    // ignore
+  }
+}
+
+function mergeSharedCapabilities(incoming: SharedCapabilityItem[]): number {
+  let addedOrUpdated = 0;
+  for (const item of incoming) {
+    const idx = sharedCapabilities.findIndex(
+      (x) => x.kind === item.kind && x.name.toLowerCase() === item.name.toLowerCase()
+    );
+    if (idx >= 0) {
+      const prev = sharedCapabilities[idx];
+      const mergedSynced = Array.from(new Set([...prev.syncedAccountIds, ...item.syncedAccountIds]));
+      sharedCapabilities[idx] = { ...prev, ...item, id: prev.id, syncedAccountIds: mergedSynced };
+    } else {
+      sharedCapabilities.unshift(item);
+    }
+    addedOrUpdated += 1;
+  }
+  saveSharedCapabilities();
+  return addedOrUpdated;
+}
 let selectedGroupTargets: MemberKey[] = [];
 let selectedAutoChannels: MemberKind[] = [];
 let groupDraftInput = "";
@@ -453,21 +510,23 @@ function renderTopBar(): string {
   let updateBtnHtml = "";
   if (upd?.status === "downloading" || upd?.status === "installing") {
     const pct = Math.round((upd.progress || 0) * 100);
-    updateBtnHtml = `<button class="update-pill" id="btn-open-update-modal" data-no-drag="1">${ICO.download} 更新中 ${pct}%</button>`;
+    updateBtnHtml = `<button class="update-pill" id="btn-open-update-modal" data-no-drag="1">${ICO.download} ${t("updating", languagePref)} ${pct}%</button>`;
   } else if (upd?.hasUpdate && upd.latestVersion) {
-    updateBtnHtml = `<button class="update-pill pulse" id="btn-open-update-modal" data-no-drag="1" title="发现新版本，点击查看并自动更新">${ICO.sparkles} 更新 v${esc(upd.latestVersion)}</button>`;
+    updateBtnHtml = `<button class="update-pill pulse" id="btn-open-update-modal" data-no-drag="1" title="${bi("发现新版本，点击查看并自动更新", "New version available")}">${ICO.sparkles} ${t("updatePrefix", languagePref)} v${esc(upd.latestVersion)}</button>`;
   }
 
-  let primaryCta = `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.plus} 添加账号</button>`;
+  let primaryCta = `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.plus} ${t("addAccount", languagePref)}</button>`;
   if (sec === "groups") {
-    primaryCta = `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.plus} 新建群聊</button>`;
+    primaryCta = `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.plus} ${t("newGroup", languagePref)}</button>`;
   } else if (sec === "skills_plugins") {
     primaryCta =
       skillsTab === "skills"
-        ? `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.plus} 新建 Skill</button>`
-        : `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.plus} 安装插件</button>`;
+        ? `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.plus} ${t("newSkill", languagePref)}</button>`
+        : skillsTab === "plugins"
+          ? `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.plus} ${t("installPlugin", languagePref)}</button>`
+          : `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.refresh} ${bi("盘点当前账号", "Audit Active Account")}</button>`;
   } else if (sec === "sync" || sec === "settings") {
-    primaryCta = `<button class="btn sm" id="btn-back-workspace" data-no-drag="1">返回工作台</button>`;
+    primaryCta = `<button class="btn sm" id="btn-back-workspace" data-no-drag="1">${t("backWorkspace", languagePref)}</button>`;
   }
 
   const pendingAuthIds = new Set(
@@ -492,10 +551,10 @@ function renderTopBar(): string {
       <nav class="topbar-nav" data-no-drag="1">
         <button class="nav-pill ${sec === "accounts" ? "active" : ""}" data-nav="accounts">
           ${ICO.layers}
-          <span>工作台</span>
+          <span>${t("navAccounts", languagePref)}</span>
           ${
             pendingAuthCount > 0
-              ? `<span class="nav-alert-pill" title="${pendingAuthCount} 个账号等待确认/批准">待确认 ${pendingAuthCount}</span>`
+              ? `<span class="nav-alert-pill" title="${bi(`${pendingAuthCount} 个账号等待确认/批准`, `${pendingAuthCount} account(s) awaiting approval`)}">${t("pendingApprovalCount", languagePref)} ${pendingAuthCount}</span>`
               : snapshot.accounts.length > 0
                 ? `<span class="nav-count">${snapshot.accounts.length}</span>`
                 : ""
@@ -503,12 +562,12 @@ function renderTopBar(): string {
         </button>
         <button class="nav-pill ${sec === "groups" ? "active" : ""}" data-nav="groups">
           ${ICO.groups}
-          <span>群聊室</span>
+          <span>${t("navGroups", languagePref)}</span>
           ${snapshot.groupChats.length > 0 ? `<span class="nav-count">${snapshot.groupChats.length}</span>` : ""}
         </button>
         <button class="nav-pill ${sec === "skills_plugins" ? "active" : ""}" data-nav="skills_plugins">
           ${ICO.puzzle}
-          <span>技能插件</span>
+          <span>${t("navSkills", languagePref)}</span>
         </button>
       </nav>
 
@@ -916,30 +975,36 @@ function renderSidebar(): string {
   return `
     <aside class="sidebar ${collapsedCls}">
       <div class="sidebar-section-head">
-        <span class="sidebar-section-title">扩展分类</span>
+        <span class="sidebar-section-title">${bi("扩展分类", "Extensions")}</span>
       </div>
       ${noticeHtml}
       <div class="sidebar-body">
         <button class="sidebar-nav-item ${skillsTab === "skills" ? "active" : ""}" data-sp-tab="skills">
-          <span class="sidebar-nav-left">${ICO.book}<span>Skill 技能库</span></span>
+          <span class="sidebar-nav-left">${ICO.book}<span>${bi("Skill 技能库", "Skills Library")}</span></span>
           <span class="badge muted">${enabledSkills}/${snapshot.skills.length}</span>
         </button>
+        <button class="sidebar-nav-item ${skillsTab === "sync_hub" ? "active" : ""}" data-sp-tab="sync_hub">
+          <span class="sidebar-nav-left">${ICO.sync}<span>${bi("跨号能力同步", "Skill & MCP Sync")}</span></span>
+          <span class="badge muted">${sharedCapabilities.length}</span>
+        </button>
         <button class="sidebar-nav-item ${skillsTab === "plugins" ? "active" : ""}" data-sp-tab="plugins">
-          <span class="sidebar-nav-left">${ICO.puzzle}<span>Muse 插件管理</span></span>
+          <span class="sidebar-nav-left">${ICO.puzzle}<span>${bi("Muse 插件管理", "Plugins")}</span></span>
           <span class="badge muted">${enabledPlugins}/${snapshot.plugins.length}</span>
         </button>
         <div class="divider-h"></div>
-        <span class="sidebar-section-title" style="padding:2px 4px">快捷操作</span>
-        <button class="btn sm" id="btn-new-skill" style="justify-content:flex-start">${ICO.plus} 新建自定义 Skill</button>
-        <button class="btn sm" id="btn-import-skill-md" style="justify-content:flex-start">${ICO.fileText} 导入 SKILL.md 文件</button>
-        <button class="btn sm" id="btn-scan-skill-dir" style="justify-content:flex-start">${ICO.folder} 扫描本地 Skills 目录</button>
-        <button class="btn sm" id="btn-install-plugin" style="justify-content:flex-start">${ICO.zap} 安装自定义插件 JSON</button>
-        <button class="btn sm" id="btn-import-plugin-file" style="justify-content:flex-start">${ICO.upload} 从文件导入插件</button>
+        <span class="sidebar-section-title" style="padding:2px 4px">${bi("快捷操作", "Quick Actions")}</span>
+        <button class="btn sm" id="btn-new-skill" style="justify-content:flex-start">${ICO.plus} ${bi("新建自定义 Skill", "New Custom Skill")}</button>
+        <button class="btn sm" id="btn-import-skill-md" style="justify-content:flex-start">${ICO.fileText} ${bi("导入 SKILL.md 文件", "Import SKILL.md")}</button>
+        <button class="btn sm" id="btn-scan-skill-dir" style="justify-content:flex-start">${ICO.folder} ${bi("扫描本地 Skills 目录", "Scan Local Folder")}</button>
+        <button class="btn sm" id="btn-install-plugin" style="justify-content:flex-start">${ICO.zap} ${bi("安装自定义插件 JSON", "Install Plugin JSON")}</button>
+        <button class="btn sm" id="btn-import-plugin-file" style="justify-content:flex-start">${ICO.upload} ${bi("从文件导入插件", "Import Plugin File")}</button>
         <div class="panel-card" style="margin-top:auto;padding:12px">
-          <div class="panel-card-title" style="font-size:12px">${ICO.sparkles} 使用提示</div>
+          <div class="panel-card-title" style="font-size:12px">${ICO.sparkles} ${bi("使用提示", "Tips")}</div>
           <div class="hint-text">
-            • 在 Muse 输入框输入 <code>/slug</code> 可直接呼出 Skill 快捷补全。<br/>
-            • 插件支持自动审批、Markdown 导出、CSS 注入与 Webhook。
+            ${bi(
+              "• 在 Muse 输入框输入 <code>/slug</code> 可直接呼出 Skill 快捷补全。<br/>• 「跨号能力同步」可盘点当前号的 Skill/MCP 并一键同步给其他账号。",
+              "• Type <code>/slug</code> in Muse composer for quick Skill autocomplete.<br/>• Use Skill & MCP Sync to audit one account and batch-sync to others."
+            )}
           </div>
         </div>
       </div>
@@ -1288,6 +1353,104 @@ function renderSkillsPluginsStage(): string {
     `;
   }
 
+  if (skillsTab === "sync_hub") {
+    const accounts = snapshot.accounts;
+    const defaultSource =
+      (capSourceAccountId && accounts.some((a) => a.id === capSourceAccountId)
+        ? capSourceAccountId
+        : snapshot.activeAccountId || accounts[0]?.id) || "";
+    const defaultTarget =
+      (capTargetAccountId && accounts.some((a) => a.id === capTargetAccountId)
+        ? capTargetAccountId
+        : accounts.find((a) => a.id !== defaultSource)?.id || accounts[0]?.id) || "";
+    const sourceOpts = accounts
+      .map((a) => `<option value="${esc(a.id)}" ${a.id === defaultSource ? "selected" : ""}>${esc(a.alias)}</option>`)
+      .join("");
+    const targetOpts = accounts
+      .map((a) => {
+        const unsynced = sharedCapabilities.filter((c) => !c.syncedAccountIds.includes(a.id)).length;
+        const suffix = sharedCapabilities.length > 0 ? ` (${bi(`待同步 ${unsynced}`, `${unsynced} pending`)})` : "";
+        return `<option value="${esc(a.id)}" ${a.id === defaultTarget ? "selected" : ""}>${esc(a.alias)}${suffix}</option>`;
+      })
+      .join("");
+
+    const unsyncedForTarget = sharedCapabilities.filter((c) => defaultTarget && !c.syncedAccountIds.includes(defaultTarget));
+
+    const capCards = sharedCapabilities
+      .map((c) => {
+        const isSyncedToTarget = Boolean(defaultTarget && c.syncedAccountIds.includes(defaultTarget));
+        const detailLine =
+          c.kind === "mcp"
+            ? [c.mcpTransport, c.mcpUrl, c.mcpCommand].filter(Boolean).join(" · ")
+            : (c.content || "").slice(0, 220);
+        return `
+          <div class="panel-card">
+            <div class="panel-card-head">
+              <div>
+                <div class="panel-card-title">
+                  <span class="badge ${c.kind === "mcp" ? "ok" : ""}">${c.kind === "mcp" ? "MCP" : "Skill"}</span>
+                  <span>${esc(c.name)}</span>
+                  <span class="badge muted">${bi("来源", "From")}: ${esc(c.sourceAccountAlias)}</span>
+                  ${isSyncedToTarget ? `<span class="badge ok">${t("capSyncedTag", languagePref)}</span>` : ""}
+                </div>
+                <div class="panel-card-desc">${esc(c.description || bi("无说明", "No description"))}</div>
+              </div>
+              <button class="icon-op danger" data-delete-cap="${esc(c.id)}" title="${t("capDelete", languagePref)}">${ICO.trash}</button>
+            </div>
+            ${detailLine ? `<div class="skill-preview">${esc(detailLine)}</div>` : ""}
+            <div class="card-actions">
+              <button class="btn xs primary" data-sync-one-cap="${esc(c.id)}" ${!defaultTarget ? "disabled" : ""}>${ICO.send} ${bi("同步到目标账号", "Sync to Target")}</button>
+              <div class="spacer"></div>
+              <span class="hint-text">${bi(`已同步 ${c.syncedAccountIds.length} 个号`, `Synced to ${c.syncedAccountIds.length}`)}</span>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    return `
+      <main class="stage">
+        <div class="subbar">
+          <span class="subbar-title">${ICO.sync} ${t("capHubTitle", languagePref)}</span>
+          <div class="spacer"></div>
+          ${
+            accounts.length > 0 && sharedCapabilities.length > 0
+              ? `<span class="hint-text">${t("capSyncSelected", languagePref)}</span>
+                 <select class="select" id="cap-target-select" style="width:185px;padding:5px 9px;font-size:12px">${targetOpts}</select>
+                 <button class="btn sm primary" id="btn-cap-batch-sync" ${unsyncedForTarget.length === 0 ? "disabled" : ""}>${ICO.zap} ${t("capBatchSync", languagePref)} (${unsyncedForTarget.length})</button>`
+              : ""
+          }
+        </div>
+        <div class="stage-body">
+          <div class="panel-card" style="margin-bottom:14px;padding:14px 16px">
+            <div class="panel-card-desc" style="margin-bottom:10px">${t("capHubDesc", languagePref)}</div>
+            <div class="field-row" style="flex-wrap:wrap;gap:8px">
+              ${
+                accounts.length > 0
+                  ? `<select class="select" id="cap-source-select" style="width:160px;padding:5px 9px;font-size:12px">${sourceOpts}</select>`
+                  : ""
+              }
+              <button class="btn sm primary" id="btn-cap-send-audit" ${accounts.length === 0 ? "disabled" : ""}>${ICO.send} ${t("capStepAudit", languagePref)}</button>
+              <button class="btn sm" id="btn-cap-read-reply" ${accounts.length === 0 ? "disabled" : ""}>${ICO.download} ${t("capStepRead", languagePref)}</button>
+              <button class="btn sm" id="btn-cap-toggle-paste">${ICO.fileText} ${t("capStepPaste", languagePref)}</button>
+            </div>
+            ${
+              capPasteOpen
+                ? `<div style="margin-top:10px;display:flex;flex-direction:column;gap:8px">
+                    <textarea id="cap-paste-textarea" class="textarea mono" rows="5" placeholder="${bi("粘贴 Muse 返回的 JSON 代码块…", "Paste JSON code block returned by Muse…")}">${esc(capPasteText)}</textarea>
+                    <div class="field-row">
+                      <button class="btn sm primary" id="btn-cap-import-pasted">${ICO.plus} ${bi("解析并入库", "Parse & Import")}</button>
+                    </div>
+                  </div>`
+                : ""
+            }
+          </div>
+          <div class="section-grid">${capCards || `<div class="hint-text">${t("capEmpty", languagePref)}</div>`}</div>
+        </div>
+      </main>
+    `;
+  }
+
   const pluginCards = snapshot.plugins
     .map((pl) => {
       const featureBadges = [
@@ -1454,8 +1617,8 @@ function renderSettingsStage(): string {
         <div class="centered-canvas">
           <div class="canvas-header">
             <div>
-              <h1>偏好设置与更新</h1>
-              <p>Muse Switcher v${esc(snapshot.appVersion)} · 原生 macOS AppKit + WKWebView</p>
+              <h1>${t("settingsTitle", languagePref)}</h1>
+              <p>Muse Switcher v${esc(snapshot.appVersion)} · ${isWinPlatform() ? "Native Windows Tauri + WebView2" : "Native macOS AppKit + WKWebView"}</p>
             </div>
           </div>
           ${noticeHtml}
@@ -1568,13 +1731,24 @@ function renderSettingsStage(): string {
             </div>
             <div class="toggle-row">
               <div>
-                <strong>界面主题</strong>
-                <small>跟随 macOS 系统外观或手动固定浅色 / 深色主题。</small>
+                <strong>${t("settingsLangTitle", languagePref)}</strong>
+                <small>${t("settingsLangDesc", languagePref)}</small>
+              </div>
+              <select id="set-language" class="select" style="width:140px">
+                <option value="auto" ${languagePref === "auto" ? "selected" : ""}>${t("settingsLangAuto", languagePref)}</option>
+                <option value="zh-CN" ${languagePref === "zh-CN" ? "selected" : ""}>简体中文</option>
+                <option value="en-US" ${languagePref === "en-US" ? "selected" : ""}>English</option>
+              </select>
+            </div>
+            <div class="toggle-row">
+              <div>
+                <strong>${t("settingsThemeTitle", languagePref)}</strong>
+                <small>${t("settingsThemeDesc", languagePref)}</small>
               </div>
               <select id="set-theme" class="select" style="width:140px">
-                <option value="system" ${st.theme === "system" ? "selected" : ""}>跟随系统</option>
-                <option value="light" ${st.theme === "light" ? "selected" : ""}>浅色模式</option>
-                <option value="dark" ${st.theme === "dark" ? "selected" : ""}>深色模式</option>
+                <option value="system" ${st.theme === "system" ? "selected" : ""}>${t("settingsThemeAuto", languagePref)}</option>
+                <option value="light" ${st.theme === "light" ? "selected" : ""}>${t("settingsThemeLight", languagePref)}</option>
+                <option value="dark" ${st.theme === "dark" ? "selected" : ""}>${t("settingsThemeDark", languagePref)}</option>
               </select>
             </div>
           </div>
@@ -2526,6 +2700,7 @@ function bindEvents(): void {
     else if (sec === "groups") void openCreateGroupModal();
     else if (sec === "skills_plugins") {
       if (skillsTab === "skills") void openNewSkillModal();
+      else if (skillsTab === "sync_hub") document.getElementById("btn-cap-send-audit")?.click();
       else void openModal({ kind: "plugin_install", rawJson: "" });
     }
   });
@@ -2917,7 +3092,122 @@ function bindEvents(): void {
 
   document.querySelectorAll<HTMLElement>("[data-sp-tab]").forEach((el) => {
     el.onclick = () => {
-      skillsTab = el.dataset.spTab as "skills" | "plugins";
+      skillsTab = el.dataset.spTab as "skills" | "plugins" | "sync_hub";
+      render();
+    };
+  });
+
+  document.getElementById("cap-source-select")?.addEventListener("change", (e) => {
+    capSourceAccountId = (e.target as HTMLSelectElement).value;
+    render();
+  });
+  document.getElementById("cap-target-select")?.addEventListener("change", (e) => {
+    capTargetAccountId = (e.target as HTMLSelectElement).value;
+    render();
+  });
+  document.getElementById("btn-cap-toggle-paste")?.addEventListener("click", () => {
+    capPasteOpen = !capPasteOpen;
+    render();
+  });
+  document.getElementById("cap-paste-textarea")?.addEventListener("input", (e) => {
+    capPasteText = (e.target as HTMLTextAreaElement).value;
+  });
+  document.getElementById("btn-cap-send-audit")?.addEventListener("click", () => {
+    const srcId =
+      (document.getElementById("cap-source-select") as HTMLSelectElement | null)?.value ||
+      snapshot?.activeAccountId ||
+      snapshot?.accounts[0]?.id;
+    if (!srcId) return;
+    capSourceAccountId = srcId;
+    const prompt = buildAuditCapabilitiesPrompt(resolveLang(languagePref));
+    void runAction(async () => {
+      await api.selectAccount(srcId);
+      const res = await api.injectTextToActiveMuse(prompt, true);
+      if (!res.ok) throw new Error(res.error || bi("发送盘点指令失败，请先打开该账号", "Failed to send audit prompt"));
+    }, bi("已发送能力盘点指令，等 Muse 回复后回到「跨号能力同步」点击「读取回复并入库」", "Audit prompt sent. Click 'Import Latest Reply' once Muse finishes."));
+  });
+  document.getElementById("btn-cap-read-reply")?.addEventListener("click", () => {
+    const srcId =
+      (document.getElementById("cap-source-select") as HTMLSelectElement | null)?.value ||
+      snapshot?.activeAccountId ||
+      snapshot?.accounts[0]?.id;
+    if (!srcId) return;
+    const srcAcc = snapshot?.accounts.find((a) => a.id === srcId);
+    void runAction(async () => {
+      if (snapshot?.activeAccountId !== srcId) {
+        await api.selectAccount(srcId);
+      }
+      const res = await api.readActiveMuseLatestReply();
+      if (!res.ok || !res.text) {
+        throw new Error(bi("未读取到回复内容，可展开「手动粘贴 JSON」导入", "Could not read latest reply. You can paste JSON manually."));
+      }
+      const items = parseCapabilitiesReply(res.text, srcId, srcAcc?.alias || "Muse");
+      if (items.length === 0) {
+        throw new Error(bi("回复中未解析到有效 JSON 能力列表，请确认 Muse 已回复完毕", "No valid Skill/MCP JSON array found in latest reply."));
+      }
+      const n = mergeSharedCapabilities(items);
+      showToast(bi(`已从「${srcAcc?.alias || "Muse"}」收录 ${n} 项能力`, `Imported ${n} capabilities from ${srcAcc?.alias || "Muse"}`));
+      render();
+    });
+  });
+  document.getElementById("btn-cap-import-pasted")?.addEventListener("click", () => {
+    const srcId =
+      (document.getElementById("cap-source-select") as HTMLSelectElement | null)?.value ||
+      snapshot?.activeAccountId ||
+      snapshot?.accounts[0]?.id ||
+      "manual";
+    const srcAcc = snapshot?.accounts.find((a) => a.id === srcId);
+    const items = parseCapabilitiesReply(capPasteText, srcId, srcAcc?.alias || "Muse");
+    if (items.length === 0) {
+      showToast(bi("未解析到有效 JSON 数组，请检查格式", "No valid JSON array found"), true);
+      return;
+    }
+    const n = mergeSharedCapabilities(items);
+    capPasteText = "";
+    capPasteOpen = false;
+    showToast(bi(`已收录 ${n} 项共享能力`, `Imported ${n} shared capabilities`));
+    render();
+  });
+  document.getElementById("btn-cap-batch-sync")?.addEventListener("click", () => {
+    const targetId =
+      (document.getElementById("cap-target-select") as HTMLSelectElement | null)?.value ||
+      capTargetAccountId;
+    if (!targetId) return;
+    const unsynced = sharedCapabilities.filter((c) => !c.syncedAccountIds.includes(targetId));
+    if (unsynced.length === 0) return;
+    const prompt = buildBatchImportCapabilitiesPrompt(unsynced, resolveLang(languagePref));
+    void runAction(async () => {
+      await api.selectAccount(targetId);
+      const res = await api.injectTextToActiveMuse(prompt, false);
+      if (!res.ok) throw new Error(res.error || bi("填入同步指令失败", "Failed to fill sync prompt"));
+      for (const item of unsynced) {
+        if (!item.syncedAccountIds.includes(targetId)) item.syncedAccountIds.push(targetId);
+      }
+      saveSharedCapabilities();
+    }, bi(`已将 ${unsynced.length} 项能力同步指令填入目标账号输入框，确认后发送即可`, `Filled ${unsynced.length} capabilities into target account composer`));
+  });
+  document.querySelectorAll<HTMLElement>("[data-sync-one-cap]").forEach((el) => {
+    el.onclick = () => {
+      const cap = sharedCapabilities.find((c) => c.id === el.dataset.syncOneCap);
+      const targetId =
+        (document.getElementById("cap-target-select") as HTMLSelectElement | null)?.value ||
+        capTargetAccountId ||
+        snapshot?.accounts.find((a) => a.id !== cap?.sourceAccountId)?.id;
+      if (!cap || !targetId) return;
+      const prompt = buildBatchImportCapabilitiesPrompt([cap], resolveLang(languagePref));
+      void runAction(async () => {
+        await api.selectAccount(targetId);
+        const res = await api.injectTextToActiveMuse(prompt, false);
+        if (!res.ok) throw new Error(res.error || bi("填入同步指令失败", "Failed to fill sync prompt"));
+        if (!cap.syncedAccountIds.includes(targetId)) cap.syncedAccountIds.push(targetId);
+        saveSharedCapabilities();
+      }, bi(`已将「${cap.name}」同步指令填入目标账号输入框`, `Filled '${cap.name}' sync prompt into target account`));
+    };
+  });
+  document.querySelectorAll<HTMLElement>("[data-delete-cap]").forEach((el) => {
+    el.onclick = () => {
+      sharedCapabilities = sharedCapabilities.filter((c) => c.id !== el.dataset.deleteCap);
+      saveSharedCapabilities();
       render();
     };
   });
@@ -3121,6 +3411,12 @@ function bindEvents(): void {
     void runAction(() =>
       api.updateSettings({ silentSyncIntervalMins: Number((e.target as HTMLSelectElement).value) })
     );
+  });
+  document.getElementById("set-language")?.addEventListener("change", (e) => {
+    const next = (e.target as HTMLSelectElement).value as LanguageMode;
+    languagePref = next;
+    saveLanguagePref(next);
+    render();
   });
   document.getElementById("set-theme")?.addEventListener("change", (e) => {
     void runAction(() =>

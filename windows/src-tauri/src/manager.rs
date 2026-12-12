@@ -1676,6 +1676,28 @@ impl AppManager {
         Ok(res)
       }
 
+      "readActiveMuseLatestReply" => {
+        let active_id = { self.state.lock().await.active_account_id.clone() };
+        let Some(wv) = self.active_muse_webview(app).await else {
+          return Ok(json!({ "ok": false, "text": "", "error": "当前未选中 Muse 账号" }));
+        };
+        let val = Self::eval_json(&wv, muse_scripts::RELAY_READ_CHAT_JS)
+          .await
+          .unwrap_or(Value::Null);
+        let msgs = val.get("messages").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let latest = msgs
+          .iter()
+          .rev()
+          .find(|m| m.get("role").and_then(|v| v.as_str()) == Some("assistant"))
+          .or_else(|| msgs.last());
+        let text = latest
+          .and_then(|m| m.get("content").and_then(|v| v.as_str()))
+          .unwrap_or("")
+          .trim()
+          .to_string();
+        Ok(json!({ "ok": !text.is_empty(), "text": text, "accountId": active_id }))
+      }
+
       "exportActiveConversation" => {
         let Some(wv) = self.active_muse_webview(app).await else {
           return Err("请先打开一个 Muse 账号会话".into());

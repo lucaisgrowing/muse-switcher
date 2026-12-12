@@ -24,6 +24,7 @@ export interface MuseDesktopApi {
   setSidebarCollapsed: (collapsed: boolean) => Promise<void>;
   startWindowDrag: () => Promise<void>;
   toggleWindowZoom: () => Promise<void>;
+  readActiveMuseLatestReply: () => Promise<{ ok: boolean; text: string; accountId?: string }>;
 
   createAccount: (payload: {
     alias?: string;
@@ -226,6 +227,7 @@ export function createNativeMuseApi(): MuseDesktopApi {
     setSidebarCollapsed: (collapsed) => invoke("setSidebarCollapsed", collapsed),
     startWindowDrag: () => invoke("startWindowDrag"),
     toggleWindowZoom: () => invoke("toggleWindowZoom"),
+    readActiveMuseLatestReply: () => invoke("readActiveMuseLatestReply"),
 
     createAccount: (payload) => invoke("createAccount", payload),
     selectAccount: (accountId) => invoke("selectAccount", accountId),

@@ -2506,6 +2506,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildInjectComposerJs(text: text, autoSubmit: autoSub))) as? String ?? "{\"ok\":false,\"error\":\"注入失败\"}"
       return (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) ?? ["ok": false]
 
+    case "readActiveMuseLatestReply":
+      guard let id = activeAccountId else { return ["ok": false, "text": "", "error": "未选中 Muse 账号"] }
+      let entry = try await ensureAccountView(id, foreground: false)
+      let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayReadChatJs)) as? String ?? "{}"
+      let obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
+      let msgs = (obj["messages"] as? [[String: Any]]) ?? []
+      let latest = msgs.last(where: { ($0["role"] as? String) == "assistant" }) ?? msgs.last
+      let text = ((latest?["content"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      return ["ok": !text.isEmpty, "text": text, "accountId": id]
+
     case "exportActiveConversation":
       if let expPl = store.plugins.first(where: { $0.id == "builtin-conversation-exporter" }), !expPl.enabled {
         throw AppError("请先在「技能插件」中启用「Muse 对话导出 Markdown」插件")
