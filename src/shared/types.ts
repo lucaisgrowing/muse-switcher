@@ -4,6 +4,15 @@ export type ThemeMode = "system" | "light" | "dark";
 export type LanguageMode = "auto" | "zh-CN" | "en-US";
 export type AppSection = "accounts" | "groups" | "skills_plugins" | "sync" | "settings";
 
+export interface ScheduledTaskItem {
+  id: string;
+  accountId: string;
+  accountAlias: string;
+  title: string;
+  schedule: string;
+  status: string;
+}
+
 export interface SharedCapabilityItem {
   id: string;
   kind: "skill" | "mcp";

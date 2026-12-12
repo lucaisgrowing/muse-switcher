@@ -13,6 +13,7 @@ import type {
   MemberKey,
   MemberKind,
   MuseAccountRecord,
+  ScheduledTaskItem,
   SharedCapabilityItem,
   SkillScope,
 } from "../shared/types";
@@ -22,6 +23,7 @@ import {
   buildAuditCapabilitiesPrompt,
   buildBatchImportCapabilitiesPrompt,
   parseCapabilitiesReply,
+  wrapGroupMemoryIsolationPrompt,
 } from "./capability-sync";
 import { loadLanguagePref, resolveLang, saveLanguagePref, t } from "./i18n";
 import { BRAND_LOGO_SVG, ICO } from "./icons";
@@ -56,6 +58,71 @@ let capSourceAccountId = "";
 let capTargetAccountId = "";
 let capPasteOpen = false;
 let capPasteText = "";
+let miniMode = false;
+let groupIsolateMemory = (() => {
+  try { return localStorage.getItem("muse_group_isolate_mem_v1") === "1"; } catch { return false; }
+})();
+let dynamicAvatarAccent = (() => {
+  try { return localStorage.getItem("muse_dynamic_accent_v1") === "1"; } catch { return false; }
+})();
+let privacyPin = (() => {
+  try { return localStorage.getItem("muse_privacy_pin_v1") || ""; } catch { return ""; }
+})();
+let appLocked = Boolean(privacyPin);
+let lockError = "";
+let lastAccentAvatarKey = "";
+
+function applyDynamicAvatarAccent(): void {
+  const root = document.documentElement;
+  if (!dynamicAvatarAccent || !snapshot) {
+    if (lastAccentAvatarKey) {
+      root.style.removeProperty("--primary");
+      root.style.removeProperty("--primary-soft");
+      lastAccentAvatarKey = "";
+    }
+    return;
+  }
+  const acc = snapshot.accounts.find((a) => a.id === snapshot?.activeAccountId);
+  const src = acc?.avatarUrl || "";
+  if (!src) {
+    root.style.removeProperty("--primary");
+    root.style.removeProperty("--primary-soft");
+    lastAccentAvatarKey = "";
+    return;
+  }
+  if (src === lastAccentAvatarKey) return;
+  lastAccentAvatarKey = src;
+  const img = new Image();
+  img.crossOrigin = "anonymous";
+  img.onload = () => {
+    try {
+      const c = document.createElement("canvas");
+      c.width = 16;
+      c.height = 16;
+      const ctx = c.getContext("2d");
+      if (!ctx) return;
+      ctx.drawImage(img, 0, 0, 16, 16);
+      const data = ctx.getImageData(0, 0, 16, 16).data;
+      let rSum = 0, gSum = 0, bSum = 0, count = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] < 128) continue;
+        const r = data[i], g = data[i + 1], b = data[i + 2];
+        const max = Math.max(r, g, b), min = Math.min(r, g, b);
+        if (max - min < 22 || max < 40 || min > 225) continue;
+        rSum += r; gSum += g; bSum += b; count += 1;
+      }
+      if (count < 4) return;
+      const r = Math.max(24, Math.min(205, Math.round(rSum / count)));
+      const g = Math.max(24, Math.min(185, Math.round(gSum / count)));
+      const b = Math.max(24, Math.min(215, Math.round(bSum / count)));
+      root.style.setProperty("--primary", `rgb(${r}, ${g}, ${b})`);
+      root.style.setProperty("--primary-soft", `rgba(${r}, ${g}, ${b}, 0.12)`);
+    } catch {
+      // ignore cross-origin canvas taint
+    }
+  };
+  img.src = src;
+}
 
 function bi(zh: string, en: string): string {
   return resolveLang(languagePref) === "en-US" ? en : zh;
@@ -182,6 +249,21 @@ type ModalState =
     }
   | {
       kind: "downloads";
+    }
+  | {
+      kind: "tasks";
+      loading: boolean;
+      items: ScheduledTaskItem[];
+    }
+  | {
+      kind: "command_palette";
+      query: string;
+    }
+  | {
+      kind: "pin_setup";
+      pin1: string;
+      pin2: string;
+      error: string;
     }
   | {
       kind: "relay";
@@ -502,6 +584,32 @@ function sectionHasSidebar(sec: AppSection): boolean {
 
 function renderTopBar(): string {
   if (!snapshot) return "";
+  if (miniMode) {
+    const chips = snapshot.accounts
+      .map((acc) => {
+        const active = acc.id === snapshot?.activeAccountId;
+        const avHtml = acc.avatarUrl
+          ? `<img src="${esc(acc.avatarUrl)}" alt="" />`
+          : esc((acc.alias || "M").slice(0, 1).toUpperCase());
+        return `
+          <button class="mini-acc-chip ${active ? "active" : ""}" data-mini-select-acc="${esc(acc.id)}" data-no-drag="1" title="${esc(acc.alias)}">
+            <span class="mini-acc-av" style="${acc.avatarUrl ? "" : `background:${avatarGradientFor(acc.id)}`}">${avHtml}</span>
+            <span>${esc(acc.alias.slice(0, 10))}</span>
+          </button>
+        `;
+      })
+      .join("");
+    return `
+      <header class="topbar mini-topbar" data-window-drag="1">
+        <div class="topbar-left" style="gap:6px;flex:1;min-width:0">
+          <div class="mini-acc-rail" data-no-drag="1">${chips}</div>
+        </div>
+        <div class="topbar-right" style="gap:4px">
+          <button class="top-icon-btn" id="btn-toggle-mini-mode" data-no-drag="1" title="${t("miniExpand", languagePref)} (⌘M)">${ICO.layout}</button>
+        </div>
+      </header>
+    `;
+  }
   const sec = snapshot.activeSection;
   const isDark = document.documentElement.dataset.theme === "dark";
   const hasSidebar = sectionHasSidebar(sec);
@@ -573,7 +681,10 @@ function renderTopBar(): string {
 
       <div class="topbar-right">
         ${updateBtnHtml}
-        <button class="top-icon-btn ${snapshot.relayState?.running ? "has-online-dot" : ""}" id="btn-open-relay-modal" data-no-drag="1" title="${snapshot.relayState?.running ? "手机互联运行中 · 点击查看扫码配对" : "手机互联（Muse Relay）· 手机扫码连接多个 Muse 账号"}">${ICO.phone}</button>
+        <button class="top-icon-btn" id="btn-open-tasks-modal" data-no-drag="1" title="${t("tasksTitle", languagePref)}">${ICO.calendar}</button>
+        <button class="top-icon-btn" id="btn-toggle-mini-mode" data-no-drag="1" title="${t("miniModeTitle", languagePref)}">${ICO.miniWin}</button>
+        ${privacyPin ? `<button class="top-icon-btn" id="btn-lock-now" data-no-drag="1" title="${t("settingsPinLockNow", languagePref)}">${ICO.lock}</button>` : ""}
+        <button class="top-icon-btn ${snapshot.relayState?.running ? "has-online-dot" : ""}" id="btn-open-relay-modal" data-no-drag="1" title="${snapshot.relayState?.running ? bi("手机互联运行中 · 点击查看扫码配对", "Mobile Relay running") : bi("手机互联（Muse Relay）· 手机扫码连接多个 Muse 账号", "Mobile Relay Pairing")}">${ICO.phone}</button>
         <button class="top-icon-btn ${sec === "sync" ? "active" : ""}" data-nav="sync" data-no-drag="1" title="加密备份与 WebDAV 同步">${ICO.sync}</button>
         <button class="top-icon-btn ${sec === "settings" ? "active" : ""}" data-nav="settings" data-no-drag="1" title="偏好设置与检查更新">${ICO.settings}</button>
         <button class="top-icon-btn" id="btn-toggle-theme" data-no-drag="1" title="切换深浅色主题">${isDark ? ICO.sun : ICO.moon}</button>
@@ -1234,12 +1345,16 @@ function renderGroupStage(): string {
           <span class="hint-text">
             ${
               g.workflowMode === "review"
-                ? "第1位出初稿 → 中间成员交叉评审 → 末位综合定稿"
+                ? bi("第1位出初稿 → 中间成员交叉评审 → 末位综合定稿", "1st drafts → middle review → last synthesizes")
                 : g.workflowMode === "a2a_relay"
-                  ? "成员可在回复中 @其他成员 自动接力"
-                  : "所有目标成员并行响应"
+                  ? bi("成员可在回复中 @其他成员 自动接力", "Members can @mention each other to relay")
+                  : bi("所有目标成员并行响应", "All target members reply in parallel")
             }
           </span>
+          <div class="spacer"></div>
+          <button class="btn xs ${groupIsolateMemory ? "primary" : ""}" id="btn-toggle-group-isolate" title="${t("groupIsolateMemTip", languagePref)}">
+            ${ICO.shield} ${t("groupIsolateMem", languagePref)}
+          </button>
         </div>
 
         <div class="chat-feed" id="chat-feed">${messagesHtml}</div>
@@ -1750,6 +1865,24 @@ function renderSettingsStage(): string {
                 <option value="light" ${st.theme === "light" ? "selected" : ""}>${t("settingsThemeLight", languagePref)}</option>
                 <option value="dark" ${st.theme === "dark" ? "selected" : ""}>${t("settingsThemeDark", languagePref)}</option>
               </select>
+            </div>
+            <div class="toggle-row">
+              <div>
+                <strong>${bi("随头像动态强调色（可选）", "Dynamic Avatar Accent (Optional)")}</strong>
+                <small>${bi("开启后自动提取当前 Muse 头像主色调微调界面强调色；关闭则保持默认主题色。", "Subtly adapts accent color from active Muse avatar; off keeps default accent.")}</small>
+              </div>
+              <input type="checkbox" class="switch" id="set-dynamic-accent" ${dynamicAvatarAccent ? "checked" : ""} />
+            </div>
+            <div class="toggle-row">
+              <div>
+                <strong>${t("settingsPinTitle", languagePref)}</strong>
+                <small>${t("settingsPinDesc", languagePref)}</small>
+              </div>
+              <div class="field-row" style="gap:6px">
+                <button class="btn sm" id="btn-open-pin-setup">${ICO.lock} ${privacyPin ? t("settingsPinChange", languagePref) : t("settingsPinSet", languagePref)}</button>
+                ${privacyPin ? `<button class="btn sm" id="btn-settings-lock-now">${t("settingsPinLockNow", languagePref)}</button>` : ""}
+                ${privacyPin ? `<button class="btn sm danger" id="btn-clear-pin">${t("settingsPinClear", languagePref)}</button>` : ""}
+              </div>
             </div>
           </div>
 
@@ -2586,19 +2719,220 @@ function renderModal(): string {
     `;
   }
 
+  if (modal.kind === "tasks") {
+    const rows = modal.items
+      .map(
+        (it) => `
+          <div class="panel-card" style="padding:10px 12px">
+            <div class="panel-card-head" style="margin-bottom:0">
+              <div style="min-width:0">
+                <div class="panel-card-title" style="font-size:13px">
+                  <span class="badge">${esc(it.accountAlias)}</span>
+                  <span>${esc(it.title)}</span>
+                </div>
+                <div class="panel-card-desc">${esc(it.schedule)} · ${esc(it.status)}</div>
+              </div>
+              <button class="btn xs" data-task-open-acc="${esc(it.accountId)}">${t("tasksOpenAccount", languagePref)}</button>
+            </div>
+          </div>
+        `
+      )
+      .join("");
+    return `
+      <div class="modal-backdrop" id="modal-backdrop">
+        <div class="modal-box" style="max-width:560px">
+          <div class="modal-head">
+            <span>${ICO.calendar} ${t("tasksTitle", languagePref)}</span>
+            <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
+          </div>
+          <div class="modal-body" style="max-height:420px;overflow-y:auto">
+            ${
+              modal.loading
+                ? `<div class="hint-text" style="padding:20px 0;text-align:center">${bi("正在扫描已预热账号的定时任务…", "Scanning warm accounts for scheduled tasks…")}</div>`
+                : rows || `<div class="hint-text" style="padding:20px 0;text-align:center">${t("tasksEmpty", languagePref)}</div>`
+            }
+          </div>
+          <div class="modal-foot">
+            <button class="btn" id="btn-tasks-rescan" ${modal.loading ? "disabled" : ""}>${ICO.refresh} ${t("tasksRefresh", languagePref)}</button>
+            <button class="btn primary" id="btn-cancel-modal">${bi("关闭", "Close")}</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  if (modal.kind === "command_palette") {
+    const q = modal.query.trim().toLowerCase();
+    const accHits = snapshot.accounts.filter(
+      (a) => !q || a.alias.toLowerCase().includes(q) || (a.email || "").toLowerCase().includes(q)
+    );
+    const actions: Array<{ id: string; label: string; hint: string }> = [
+      { id: "mini", label: t("cmdMiniToggle", languagePref), hint: "⌘M" },
+      { id: "tasks", label: t("cmdTasksOpen", languagePref), hint: "" },
+      { id: "best", label: t("cmdBestQuota", languagePref), hint: "" },
+      { id: "handoff", label: t("cmdHandoff", languagePref), hint: "" },
+      { id: "relay", label: t("cmdRelay", languagePref), hint: "" },
+      { id: "zoom_in", label: t("cmdZoomIn", languagePref), hint: "⌘+" },
+      { id: "zoom_out", label: t("cmdZoomOut", languagePref), hint: "⌘-" },
+      { id: "zoom_reset", label: t("cmdZoomReset", languagePref), hint: "⌘0" },
+      { id: "theme", label: t("cmdTheme", languagePref), hint: "" },
+      { id: "lang", label: t("cmdLang", languagePref), hint: "" },
+      ...(privacyPin ? [{ id: "lock", label: t("cmdLock", languagePref), hint: "" }] : []),
+    ].filter((a) => !q || a.label.toLowerCase().includes(q) || a.id.includes(q));
+    const promptHits = (snapshot.quickPrompts || []).filter(
+      (p) => !q || p.label.toLowerCase().includes(q) || p.content.toLowerCase().includes(q)
+    );
+    const hasAny = accHits.length > 0 || actions.length > 0 || promptHits.length > 0;
+    return `
+      <div class="modal-backdrop" id="modal-backdrop">
+        <div class="modal-box" style="max-width:520px">
+          <div class="modal-head">
+            <span>${ICO.search} ${t("cmdTitle", languagePref)}</span>
+            <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
+          </div>
+          <div class="modal-body">
+            <input id="cmd-palette-input" class="input" placeholder="${t("cmdPlaceholder", languagePref)}" value="${esc(modal.query)}" autofocus />
+            <div class="cmd-list">
+              ${
+                !hasAny
+                  ? `<div class="hint-text" style="padding:18px 8px;text-align:center">${t("cmdEmpty", languagePref)}</div>`
+                  : `
+                ${
+                  accHits.length > 0
+                    ? `<div class="cmd-section-label">${t("cmdSectionAccounts", languagePref)}</div>` +
+                      accHits
+                        .map(
+                          (a, i) => `
+                        <button class="cmd-item ${i === 0 ? "active" : ""}" data-cmd-acc="${esc(a.id)}">
+                          <span>${esc(a.alias)}</span>
+                          <span class="cmd-item-sub">${esc(a.email || a.quotaText || "")}</span>
+                        </button>
+                      `
+                        )
+                        .join("")
+                    : ""
+                }
+                ${
+                  actions.length > 0
+                    ? `<div class="cmd-section-label">${t("cmdSectionActions", languagePref)}</div>` +
+                      actions
+                        .map(
+                          (act) => `
+                        <button class="cmd-item" data-cmd-action="${esc(act.id)}">
+                          <span>${esc(act.label)}</span>
+                          <span class="cmd-item-sub">${esc(act.hint)}</span>
+                        </button>
+                      `
+                        )
+                        .join("")
+                    : ""
+                }
+                ${
+                  promptHits.length > 0
+                    ? `<div class="cmd-section-label">${t("cmdSectionPrompts", languagePref)}</div>` +
+                      promptHits
+                        .map(
+                          (p) => `
+                        <button class="cmd-item" data-cmd-prompt="${esc(p.id)}">
+                          <span>${esc(p.label)}</span>
+                          <span class="cmd-item-sub">${esc(p.content.slice(0, 36))}</span>
+                        </button>
+                      `
+                        )
+                        .join("")
+                    : ""
+                }
+              `
+              }
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  if (modal.kind === "pin_setup") {
+    return `
+      <div class="modal-backdrop" id="modal-backdrop">
+        <div class="modal-box" style="max-width:380px">
+          <div class="modal-head">
+            <span>${ICO.lock} ${t("settingsPinTitle", languagePref)}</span>
+            <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
+          </div>
+          <div class="modal-body">
+            <div class="field">
+              <label>${bi("输入 4–8 位数字 PIN 码", "Enter 4–8 digit PIN")}</label>
+              <input id="m-pin-1" class="input" type="password" inputmode="numeric" maxlength="8" value="${esc(modal.pin1)}" placeholder="••••" />
+            </div>
+            <div class="field">
+              <label>${bi("再次确认 PIN 码", "Confirm PIN")}</label>
+              <input id="m-pin-2" class="input" type="password" inputmode="numeric" maxlength="8" value="${esc(modal.pin2)}" placeholder="••••" />
+            </div>
+            ${modal.error ? `<div class="notice-bar error" style="margin:0">${esc(modal.error)}</div>` : ""}
+          </div>
+          <div class="modal-foot">
+            <button class="btn" id="btn-cancel-modal">${bi("取消", "Cancel")}</button>
+            <button class="btn primary" id="btn-submit-pin">${bi("保存 PIN", "Save PIN")}</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   return "";
+}
+
+function renderLockScreen(): string {
+  if (!appLocked || !privacyPin) return "";
+  return `
+    <div class="lock-overlay">
+      <div class="lock-card">
+        <div class="lock-icon">${ICO.lock}</div>
+        <h2 style="font-size:17px;font-weight:750;margin:0">${t("lockHeading", languagePref)}</h2>
+        <p class="hint-text" style="margin:0">${t("lockSub", languagePref)}</p>
+        <input id="lock-pin-input" class="input" type="password" inputmode="numeric" maxlength="8" placeholder="${t("lockPlaceholder", languagePref)}" style="text-align:center;letter-spacing:0.25em;font-size:16px" autofocus />
+        ${lockError ? `<div class="notice-bar error" style="width:100%;margin:0">${esc(lockError)}</div>` : ""}
+        <button class="btn primary" id="btn-unlock-pin" style="width:100%;justify-content:center">${t("lockUnlock", languagePref)}</button>
+      </div>
+    </div>
+  `;
 }
 
 function render(): void {
   applyTheme();
+  applyDynamicAvatarAccent();
   const root = document.getElementById("app");
   if (!root || !snapshot) return;
+
+  if (appLocked && privacyPin) {
+    void api.setModalOpen(true);
+    root.innerHTML = renderLockScreen();
+    const inp = document.getElementById("lock-pin-input") as HTMLInputElement | null;
+    const tryUnlock = () => {
+      if ((inp?.value || "").trim() === privacyPin) {
+        appLocked = false;
+        lockError = "";
+        void api.setModalOpen(Boolean(modal));
+        render();
+      } else {
+        lockError = t("lockWrong", languagePref);
+        render();
+      }
+    };
+    document.getElementById("btn-unlock-pin")?.addEventListener("click", tryUnlock);
+    inp?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") tryUnlock();
+    });
+    inp?.focus();
+    return;
+  }
 
   const prevSidebarScroll = document.querySelector(".sidebar-body")?.scrollTop ?? 0;
   const prevStageScroll = document.querySelector(".stage-body")?.scrollTop ?? 0;
 
   let stageHtml = "";
-  if (snapshot.activeSection === "accounts") stageHtml = renderAccountsStage();
+  if (miniMode) stageHtml = `<main class="stage"></main>`;
+  else if (snapshot.activeSection === "accounts") stageHtml = renderAccountsStage();
   else if (snapshot.activeSection === "groups") stageHtml = renderGroupStage();
   else if (snapshot.activeSection === "skills_plugins") stageHtml = renderSkillsPluginsStage();
   else if (snapshot.activeSection === "sync") stageHtml = renderSyncStage();
@@ -2608,7 +2942,7 @@ function render(): void {
     <div class="app-frame">
       ${renderTopBar()}
       <div class="workspace">
-        ${renderSidebar()}
+        ${miniMode ? "" : renderSidebar()}
         ${stageHtml}
       </div>
     </div>
@@ -2692,6 +3026,186 @@ function bindEvents(): void {
   document.getElementById("btn-toggle-theme")?.addEventListener("click", () => {
     const isDark = document.documentElement.dataset.theme === "dark";
     void runAction(() => api.updateSettings({ theme: isDark ? "light" : "dark" }));
+  });
+
+  const openTasksModal = async () => {
+    await openModal({ kind: "tasks", loading: true, items: [] });
+    try {
+      const items = await api.scanScheduledTasks();
+      if (modal?.kind === "tasks") {
+        modal = { kind: "tasks", loading: false, items };
+        render();
+      }
+    } catch {
+      if (modal?.kind === "tasks") {
+        modal = { kind: "tasks", loading: false, items: [] };
+        render();
+      }
+    }
+  };
+  const toggleMiniCompanion = async () => {
+    const next = !miniMode;
+    try {
+      if (next && snapshot && snapshot.activeSection !== "accounts") {
+        await api.setSection("accounts");
+      }
+      if (modal) await openModal(null);
+      const res = await api.setMiniMode(next);
+      miniMode = Boolean(res?.mini);
+      render();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+  const lockAppNow = () => {
+    if (!privacyPin) return;
+    appLocked = true;
+    lockError = "";
+    void api.setModalOpen(true);
+    render();
+  };
+
+  document.getElementById("btn-open-tasks-modal")?.addEventListener("click", () => {
+    void openTasksModal();
+  });
+  document.getElementById("btn-toggle-mini-mode")?.addEventListener("click", () => {
+    void toggleMiniCompanion();
+  });
+  document.getElementById("btn-lock-now")?.addEventListener("click", lockAppNow);
+  document.getElementById("btn-settings-lock-now")?.addEventListener("click", lockAppNow);
+
+  document.querySelectorAll<HTMLElement>("[data-mini-select-acc]").forEach((el) => {
+    el.onclick = () => {
+      void runAction(() => api.selectAccount(el.dataset.miniSelectAcc!));
+    };
+  });
+
+  document.getElementById("btn-tasks-rescan")?.addEventListener("click", () => {
+    void openTasksModal();
+  });
+  document.querySelectorAll<HTMLElement>("[data-task-open-acc]").forEach((el) => {
+    el.onclick = () => {
+      const accId = el.dataset.taskOpenAcc!;
+      void (async () => {
+        await openModal(null);
+        await runAction(() => api.selectAccount(accId));
+      })();
+    };
+  });
+
+  const cmdInp = document.getElementById("cmd-palette-input") as HTMLInputElement | null;
+  if (cmdInp && modal?.kind === "command_palette") {
+    cmdInp.focus();
+    cmdInp.setSelectionRange(cmdInp.value.length, cmdInp.value.length);
+    cmdInp.addEventListener("input", () => {
+      if (modal?.kind === "command_palette") {
+        modal.query = cmdInp.value;
+        render();
+      }
+    });
+    cmdInp.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        document.querySelector<HTMLElement>(".cmd-list .cmd-item")?.click();
+      }
+    });
+  }
+  document.querySelectorAll<HTMLElement>("[data-cmd-acc]").forEach((el) => {
+    el.onclick = () => {
+      const id = el.dataset.cmdAcc!;
+      void (async () => {
+        await openModal(null);
+        await runAction(() => api.selectAccount(id));
+      })();
+    };
+  });
+  document.querySelectorAll<HTMLElement>("[data-cmd-prompt]").forEach((el) => {
+    el.onclick = () => {
+      const qp = snapshot?.quickPrompts?.find((p) => p.id === el.dataset.cmdPrompt);
+      if (!qp) return;
+      void (async () => {
+        await openModal(null);
+        await api.setSection("accounts");
+        await api.injectTextToActiveMuse(qp.content, false);
+        showToast(bi(`已填入「${qp.label}」`, `Inserted '${qp.label}'`));
+      })();
+    };
+  });
+  document.querySelectorAll<HTMLElement>("[data-cmd-action]").forEach((el) => {
+    el.onclick = () => {
+      const act = el.dataset.cmdAction!;
+      void (async () => {
+        await openModal(null);
+        if (act === "mini") await toggleMiniCompanion();
+        else if (act === "tasks") await openTasksModal();
+        else if (act === "best") await runAction(() => api.switchToBestQuotaAccount());
+        else if (act === "handoff") await runAction(() => api.continueConversationOnBestAccount());
+        else if (act === "relay") document.getElementById("btn-open-relay-modal")?.click();
+        else if (act === "zoom_in") {
+          const r = await api.setActiveMuseZoom(0.1);
+          showToast(`${bi("页面缩放", "Zoom")}: ${r.zoomPercent}%`);
+        } else if (act === "zoom_out") {
+          const r = await api.setActiveMuseZoom(-0.1);
+          showToast(`${bi("页面缩放", "Zoom")}: ${r.zoomPercent}%`);
+        } else if (act === "zoom_reset") {
+          const r = await api.setActiveMuseZoom(0);
+          showToast(`${bi("页面缩放", "Zoom")}: ${r.zoomPercent}%`);
+        } else if (act === "theme") {
+          const isDark = document.documentElement.dataset.theme === "dark";
+          await runAction(() => api.updateSettings({ theme: isDark ? "light" : "dark" }));
+        } else if (act === "lang") {
+          languagePref = resolveLang(languagePref) === "zh-CN" ? "en-US" : "zh-CN";
+          saveLanguagePref(languagePref);
+          render();
+        } else if (act === "lock") {
+          lockAppNow();
+        }
+      })();
+    };
+  });
+
+  document.getElementById("btn-open-pin-setup")?.addEventListener("click", () => {
+    void openModal({ kind: "pin_setup", pin1: "", pin2: "", error: "" });
+  });
+  document.getElementById("btn-clear-pin")?.addEventListener("click", () => {
+    privacyPin = "";
+    try { localStorage.removeItem("muse_privacy_pin_v1"); } catch {}
+    showToast(bi("已关闭应用隐私锁", "Privacy PIN lock disabled"));
+    render();
+  });
+  document.getElementById("btn-submit-pin")?.addEventListener("click", () => {
+    if (modal?.kind !== "pin_setup") return;
+    const p1 = ((document.getElementById("m-pin-1") as HTMLInputElement | null)?.value || "").trim();
+    const p2 = ((document.getElementById("m-pin-2") as HTMLInputElement | null)?.value || "").trim();
+    if (!/^\d{4,8}$/.test(p1)) {
+      modal.pin1 = p1; modal.pin2 = p2;
+      modal.error = bi("请输入 4–8 位纯数字 PIN 码", "Enter a 4–8 digit numeric PIN");
+      render();
+      return;
+    }
+    if (p1 !== p2) {
+      modal.pin1 = p1; modal.pin2 = p2;
+      modal.error = bi("两次输入的 PIN 码不一致", "PIN codes do not match");
+      render();
+      return;
+    }
+    privacyPin = p1;
+    try { localStorage.setItem("muse_privacy_pin_v1", p1); } catch {}
+    void openModal(null);
+    showToast(bi("隐私 PIN 码已保存", "Privacy PIN saved"));
+  });
+
+  document.getElementById("set-dynamic-accent")?.addEventListener("change", (e) => {
+    dynamicAvatarAccent = (e.target as HTMLInputElement).checked;
+    try { localStorage.setItem("muse_dynamic_accent_v1", dynamicAvatarAccent ? "1" : "0"); } catch {}
+    applyDynamicAvatarAccent();
+    render();
+  });
+
+  document.getElementById("btn-toggle-group-isolate")?.addEventListener("click", () => {
+    groupIsolateMemory = !groupIsolateMemory;
+    try { localStorage.setItem("muse_group_isolate_mem_v1", groupIsolateMemory ? "1" : "0"); } catch {}
+    render();
   });
 
   document.getElementById("btn-top-primary-cta")?.addEventListener("click", () => {
@@ -3059,8 +3573,11 @@ function bindEvents(): void {
   document.getElementById("btn-group-send")?.addEventListener("click", () => {
     const g = getActiveGroup();
     if (!g) return;
-    const text = groupDraftInput.trim();
-    if (!text) return;
+    const rawText = groupDraftInput.trim();
+    if (!rawText) return;
+    const text = groupIsolateMemory
+      ? wrapGroupMemoryIsolationPrompt(rawText, resolveLang(languagePref))
+      : rawText;
     groupDraftInput = "";
     void runAction(() =>
       api.sendGroupMessage({
@@ -3900,8 +4417,40 @@ function setupNativeWindowInteractions(): void {
   });
 
   document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && modal && !appLocked) {
+      e.preventDefault();
+      void openModal(null);
+      return;
+    }
     const mod = e.metaKey || e.ctrlKey;
-    if (!mod || e.altKey) return;
+    if (!mod || e.altKey || appLocked) return;
+    const k = e.key.toLowerCase();
+    if (k === "k") {
+      e.preventDefault();
+      if (modal?.kind === "command_palette") void openModal(null);
+      else void openModal({ kind: "command_palette", query: "" });
+      return;
+    }
+    if (k === "m") {
+      e.preventDefault();
+      document.getElementById("btn-toggle-mini-mode")?.click();
+      return;
+    }
+    if (e.key === "=" || e.key === "+") {
+      e.preventDefault();
+      void api.setActiveMuseZoom(0.1).then((r) => showToast(`${bi("页面缩放", "Zoom")}: ${r.zoomPercent}%`));
+      return;
+    }
+    if (e.key === "-") {
+      e.preventDefault();
+      void api.setActiveMuseZoom(-0.1).then((r) => showToast(`${bi("页面缩放", "Zoom")}: ${r.zoomPercent}%`));
+      return;
+    }
+    if (e.key === "0") {
+      e.preventDefault();
+      void api.setActiveMuseZoom(0).then((r) => showToast(`${bi("页面缩放", "Zoom")}: ${r.zoomPercent}%`));
+      return;
+    }
     if (e.key === "\\") {
       e.preventDefault();
       void toggleSidebar();

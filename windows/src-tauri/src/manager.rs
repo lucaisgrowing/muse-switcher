@@ -56,6 +56,9 @@ struct InnerState {
   active_group_id: Option<String>,
   modal_open: bool,
   sidebar_collapsed: bool,
+  mini_mode: bool,
+  pre_mini_size: Option<(f64, f64)>,
+  active_zoom: HashMap<String, f64>,
   notice: Option<String>,
   update_state: UpdateState,
   warm_pool: HashMap<String, WarmEntry>,
@@ -106,6 +109,9 @@ impl AppManager {
         active_group_id,
         modal_open: false,
         sidebar_collapsed: false,
+        mini_mode: false,
+        pre_mini_size: None,
+        active_zoom: HashMap::new(),
         notice: None,
         update_state: UpdateState::initial(app_version),
         warm_pool: HashMap::new(),
@@ -218,7 +224,7 @@ impl AppManager {
     snap
   }
 
-  fn stage_bounds_for_window(app: &AppHandle, sidebar_collapsed: bool) -> (f64, f64, f64, f64) {
+  fn stage_bounds_for_window(app: &AppHandle, sidebar_collapsed: bool, mini_mode: bool) -> (f64, f64, f64, f64) {
     let (win_w, win_h) = app
       .get_window("main")
       .and_then(|w| {
@@ -227,8 +233,8 @@ impl AppManager {
         Some(((sz.width as f64) / sf, (sz.height as f64) / sf))
       })
       .unwrap_or((1360.0, 880.0));
-    let left_w = if sidebar_collapsed { 0.0 } else { SIDEBAR_WIDTH };
-    let top_inset = TOP_BAR_HEIGHT + ACCOUNT_SUBBAR_HEIGHT;
+    let left_w = if sidebar_collapsed || mini_mode { 0.0 } else { SIDEBAR_WIDTH };
+    let top_inset = if mini_mode { TOP_BAR_HEIGHT } else { TOP_BAR_HEIGHT + ACCOUNT_SUBBAR_HEIGHT };
     let w = (win_w - left_w).max(200.0);
     let h = (win_h - top_inset).max(200.0);
     (left_w, top_inset, w, h)
@@ -254,7 +260,7 @@ impl AppManager {
     let show_stage =
       st.active_section == "accounts" && !st.modal_open && st.active_account_id.is_some();
     let (left_w, top_inset, stage_w, stage_h) =
-      Self::stage_bounds_for_window(app, st.sidebar_collapsed);
+      Self::stage_bounds_for_window(app, st.sidebar_collapsed, st.mini_mode);
 
     for (acc_id, entry) in st.warm_pool.iter_mut() {
       let should_show = show_stage && st.active_account_id.as_deref() == Some(acc_id.as_str());
@@ -426,7 +432,7 @@ impl AppManager {
     account_id: &str,
     foreground: bool,
   ) -> Result<String, String> {
-    let (existing_label, acc, profile_dir, sidebar_collapsed) = {
+    let (existing_label, acc, profile_dir, sidebar_collapsed, mini_mode) = {
       let mut st = self.inner.lock().await;
       let acc = st
         .store
@@ -464,7 +470,7 @@ impl AppManager {
       }
       let prof = st.user_data_dir.join("profiles").join(&acc.id);
       let _ = fs::create_dir_all(&prof);
-      (None::<String>, acc, prof, st.sidebar_collapsed)
+      (None::<String>, acc, prof, st.sidebar_collapsed, st.mini_mode)
     };
     let _ = existing_label;
 
@@ -473,7 +479,7 @@ impl AppManager {
       .get_window("main")
       .ok_or_else(|| "主窗口不存在".to_string())?;
     let (left_w, top_inset, stage_w, stage_h) =
-      Self::stage_bounds_for_window(app, sidebar_collapsed);
+      Self::stage_bounds_for_window(app, sidebar_collapsed, mini_mode);
 
     let url = Url::parse("https://muse.ai/").unwrap();
     let mut builder = tauri::webview::WebviewBuilder::new(
@@ -1058,6 +1064,88 @@ impl AppManager {
           }
         }
         Ok(Value::Bool(true))
+      }
+
+      "setMiniMode" => {
+        let next = arg0.as_bool().unwrap_or(false);
+        let mut st = self.inner.lock().await;
+        if next != st.mini_mode {
+          st.mini_mode = next;
+          if let Some(win) = app.get_window("main") {
+            if next {
+              if let (Ok(sz), Ok(sf)) = (win.inner_size(), win.scale_factor()) {
+                let sf = sf.max(0.5);
+                st.pre_mini_size = Some(((sz.width as f64) / sf, (sz.height as f64) / sf));
+              }
+              let _ = win.unmaximize();
+              let _ = win.set_min_size(Some(tauri::Size::Logical(LogicalSize::new(360.0, 500.0))));
+              let _ = win.set_size(tauri::Size::Logical(LogicalSize::new(420.0, 680.0)));
+              let _ = win.set_always_on_top(true);
+            } else {
+              let _ = win.set_always_on_top(false);
+              let _ = win.set_min_size(Some(tauri::Size::Logical(LogicalSize::new(980.0, 640.0))));
+              let (rw, rh) = st.pre_mini_size.unwrap_or((1360.0, 880.0));
+              let _ = win.set_size(tauri::Size::Logical(LogicalSize::new(rw, rh)));
+            }
+          }
+          Self::apply_layout_locked(app, &mut st);
+        }
+        Ok(json!({ "mini": st.mini_mode }))
+      }
+
+      "setActiveMuseZoom" => {
+        let delta = arg0.as_f64().unwrap_or(0.0);
+        let (acc_id, next_zoom) = {
+          let mut st = self.inner.lock().await;
+          let Some(id) = st.active_account_id.clone() else {
+            return Ok(json!({ "zoomPercent": 100 }));
+          };
+          let cur = st.active_zoom.get(&id).copied().unwrap_or(1.0);
+          let next = if delta == 0.0 { 1.0 } else { (cur + delta).clamp(0.6, 1.8) };
+          st.active_zoom.insert(id.clone(), next);
+          (id, next)
+        };
+        if let Some(wv) = self.active_muse_webview(app).await {
+          let _ = wv.eval(&format!("document.documentElement.style.zoom = '{next_zoom:.2}';"));
+        }
+        let _ = acc_id;
+        Ok(json!({ "zoomPercent": (next_zoom * 100.0).round() as i64 }))
+      }
+
+      "scanScheduledTasks" => {
+        let targets: Vec<(String, String, String)> = {
+          let st = self.inner.lock().await;
+          st.store
+            .accounts
+            .iter()
+            .filter_map(|acc| {
+              let entry = st.warm_pool.get(&acc.id)?;
+              if !entry.ready {
+                return None;
+              }
+              Some((acc.id.clone(), acc.alias.clone(), entry.webview_label.clone()))
+            })
+            .collect()
+        };
+        let mut results: Vec<Value> = Vec::new();
+        for (acc_id, alias, label) in targets {
+          let Some(wv) = app.get_webview(&label) else { continue };
+          let val = Self::eval_json(&wv, muse_scripts::SCAN_SCHEDULED_TASKS_JS)
+            .await
+            .unwrap_or(Value::Null);
+          let Some(arr) = val.get("tasks").and_then(|v| v.as_array()) else { continue };
+          for (idx, item) in arr.iter().enumerate() {
+            results.push(json!({
+              "id": format!("{acc_id}_{idx}"),
+              "accountId": acc_id,
+              "accountAlias": alias,
+              "title": item.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+              "schedule": item.get("schedule").and_then(|v| v.as_str()).unwrap_or(""),
+              "status": item.get("status").and_then(|v| v.as_str()).unwrap_or(""),
+            }));
+          }
+        }
+        Ok(Value::Array(results))
       }
 
       "createAccount" => {

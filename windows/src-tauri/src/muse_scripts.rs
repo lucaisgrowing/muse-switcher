@@ -3634,3 +3634,60 @@ pub fn build_relay_click_act_js(act_id: &str, label: &str) -> String {
 }})();"####
   )
 }
+
+pub const SCAN_SCHEDULED_TASKS_JS: &str = r####"(() => {
+  try {
+    const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+    const tasks = [];
+    const seen = new Set();
+    const SCHED_RE = /(?:每天|每日|每周|每月|每小时|每隔|定时|预定任务|计划任务|每日同步|心跳|cron|daily|weekly|monthly|hourly|every\s+\d+\s*(?:min|hour|day)|scheduled\s+task|recurring|at\s+\d{1,2}:\d{2}|\d{1,2}:\d{2}\s*(?:AM|PM)?)/i;
+    const STATUS_RE = /(?:已启用|运行中|启用|active|enabled|paused|已暂停|暂停|disabled|已完成|completed|待执行|upcoming)/i;
+    const pushTask = (title, schedule, status) => {
+      const t = clean(title).slice(0, 80);
+      if (!t || t.length < 2) return;
+      const key = t.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      tasks.push({
+        title: t,
+        schedule: clean(schedule).slice(0, 60) || '定时执行',
+        status: clean(status).slice(0, 24) || '已启用',
+      });
+    };
+    const containers = Array.from(document.querySelectorAll('[data-testid*="schedule" i], [data-testid*="task" i], [class*="schedule" i], [class*="reminder" i], [class*="cron" i], aside, [role="complementary"], [role="dialog"]'));
+    for (const box of containers) {
+      const rows = Array.from(box.querySelectorAll('li, [role="listitem"], article, button, div'));
+      for (const row of rows) {
+        const r = row.getBoundingClientRect();
+        if (r.width < 100 || r.height < 24 || r.height > 180) continue;
+        const lines = (row.innerText || '').split(/\r?\n/).map(clean).filter(Boolean);
+        if (lines.length === 0 || lines.length > 6) continue;
+        const joined = lines.join(' ');
+        if (joined.length > 260 || !SCHED_RE.test(joined)) continue;
+        const schedLine = lines.find((l) => SCHED_RE.test(l) && l !== lines[0]) || (joined.match(SCHED_RE)?.[0] || '');
+        const statusLine = lines.find((l) => STATUS_RE.test(l)) || '';
+        pushTask(lines[0], schedLine, statusLine);
+        if (tasks.length >= 20) break;
+      }
+      if (tasks.length >= 20) break;
+    }
+    if (tasks.length === 0 && Array.isArray(self.__next_f)) {
+      const objRe = /\{[^{}]{10,400}"(?:cron|schedule|recurrence|scheduled_at|next_run_at|frequency)"\s*:\s*"([^"]+)"[^{}]{0,300}\}/g;
+      for (let i = 0; i < self.__next_f.length && tasks.length < 20; i++) {
+        const entry = self.__next_f[i];
+        const s = Array.isArray(entry) && typeof entry[1] === 'string' ? entry[1] : '';
+        if (!s || s.length > 200000 || !/(?:schedule|cron|recurrence|scheduled_at)/i.test(s)) continue;
+        let m;
+        while ((m = objRe.exec(s)) !== null && tasks.length < 20) {
+          const raw = m[0];
+          const titleM = raw.match(/"(?:title|name|label|prompt|description)"\s*:\s*"([^"]{2,80})"/);
+          const stM = raw.match(/"(?:status|state)"\s*:\s*"([^"]{2,24})"/);
+          if (titleM) pushTask(titleM[1], m[1], stM ? stM[1] : '已启用');
+        }
+      }
+    }
+    return JSON.stringify({ ok: true, tasks });
+  } catch (err) {
+    return JSON.stringify({ ok: false, tasks: [], error: String(err && (err.message || err)) });
+  }
+})();"####;

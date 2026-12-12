@@ -9,6 +9,7 @@ import type {
   MemberKey,
   MemberKind,
   ProxyTestResult,
+  ScheduledTaskItem,
   SkillScope,
   SyncImportSummary,
   WebDavConfig,
@@ -24,6 +25,9 @@ export interface MuseDesktopApi {
   setSidebarCollapsed: (collapsed: boolean) => Promise<void>;
   startWindowDrag: () => Promise<void>;
   toggleWindowZoom: () => Promise<void>;
+  setMiniMode: (enabled: boolean) => Promise<{ mini: boolean }>;
+  setActiveMuseZoom: (deltaOrZero: number) => Promise<{ zoomPercent: number }>;
+  scanScheduledTasks: () => Promise<ScheduledTaskItem[]>;
   readActiveMuseLatestReply: () => Promise<{ ok: boolean; text: string; accountId?: string }>;
 
   createAccount: (payload: {
@@ -227,6 +231,9 @@ export function createNativeMuseApi(): MuseDesktopApi {
     setSidebarCollapsed: (collapsed) => invoke("setSidebarCollapsed", collapsed),
     startWindowDrag: () => invoke("startWindowDrag"),
     toggleWindowZoom: () => invoke("toggleWindowZoom"),
+    setMiniMode: (enabled) => invoke("setMiniMode", Boolean(enabled)),
+    setActiveMuseZoom: (deltaOrZero) => invoke("setActiveMuseZoom", Number(deltaOrZero)),
+    scanScheduledTasks: () => invoke("scanScheduledTasks"),
     readActiveMuseLatestReply: () => invoke("readActiveMuseLatestReply"),
 
     createAccount: (payload) => invoke("createAccount", payload),
