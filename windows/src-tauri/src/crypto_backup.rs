@@ -11,7 +11,7 @@ use pbkdf2::pbkdf2;
 use rand::RngCore;
 use serde_json::Value;
 use sha2::Sha256;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub const BACKUP_FORMAT: &str = "muse-switcher-backup-v1";
 pub const PBKDF2_ITERATIONS: u32 = 150_000;
@@ -27,21 +27,11 @@ pub fn is_muse_allowed_cookie_domain(domain: &str) -> bool {
 }
 
 pub fn normalize_account_proxy(raw: Option<&str>) -> Result<Option<String>, String> {
-  let Some(s) = raw else { return Ok(None) };
-  let trimmed = s.trim();
-  if trimmed.is_empty() {
-    return Ok(None);
+  let Some(raw) = raw else { return Ok(None) };
+  match crate::proxy_pool::parse_account_proxy(raw)? {
+    Some(parsed) => Ok(Some(crate::proxy_pool::format_account_proxy(&parsed))),
+    None => Ok(None),
   }
-  let parsed = url::Url::parse(trimmed)
-    .map_err(|_| "代理地址格式无效，请使用 http://、https:// 或 socks5://".to_string())?;
-  let scheme = parsed.scheme().to_lowercase();
-  if !matches!(scheme.as_str(), "http" | "https" | "socks5" | "socks5h") {
-    return Err("不支持的代理协议，仅支持 http / https / socks5".to_string());
-  }
-  if parsed.host_str().unwrap_or("").is_empty() {
-    return Err("代理地址缺少主机名".to_string());
-  }
-  Ok(Some(trimmed.to_string()))
 }
 
 pub fn parse_cookie_input(raw: &str) -> Result<Vec<CookieSpec>, String> {
@@ -55,14 +45,15 @@ pub fn parse_cookie_input(raw: &str) -> Result<Vec<CookieSpec>, String> {
       let arr = if let Some(a) = val.as_array() {
         Some(a.clone())
       } else {
-        val
-          .get("cookies")
-          .and_then(|c| c.as_array())
-          .cloned()
+        val.get("cookies").and_then(|c| c.as_array()).cloned()
       };
       if let Some(items) = arr {
         for item in items {
-          let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+          let name = item
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
           let value = item.get("value").and_then(|v| v.as_str()).unwrap_or("");
           let domain = item
             .get("domain")
@@ -93,7 +84,11 @@ pub fn parse_cookie_input(raw: &str) -> Result<Vec<CookieSpec>, String> {
             name: name.to_string(),
             value: value.to_string(),
             domain: domain.to_string(),
-            path: if path.is_empty() { "/".into() } else { path.into() },
+            path: if path.is_empty() {
+              "/".into()
+            } else {
+              path.into()
+            },
             secure,
             http_only,
             same_site,
@@ -136,7 +131,11 @@ pub fn parse_cookie_input(raw: &str) -> Result<Vec<CookieSpec>, String> {
         name: name.to_string(),
         value: value.to_string(),
         domain: domain.to_string(),
-        path: if path.is_empty() { "/".into() } else { path.into() },
+        path: if path.is_empty() {
+          "/".into()
+        } else {
+          path.into()
+        },
         secure,
         http_only,
         same_site: None,
@@ -198,7 +197,11 @@ pub fn format_cookies_export(cookies: &[CookieSpec], format: &str) -> String {
           format!(".{}", c.domain)
         };
         let prefix = if c.http_only { "#HttpOnly_" } else { "" };
-        let sub = if dom.starts_with('.') { "TRUE" } else { "FALSE" };
+        let sub = if dom.starts_with('.') {
+          "TRUE"
+        } else {
+          "FALSE"
+        };
         let sec = if c.secure { "TRUE" } else { "FALSE" };
         let exp = c.expiration_date.map(|e| e as i64).unwrap_or(0);
         lines.push(format!(
@@ -227,7 +230,10 @@ pub fn summarize_cookie_expiry(cookies: &[CookieSpec]) -> (Option<i64>, bool) {
       saw_session = true;
     }
   }
-  (best.map(|s| (s * 1000.0) as i64), best.is_none() && saw_session)
+  (
+    best.map(|s| (s * 1000.0) as i64),
+    best.is_none() && saw_session,
+  )
 }
 
 pub fn extract_email_hint_from_cookies(cookies: &[CookieSpec]) -> Option<String> {
@@ -254,7 +260,9 @@ fn find_email_in_str(s: &str) -> Option<String> {
   if !s.contains('@') {
     return None;
   }
-  for tok in s.split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '.' | '_' | '%' | '+' | '-' | '@')) {
+  for tok in
+    s.split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '.' | '_' | '%' | '+' | '-' | '@'))
+  {
     if let Some((local, dom)) = tok.split_once('@') {
       if !local.is_empty()
         && dom.contains('.')
@@ -375,9 +383,13 @@ pub fn decrypt_backup_envelope(raw: &[u8], passphrase: &str) -> Result<BackupPay
   if env.format != BACKUP_FORMAT {
     return Err("不支持的备份文件格式".to_string());
   }
-  let salt = B64.decode(&env.salt).map_err(|_| "Salt 解码失败".to_string())?;
+  let salt = B64
+    .decode(&env.salt)
+    .map_err(|_| "Salt 解码失败".to_string())?;
   let iv = B64.decode(&env.iv).map_err(|_| "IV 解码失败".to_string())?;
-  let tag = B64.decode(&env.tag).map_err(|_| "Tag 解码失败".to_string())?;
+  let tag = B64
+    .decode(&env.tag)
+    .map_err(|_| "Tag 解码失败".to_string())?;
   let ct = B64
     .decode(&env.ciphertext)
     .map_err(|_| "密文解码失败".to_string())?;
@@ -385,7 +397,12 @@ pub fn decrypt_backup_envelope(raw: &[u8], passphrase: &str) -> Result<BackupPay
     return Err("备份加密头无效".to_string());
   }
   let mut key = [0u8; 32];
-  let _ = pbkdf2::<Hmac<Sha256>>(passphrase.as_bytes(), &salt, env.iterations.max(10_000), &mut key);
+  let _ = pbkdf2::<Hmac<Sha256>>(
+    passphrase.as_bytes(),
+    &salt,
+    env.iterations.max(10_000),
+    &mut key,
+  );
   let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| "解密初始化失败".to_string())?;
   let mut combined = Vec::with_capacity(ct.len() + tag.len());
   combined.extend_from_slice(&ct);
@@ -397,65 +414,50 @@ pub fn decrypt_backup_envelope(raw: &[u8], passphrase: &str) -> Result<BackupPay
 }
 
 pub async fn test_proxy_connection(raw_proxy: &str) -> ProxyTestResult {
-  let start = Instant::now();
-  let norm = match normalize_account_proxy(Some(raw_proxy)) {
-    Ok(v) => v,
-    Err(e) => {
+  let normalized = match normalize_account_proxy(Some(raw_proxy)) {
+    Ok(value) => value.unwrap_or_default(),
+    Err(message) => {
       return ProxyTestResult {
         ok: false,
         status_code: None,
         latency_ms: 0,
-        message: e,
+        message,
+        target_host: "muse.ai".into(),
+        used_proxy: false,
+        exit_ip: None,
+        exit_location: None,
+        route_label: None,
       };
     }
   };
-  let mut builder = reqwest::Client::builder()
-    .timeout(Duration::from_secs(10))
-    .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
-  if let Some(p) = &norm {
-    match reqwest::Proxy::all(p) {
-      Ok(px) => builder = builder.proxy(px),
-      Err(e) => {
-        return ProxyTestResult {
-          ok: false,
-          status_code: None,
-          latency_ms: 0,
-          message: format!("代理配置无效: {e}"),
-        };
-      }
-    }
-  }
-  let Ok(client) = builder.build() else {
-    return ProxyTestResult {
+  let (result, exit_info) = tokio::join!(
+    crate::proxy_pool::test_account_proxy("https://muse.ai/", &normalized),
+    crate::proxy_pool::probe_proxy_exit_ip(&normalized)
+  );
+  let mut result = match result {
+    Ok(result) => result,
+    Err(message) => ProxyTestResult {
       ok: false,
       status_code: None,
       latency_ms: 0,
-      message: "创建网络客户端失败".into(),
-    };
-  };
-  match client.get("https://muse.ai/").send().await {
-    Ok(resp) => {
-      let code = resp.status().as_u16() as i32;
-      let ms = start.elapsed().as_millis() as i64;
-      let ok = code < 500;
-      ProxyTestResult {
-        ok,
-        status_code: Some(code),
-        latency_ms: ms,
-        message: if ok {
-          format!("连接正常（HTTP {code} · {ms} ms）")
-        } else {
-          format!("服务端返回 HTTP {code}（{ms} ms）")
-        },
-      }
-    }
-    Err(e) => ProxyTestResult {
-      ok: false,
-      status_code: None,
-      latency_ms: start.elapsed().as_millis() as i64,
-      message: format!("连接失败：{e}"),
+      message,
+      target_host: "muse.ai".into(),
+      used_proxy: !normalized.is_empty(),
+      exit_ip: None,
+      exit_location: None,
+      route_label: None,
     },
+  };
+  if let Some((ip, location)) = exit_info {
+    let location_part = location
+      .as_ref()
+      .map(|value| format!(" ({value})"))
+      .unwrap_or_default();
+    result.message = format!("{} · 出口 {ip}{location_part}", result.message);
+    result.exit_ip = Some(ip);
+    result.exit_location = location;
   }
+  result
 }
 
 fn webdav_remote_url(cfg: &WebDavConfig) -> Result<String, String> {
@@ -488,7 +490,10 @@ pub async fn test_webdav_connection(cfg: &WebDavConfig) -> Result<WebDavTestResu
   if !cfg.username.is_empty() {
     req = req.basic_auth(&cfg.username, Some(&cfg.password));
   }
-  let resp = req.send().await.map_err(|e| format!("WebDAV 连接失败：{e}"))?;
+  let resp = req
+    .send()
+    .await
+    .map_err(|e| format!("WebDAV 连接失败：{e}"))?;
   let code = resp.status().as_u16() as i32;
   let ok = code < 400 || code == 405;
   Ok(WebDavTestResult {
@@ -522,9 +527,15 @@ pub async fn push_encrypted_webdav(
   if !cfg.username.is_empty() {
     req = req.basic_auth(&cfg.username, Some(&cfg.password));
   }
-  let resp = req.send().await.map_err(|e| format!("WebDAV 上传失败：{e}"))?;
+  let resp = req
+    .send()
+    .await
+    .map_err(|e| format!("WebDAV 上传失败：{e}"))?;
   if !resp.status().is_success() {
-    return Err(format!("WebDAV 上传失败（HTTP {}）", resp.status().as_u16()));
+    return Err(format!(
+      "WebDAV 上传失败（HTTP {}）",
+      resp.status().as_u16()
+    ));
   }
   Ok(WebDavPushResult {
     ok: true,
@@ -547,9 +558,15 @@ pub async fn pull_encrypted_webdav(
   if !cfg.username.is_empty() {
     req = req.basic_auth(&cfg.username, Some(&cfg.password));
   }
-  let resp = req.send().await.map_err(|e| format!("WebDAV 拉取失败：{e}"))?;
+  let resp = req
+    .send()
+    .await
+    .map_err(|e| format!("WebDAV 拉取失败：{e}"))?;
   if !resp.status().is_success() {
-    return Err(format!("WebDAV 拉取失败（HTTP {}）", resp.status().as_u16()));
+    return Err(format!(
+      "WebDAV 拉取失败（HTTP {}）",
+      resp.status().as_u16()
+    ));
   }
   let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
   decrypt_backup_envelope(&bytes, passphrase)

@@ -47,7 +47,8 @@
 ### 1. Muse 原生多账号容器隔离与快速切换
 - **OS 级会话隔离**：每个 Muse 账号对应独立 UUID 的 `WKWebsiteDataStore`，Cookie、`localStorage`、`IndexedDB` 完全隔离不串号。
 - **低风控预热秒切**：支持自定义同网络下的最大预热账号数（默认 2 个，配置独立代理不受限制）与后台静默模式，兼顾 `⌘1~9` / `⌘[` / `⌘]` 秒切体验与账号安全。
-- **独立代理与时区**：使用 macOS 14+ 原生 `WKWebsiteDataStore.proxyConfigurations` 为每个账号单独绑定 HTTP CONNECT / SOCKS5 代理（内置连通性与延迟测速）及自定义时区。
+- **独立代理与时区**：为每个账号单独绑定 HTTP CONNECT / SOCKS5 代理（内置连通性与延迟测速）及自定义时区。
+- **Windows 代理池**：支持多个手动 HTTP/HTTPS/SOCKS5 代理池（认证、端口区间）、固定节点或自动分配、动态住宅模板/session、测速、故障切换与冷却且全部失败时阻止直连、节点/账号健康检查、代理凭据同步 opt-in 与代理池时区。
 - **多格式 Cookie 导入、分组标签与置顶**：支持 JSON、Netscape `cookies.txt` 与 HTTP `Cookie:` 请求头直接导入；支持账号自定义分组标签筛选与置顶。
 
 ### 2. Muse 专属效率工具（`v1.3.0`）
@@ -84,7 +85,7 @@ npm start           # 构建并打开
 
 # Windows (Rust + Node 20+)
 npm install
-npm run build:win   # 生成 windows/src-tauri/target/release/bundle/nsis/*-setup.exe (~3.8 MB)
+npm run build:win   # 生成 windows/src-tauri/target/release/bundle/nsis/*-setup.exe (~4 MB)
 ```
 
 ```bash

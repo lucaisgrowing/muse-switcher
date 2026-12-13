@@ -7,20 +7,20 @@ use crate::crypto_backup::{
 use crate::group_engine::{
   build_group_member_prompt, build_review_stage_instruction, evaluate_account_quota,
   execute_local_cli_turn, execute_openai_api_turn, execute_plugin_webhook, parse_at_mentions,
-  parse_skill_markdown, scan_local_skills_directory, serialize_skill_markdown,
-  slugify_skill_name, summarize_latest_round, validate_custom_plugin_manifest, AccountQuotaEval,
-  EligibleMember,
+  parse_skill_markdown, scan_local_skills_directory, serialize_skill_markdown, slugify_skill_name,
+  summarize_latest_round, validate_custom_plugin_manifest, AccountQuotaEval, EligibleMember,
 };
 use crate::models::{
   ensure_builtin_plugins, generate_random_hex, generate_relay_e2ee_key, load_store,
   merge_site_adapters, now_ms, resolve_adapter_for_host, save_store_atomic, AccountBotState,
-  AccountPageError, BackupPayload, CookieSpec, DownloadItemRecord, ExternalAgentRecord,
-  GroupChatMessage, GroupChatRecord, GroupMemberRole, GroupSharedSkill, ManagerSnapshot, MemberKey,
-  MuseAccountRecord, MuseStoreFile, PluginSlashCommand, QuickPromptRecord, QuotaDetail, RelayState,
-  SiteAdapterConfig, SiteAdaptersSnapshot, SkillRecord, SyncImportSummary, UpdateState,
-  WebDavConfig,
+  AccountPageError, AccountProxyHealthResult, BackupPayload, CookieSpec, DownloadItemRecord,
+  ExternalAgentRecord, GroupChatMessage, GroupChatRecord, GroupMemberRole, GroupSharedSkill,
+  ManagerSnapshot, MemberKey, MuseAccountRecord, MuseStoreFile, PluginSlashCommand, ProxyPool,
+  ProxyPoolNodeTestResult, QuickPromptRecord, QuotaDetail, RelayState, SiteAdapterConfig,
+  SiteAdaptersSnapshot, SkillRecord, SyncImportSummary, UpdateState, WebDavConfig,
 };
 use crate::muse_scripts;
+use crate::proxy_pool;
 use crate::updater::{download_and_launch_windows_installer, fetch_latest_github_release};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -199,6 +199,7 @@ impl AppManager {
       update_state: st.update_state.clone(),
       downloads: st.downloads.clone(),
       relay_state: st.relay_state.clone(),
+      proxy_pools: st.store.proxy_pools.clone(),
     }
   }
 
@@ -230,7 +231,11 @@ impl AppManager {
     snap
   }
 
-  fn stage_bounds_for_window(app: &AppHandle, sidebar_collapsed: bool, mini_mode: bool) -> (f64, f64, f64, f64) {
+  fn stage_bounds_for_window(
+    app: &AppHandle,
+    sidebar_collapsed: bool,
+    mini_mode: bool,
+  ) -> (f64, f64, f64, f64) {
     let (win_w, win_h) = app
       .get_window("main")
       .and_then(|w| {
@@ -239,8 +244,16 @@ impl AppManager {
         Some(((sz.width as f64) / sf, (sz.height as f64) / sf))
       })
       .unwrap_or((1360.0, 880.0));
-    let left_w = if sidebar_collapsed || mini_mode { 0.0 } else { SIDEBAR_WIDTH };
-    let top_inset = if mini_mode { TOP_BAR_HEIGHT } else { TOP_BAR_HEIGHT + ACCOUNT_SUBBAR_HEIGHT };
+    let left_w = if sidebar_collapsed || mini_mode {
+      0.0
+    } else {
+      SIDEBAR_WIDTH
+    };
+    let top_inset = if mini_mode {
+      TOP_BAR_HEIGHT
+    } else {
+      TOP_BAR_HEIGHT + ACCOUNT_SUBBAR_HEIGHT
+    };
     let w = (win_w - left_w).max(200.0);
     let h = (win_h - top_inset).max(200.0);
     (left_w, top_inset, w, h)
@@ -391,19 +404,24 @@ impl AppManager {
   }
 
   fn normalized_proxy_key(acc: &MuseAccountRecord) -> String {
-    acc
-      .proxy_url
+    if let Some(pool_id) = acc
+      .proxy_pool_id
       .as_deref()
-      .unwrap_or("")
-      .trim()
-      .to_lowercase()
+      .filter(|id| !id.trim().is_empty())
+    {
+      return format!("pool:{pool_id}");
+    }
+    acc.proxy_url.as_deref().unwrap_or("").trim().to_lowercase()
   }
 
   fn effective_warm_limit(st: &InnerState) -> usize {
     if st.store.settings.isolate_same_proxy_keep_alive {
       return 1;
     }
-    st.store.settings.same_proxy_warm_limit.clamp(1, MAX_WARM_VIEWS as i32) as usize
+    st.store
+      .settings
+      .same_proxy_warm_limit
+      .clamp(1, MAX_WARM_VIEWS as i32) as usize
   }
 
   fn reclaim_idle_background_views_locked(
@@ -463,7 +481,13 @@ impl AppManager {
     target_id: &str,
     reserving: bool,
   ) {
-    let Some(target) = st.store.accounts.iter().find(|a| a.id == target_id).cloned() else {
+    let Some(target) = st
+      .store
+      .accounts
+      .iter()
+      .find(|a| a.id == target_id)
+      .cloned()
+    else {
       return;
     };
     let limit = Self::effective_warm_limit(st);
@@ -508,13 +532,228 @@ impl AppManager {
     }
   }
 
+  fn resolve_account_pool_route_candidates(
+    store: &MuseStoreFile,
+    account: &MuseAccountRecord,
+  ) -> Result<Option<(String, Vec<(String, String, Url)>, usize, bool, bool)>, String> {
+    let Some(pool_id) = account.proxy_pool_id.as_deref() else {
+      return Ok(None);
+    };
+    let Some(pool) = store.proxy_pools.iter().find(|pool| pool.id == pool_id) else {
+      return Ok(None);
+    };
+    let mut candidates: Vec<(String, String, Url)> = Vec::new();
+    for raw in &pool.proxies {
+      let resolved = proxy_pool::resolve_proxy_url_template_with_session(
+        raw,
+        "muse",
+        &account.id,
+        Some(&account.alias),
+        account.proxy_session_nonce.as_deref(),
+        false,
+      );
+      if let Some(url) = proxy_pool::parse_account_proxy(&resolved)? {
+        candidates.push((format!("manual:{raw}"), raw.clone(), url));
+      }
+    }
+    if candidates.is_empty() {
+      return Ok(None);
+    }
+    let preferred = account
+      .proxy_pool_node_id
+      .as_deref()
+      .map(str::trim)
+      .filter(|id| !id.is_empty());
+    let (active_idx, pinned) = match preferred.and_then(|id| {
+      candidates
+        .iter()
+        .position(|(candidate_id, _, _)| candidate_id == id)
+    }) {
+      Some(idx) => (idx, true),
+      None => (
+        crate::proxy_bridge::hash_pool_node_index(&account.id, candidates.len()),
+        false,
+      ),
+    };
+    Ok(Some((
+      pool.name.clone(),
+      candidates,
+      active_idx,
+      pinned,
+      pool.dynamic_rotating,
+    )))
+  }
+
+  fn resolve_account_effective_proxy(
+    store: &MuseStoreFile,
+    account: &MuseAccountRecord,
+  ) -> Result<Option<Url>, String> {
+    if let Some(pool_id) = account.proxy_pool_id.as_deref() {
+      let Some((pool_name, candidates, active_idx, pinned, dynamic_rotating)) =
+        Self::resolve_account_pool_route_candidates(store, account)?
+      else {
+        return Err(format!(
+          "绑定的代理池「{}」暂无可用节点，已阻止账号直连",
+          store
+            .proxy_pools
+            .iter()
+            .find(|pool| pool.id == pool_id)
+            .map(|pool| pool.name.as_str())
+            .unwrap_or(pool_id)
+        ));
+      };
+      let _ = pool_name;
+      let urls = candidates.into_iter().map(|(_, _, url)| url).collect();
+      let preferred_idx = if pinned { Some(active_idx) } else { None };
+      return crate::proxy_bridge::resolve_pool_http_proxy(
+        &account.id,
+        pool_id,
+        urls,
+        preferred_idx,
+        dynamic_rotating,
+      )
+      .map(Some);
+    }
+
+    let resolved_single = proxy_pool::resolve_proxy_url_template_with_session(
+      account.proxy_url.as_deref().unwrap_or_default(),
+      "muse",
+      &account.id,
+      Some(&account.alias),
+      account.proxy_session_nonce.as_deref(),
+      false,
+    );
+    proxy_pool::parse_account_proxy(&resolved_single)
+  }
+
+  fn effective_account_timezone(
+    store: &MuseStoreFile,
+    account: &MuseAccountRecord,
+  ) -> Option<String> {
+    account
+      .timezone
+      .clone()
+      .filter(|tz| !tz.trim().is_empty())
+      .or_else(|| {
+        account.proxy_pool_id.as_deref().and_then(|pool_id| {
+          store
+            .proxy_pools
+            .iter()
+            .find(|pool| pool.id == pool_id)
+            .and_then(|pool| pool.timezone.clone())
+        })
+      })
+  }
+
+  fn sync_bound_pool_routes(store: &MuseStoreFile, pool_id: &str) {
+    let Some(pool) = store.proxy_pools.iter().find(|pool| pool.id == pool_id) else {
+      return;
+    };
+    if pool
+      .proxies
+      .iter()
+      .any(|proxy| proxy_pool::proxy_url_has_account_template(proxy))
+    {
+      return;
+    }
+    let parsed: Vec<Url> = pool
+      .proxies
+      .iter()
+      .filter_map(|proxy| proxy_pool::parse_account_proxy(proxy).ok().flatten())
+      .collect();
+    // Sync even when empty so a pool that lost all usable nodes fails
+    // closed (502) instead of keeping stale routes or falling back direct.
+    crate::proxy_bridge::sync_pool_routes(&pool.id, &parsed, pool.dynamic_rotating);
+  }
+
+  /// Push the current store's manual pool routes into the local pool
+  /// listeners. Infallible: unusable pools sync as empty and fail closed.
+  async fn refresh_proxy_pool_routes(&self) {
+    let store_snapshot = {
+      let st = self.inner.lock().await;
+      st.store.clone()
+    };
+    for pool in &store_snapshot.proxy_pools {
+      Self::sync_bound_pool_routes(&store_snapshot, &pool.id);
+    }
+    for account in &store_snapshot.accounts {
+      if account.proxy_pool_id.is_some() {
+        match Self::resolve_account_pool_route_candidates(&store_snapshot, account) {
+          Ok(Some((_, candidates, active_idx, pinned, dynamic_rotating))) => {
+            let pool_id = account.proxy_pool_id.as_deref().unwrap_or_default();
+            crate::proxy_bridge::update_account_pool_route_if_present(
+              &account.id,
+              pool_id,
+              candidates.into_iter().map(|(_, _, url)| url).collect(),
+              if pinned { Some(active_idx) } else { None },
+              dynamic_rotating,
+            );
+          }
+          _ => {
+            crate::proxy_bridge::update_account_pool_route_if_present(
+              &account.id,
+              account.proxy_pool_id.as_deref().unwrap_or_default(),
+              Vec::new(),
+              None,
+              false,
+            );
+          }
+        }
+      } else {
+        crate::proxy_bridge::update_account_pool_route_if_present(
+          &account.id,
+          "",
+          Vec::new(),
+          None,
+          false,
+        );
+      }
+    }
+  }
+
+  async fn recreate_account_views(self: &Arc<Self>, app: &AppHandle, account_ids: &[String]) {
+    if account_ids.is_empty() {
+      return;
+    }
+    let reopen: Vec<(String, bool)> = {
+      let mut st = self.inner.lock().await;
+      let mut reopen = Vec::new();
+      for account_id in account_ids {
+        let was_warm = st.warm_pool.contains_key(account_id);
+        let is_foreground = st.active_account_id.as_deref() == Some(account_id.as_str())
+          || st.split_secondary_account_id.as_deref() == Some(account_id.as_str());
+        if let Some(removed) = st.warm_pool.remove(account_id) {
+          if let Some(webview) = app.get_webview(&removed.webview_label) {
+            let _ = webview.close();
+          }
+        }
+        if was_warm || is_foreground {
+          reopen.push((account_id.clone(), is_foreground));
+        }
+      }
+      Self::apply_layout_locked(app, &mut st);
+      reopen
+    };
+    for (account_id, foreground) in reopen {
+      let _ = self.ensure_account_view(app, &account_id, foreground).await;
+    }
+  }
+
   async fn ensure_account_view(
     self: &Arc<Self>,
     app: &AppHandle,
     account_id: &str,
     foreground: bool,
   ) -> Result<String, String> {
-    let (existing_label, acc, profile_dir, sidebar_collapsed, mini_mode) = {
+    let (
+      existing_label,
+      acc,
+      effective_proxy,
+      effective_timezone,
+      profile_dir,
+      sidebar_collapsed,
+      mini_mode,
+    ) = {
       let mut st = self.inner.lock().await;
       let acc = st
         .store
@@ -551,9 +790,19 @@ impl AppManager {
           }
         }
       }
+      let effective_proxy = Self::resolve_account_effective_proxy(&st.store, &acc)?;
+      let effective_timezone = Self::effective_account_timezone(&st.store, &acc);
       let prof = st.user_data_dir.join("profiles").join(&acc.id);
       let _ = fs::create_dir_all(&prof);
-      (None::<String>, acc, prof, st.sidebar_collapsed, st.mini_mode)
+      (
+        None::<String>,
+        acc,
+        effective_proxy,
+        effective_timezone,
+        prof,
+        st.sidebar_collapsed,
+        st.mini_mode,
+      )
     };
     let _ = existing_label;
 
@@ -565,31 +814,29 @@ impl AppManager {
       Self::stage_bounds_for_window(app, sidebar_collapsed, mini_mode);
 
     let url = Url::parse("https://muse.ai/").unwrap();
-    let mut builder = tauri::webview::WebviewBuilder::new(
-      label.clone(),
-      tauri::WebviewUrl::External(url),
-    )
-    .data_directory(profile_dir)
-    .focused(foreground)
-    .initialization_script(muse_scripts::BACKGROUND_RAF_INIT_JS)
-    .initialization_script(muse_scripts::BACKGROUND_SUSPEND_INIT_JS)
-    .initialization_script(muse_scripts::NET_HOOK_INIT_JS)
-    .initialization_script(muse_scripts::RUNTIME_INIT_JS);
+    let mut builder =
+      tauri::webview::WebviewBuilder::new(label.clone(), tauri::WebviewUrl::External(url))
+        .data_directory(profile_dir)
+        .focused(foreground)
+        .initialization_script(muse_scripts::BACKGROUND_RAF_INIT_JS)
+        .initialization_script(muse_scripts::BACKGROUND_SUSPEND_INIT_JS)
+        .initialization_script(muse_scripts::NET_HOOK_INIT_JS)
+        .initialization_script(muse_scripts::RUNTIME_INIT_JS);
 
-    if let Some(tz) = acc.timezone.as_deref().filter(|s| !s.trim().is_empty()) {
+    if let Some(tz) = effective_timezone
+      .as_deref()
+      .filter(|s| !s.trim().is_empty())
+    {
       builder = builder.initialization_script(&muse_scripts::timezone_override_js(tz));
     }
-    if let Some(px) = acc.proxy_url.as_deref().filter(|s| !s.trim().is_empty()) {
-      if let Ok(parsed_px) = Url::parse(px) {
-        builder = builder.proxy_url(parsed_px);
-      }
+    if let Some(proxy) = effective_proxy.as_ref() {
+      let local_proxy = crate::proxy_bridge::resolve_local_http_proxy(proxy)?;
+      builder = builder.proxy_url(local_proxy);
     }
 
     let mgr_dl = Arc::clone(self);
     let app_dl = app.clone();
-    builder = builder.on_download(move |_wv, event| {
-      mgr_dl.handle_download_event(&app_dl, event)
-    });
+    builder = builder.on_download(move |_wv, event| mgr_dl.handle_download_event(&app_dl, event));
 
     let mgr_load = Arc::clone(self);
     let app_load = app.clone();
@@ -746,7 +993,9 @@ impl AppManager {
               .and_then(VecDeque::pop_front);
             if let Some((dl_id, planned)) = popped {
               let final_path = path.unwrap_or(planned);
-              let final_size = fs::metadata(&final_path).map(|m| m.len() as i64).unwrap_or(0);
+              let final_size = fs::metadata(&final_path)
+                .map(|m| m.len() as i64)
+                .unwrap_or(0);
               if let Some(item) = st.downloads.iter_mut().find(|d| d.id == dl_id) {
                 item.path = final_path.to_string_lossy().to_string();
                 if success {
@@ -776,7 +1025,11 @@ impl AppManager {
       let Some(entry) = st.warm_pool.get(account_id) else {
         return;
       };
-      let auto_pl = st.store.plugins.iter().find(|p| p.id == "builtin-auto-approve");
+      let auto_pl = st
+        .store
+        .plugins
+        .iter()
+        .find(|p| p.id == "builtin-auto-approve");
       let auto_enabled =
         st.store.settings.auto_approve || auto_pl.map(|p| p.enabled).unwrap_or(false);
       let cooldown_ms = auto_pl
@@ -867,10 +1120,18 @@ impl AppManager {
       let Some(idx) = st.store.accounts.iter().position(|a| a.id == account_id) else {
         return;
       };
-      if let Some(typed) = obj.get("typed").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+      if let Some(typed) = obj
+        .get("typed")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+      {
         st.typed_email_hints.insert(account_id.into(), typed.into());
       }
-      if let Some(pe) = obj.get("pageError").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+      if let Some(pe) = obj
+        .get("pageError")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+      {
         if st.account_errors.get(account_id).map(String::as_str) != Some(pe) {
           st.account_errors.insert(account_id.into(), pe.into());
           changed = true;
@@ -884,7 +1145,8 @@ impl AppManager {
         .and_then(|v| v.as_str())
         .unwrap_or("idle");
       if st.account_bot_states.get(account_id).map(String::as_str) != Some(bot_status) {
-        st.account_bot_states.insert(account_id.into(), bot_status.into());
+        st.account_bot_states
+          .insert(account_id.into(), bot_status.into());
         changed = true;
       }
 
@@ -929,13 +1191,21 @@ impl AppManager {
         }
       }
 
-      if let Some(dn) = obj.get("displayName").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+      if let Some(dn) = obj
+        .get("displayName")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+      {
         if st.store.accounts[idx].display_name.as_deref() != Some(dn) {
           st.store.accounts[idx].display_name = Some(dn.into());
           changed = true;
         }
       }
-      if let Some(av) = obj.get("avatar").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+      if let Some(av) = obj
+        .get("avatar")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+      {
         if st.store.accounts[idx].avatar_url.as_deref() != Some(av) {
           st.store.accounts[idx].avatar_url = Some(av.into());
           changed = true;
@@ -949,8 +1219,10 @@ impl AppManager {
               .and_then(|v| v.as_str())
               .map(String::from)
               .or_else(|| Some(qd.plan_value.clone()));
-            st.store.accounts[idx].quota_percent =
-              obj.get("quotaPct").and_then(|v| v.as_i64()).map(|n| n as i32);
+            st.store.accounts[idx].quota_percent = obj
+              .get("quotaPct")
+              .and_then(|v| v.as_i64())
+              .map(|n| n as i32);
             st.store.accounts[idx].quota_detail = Some(qd);
             st.store.accounts[idx].last_synced_at_ms = Some(now_ms());
             changed = true;
@@ -981,7 +1253,8 @@ impl AppManager {
     let changed = {
       let mut st = self.inner.lock().await;
       if st.account_bot_states.get(account_id).map(String::as_str) != Some(status) {
-        st.account_bot_states.insert(account_id.into(), status.into());
+        st.account_bot_states
+          .insert(account_id.into(), status.into());
         true
       } else {
         false
@@ -995,10 +1268,17 @@ impl AppManager {
   pub async fn run_startup_tasks(self: &Arc<Self>, app: &AppHandle) {
     let (active, relay_cfg) = {
       let st = self.inner.lock().await;
-      (st.active_account_id.clone(), st.store.settings.relay.clone())
+      (
+        st.active_account_id.clone(),
+        st.store.settings.relay.clone(),
+      )
     };
+    self.refresh_proxy_pool_routes().await;
     if let Some(aid) = active {
-      let _ = self.ensure_account_view(app, &aid, true).await;
+      if let Err(err) = self.ensure_account_view(app, &aid, true).await {
+        let mut st = self.inner.lock().await;
+        st.notice = Some(err);
+      }
     }
     if relay_cfg.enabled {
       crate::relay::apply_relay_config(Arc::clone(self), app.clone(), relay_cfg);
@@ -1222,12 +1502,18 @@ impl AppManager {
             return Ok(json!({ "zoomPercent": 100 }));
           };
           let cur = st.active_zoom.get(&id).copied().unwrap_or(1.0);
-          let next = if delta == 0.0 { 1.0 } else { (cur + delta).clamp(0.6, 1.8) };
+          let next = if delta == 0.0 {
+            1.0
+          } else {
+            (cur + delta).clamp(0.6, 1.8)
+          };
           st.active_zoom.insert(id.clone(), next);
           (id, next)
         };
         if let Some(wv) = self.active_muse_webview(app).await {
-          let _ = wv.eval(&format!("document.documentElement.style.zoom = '{next_zoom:.2}';"));
+          let _ = wv.eval(&format!(
+            "document.documentElement.style.zoom = '{next_zoom:.2}';"
+          ));
         }
         let _ = acc_id;
         Ok(json!({ "zoomPercent": (next_zoom * 100.0).round() as i64 }))
@@ -1256,17 +1542,25 @@ impl AppManager {
               if !entry.ready {
                 return None;
               }
-              Some((acc.id.clone(), acc.alias.clone(), entry.webview_label.clone()))
+              Some((
+                acc.id.clone(),
+                acc.alias.clone(),
+                entry.webview_label.clone(),
+              ))
             })
             .collect()
         };
         let mut results: Vec<Value> = Vec::new();
         for (acc_id, alias, label) in targets {
-          let Some(wv) = app.get_webview(&label) else { continue };
+          let Some(wv) = app.get_webview(&label) else {
+            continue;
+          };
           let val = Self::eval_json(&wv, muse_scripts::SCAN_SCHEDULED_TASKS_JS)
             .await
             .unwrap_or(Value::Null);
-          let Some(arr) = val.get("tasks").and_then(|v| v.as_array()) else { continue };
+          let Some(arr) = val.get("tasks").and_then(|v| v.as_array()) else {
+            continue;
+          };
           for (idx, item) in arr.iter().enumerate() {
             results.push(json!({
               "id": format!("{acc_id}_{idx}"),
@@ -1282,29 +1576,94 @@ impl AppManager {
       }
 
       "createAccount" => {
-        let raw_alias = arg0.get("alias").and_then(|v| v.as_str()).unwrap_or("").trim();
-        let note = arg0.get("note").and_then(|v| v.as_str()).unwrap_or("").chars().take(120).collect::<String>();
-        let proxy_url = normalize_account_proxy(arg0.get("proxyUrl").and_then(|v| v.as_str()))?;
-        let timezone = arg0
-          .get("timezone")
+        let raw_alias = arg0
+          .get("alias")
+          .and_then(|v| v.as_str())
+          .unwrap_or("")
+          .trim();
+        let note = arg0
+          .get("note")
+          .and_then(|v| v.as_str())
+          .unwrap_or("")
+          .chars()
+          .take(120)
+          .collect::<String>();
+        let proxy_pool_id = arg0
+          .get("proxyPoolId")
           .and_then(|v| v.as_str())
           .map(str::trim)
           .filter(|s| !s.is_empty())
           .map(String::from);
+        let proxy_pool_node_id = if proxy_pool_id.is_some() {
+          arg0
+            .get("proxyPoolNodeId")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+        } else {
+          None
+        };
+        let proxy_url = if proxy_pool_id.is_some() {
+          None
+        } else {
+          normalize_account_proxy(arg0.get("proxyUrl").and_then(|v| v.as_str()))?
+        };
+        let timezone = match arg0.get("timezone").and_then(|v| v.as_str()) {
+          Some(raw) => proxy_pool::parse_account_timezone(raw)?,
+          None => None,
+        };
         let tags: Vec<String> = arg0
           .get("tags")
           .and_then(|v| v.as_array())
-          .map(|arr| arr.iter().filter_map(|x| x.as_str().map(|s| s.trim().to_string())).filter(|s| !s.is_empty()).collect())
+          .map(|arr| {
+            arr
+              .iter()
+              .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+              .filter(|s| !s.is_empty())
+              .collect()
+          })
           .unwrap_or_default();
-        let pinned = arg0.get("pinned").and_then(|v| v.as_bool()).unwrap_or(false);
-        let ck_raw = arg0.get("cookieText").and_then(|v| v.as_str()).unwrap_or("").trim();
-        let cookies = if ck_raw.is_empty() { vec![] } else { parse_cookie_input(ck_raw)? };
-        let email_hint = if cookies.is_empty() { None } else { extract_email_hint_from_cookies(&cookies) };
+        let pinned = arg0
+          .get("pinned")
+          .and_then(|v| v.as_bool())
+          .unwrap_or(false);
+        let ck_raw = arg0
+          .get("cookieText")
+          .and_then(|v| v.as_str())
+          .unwrap_or("")
+          .trim();
+        let cookies = if ck_raw.is_empty() {
+          vec![]
+        } else {
+          parse_cookie_input(ck_raw)?
+        };
+        let email_hint = if cookies.is_empty() {
+          None
+        } else {
+          extract_email_hint_from_cookies(&cookies)
+        };
         let (exp_ms, sess_only) = summarize_cookie_expiry(&cookies);
 
         let id = uuid::Uuid::new_v4().to_string();
         let new_id = {
           let mut st = self.inner.lock().await;
+          if let Some(pool_id) = proxy_pool_id.as_deref() {
+            let pool = st
+              .store
+              .proxy_pools
+              .iter()
+              .find(|pool| pool.id == pool_id)
+              .ok_or_else(|| "所选代理池不存在".to_string())?;
+            if let Some(node_id) = proxy_pool_node_id.as_deref() {
+              let node_exists = node_id
+                .strip_prefix("manual:")
+                .is_some_and(|raw| pool.proxies.iter().any(|proxy| proxy == raw));
+              if !node_exists {
+                return Err("所选代理池节点不存在或已停用".into());
+              }
+            }
+          }
           let count = st.store.accounts.len() + 1;
           let alias = if !raw_alias.is_empty() {
             raw_alias.chars().take(48).collect()
@@ -1324,12 +1683,19 @@ impl AppManager {
             created_at_ms: now_ms(),
             auto_alias: raw_alias.is_empty(),
             proxy_url,
+            proxy_pool_id,
+            proxy_pool_node_id,
+            proxy_session_nonce: None,
             timezone,
             avatar_url: None,
             quota_text: None,
             quota_percent: None,
             quota_detail: None,
-            auth_state: if cookies.is_empty() { "unknown".into() } else { "authenticated".into() },
+            auth_state: if cookies.is_empty() {
+              "unknown".into()
+            } else {
+              "authenticated".into()
+            },
             cookie_expires_at_ms: exp_ms,
             cookie_session_only: sess_only,
             last_synced_at_ms: None,
@@ -1343,7 +1709,11 @@ impl AppManager {
           st.notice = Some("已创建独立隔离 Muse 账号容器".into());
           id
         };
-        let _ = self.ensure_account_view(app, &new_id, true).await;
+        self.refresh_proxy_pool_routes().await;
+        if let Err(err) = self.ensure_account_view(app, &new_id, true).await {
+          let mut st = self.inner.lock().await;
+          st.notice = Some(err);
+        }
         if !cookies.is_empty() {
           self.inject_cookies_via_js(app, &new_id, &cookies).await;
         }
@@ -1365,18 +1735,35 @@ impl AppManager {
           st.store.last_active_account_id = Some(id.clone());
           st.active_section = "accounts".into();
         }
-        let _ = self.ensure_account_view(app, &id, true).await;
+        if let Err(err) = self.ensure_account_view(app, &id, true).await {
+          let mut st = self.inner.lock().await;
+          st.notice = Some(err);
+        }
         Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
       }
 
       "updateAccount" => {
-        let id = arg0.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?.to_string();
+        let id = arg0
+          .get("accountId")
+          .and_then(|v| v.as_str())
+          .ok_or("缺少 accountId")?
+          .to_string();
         let mut needs_recreate = false;
         let mut imported_cookies: Vec<CookieSpec> = vec![];
         {
           let mut st = self.inner.lock().await;
-          let idx = st.store.accounts.iter().position(|a| a.id == id).ok_or("账号不存在")?;
-          if let Some(a) = arg0.get("alias").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+          let idx = st
+            .store
+            .accounts
+            .iter()
+            .position(|a| a.id == id)
+            .ok_or("账号不存在")?;
+          if let Some(a) = arg0
+            .get("alias")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+          {
             let next: String = a.chars().take(48).collect();
             if next != st.store.accounts[idx].alias && !next.starts_with("待登录账号") {
               st.store.accounts[idx].alias = next;
@@ -1387,7 +1774,12 @@ impl AppManager {
             st.store.accounts[idx].note = n.chars().take(120).collect();
           }
           if arg0.get("email").is_some() {
-            let raw_em = arg0.get("email").and_then(|v| v.as_str()).unwrap_or("").trim().to_lowercase();
+            let raw_em = arg0
+              .get("email")
+              .and_then(|v| v.as_str())
+              .unwrap_or("")
+              .trim()
+              .to_lowercase();
             if raw_em.is_empty() {
               st.store.accounts[idx].email = None;
               st.store.accounts[idx].email_locked = false;
@@ -1406,26 +1798,83 @@ impl AppManager {
           if let Some(pin) = arg0.get("pinned").and_then(|v| v.as_bool()) {
             st.store.accounts[idx].pinned = pin;
           }
-          if arg0.get("proxyUrl").is_some() {
-            let np = normalize_account_proxy(arg0.get("proxyUrl").and_then(|v| v.as_str()))?;
-            if st.store.accounts[idx].proxy_url != np {
-              st.store.accounts[idx].proxy_url = np;
+          let proxy_fields_present = arg0.get("proxyUrl").is_some()
+            || arg0.get("proxyPoolId").is_some()
+            || arg0.get("proxyPoolNodeId").is_some();
+          if proxy_fields_present {
+            let next_pool_id = if arg0.get("proxyPoolId").is_some() {
+              arg0
+                .get("proxyPoolId")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(String::from)
+            } else {
+              st.store.accounts[idx].proxy_pool_id.clone()
+            };
+            let next_node_id = if next_pool_id.is_none() {
+              None
+            } else if arg0.get("proxyPoolNodeId").is_some() {
+              arg0
+                .get("proxyPoolNodeId")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(String::from)
+            } else if st.store.accounts[idx].proxy_pool_id == next_pool_id {
+              st.store.accounts[idx].proxy_pool_node_id.clone()
+            } else {
+              None
+            };
+            let next_proxy_url = if next_pool_id.is_some() {
+              None
+            } else if arg0.get("proxyUrl").is_some() {
+              normalize_account_proxy(arg0.get("proxyUrl").and_then(|v| v.as_str()))?
+            } else {
+              st.store.accounts[idx].proxy_url.clone()
+            };
+            if let Some(pool_id) = next_pool_id.as_deref() {
+              let pool = st
+                .store
+                .proxy_pools
+                .iter()
+                .find(|pool| pool.id == pool_id)
+                .ok_or_else(|| "所选代理池不存在".to_string())?;
+              if let Some(node_id) = next_node_id.as_deref() {
+                let node_exists = node_id
+                  .strip_prefix("manual:")
+                  .is_some_and(|raw| pool.proxies.iter().any(|proxy| proxy == raw));
+                if !node_exists {
+                  return Err("所选代理池节点不存在或已停用".into());
+                }
+              }
+            }
+            if st.store.accounts[idx].proxy_url != next_proxy_url
+              || st.store.accounts[idx].proxy_pool_id != next_pool_id
+              || st.store.accounts[idx].proxy_pool_node_id != next_node_id
+            {
+              st.store.accounts[idx].proxy_url = next_proxy_url;
+              st.store.accounts[idx].proxy_pool_id = next_pool_id;
+              st.store.accounts[idx].proxy_pool_node_id = next_node_id;
               needs_recreate = true;
             }
           }
           if arg0.get("timezone").is_some() {
-            let ntz = arg0
-              .get("timezone")
-              .and_then(|v| v.as_str())
-              .map(str::trim)
-              .filter(|s| !s.is_empty())
-              .map(String::from);
+            let ntz = match arg0.get("timezone").and_then(|v| v.as_str()) {
+              Some(raw) => proxy_pool::parse_account_timezone(raw)?,
+              None => None,
+            };
             if st.store.accounts[idx].timezone != ntz {
               st.store.accounts[idx].timezone = ntz;
               needs_recreate = true;
             }
           }
-          if let Some(ck) = arg0.get("cookieText").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+          if let Some(ck) = arg0
+            .get("cookieText")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+          {
             let parsed = parse_cookie_input(ck)?;
             let (exp, sess) = summarize_cookie_expiry(&parsed);
             st.store.accounts[idx].cookie_expires_at_ms = exp;
@@ -1436,21 +1885,24 @@ impl AppManager {
             }
             imported_cookies = parsed;
           }
-          if needs_recreate {
-            if let Some(rem) = st.warm_pool.remove(&id) {
-              if let Some(wv) = app.get_webview(&rem.webview_label) {
-                let _ = wv.close();
-              }
-            }
-          }
           st.notice = Some("已保存账号配置".into());
         }
-        if needs_recreate || !imported_cookies.is_empty() {
-          let is_fg = self.inner.lock().await.active_account_id.as_deref() == Some(id.as_str());
+        if needs_recreate {
+          self.refresh_proxy_pool_routes().await;
+          self
+            .recreate_account_views(app, std::slice::from_ref(&id))
+            .await;
+        }
+        if !imported_cookies.is_empty() {
+          let is_fg = {
+            let st = self.inner.lock().await;
+            st.active_account_id.as_deref() == Some(id.as_str())
+              || st.split_secondary_account_id.as_deref() == Some(id.as_str())
+          };
           let _ = self.ensure_account_view(app, &id, is_fg).await;
-          if !imported_cookies.is_empty() {
-            self.inject_cookies_via_js(app, &id, &imported_cookies).await;
-          }
+          self
+            .inject_cookies_via_js(app, &id, &imported_cookies)
+            .await;
         }
         Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
       }
@@ -1492,6 +1944,8 @@ impl AppManager {
           st.user_data_dir.join("profiles").join(&id)
         };
         let _ = fs::remove_dir_all(prof_dir);
+        crate::proxy_bridge::update_account_pool_route_if_present(&id, "", Vec::new(), None, false);
+        self.refresh_proxy_pool_routes().await;
         {
           let mut st = self.inner.lock().await;
           Self::apply_layout_locked(app, &mut st);
@@ -1501,7 +1955,10 @@ impl AppManager {
 
       "reorderAccounts" => {
         if let Some(ids) = arg0.as_array() {
-          let order: Vec<String> = ids.iter().filter_map(|v| v.as_str().map(String::from)).collect();
+          let order: Vec<String> = ids
+            .iter()
+            .filter_map(|v| v.as_str().map(String::from))
+            .collect();
           let mut st = self.inner.lock().await;
           let mut map: HashMap<String, MuseAccountRecord> = st
             .store
@@ -1561,9 +2018,18 @@ impl AppManager {
           }
         };
         for id in ids {
-          if let Some(lbl) = self.inner.lock().await.warm_pool.get(&id).map(|e| e.webview_label.clone()) {
+          if let Some(lbl) = self
+            .inner
+            .lock()
+            .await
+            .warm_pool
+            .get(&id)
+            .map(|e| e.webview_label.clone())
+          {
             if let Some(wv) = app.get_webview(&lbl) {
-              let _ = wv.eval("window.__museRefreshBackendQuota && window.__museRefreshBackendQuota(true);");
+              let _ = wv.eval(
+                "window.__museRefreshBackendQuota && window.__museRefreshBackendQuota(true);",
+              );
             }
           }
           tokio::time::sleep(Duration::from_millis(400)).await;
@@ -1599,9 +2065,425 @@ impl AppManager {
       }
 
       "testProxy" => {
-        let raw = arg0.as_str().unwrap_or("");
+        let raw = if let Some(raw) = arg0.as_str() {
+          raw
+        } else {
+          arg0.get("proxyUrl").and_then(|v| v.as_str()).unwrap_or("")
+        };
         let res = test_proxy_connection(raw).await;
         Ok(serde_json::to_value(res).unwrap())
+      }
+
+      "saveProxyPool" => {
+        let pool_id = arg0
+          .get("id")
+          .and_then(|v| v.as_str())
+          .map(str::trim)
+          .filter(|value| !value.is_empty())
+          .map(String::from);
+        let name = arg0
+          .get("name")
+          .and_then(|v| v.as_str())
+          .unwrap_or("")
+          .trim()
+          .to_string();
+        if name.is_empty() {
+          return Err("代理池名称不能为空".into());
+        }
+        let raw_proxies: Vec<String> = arg0
+          .get("proxies")
+          .and_then(|v| v.as_array())
+          .map(|items| {
+            items
+              .iter()
+              .filter_map(|item| item.as_str().map(String::from))
+              .collect()
+          })
+          .unwrap_or_default();
+        // expand_proxy_pool_entries rejects empty input, so a pool always
+        // holds at least one manual proxy.
+        let proxies = proxy_pool::expand_proxy_pool_entries(&raw_proxies)?;
+        let timezone = match arg0.get("timezone").and_then(|v| v.as_str()) {
+          Some(raw) => proxy_pool::parse_account_timezone(raw)?,
+          None => None,
+        };
+        let account_ids: HashSet<String> = arg0
+          .get("accountIds")
+          .and_then(|v| v.as_array())
+          .map(|items| {
+            items
+              .iter()
+              .filter_map(|item| item.as_str().map(String::from))
+              .collect()
+          })
+          .unwrap_or_default();
+        let dynamic_rotating = arg0
+          .get("dynamicRotating")
+          .and_then(|v| v.as_bool())
+          .unwrap_or(false);
+
+        let affected_ids = {
+          let mut st = self.inner.lock().await;
+          let resolved_id = pool_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+          let previous_dynamic = st
+            .store
+            .proxy_pools
+            .iter()
+            .find(|pool| pool.id == resolved_id)
+            .map(|pool| pool.dynamic_rotating);
+          let pool = ProxyPool {
+            id: resolved_id.clone(),
+            name,
+            proxies,
+            timezone: timezone.clone(),
+            dynamic_rotating,
+            updated_at_ms: now_ms(),
+          };
+          let pool_proxies = pool.proxies.clone();
+          let node_exists = |node_id: &str| {
+            node_id
+              .strip_prefix("manual:")
+              .is_some_and(|raw| pool_proxies.iter().any(|proxy| proxy == raw))
+          };
+          if let Some(position) = st
+            .store
+            .proxy_pools
+            .iter()
+            .position(|pool| pool.id == resolved_id)
+          {
+            st.store.proxy_pools[position] = pool;
+          } else {
+            st.store.proxy_pools.push(pool);
+          }
+          let mut affected_ids = Vec::new();
+          for account in &mut st.store.accounts {
+            let should_bind = account_ids.contains(&account.id);
+            let was_bound = account.proxy_pool_id.as_deref() == Some(resolved_id.as_str());
+            let mut changed = false;
+            if should_bind {
+              if !was_bound {
+                account.proxy_pool_id = Some(resolved_id.clone());
+                account.proxy_pool_node_id = None;
+                account.proxy_url = None;
+                if account.timezone.is_none() {
+                  account.timezone = timezone.clone();
+                }
+                changed = true;
+              } else if account
+                .proxy_pool_node_id
+                .as_deref()
+                .is_some_and(|node_id| !node_exists(node_id))
+              {
+                account.proxy_pool_node_id = None;
+                changed = true;
+              }
+              if previous_dynamic.is_some_and(|previous| previous != dynamic_rotating) {
+                changed = true;
+              }
+            } else if was_bound {
+              account.proxy_pool_id = None;
+              account.proxy_pool_node_id = None;
+              changed = true;
+            }
+            if changed {
+              affected_ids.push(account.id.clone());
+            }
+          }
+          save_store_atomic(&st.store, &st.store_path);
+          affected_ids
+        };
+
+        self.refresh_proxy_pool_routes().await;
+        self.recreate_account_views(app, &affected_ids).await;
+        {
+          let mut st = self.inner.lock().await;
+          st.notice = Some("已保存代理池".into());
+        }
+        Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
+      }
+
+      "deleteProxyPool" => {
+        let pool_id = arg0.as_str().ok_or("缺少代理池 ID")?.to_string();
+        let affected_ids = {
+          let mut st = self.inner.lock().await;
+          st.store.proxy_pools.retain(|pool| pool.id != pool_id);
+          let mut affected_ids = Vec::new();
+          for account in &mut st.store.accounts {
+            if account.proxy_pool_id.as_deref() == Some(pool_id.as_str()) {
+              account.proxy_pool_id = None;
+              account.proxy_pool_node_id = None;
+              affected_ids.push(account.id.clone());
+            }
+          }
+          st.notice = Some("已删除代理池，绑定账号已解除绑定".into());
+          save_store_atomic(&st.store, &st.store_path);
+          affected_ids
+        };
+        self.refresh_proxy_pool_routes().await;
+        self.recreate_account_views(app, &affected_ids).await;
+        Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
+      }
+
+      "testProxyPool" => {
+        let raw_proxies: Vec<String> = arg0
+          .get("proxies")
+          .and_then(|v| v.as_array())
+          .map(|items| {
+            items
+              .iter()
+              .filter_map(|item| item.as_str().map(String::from))
+              .collect()
+          })
+          .unwrap_or_default();
+        let proxies = proxy_pool::expand_proxy_pool_entries(&raw_proxies)?;
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(12));
+        let mut tasks = Vec::with_capacity(proxies.len());
+        for proxy in proxies {
+          let resolved =
+            proxy_pool::resolve_proxy_url_template(&proxy, "muse", "probe000", Some("probe"));
+          let semaphore = Arc::clone(&semaphore);
+          tasks.push(tokio::spawn(async move {
+            let _permit = semaphore.acquire_owned().await;
+            match proxy_pool::test_proxy_node_latency(&resolved).await {
+              Ok(result) => ProxyPoolNodeTestResult {
+                node_id: None,
+                proxy,
+                ok: result.ok,
+                latency_ms: result.latency_ms,
+                message: result.message,
+              },
+              Err(message) => ProxyPoolNodeTestResult {
+                node_id: None,
+                proxy,
+                ok: false,
+                latency_ms: 0,
+                message,
+              },
+            }
+          }));
+        }
+        let mut results = Vec::new();
+        for task in tasks {
+          if let Ok(result) = task.await {
+            results.push(result);
+          }
+        }
+        Ok(serde_json::to_value(results).unwrap())
+      }
+
+      "checkAccountsProxyHealth" => {
+        let (accounts, pools) = {
+          let st = self.inner.lock().await;
+          (st.store.accounts.clone(), st.store.proxy_pools.clone())
+        };
+        let mut unique_proxies = HashSet::new();
+        for account in &accounts {
+          if let Some(pool_id) = account.proxy_pool_id.as_deref() {
+            if let Some(pool) = pools.iter().find(|pool| pool.id == pool_id) {
+              for proxy in &pool.proxies {
+                unique_proxies.insert(proxy_pool::resolve_proxy_url_template_with_session(
+                  proxy,
+                  "muse",
+                  &account.id,
+                  Some(&account.alias),
+                  account.proxy_session_nonce.as_deref(),
+                  true,
+                ));
+              }
+              continue;
+            }
+          }
+          if let Some(proxy) = account.proxy_url.as_deref() {
+            unique_proxies.insert(proxy_pool::resolve_proxy_url_template_with_session(
+              proxy,
+              "muse",
+              &account.id,
+              Some(&account.alias),
+              account.proxy_session_nonce.as_deref(),
+              true,
+            ));
+          }
+        }
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(12));
+        let mut tasks = Vec::with_capacity(unique_proxies.len());
+        for proxy in unique_proxies {
+          let semaphore = Arc::clone(&semaphore);
+          tasks.push(tokio::spawn(async move {
+            let _permit = semaphore.acquire_owned().await;
+            let result = match proxy_pool::test_account_proxy("https://muse.ai/", &proxy).await {
+              Ok(result) => (result.ok, Some(result.latency_ms), result.message),
+              Err(message) => (false, None, message),
+            };
+            (proxy, result)
+          }));
+        }
+        let mut result_map: HashMap<String, (bool, Option<i64>, String)> = HashMap::new();
+        for task in tasks {
+          if let Ok((proxy, result)) = task.await {
+            result_map.insert(proxy, result);
+          }
+        }
+        let mut output = Vec::with_capacity(accounts.len());
+        for account in accounts {
+          if let Some(pool_id) = account.proxy_pool_id.as_deref() {
+            if let Some(pool) = pools.iter().find(|pool| pool.id == pool_id) {
+              let mut ordered_ids = Vec::new();
+              let mut ordered_names = Vec::new();
+              let mut ok_count = 0usize;
+              let mut best_ms: Option<i64> = None;
+              let mut first_error: Option<String> = None;
+              for proxy in &pool.proxies {
+                ordered_ids.push(format!("manual:{proxy}"));
+                ordered_names.push(proxy.clone());
+                let resolved = proxy_pool::resolve_proxy_url_template_with_session(
+                  proxy,
+                  "muse",
+                  &account.id,
+                  Some(&account.alias),
+                  account.proxy_session_nonce.as_deref(),
+                  true,
+                );
+                if let Some((ok, latency_ms, message)) = result_map.get(&resolved) {
+                  if *ok {
+                    ok_count += 1;
+                    if let Some(latency_ms) = latency_ms {
+                      best_ms =
+                        Some(best_ms.map_or(*latency_ms, |previous| previous.min(*latency_ms)));
+                    }
+                  } else if first_error.is_none() {
+                    first_error = Some(message.clone());
+                  }
+                }
+              }
+              let total = ordered_names.len();
+              let route_label = if ordered_names.is_empty() {
+                None
+              } else {
+                let preferred = account
+                  .proxy_pool_node_id
+                  .as_deref()
+                  .map(str::trim)
+                  .filter(|value| !value.is_empty());
+                let (index, pinned) = match preferred
+                  .and_then(|id| ordered_ids.iter().position(|candidate| candidate == id))
+                {
+                  Some(index) => (index, true),
+                  None => (
+                    crate::proxy_bridge::hash_pool_node_index(&account.id, ordered_names.len()),
+                    false,
+                  ),
+                };
+                Some(format!(
+                  "{} · {} ({})",
+                  pool.name,
+                  ordered_names[index],
+                  if pinned { "固定" } else { "自动" }
+                ))
+              };
+              let ok = ok_count > 0;
+              let route_prefix = route_label
+                .as_ref()
+                .map(|label| format!("[{label}] "))
+                .unwrap_or_default();
+              output.push(AccountProxyHealthResult {
+                account_id: account.id,
+                configured: true,
+                ok,
+                latency_ms: best_ms,
+                message: if ok {
+                  format!(
+                    "{route_prefix}代理池「{}」可用 ({ok_count}/{total} 节点 · {}ms)",
+                    pool.name,
+                    best_ms.unwrap_or(0)
+                  )
+                } else {
+                  format!(
+                    "{route_prefix}代理池「{}」全部节点不可用：{}",
+                    pool.name,
+                    first_error.unwrap_or_else(|| "连接失败".into())
+                  )
+                },
+                route_label,
+              });
+              continue;
+            }
+          }
+          if account.proxy_pool_id.is_some() {
+            // Bound pool no longer exists: report failure instead of
+            // claiming the account uses the system network.
+            output.push(AccountProxyHealthResult {
+              account_id: account.id,
+              configured: true,
+              ok: false,
+              latency_ms: None,
+              message: "绑定的代理池不存在，已阻止账号直连".into(),
+              route_label: None,
+            });
+          } else if let Some(proxy) = account.proxy_url.as_deref() {
+            let resolved = proxy_pool::resolve_proxy_url_template_with_session(
+              proxy,
+              "muse",
+              &account.id,
+              Some(&account.alias),
+              account.proxy_session_nonce.as_deref(),
+              true,
+            );
+            let (ok, latency_ms, message) = result_map.get(&resolved).cloned().unwrap_or((
+              false,
+              None,
+              "未检测到代理状态".into(),
+            ));
+            output.push(AccountProxyHealthResult {
+              account_id: account.id,
+              configured: true,
+              ok,
+              latency_ms,
+              message,
+              route_label: None,
+            });
+          } else {
+            output.push(AccountProxyHealthResult {
+              account_id: account.id,
+              configured: false,
+              ok: true,
+              latency_ms: None,
+              message: "未配置独立代理（使用系统网络）".into(),
+              route_label: None,
+            });
+          }
+        }
+        Ok(serde_json::to_value(output).unwrap())
+      }
+
+      "rotateAccountProxySession" => {
+        let account_id = arg0.as_str().ok_or("缺少账号 ID")?.to_string();
+        {
+          let mut st = self.inner.lock().await;
+          let account = st
+            .store
+            .accounts
+            .iter_mut()
+            .find(|account| account.id == account_id)
+            .ok_or("账号不存在")?;
+          account.proxy_session_nonce = Some(
+            uuid::Uuid::new_v4()
+              .simple()
+              .to_string()
+              .chars()
+              .take(10)
+              .collect(),
+          );
+          save_store_atomic(&st.store, &st.store_path);
+        }
+        self.refresh_proxy_pool_routes().await;
+        self
+          .recreate_account_views(app, std::slice::from_ref(&account_id))
+          .await;
+        {
+          let mut st = self.inner.lock().await;
+          st.notice = Some("已刷新该账号的代理会话 IP".into());
+        }
+        Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
       }
 
       "reloadActiveMuse" => {
@@ -1615,9 +2497,15 @@ impl AppManager {
         let action = arg0.as_str().unwrap_or("home");
         if let Some(wv) = self.active_muse_webview(app).await {
           match action {
-            "back" => { let _ = wv.eval("history.back();"); }
-            "forward" => { let _ = wv.eval("history.forward();"); }
-            _ => { let _ = wv.eval("location.href = 'https://muse.ai/';"); }
+            "back" => {
+              let _ = wv.eval("history.back();");
+            }
+            "forward" => {
+              let _ = wv.eval("history.forward();");
+            }
+            _ => {
+              let _ = wv.eval("location.href = 'https://muse.ai/';");
+            }
           }
         }
         Ok(Value::Bool(true))
@@ -1748,9 +2636,23 @@ impl AppManager {
       }
 
       "upsertQuickPrompt" => {
-        let id = arg0.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(String::from);
-        let label = arg0.get("label").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-        let content = arg0.get("content").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let id = arg0
+          .get("id")
+          .and_then(|v| v.as_str())
+          .filter(|s| !s.is_empty())
+          .map(String::from);
+        let label = arg0
+          .get("label")
+          .and_then(|v| v.as_str())
+          .unwrap_or("")
+          .trim()
+          .to_string();
+        let content = arg0
+          .get("content")
+          .and_then(|v| v.as_str())
+          .unwrap_or("")
+          .trim()
+          .to_string();
         if label.is_empty() || content.is_empty() {
           return Err("标题和内容不能为空".into());
         }
@@ -1833,7 +2735,11 @@ impl AppManager {
           }
           #[cfg(not(windows))]
           {
-            let _ = open::that(PathBuf::from(p).parent().unwrap_or(std::path::Path::new(".")));
+            let _ = open::that(
+              PathBuf::from(p)
+                .parent()
+                .unwrap_or(std::path::Path::new(".")),
+            );
           }
         } else {
           let dl = dirs::download_dir().unwrap_or_else(|| PathBuf::from("."));
@@ -1912,7 +2818,15 @@ impl AppManager {
             String::new()
           });
         let target = if raw_url.is_empty() {
-          self.inner.lock().await.store.settings.relay.relay_url.clone()
+          self
+            .inner
+            .lock()
+            .await
+            .store
+            .settings
+            .relay
+            .relay_url
+            .clone()
         } else {
           raw_url
         };
@@ -1960,7 +2874,9 @@ impl AppManager {
         let _ = self.ensure_account_view(app, &target_id, is_fg).await;
         let label_opt = {
           let st = self.inner.lock().await;
-          st.warm_pool.get(&target_id).map(|e| e.webview_label.clone())
+          st.warm_pool
+            .get(&target_id)
+            .map(|e| e.webview_label.clone())
         };
         let Some(label) = label_opt else {
           return Ok(json!({ "ok": false, "error": "账号容器未就绪" }));
@@ -1983,7 +2899,11 @@ impl AppManager {
         let val = Self::eval_json(&wv, muse_scripts::RELAY_READ_CHAT_JS)
           .await
           .unwrap_or(Value::Null);
-        let msgs = val.get("messages").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let msgs = val
+          .get("messages")
+          .and_then(|v| v.as_array())
+          .cloned()
+          .unwrap_or_default();
         let latest = msgs
           .iter()
           .rev()
@@ -2108,9 +3028,18 @@ impl AppManager {
         let members: Vec<MemberKey> = serde_json::from_value(arg2).unwrap_or_default();
         {
           let mut st = self.inner.lock().await;
-          let g = st.store.group_chats.iter_mut().find(|x| x.id == gid).ok_or("群聊不存在")?;
-          if !name.is_empty() { g.name = name; }
-          if !members.is_empty() { g.members = members; }
+          let g = st
+            .store
+            .group_chats
+            .iter_mut()
+            .find(|x| x.id == gid)
+            .ok_or("群聊不存在")?;
+          if !name.is_empty() {
+            g.name = name;
+          }
+          if !members.is_empty() {
+            g.members = members;
+          }
         }
         Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
       }
@@ -2128,13 +3057,29 @@ impl AppManager {
       }
 
       "updateGroupKnowledge" => {
-        let gid = arg0.get("groupId").and_then(|v| v.as_str()).ok_or("缺少 groupId")?;
-        let ctx = arg0.get("sharedContext").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let skills: Vec<GroupSharedSkill> = serde_json::from_value(arg0.get("sharedSkills").cloned().unwrap_or(json!([]))).unwrap_or_default();
-        let roles: Vec<GroupMemberRole> = serde_json::from_value(arg0.get("memberRoles").cloned().unwrap_or(json!([]))).unwrap_or_default();
+        let gid = arg0
+          .get("groupId")
+          .and_then(|v| v.as_str())
+          .ok_or("缺少 groupId")?;
+        let ctx = arg0
+          .get("sharedContext")
+          .and_then(|v| v.as_str())
+          .unwrap_or("")
+          .to_string();
+        let skills: Vec<GroupSharedSkill> =
+          serde_json::from_value(arg0.get("sharedSkills").cloned().unwrap_or(json!([])))
+            .unwrap_or_default();
+        let roles: Vec<GroupMemberRole> =
+          serde_json::from_value(arg0.get("memberRoles").cloned().unwrap_or(json!([])))
+            .unwrap_or_default();
         {
           let mut st = self.inner.lock().await;
-          let g = st.store.group_chats.iter_mut().find(|x| x.id == gid).ok_or("群聊不存在")?;
+          let g = st
+            .store
+            .group_chats
+            .iter_mut()
+            .find(|x| x.id == gid)
+            .ok_or("群聊不存在")?;
           g.shared_context = ctx;
           g.shared_skills = skills;
           g.member_roles = roles;
@@ -2161,7 +3106,12 @@ impl AppManager {
         let gid = arg0.as_str().ok_or("缺少群聊 ID")?;
         {
           let mut st = self.inner.lock().await;
-          let g = st.store.group_chats.iter_mut().find(|x| x.id == gid).ok_or("群聊不存在")?;
+          let g = st
+            .store
+            .group_chats
+            .iter_mut()
+            .find(|x| x.id == gid)
+            .ok_or("群聊不存在")?;
           let summary = summarize_latest_round(g).ok_or("当前没有可沉淀的完整回复")?;
           if !g.shared_context.trim().is_empty() {
             g.shared_context.push_str("\n\n");
@@ -2178,7 +3128,12 @@ impl AppManager {
         let hops = arg2.as_i64().unwrap_or(2).clamp(1, 5) as i32;
         {
           let mut st = self.inner.lock().await;
-          let g = st.store.group_chats.iter_mut().find(|x| x.id == gid).ok_or("群聊不存在")?;
+          let g = st
+            .store
+            .group_chats
+            .iter_mut()
+            .find(|x| x.id == gid)
+            .ok_or("群聊不存在")?;
           g.workflow_mode = mode;
           g.max_relay_hops = hops;
         }
@@ -2190,23 +3145,44 @@ impl AppManager {
         let keep_ctx = arg1.as_bool().unwrap_or(true);
         {
           let mut st = self.inner.lock().await;
-          let g = st.store.group_chats.iter_mut().find(|x| x.id == gid).ok_or("群聊不存在")?;
+          let g = st
+            .store
+            .group_chats
+            .iter_mut()
+            .find(|x| x.id == gid)
+            .ok_or("群聊不存在")?;
           g.messages.clear();
           g.thread_bindings.clear();
           if !keep_ctx {
             g.shared_context.clear();
           }
-          st.group_context_synced.retain(|k, _| !k.starts_with(&format!("{gid}|")));
+          st.group_context_synced
+            .retain(|k, _| !k.starts_with(&format!("{gid}|")));
         }
         Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
       }
 
       "sendGroupMessage" => {
-        let gid = arg0.get("groupId").and_then(|v| v.as_str()).ok_or("缺少 groupId")?.to_string();
-        let content = arg0.get("content").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-        let targets: Option<Vec<MemberKey>> = arg0.get("targetMembers").and_then(|v| serde_json::from_value(v.clone()).ok());
-        let auto_ch: Option<Vec<String>> = arg0.get("autoChannels").and_then(|v| serde_json::from_value(v.clone()).ok());
-        let snap = self.send_group_message(app, gid, content, targets, auto_ch).await?;
+        let gid = arg0
+          .get("groupId")
+          .and_then(|v| v.as_str())
+          .ok_or("缺少 groupId")?
+          .to_string();
+        let content = arg0
+          .get("content")
+          .and_then(|v| v.as_str())
+          .unwrap_or("")
+          .trim()
+          .to_string();
+        let targets: Option<Vec<MemberKey>> = arg0
+          .get("targetMembers")
+          .and_then(|v| serde_json::from_value(v.clone()).ok());
+        let auto_ch: Option<Vec<String>> = arg0
+          .get("autoChannels")
+          .and_then(|v| serde_json::from_value(v.clone()).ok());
+        let snap = self
+          .send_group_message(app, gid, content, targets, auto_ch)
+          .await?;
         Ok(serde_json::to_value(snap).unwrap())
       }
 
@@ -2219,21 +3195,53 @@ impl AppManager {
 
       // ---- External Agents ----
       "upsertExternalAgent" => {
-        let id = arg0.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(String::from);
-        let kind = arg0.get("kind").and_then(|v| v.as_str()).unwrap_or("openai_api").to_string();
-        let name = arg0.get("name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-        if name.is_empty() { return Err("名称不能为空".into()); }
+        let id = arg0
+          .get("id")
+          .and_then(|v| v.as_str())
+          .filter(|s| !s.is_empty())
+          .map(String::from);
+        let kind = arg0
+          .get("kind")
+          .and_then(|v| v.as_str())
+          .unwrap_or("openai_api")
+          .to_string();
+        let name = arg0
+          .get("name")
+          .and_then(|v| v.as_str())
+          .unwrap_or("")
+          .trim()
+          .to_string();
+        if name.is_empty() {
+          return Err("名称不能为空".into());
+        }
         let rec = ExternalAgentRecord {
-          id: id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+          id: id
+            .clone()
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
           kind,
           name,
           created_at_ms: now_ms(),
-          base_url: arg0.get("baseUrl").and_then(|v| v.as_str()).map(String::from),
-          api_key: arg0.get("apiKey").and_then(|v| v.as_str()).map(String::from),
+          base_url: arg0
+            .get("baseUrl")
+            .and_then(|v| v.as_str())
+            .map(String::from),
+          api_key: arg0
+            .get("apiKey")
+            .and_then(|v| v.as_str())
+            .map(String::from),
           model: arg0.get("model").and_then(|v| v.as_str()).map(String::from),
-          command: arg0.get("command").and_then(|v| v.as_str()).map(String::from),
-          args: arg0.get("args").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default(),
-          workdir: arg0.get("workdir").and_then(|v| v.as_str()).map(String::from),
+          command: arg0
+            .get("command")
+            .and_then(|v| v.as_str())
+            .map(String::from),
+          args: arg0
+            .get("args")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default(),
+          workdir: arg0
+            .get("workdir")
+            .and_then(|v| v.as_str())
+            .map(String::from),
         };
         {
           let mut st = self.inner.lock().await;
@@ -2260,20 +3268,58 @@ impl AppManager {
 
       // ---- Skills & Plugins ----
       "upsertSkill" => {
-        let id = arg0.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(String::from);
-        let name = arg0.get("name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-        if name.is_empty() { return Err("Skill 名称不能为空".into()); }
-        let raw_slug = arg0.get("slug").and_then(|v| v.as_str()).unwrap_or("").trim();
-        let slug = if raw_slug.is_empty() { slugify_skill_name(&name) } else { slugify_skill_name(raw_slug) };
+        let id = arg0
+          .get("id")
+          .and_then(|v| v.as_str())
+          .filter(|s| !s.is_empty())
+          .map(String::from);
+        let name = arg0
+          .get("name")
+          .and_then(|v| v.as_str())
+          .unwrap_or("")
+          .trim()
+          .to_string();
+        if name.is_empty() {
+          return Err("Skill 名称不能为空".into());
+        }
+        let raw_slug = arg0
+          .get("slug")
+          .and_then(|v| v.as_str())
+          .unwrap_or("")
+          .trim();
+        let slug = if raw_slug.is_empty() {
+          slugify_skill_name(&name)
+        } else {
+          slugify_skill_name(raw_slug)
+        };
         let rec = SkillRecord {
           id: id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
           name,
           slug,
-          description: arg0.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-          category: arg0.get("category").and_then(|v| v.as_str()).unwrap_or("自定义").to_string(),
-          content: arg0.get("content").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-          enabled: arg0.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true),
-          scope: arg0.get("scope").and_then(|v| v.as_str()).unwrap_or("global").to_string(),
+          description: arg0
+            .get("description")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+          category: arg0
+            .get("category")
+            .and_then(|v| v.as_str())
+            .unwrap_or("自定义")
+            .to_string(),
+          content: arg0
+            .get("content")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+          enabled: arg0
+            .get("enabled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true),
+          scope: arg0
+            .get("scope")
+            .and_then(|v| v.as_str())
+            .unwrap_or("global")
+            .to_string(),
           source_path: None,
           plugin_id: None,
           updated_at_ms: now_ms(),
@@ -2395,8 +3441,19 @@ impl AppManager {
         let gid = arg1.as_str().ok_or("缺少 groupId")?;
         {
           let mut st = self.inner.lock().await;
-          let sk = st.store.skills.iter().find(|s| s.id == sid).cloned().ok_or("技能不存在")?;
-          let g = st.store.group_chats.iter_mut().find(|x| x.id == gid).ok_or("群聊不存在")?;
+          let sk = st
+            .store
+            .skills
+            .iter()
+            .find(|s| s.id == sid)
+            .cloned()
+            .ok_or("技能不存在")?;
+          let g = st
+            .store
+            .group_chats
+            .iter_mut()
+            .find(|x| x.id == gid)
+            .ok_or("群聊不存在")?;
           if let Some(existing) = g.shared_skills.iter_mut().find(|x| x.name == sk.name) {
             existing.content = sk.content;
             existing.enabled = true;
@@ -2420,7 +3477,12 @@ impl AppManager {
         let en = arg1.as_bool().unwrap_or(true);
         {
           let mut st = self.inner.lock().await;
-          let pl = st.store.plugins.iter_mut().find(|p| p.id == pid).ok_or("插件不存在")?;
+          let pl = st
+            .store
+            .plugins
+            .iter_mut()
+            .find(|p| p.id == pid)
+            .ok_or("插件不存在")?;
           pl.enabled = en;
           if pid == "builtin-auto-approve" {
             st.store.settings.auto_approve = en;
@@ -2439,7 +3501,12 @@ impl AppManager {
         let pid = arg0.as_str().ok_or("缺少 pluginId")?;
         {
           let mut st = self.inner.lock().await;
-          let pl = st.store.plugins.iter_mut().find(|p| p.id == pid).ok_or("插件不存在")?;
+          let pl = st
+            .store
+            .plugins
+            .iter_mut()
+            .find(|p| p.id == pid)
+            .ok_or("插件不存在")?;
           if let Some(obj) = arg1.as_object() {
             for (k, v) in obj {
               pl.config.insert(k.clone(), v.clone());
@@ -2469,14 +3536,19 @@ impl AppManager {
             st.store.plugins.push(pl.clone());
           }
           if let Some(bundled) = &pl.bundled_skills {
-            st.store.skills.retain(|s| s.plugin_id.as_deref() != Some(pl.id.as_str()));
+            st.store
+              .skills
+              .retain(|s| s.plugin_id.as_deref() != Some(pl.id.as_str()));
             for bs in bundled {
               st.store.skills.insert(
                 0,
                 SkillRecord {
                   id: uuid::Uuid::new_v4().to_string(),
                   name: bs.name.clone(),
-                  slug: bs.slug.clone().unwrap_or_else(|| slugify_skill_name(&bs.name)),
+                  slug: bs
+                    .slug
+                    .clone()
+                    .unwrap_or_else(|| slugify_skill_name(&bs.name)),
                   description: bs.description.clone(),
                   category: bs.category.clone().unwrap_or_else(|| pl.name.clone()),
                   content: bs.content.clone(),
@@ -2496,10 +3568,14 @@ impl AppManager {
       }
 
       "importPluginJsonFile" => {
-        if let Some(path) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file() {
+        if let Some(path) = rfd::FileDialog::new()
+          .add_filter("JSON", &["json"])
+          .pick_file()
+        {
           let raw = fs::read_to_string(&path).map_err(|e| e.to_string())?;
           let pl = validate_custom_plugin_manifest(&raw)?;
-          let snap = Box::pin(self.dispatch(app, "installCustomPlugin", vec![Value::String(raw)])).await?;
+          let snap =
+            Box::pin(self.dispatch(app, "installCustomPlugin", vec![Value::String(raw)])).await?;
           return Ok(json!({ "snapshot": snap, "pluginName": pl.name }));
         }
         let snap = self.emit_snapshot(app).await;
@@ -2508,9 +3584,22 @@ impl AppManager {
 
       "exportPluginJson" => {
         let pid = arg0.as_str().ok_or("缺少 pluginId")?;
-        let pl = self.inner.lock().await.store.plugins.iter().find(|p| p.id == pid).cloned().ok_or("插件不存在")?;
-        if let Some(path) = rfd::FileDialog::new().set_file_name(&format!("{}.muse-plugin.json", pl.id)).save_file() {
-          fs::write(&path, serde_json::to_string_pretty(&pl).unwrap()).map_err(|e| e.to_string())?;
+        let pl = self
+          .inner
+          .lock()
+          .await
+          .store
+          .plugins
+          .iter()
+          .find(|p| p.id == pid)
+          .cloned()
+          .ok_or("插件不存在")?;
+        if let Some(path) = rfd::FileDialog::new()
+          .set_file_name(&format!("{}.muse-plugin.json", pl.id))
+          .save_file()
+        {
+          fs::write(&path, serde_json::to_string_pretty(&pl).unwrap())
+            .map_err(|e| e.to_string())?;
           return Ok(json!({ "savedPath": path.to_string_lossy() }));
         }
         Ok(json!({ "savedPath": Value::Null }))
@@ -2520,12 +3609,19 @@ impl AppManager {
         let pid = arg0.as_str().ok_or("缺少 pluginId")?;
         {
           let mut st = self.inner.lock().await;
-          let idx = st.store.plugins.iter().position(|p| p.id == pid).ok_or("插件不存在")?;
+          let idx = st
+            .store
+            .plugins
+            .iter()
+            .position(|p| p.id == pid)
+            .ok_or("插件不存在")?;
           if st.store.plugins[idx].builtin {
             return Err("内置插件不支持删除".into());
           }
           st.store.plugins.remove(idx);
-          st.store.skills.retain(|s| s.plugin_id.as_deref() != Some(pid));
+          st.store
+            .skills
+            .retain(|s| s.plugin_id.as_deref() != Some(pid));
         }
         self.sync_plugins_to_all(app).await;
         Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
@@ -2537,7 +3633,12 @@ impl AppManager {
         let input = arg2.as_str().unwrap_or("");
         let (action, acc_name) = {
           let st = self.inner.lock().await;
-          let pl = st.store.plugins.iter().find(|p| p.id == pid && p.enabled).ok_or("插件未启用")?;
+          let pl = st
+            .store
+            .plugins
+            .iter()
+            .find(|p| p.id == pid && p.enabled)
+            .ok_or("插件未启用")?;
           let act = pl
             .webhooks
             .as_ref()
@@ -2598,7 +3699,12 @@ impl AppManager {
           }
           if let Some(a) = arg0.get("autoApprove").and_then(|v| v.as_bool()) {
             st.store.settings.auto_approve = a;
-            if let Some(p) = st.store.plugins.iter_mut().find(|p| p.id == "builtin-auto-approve") {
+            if let Some(p) = st
+              .store
+              .plugins
+              .iter_mut()
+              .find(|p| p.id == "builtin-auto-approve")
+            {
               p.enabled = a;
             }
           }
@@ -2606,11 +3712,21 @@ impl AppManager {
             let c = lim.clamp(1, MAX_WARM_VIEWS as i64) as i32;
             st.store.settings.same_proxy_warm_limit = c;
             st.store.settings.isolate_same_proxy_keep_alive = c <= 1;
-          } else if let Some(iso) = arg0.get("isolateSameProxyKeepAlive").and_then(|v| v.as_bool()) {
+          } else if let Some(iso) = arg0
+            .get("isolateSameProxyKeepAlive")
+            .and_then(|v| v.as_bool())
+          {
             st.store.settings.isolate_same_proxy_keep_alive = iso;
-            st.store.settings.same_proxy_warm_limit = if iso { 1 } else { st.store.settings.same_proxy_warm_limit.max(2) };
+            st.store.settings.same_proxy_warm_limit = if iso {
+              1
+            } else {
+              st.store.settings.same_proxy_warm_limit.max(2)
+            };
           }
-          if let Some(pbg) = arg0.get("pauseBackgroundConnections").and_then(|v| v.as_bool()) {
+          if let Some(pbg) = arg0
+            .get("pauseBackgroundConnections")
+            .and_then(|v| v.as_bool())
+          {
             st.store.settings.pause_background_connections = pbg;
           }
           if let Some(dn) = arg0.get("desktopNotifications").and_then(|v| v.as_bool()) {
@@ -2621,6 +3737,9 @@ impl AppManager {
           }
           if let Some(acu) = arg0.get("autoCheckUpdates").and_then(|v| v.as_bool()) {
             st.store.settings.auto_check_updates = acu;
+          }
+          if let Some(include_proxy) = arg0.get("includeProxyInSync").and_then(|v| v.as_bool()) {
+            st.store.settings.include_proxy_in_sync = include_proxy;
           }
         }
         self.sync_plugins_to_all(app).await;
@@ -2656,7 +3775,11 @@ impl AppManager {
           tauri::async_runtime::spawn(async move {
             {
               let mut st = m.inner.lock().await;
-              st.update_state.status = if prog >= 1.0 { "installing".into() } else { "downloading".into() };
+              st.update_state.status = if prog >= 1.0 {
+                "installing".into()
+              } else {
+                "downloading".into()
+              };
               st.update_state.progress = prog;
               st.update_state.message = Some(msg);
             }
@@ -2695,7 +3818,8 @@ impl AppManager {
           .set_file_name("muse-switcher-backup.musebackup")
           .save_file()
         {
-          fs::write(&path, serde_json::to_string_pretty(&env).unwrap()).map_err(|e| e.to_string())?;
+          fs::write(&path, serde_json::to_string_pretty(&env).unwrap())
+            .map_err(|e| e.to_string())?;
           {
             let mut st = self.inner.lock().await;
             st.notice = Some(format!("已加密导出 {} 个账号", env.summary.account_count));
@@ -2707,7 +3831,9 @@ impl AppManager {
             "cookieAccountCount": env.summary.cookie_account_count
           }));
         }
-        Ok(json!({ "savedPath": Value::Null, "accountCount": env.summary.account_count, "cookieAccountCount": env.summary.cookie_account_count }))
+        Ok(
+          json!({ "savedPath": Value::Null, "accountCount": env.summary.account_count, "cookieAccountCount": env.summary.cookie_account_count }),
+        )
       }
 
       "importEncryptedBackup" => {
@@ -2724,7 +3850,10 @@ impl AppManager {
       }
 
       "importLegacyChromeExport" => {
-        if let Some(path) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file() {
+        if let Some(path) = rfd::FileDialog::new()
+          .add_filter("JSON", &["json"])
+          .pick_file()
+        {
           let raw = fs::read_to_string(&path).map_err(|e| e.to_string())?;
           let accounts = parse_legacy_chrome_export(&raw)?;
           let count = accounts.len();
@@ -2741,12 +3870,19 @@ impl AppManager {
                 created_at_ms: item.saved_at,
                 auto_alias: false,
                 proxy_url: None,
+                proxy_pool_id: None,
+                proxy_pool_node_id: None,
+                proxy_session_nonce: None,
                 timezone: None,
                 avatar_url: None,
                 quota_text: None,
                 quota_percent: None,
                 quota_detail: None,
-                auth_state: if item.cookies.is_empty() { "unknown".into() } else { "authenticated".into() },
+                auth_state: if item.cookies.is_empty() {
+                  "unknown".into()
+                } else {
+                  "authenticated".into()
+                },
                 cookie_expires_at_ms: exp,
                 cookie_session_only: sess,
                 last_synced_at_ms: None,
@@ -2864,20 +4000,40 @@ impl AppManager {
 
   async fn build_backup_payload(&self) -> BackupPayload {
     let st = self.inner.lock().await;
+    let include_proxy = st.store.settings.include_proxy_in_sync;
+    let mut accounts = st.store.accounts.clone();
+    if !include_proxy {
+      for account in &mut accounts {
+        account.proxy_url = None;
+        account.proxy_pool_id = None;
+        account.proxy_pool_node_id = None;
+        account.proxy_session_nonce = None;
+      }
+    }
     BackupPayload {
-      version: 1,
+      version: 2,
       exported_at_ms: now_ms(),
-      accounts: st.store.accounts.clone(),
+      accounts,
       account_cookies: HashMap::new(),
       group_chats: st.store.group_chats.clone(),
       external_agents: st.store.external_agents.clone(),
       skills: st.store.skills.clone(),
       plugins: st.store.plugins.clone(),
       site_adapter_overrides: st.store.site_adapter_overrides.clone(),
+      proxy_pools: if include_proxy {
+        st.store.proxy_pools.clone()
+      } else {
+        Vec::new()
+      },
+      include_proxy,
     }
   }
 
-  async fn merge_backup_payload(&self, app: &AppHandle, payload: BackupPayload) -> SyncImportSummary {
+  async fn merge_backup_payload(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    payload: BackupPayload,
+  ) -> SyncImportSummary {
     let mut s = SyncImportSummary {
       added_accounts: 0,
       updated_accounts: 0,
@@ -2886,14 +4042,79 @@ impl AppManager {
       merged_external_agents: 0,
       merged_skills: 0,
       merged_plugins: 0,
+      merged_proxy_pools: 0,
     };
     {
       let mut st = self.inner.lock().await;
-      for acc in payload.accounts {
+      if payload.include_proxy {
+        for pool in payload
+          .proxy_pools
+          .into_iter()
+          .filter(|pool| pool.proxies.iter().any(|proxy| !proxy.trim().is_empty()))
+        {
+          if let Some(existing) = st
+            .store
+            .proxy_pools
+            .iter_mut()
+            .find(|existing| existing.id == pool.id)
+          {
+            if pool.updated_at_ms >= existing.updated_at_ms {
+              *existing = pool;
+              s.merged_proxy_pools += 1;
+            }
+          } else {
+            st.store.proxy_pools.push(pool);
+            s.merged_proxy_pools += 1;
+          }
+        }
+      }
+      let pools_by_id: HashMap<String, ProxyPool> = st
+        .store
+        .proxy_pools
+        .iter()
+        .map(|pool| (pool.id.clone(), pool.clone()))
+        .collect();
+      for mut acc in payload.accounts {
+        match acc
+          .proxy_pool_id
+          .as_deref()
+          .and_then(|pool_id| pools_by_id.get(pool_id))
+        {
+          Some(pool) => {
+            acc.proxy_url = None;
+            let node_valid = acc.proxy_pool_node_id.as_deref().is_some_and(|node_id| {
+              node_id
+                .strip_prefix("manual:")
+                .is_some_and(|raw| pool.proxies.iter().any(|proxy| proxy == raw))
+            });
+            if !node_valid {
+              acc.proxy_pool_node_id = None;
+            }
+          }
+          None => {
+            acc.proxy_pool_id = None;
+            acc.proxy_pool_node_id = None;
+          }
+        }
         if let Some(ex) = st.store.accounts.iter_mut().find(|a| a.id == acc.id) {
-          if ex.email.is_none() { ex.email = acc.email; }
-          if ex.proxy_url.is_none() { ex.proxy_url = acc.proxy_url; }
-          if ex.timezone.is_none() { ex.timezone = acc.timezone; }
+          if ex.email.is_none() {
+            ex.email = acc.email;
+          }
+          if payload.include_proxy {
+            if ex.proxy_pool_id.is_none() && acc.proxy_pool_id.is_some() {
+              ex.proxy_pool_id = acc.proxy_pool_id;
+              ex.proxy_pool_node_id = acc.proxy_pool_node_id;
+              ex.proxy_url = None;
+            } else if ex.proxy_url.is_none() && acc.proxy_url.is_some() {
+              ex.proxy_url = acc.proxy_url;
+            }
+            if ex.proxy_session_nonce.is_none() {
+              ex.proxy_session_nonce = acc.proxy_session_nonce;
+            }
+          }
+          if ex.timezone.is_none() {
+            ex.timezone = acc.timezone;
+          }
           s.updated_accounts += 1;
         } else {
           st.store.accounts.push(acc);
@@ -2929,6 +4150,17 @@ impl AppManager {
         st.active_account_id = st.store.accounts.first().map(|a| a.id.clone());
       }
     }
+    self.refresh_proxy_pool_routes().await;
+    let affected_ids: Vec<String> = {
+      let st = self.inner.lock().await;
+      st.store
+        .accounts
+        .iter()
+        .filter(|account| account.proxy_pool_id.is_some())
+        .map(|account| account.id.clone())
+        .collect()
+    };
+    self.recreate_account_views(app, &affected_ids).await;
     self.sync_plugins_to_all(app).await;
     s
   }
@@ -2965,14 +4197,26 @@ impl AppManager {
   ) -> Result<EligibleMember, String> {
     let now = now_ms();
     let mut usable: Vec<(EligibleMember, bool, bool, AccountQuotaEval, i64)> = Vec::new();
-    for m in eligible.iter().filter(|m| m.key.kind == channel && !excluded.contains(&m.key)) {
+    for m in eligible
+      .iter()
+      .filter(|m| m.key.kind == channel && !excluded.contains(&m.key))
+    {
       let ev = if m.key.kind == "muse" {
-        let Some(acc) = st.store.accounts.iter().find(|a| a.id == m.key.id) else { continue };
+        let Some(acc) = st.store.accounts.iter().find(|a| a.id == m.key.id) else {
+          continue;
+        };
         evaluate_account_quota(acc)
       } else {
-        AccountQuotaEval { depleted: false, sticky_ok: true, tier: 3, effective_used_percent: 50 }
+        AccountQuotaEval {
+          depleted: false,
+          sticky_ok: true,
+          tier: 3,
+          effective_used_percent: 50,
+        }
       };
-      if ev.depleted { continue; }
+      if ev.depleted {
+        continue;
+      }
       let k = m.key.key_id();
       usable.push((
         m.clone(),
@@ -2987,7 +4231,10 @@ impl AppManager {
     }
     let sticky_k = format!("{}:{channel}", group.id);
     if let Some(sk) = st.sticky_channel_account.get(&sticky_k) {
-      if let Some(hit) = usable.iter().find(|u| &u.0.key == sk && !u.1 && !u.2 && u.3.sticky_ok) {
+      if let Some(hit) = usable
+        .iter()
+        .find(|u| &u.0.key == sk && !u.1 && !u.2 && u.3.sticky_ok)
+      {
         return Ok(hit.0.clone());
       }
     }
@@ -3008,7 +4255,12 @@ impl AppManager {
     }
     let (workflow_mode, jobs) = {
       let mut st = self.inner.lock().await;
-      let g_idx = st.store.group_chats.iter().position(|g| g.id == group_id).ok_or("未找到群聊")?;
+      let g_idx = st
+        .store
+        .group_chats
+        .iter()
+        .position(|g| g.id == group_id)
+        .ok_or("未找到群聊")?;
       let g_clone = st.store.group_chats[g_idx].clone();
       let eligible = Self::eligible_members_locked(&st, &g_clone);
       if eligible.is_empty() {
@@ -3019,7 +4271,11 @@ impl AppManager {
       if parsed.mention_all {
         dispatch_list = eligible.iter().cloned().map(|m| (m, None)).collect();
       } else {
-        let explicit = if !parsed.keys.is_empty() { parsed.keys } else { target_members.unwrap_or_default() };
+        let explicit = if !parsed.keys.is_empty() {
+          parsed.keys
+        } else {
+          target_members.unwrap_or_default()
+        };
         for k in explicit {
           if let Some(hit) = eligible.iter().find(|m| m.key == k) {
             if !dispatch_list.iter().any(|(d, _)| d.key == k) {
@@ -3029,7 +4285,9 @@ impl AppManager {
         }
         let mut all_ch = auto_channels.unwrap_or_default();
         for ch in parsed.channels {
-          if !all_ch.contains(&ch) { all_ch.push(ch); }
+          if !all_ch.contains(&ch) {
+            all_ch.push(ch);
+          }
         }
         for ch in all_ch {
           if !dispatch_list.iter().any(|(d, _)| d.key.kind == ch) {
@@ -3065,9 +4323,13 @@ impl AppManager {
       let mut jobs: Vec<(EligibleMember, String, Option<String>)> = Vec::new();
       for (idx, (m, auto_ch)) in dispatch_list.into_iter().enumerate() {
         let stage = if g_clone.workflow_mode == "review" && total >= 2 {
-          if idx == 0 { Some("方案初稿".into()) }
-          else if idx == total - 1 && total >= 3 { Some("综合定稿".into()) }
-          else { Some("交叉评审".into()) }
+          if idx == 0 {
+            Some("方案初稿".into())
+          } else if idx == total - 1 && total >= 3 {
+            Some("综合定稿".into())
+          } else {
+            Some("交叉评审".into())
+          }
         } else {
           None
         };
@@ -3096,7 +4358,9 @@ impl AppManager {
     let app_c = app.clone();
     if workflow_mode == "review" && jobs.len() >= 2 {
       tauri::async_runtime::spawn(async move {
-        mgr.run_review_pipeline(&app_c, &group_id, &content, jobs).await;
+        mgr
+          .run_review_pipeline(&app_c, &group_id, &content, jobs)
+          .await;
       });
     } else {
       for (member, msg_id, auto_ch) in jobs {
@@ -3122,15 +4386,27 @@ impl AppManager {
   ) -> Result<ManagerSnapshot, String> {
     let (member, raw_content, auto_ch) = {
       let mut st = self.inner.lock().await;
-      let g_idx = st.store.group_chats.iter().position(|g| g.id == group_id).ok_or("未找到群聊")?;
+      let g_idx = st
+        .store
+        .group_chats
+        .iter()
+        .position(|g| g.id == group_id)
+        .ok_or("未找到群聊")?;
       let m_idx = st.store.group_chats[g_idx]
         .messages
         .iter()
         .position(|m| m.id == message_id && m.role == "assistant")
         .ok_or("未找到可重试消息")?;
-      let sender = st.store.group_chats[g_idx].messages[m_idx].sender.clone().ok_or("缺少发送者")?;
-      let alias = st.store.group_chats[g_idx].messages[m_idx].sender_name.clone();
-      let auto_ch = st.store.group_chats[g_idx].messages[m_idx].auto_routed_channel.clone();
+      let sender = st.store.group_chats[g_idx].messages[m_idx]
+        .sender
+        .clone()
+        .ok_or("缺少发送者")?;
+      let alias = st.store.group_chats[g_idx].messages[m_idx]
+        .sender_name
+        .clone();
+      let auto_ch = st.store.group_chats[g_idx].messages[m_idx]
+        .auto_routed_channel
+        .clone();
       let user_content = st.store.group_chats[g_idx].messages[..m_idx]
         .iter()
         .rev()
@@ -3150,7 +4426,16 @@ impl AppManager {
     let app_c = app.clone();
     tauri::async_runtime::spawn(async move {
       let _ = mgr
-        .run_member_turn_with_failover(&app_c, &group_id, member, &message_id, &raw_content, None, 0, auto_ch)
+        .run_member_turn_with_failover(
+          &app_c,
+          &group_id,
+          member,
+          &message_id,
+          &raw_content,
+          None,
+          0,
+          auto_ch,
+        )
         .await;
     });
     Ok(snap)
@@ -3170,9 +4455,15 @@ impl AppManager {
       let mut st = self.inner.lock().await;
       if let Some(g) = st.store.group_chats.iter_mut().find(|g| g.id == group_id) {
         if let Some(m) = g.messages.iter_mut().find(|m| m.id == msg_id) {
-          if let Some(s) = status { m.status = s.into(); }
-          if let Some(c) = content { m.content = c; }
-          if let Some(e) = error { m.error = e; }
+          if let Some(s) = status {
+            m.status = s.into();
+          }
+          if let Some(c) = content {
+            m.content = c;
+          }
+          if let Some(e) = error {
+            m.error = e;
+          }
         }
       }
     }
@@ -3206,17 +4497,40 @@ impl AppManager {
       .await
     else {
       for rest in jobs.iter().skip(1) {
-        self.update_msg(app, group_id, &rest.1, Some("error"), None, Some(Some("初稿失败，评审已跳过".into())), true).await;
+        self
+          .update_msg(
+            app,
+            group_id,
+            &rest.1,
+            Some("error"),
+            None,
+            Some(Some("初稿失败，评审已跳过".into())),
+            true,
+          )
+          .await;
       }
       return;
     };
     let has_synth = jobs.len() >= 3;
-    let crit_slice = if has_synth { &jobs[1..jobs.len() - 1] } else { &jobs[1..] };
+    let crit_slice = if has_synth {
+      &jobs[1..jobs.len() - 1]
+    } else {
+      &jobs[1..]
+    };
     let crit_instr = build_review_stage_instruction("critique", &draft_reply, &draft_m.alias, &[]);
     let mut critiques = Vec::new();
     for cj in crit_slice {
       if let Some((cm, cr)) = self
-        .run_member_turn_with_failover(app, group_id, cj.0.clone(), &cj.1, raw_content, Some(&crit_instr), 0, cj.2.clone())
+        .run_member_turn_with_failover(
+          app,
+          group_id,
+          cj.0.clone(),
+          &cj.1,
+          raw_content,
+          Some(&crit_instr),
+          0,
+          cj.2.clone(),
+        )
         .await
       {
         critiques.push((cm.alias, cr));
@@ -3224,9 +4538,19 @@ impl AppManager {
     }
     if has_synth {
       if let Some(synth_job) = jobs.last() {
-        let synth_instr = build_review_stage_instruction("synthesis", &draft_reply, &draft_m.alias, &critiques);
+        let synth_instr =
+          build_review_stage_instruction("synthesis", &draft_reply, &draft_m.alias, &critiques);
         let _ = self
-          .run_member_turn_with_failover(app, group_id, synth_job.0.clone(), &synth_job.1, raw_content, Some(&synth_instr), 0, synth_job.2.clone())
+          .run_member_turn_with_failover(
+            app,
+            group_id,
+            synth_job.0.clone(),
+            &synth_job.1,
+            raw_content,
+            Some(&synth_instr),
+            0,
+            synth_job.2.clone(),
+          )
           .await;
       }
     }
@@ -3245,24 +4569,42 @@ impl AppManager {
     auto_ch: Option<String>,
   ) -> Option<(EligibleMember, String)> {
     if let Some(reply) = self
-      .run_single_member_turn(app, group_id, &member, msg_id, raw_content, stage_instr, hop_depth)
+      .run_single_member_turn(
+        app,
+        group_id,
+        &member,
+        msg_id,
+        raw_content,
+        stage_instr,
+        hop_depth,
+      )
       .await
     {
       let mut st = self.inner.lock().await;
-      st.sticky_channel_account.insert(format!("{group_id}:{}", member.key.kind), member.key.clone());
+      st.sticky_channel_account.insert(
+        format!("{group_id}:{}", member.key.kind),
+        member.key.clone(),
+      );
       st.cooldown_until_ms.remove(&member.key.key_id());
       return Some((member, reply));
     }
     {
       let mut st = self.inner.lock().await;
-      st.cooldown_until_ms.insert(member.key.key_id(), now_ms() + AUTO_ROUTE_COOLDOWN_MS);
+      st.cooldown_until_ms
+        .insert(member.key.key_id(), now_ms() + AUTO_ROUTE_COOLDOWN_MS);
     }
     let ch = auto_ch?;
     let next_m = {
       let mut st = self.inner.lock().await;
-      let g = st.store.group_chats.iter().find(|g| g.id == group_id)?.clone();
+      let g = st
+        .store
+        .group_chats
+        .iter()
+        .find(|g| g.id == group_id)?
+        .clone();
       let eligible = Self::eligible_members_locked(&st, &g);
-      let picked = Self::pick_auto_channel_locked(&st, &g, &ch, &eligible, &[member.key.clone()]).ok()?;
+      let picked =
+        Self::pick_auto_channel_locked(&st, &g, &ch, &eligible, &[member.key.clone()]).ok()?;
       st.last_assigned_ms.insert(picked.key.key_id(), now_ms());
       if let Some(gr) = st.store.group_chats.iter_mut().find(|g| g.id == group_id) {
         if let Some(m) = gr.messages.iter_mut().find(|m| m.id == msg_id) {
@@ -3277,7 +4619,15 @@ impl AppManager {
     };
     self.persist_and_emit(app).await;
     if let Some(reply2) = self
-      .run_single_member_turn(app, group_id, &next_m, msg_id, raw_content, stage_instr, hop_depth)
+      .run_single_member_turn(
+        app,
+        group_id,
+        &next_m,
+        msg_id,
+        raw_content,
+        stage_instr,
+        hop_depth,
+      )
       .await
     {
       return Some((next_m, reply2));
@@ -3299,7 +4649,10 @@ impl AppManager {
     let busy_key = member.key.key_id();
     {
       let mut st = self.inner.lock().await;
-      *st.in_flight_group_counts.entry(busy_key.clone()).or_insert(0) += 1;
+      *st
+        .in_flight_group_counts
+        .entry(busy_key.clone())
+        .or_insert(0) += 1;
       st.busy_members.insert(busy_key.clone());
     }
     loop {
@@ -3312,12 +4665,22 @@ impl AppManager {
           false
         }
       };
-      if acquired { break; }
+      if acquired {
+        break;
+      }
       tokio::time::sleep(Duration::from_millis(250)).await;
     }
 
     let result = self
-      .execute_member_turn_inner(app, group_id, member, msg_id, raw_content, stage_instr, hop_depth)
+      .execute_member_turn_inner(
+        app,
+        group_id,
+        member,
+        msg_id,
+        raw_content,
+        stage_instr,
+        hop_depth,
+      )
       .await;
 
     {
@@ -3348,23 +4711,80 @@ impl AppManager {
   ) -> Option<String> {
     let (prompts, fp, sync_key, ext_agent, adapter_overrides) = {
       let st = self.inner.lock().await;
-      let g = st.store.group_chats.iter().find(|g| g.id == group_id)?.clone();
+      let g = st
+        .store
+        .group_chats
+        .iter()
+        .find(|g| g.id == group_id)?
+        .clone();
       let eligible = Self::eligible_members_locked(&st, &g);
-      let role = g.member_roles.iter().find(|r| r.member == member.key).map(|r| r.role.as_str()).unwrap_or("");
-      let skills_fp = g.shared_skills.iter().filter(|s| s.enabled).map(|s| s.name.as_str()).collect::<Vec<_>>().join(",");
+      let role = g
+        .member_roles
+        .iter()
+        .find(|r| r.member == member.key)
+        .map(|r| r.role.as_str())
+        .unwrap_or("");
+      let skills_fp = g
+        .shared_skills
+        .iter()
+        .filter(|s| s.enabled)
+        .map(|s| s.name.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
       let fp = format!("{}|{skills_fp}|{role}", g.shared_context);
       let sync_key = format!("{group_id}|{}", member.key.key_id());
-      let include_k = member.key.kind != "muse" || st.group_context_synced.get(&sync_key).map(String::as_str) != Some(fp.as_str());
-      let prompts = build_group_member_prompt(&g, &member.key, &member.alias, &eligible, raw_content, stage_instr, include_k, hop_depth);
-      let ext = st.store.external_agents.iter().find(|e| e.id == member.key.id).cloned();
-      (prompts, fp, sync_key, ext, st.store.site_adapter_overrides.clone())
+      let include_k = member.key.kind != "muse"
+        || st.group_context_synced.get(&sync_key).map(String::as_str) != Some(fp.as_str());
+      let prompts = build_group_member_prompt(
+        &g,
+        &member.key,
+        &member.alias,
+        &eligible,
+        raw_content,
+        stage_instr,
+        include_k,
+        hop_depth,
+      );
+      let ext = st
+        .store
+        .external_agents
+        .iter()
+        .find(|e| e.id == member.key.id)
+        .cloned();
+      (
+        prompts,
+        fp,
+        sync_key,
+        ext,
+        st.store.site_adapter_overrides.clone(),
+      )
     };
 
-    self.update_msg(app, group_id, msg_id, Some("sending"), None, Some(None), false).await;
+    self
+      .update_msg(
+        app,
+        group_id,
+        msg_id,
+        Some("sending"),
+        None,
+        Some(None),
+        false,
+      )
+      .await;
 
     if member.key.kind == "api" || member.key.kind == "cli" {
       let Some(ext) = ext_agent else {
-        self.update_msg(app, group_id, msg_id, Some("error"), None, Some(Some("外部成员已被删除".into())), true).await;
+        self
+          .update_msg(
+            app,
+            group_id,
+            msg_id,
+            Some("error"),
+            None,
+            Some(Some("外部成员已被删除".into())),
+            true,
+          )
+          .await;
         return None;
       };
       let res = if ext.kind == "openai_api" {
@@ -3374,11 +4794,31 @@ impl AppManager {
       };
       match res {
         Ok(reply) => {
-          self.update_msg(app, group_id, msg_id, Some("done"), Some(reply.clone()), Some(None), true).await;
+          self
+            .update_msg(
+              app,
+              group_id,
+              msg_id,
+              Some("done"),
+              Some(reply.clone()),
+              Some(None),
+              true,
+            )
+            .await;
           return Some(reply);
         }
         Err(e) => {
-          self.update_msg(app, group_id, msg_id, Some("error"), None, Some(Some(e)), true).await;
+          self
+            .update_msg(
+              app,
+              group_id,
+              msg_id,
+              Some("error"),
+              None,
+              Some(Some(e)),
+              true,
+            )
+            .await;
           return None;
         }
       }
@@ -3387,14 +4827,34 @@ impl AppManager {
     let label = match self.ensure_account_view(app, &member.key.id, false).await {
       Ok(l) => l,
       Err(e) => {
-        self.update_msg(app, group_id, msg_id, Some("error"), None, Some(Some(e)), true).await;
+        self
+          .update_msg(
+            app,
+            group_id,
+            msg_id,
+            Some("error"),
+            None,
+            Some(Some(e)),
+            true,
+          )
+          .await;
         return None;
       }
     };
-    let Some(wv) = app.get_webview(&label) else { return None };
+    let Some(wv) = app.get_webview(&label) else {
+      return None;
+    };
     let _ = wv.eval("window.__museSetBgSuspended && window.__museSetBgSuspended(false);");
     for _ in 0..40 {
-      if self.inner.lock().await.warm_pool.get(&member.key.id).map(|e| e.ready).unwrap_or(false) {
+      if self
+        .inner
+        .lock()
+        .await
+        .warm_pool
+        .get(&member.key.id)
+        .map(|e| e.ready)
+        .unwrap_or(false)
+      {
         break;
       }
       tokio::time::sleep(Duration::from_millis(350)).await;
@@ -3402,16 +4862,25 @@ impl AppManager {
 
     let _ = Self::eval_json(&wv, muse_scripts::WAKE_GROUP_WEBVIEW_JS).await;
     tokio::time::sleep(Duration::from_millis(380)).await;
-    let host = wv.url().ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_else(|| "muse.ai".into());
+    let host = wv
+      .url()
+      .ok()
+      .and_then(|u| u.host_str().map(String::from))
+      .unwrap_or_else(|| "muse.ai".into());
     let adapter = resolve_adapter_for_host(&adapter_overrides, &host);
     let job_id = format!("job_{}", &uuid::Uuid::new_v4().to_string()[..8]);
-    let send_js = muse_scripts::build_group_send_js(&adapter, &job_id, &prompts.combined_web_prompt);
+    let send_js =
+      muse_scripts::build_group_send_js(&adapter, &job_id, &prompts.combined_web_prompt);
 
     let mut send_obj = Value::Null;
     for attempt in 0..20 {
       if let Some(v) = Self::eval_json(&wv, &send_js).await {
         let ok = v.get("ok").and_then(|b| b.as_bool()).unwrap_or(false);
-        let st = v.get("status").and_then(|s| s.as_str()).unwrap_or("error").to_string();
+        let st = v
+          .get("status")
+          .and_then(|s| s.as_str())
+          .unwrap_or("error")
+          .to_string();
         send_obj = v;
         if ok || (st != "no_composer" && st != "retry_soon") || attempt == 19 {
           break;
@@ -3421,54 +4890,171 @@ impl AppManager {
     }
 
     if send_obj.get("ok").and_then(|b| b.as_bool()) != Some(true) {
-      let st = send_obj.get("status").and_then(|s| s.as_str()).unwrap_or("error");
-      let final_st = if st == "needs_auth" || st == "logged_out" { "needs_auth" } else { "error" };
-      let err = send_obj.get("error").and_then(|s| s.as_str()).unwrap_or("发送失败").to_string();
-      self.update_msg(app, group_id, msg_id, Some(final_st), None, Some(Some(err)), true).await;
+      let st = send_obj
+        .get("status")
+        .and_then(|s| s.as_str())
+        .unwrap_or("error");
+      let final_st = if st == "needs_auth" || st == "logged_out" {
+        "needs_auth"
+      } else {
+        "error"
+      };
+      let err = send_obj
+        .get("error")
+        .and_then(|s| s.as_str())
+        .unwrap_or("发送失败")
+        .to_string();
+      self
+        .update_msg(
+          app,
+          group_id,
+          msg_id,
+          Some(final_st),
+          None,
+          Some(Some(err)),
+          true,
+        )
+        .await;
       return None;
     }
 
     {
-      self.inner.lock().await.group_context_synced.insert(sync_key, fp);
+      self
+        .inner
+        .lock()
+        .await
+        .group_context_synced
+        .insert(sync_key, fp);
     }
-    self.update_msg(app, group_id, msg_id, Some("streaming"), Some(String::new()), Some(None), false).await;
+    self
+      .update_msg(
+        app,
+        group_id,
+        msg_id,
+        Some("streaming"),
+        Some(String::new()),
+        Some(None),
+        false,
+      )
+      .await;
 
     let poll_js = muse_scripts::build_group_poll_js(&adapter, &job_id, &member.alias);
     let mut last_real = String::new();
     let mut last_disp = String::new();
     for _ in 0..400 {
       tokio::time::sleep(Duration::from_millis(450)).await;
-      let Some(p) = Self::eval_json(&wv, &poll_js).await else { continue };
-      let state = p.get("state").and_then(|s| s.as_str()).unwrap_or("streaming");
-      let transient = p.get("transient").and_then(|b| b.as_bool()).unwrap_or(false);
-      let txt = p.get("text").and_then(|s| s.as_str()).unwrap_or("").trim().to_string();
+      let Some(p) = Self::eval_json(&wv, &poll_js).await else {
+        continue;
+      };
+      let state = p
+        .get("state")
+        .and_then(|s| s.as_str())
+        .unwrap_or("streaming");
+      let transient = p
+        .get("transient")
+        .and_then(|b| b.as_bool())
+        .unwrap_or(false);
+      let txt = p
+        .get("text")
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
       if state == "streaming" {
         if !transient && !txt.is_empty() {
           last_real = txt.clone();
           if txt != last_disp {
             last_disp = txt.clone();
-            self.update_msg(app, group_id, msg_id, Some("streaming"), Some(txt), None, false).await;
+            self
+              .update_msg(
+                app,
+                group_id,
+                msg_id,
+                Some("streaming"),
+                Some(txt),
+                None,
+                false,
+              )
+              .await;
           }
         } else if transient && last_real.is_empty() && !txt.is_empty() && txt != last_disp {
           last_disp = txt.clone();
-          self.update_msg(app, group_id, msg_id, Some("streaming"), Some(txt), None, false).await;
+          self
+            .update_msg(
+              app,
+              group_id,
+              msg_id,
+              Some("streaming"),
+              Some(txt),
+              None,
+              false,
+            )
+            .await;
         }
       } else if state == "done" {
         let final_txt = if !txt.is_empty() { txt } else { last_real };
-        self.update_msg(app, group_id, msg_id, Some("done"), Some(final_txt.clone()), Some(None), true).await;
+        self
+          .update_msg(
+            app,
+            group_id,
+            msg_id,
+            Some("done"),
+            Some(final_txt.clone()),
+            Some(None),
+            true,
+          )
+          .await;
         return Some(final_txt);
       } else {
-        let final_st = if state == "needs_auth" { "needs_auth" } else { "error" };
-        let err = p.get("error").and_then(|s| s.as_str()).unwrap_or("回复异常").to_string();
-        self.update_msg(app, group_id, msg_id, Some(final_st), Some(last_real), Some(Some(err)), true).await;
+        let final_st = if state == "needs_auth" {
+          "needs_auth"
+        } else {
+          "error"
+        };
+        let err = p
+          .get("error")
+          .and_then(|s| s.as_str())
+          .unwrap_or("回复异常")
+          .to_string();
+        self
+          .update_msg(
+            app,
+            group_id,
+            msg_id,
+            Some(final_st),
+            Some(last_real),
+            Some(Some(err)),
+            true,
+          )
+          .await;
         return None;
       }
     }
     if !last_real.is_empty() {
-      self.update_msg(app, group_id, msg_id, Some("done"), Some(last_real.clone()), Some(None), true).await;
+      self
+        .update_msg(
+          app,
+          group_id,
+          msg_id,
+          Some("done"),
+          Some(last_real.clone()),
+          Some(None),
+          true,
+        )
+        .await;
       return Some(last_real);
     }
-    self.update_msg(app, group_id, msg_id, Some("error"), Some(String::new()), Some(Some("等待回复超时".into())), true).await;
+    self
+      .update_msg(
+        app,
+        group_id,
+        msg_id,
+        Some("error"),
+        Some(String::new()),
+        Some(Some("等待回复超时".into())),
+        true,
+      )
+      .await;
     None
   }
 
@@ -3531,9 +5117,19 @@ impl AppManager {
               .iter()
               .map(|m| {
                 let name = if m.kind == "muse" {
-                  st.store.accounts.iter().find(|a| a.id == m.id).map(|a| a.alias.clone()).unwrap_or_else(|| "Muse".into())
+                  st.store
+                    .accounts
+                    .iter()
+                    .find(|a| a.id == m.id)
+                    .map(|a| a.alias.clone())
+                    .unwrap_or_else(|| "Muse".into())
                 } else {
-                  st.store.external_agents.iter().find(|e| e.id == m.id).map(|e| e.name.clone()).unwrap_or_else(|| m.id.clone())
+                  st.store
+                    .external_agents
+                    .iter()
+                    .find(|e| e.id == m.id)
+                    .map(|e| e.name.clone())
+                    .unwrap_or_else(|| m.id.clone())
                 };
                 json!({ "kind": m.kind, "id": m.id, "name": name })
               })
@@ -3575,10 +5171,20 @@ impl AppManager {
       }
 
       "relay.getChat" => {
-        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
+        let acc_id = params
+          .get("accountId")
+          .and_then(|v| v.as_str())
+          .ok_or("缺少 accountId")?;
         let label = self.ensure_account_view(app, acc_id, false).await?;
         for _ in 0..24 {
-          let ready = self.inner.lock().await.warm_pool.get(acc_id).map(|e| e.ready).unwrap_or(false);
+          let ready = self
+            .inner
+            .lock()
+            .await
+            .warm_pool
+            .get(acc_id)
+            .map(|e| e.ready)
+            .unwrap_or(false);
           if ready {
             break;
           }
@@ -3591,8 +5197,15 @@ impl AppManager {
           obj = Self::eval_json(&wv, muse_scripts::RELAY_READ_CHAT_JS)
             .await
             .unwrap_or_else(|| json!({}));
-          let has_msgs = obj.get("messages").and_then(|v| v.as_array()).map(|a| !a.is_empty()).unwrap_or(false);
-          let has_comp = obj.get("hasComposer").and_then(|v| v.as_bool()).unwrap_or(false);
+          let has_msgs = obj
+            .get("messages")
+            .and_then(|v| v.as_array())
+            .map(|a| !a.is_empty())
+            .unwrap_or(false);
+          let has_comp = obj
+            .get("hasComposer")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
           let body_len = obj.get("bodyLen").and_then(|v| v.as_u64()).unwrap_or(0);
           if has_msgs || (has_comp && body_len >= 80 && attempt >= 2) {
             break;
@@ -3609,7 +5222,11 @@ impl AppManager {
           .get(acc_id)
           .cloned()
           .unwrap_or_else(|| "idle".into());
-        let url_str = wv.url().ok().map(|u| u.to_string()).unwrap_or_else(|| "https://muse.ai/".into());
+        let url_str = wv
+          .url()
+          .ok()
+          .map(|u| u.to_string())
+          .unwrap_or_else(|| "https://muse.ai/".into());
         Ok(json!({
           "accountId": acc_id,
           "title": obj.get("title").and_then(|v| v.as_str()).unwrap_or("Muse"),
@@ -3621,7 +5238,10 @@ impl AppManager {
       }
 
       "relay.loadEarlierChat" => {
-        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
+        let acc_id = params
+          .get("accountId")
+          .and_then(|v| v.as_str())
+          .ok_or("缺少 accountId")?;
         let label = self.ensure_account_view(app, acc_id, false).await?;
         let wv = app.get_webview(&label).ok_or("账号视图不可用")?;
         let _ = wv.eval(muse_scripts::WAKE_GROUP_WEBVIEW_JS);
@@ -3638,7 +5258,11 @@ impl AppManager {
           .get(acc_id)
           .cloned()
           .unwrap_or_else(|| "idle".into());
-        let url_str = wv.url().ok().map(|u| u.to_string()).unwrap_or_else(|| "https://muse.ai/".into());
+        let url_str = wv
+          .url()
+          .ok()
+          .map(|u| u.to_string())
+          .unwrap_or_else(|| "https://muse.ai/".into());
         Ok(json!({
           "accountId": acc_id,
           "title": obj.get("title").and_then(|v| v.as_str()).unwrap_or("Muse"),
@@ -3650,8 +5274,15 @@ impl AppManager {
       }
 
       "relay.sendChat" => {
-        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
-        let text = params.get("text").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let acc_id = params
+          .get("accountId")
+          .and_then(|v| v.as_str())
+          .ok_or("缺少 accountId")?;
+        let text = params
+          .get("text")
+          .and_then(|v| v.as_str())
+          .unwrap_or("")
+          .trim();
         if text.is_empty() {
           return Err("消息内容不能为空".into());
         }
@@ -3659,7 +5290,11 @@ impl AppManager {
         let wv = app.get_webview(&label).ok_or("账号视图不可用")?;
         let _ = wv.eval(muse_scripts::WAKE_GROUP_WEBVIEW_JS);
         let overrides = self.inner.lock().await.store.site_adapter_overrides.clone();
-        let host = wv.url().ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_else(|| "muse.ai".into());
+        let host = wv
+          .url()
+          .ok()
+          .and_then(|u| u.host_str().map(String::from))
+          .unwrap_or_else(|| "muse.ai".into());
         let adapter = resolve_adapter_for_host(&overrides, &host);
         let job_id = format!("relay_{}", &uuid::Uuid::new_v4().to_string()[..8]);
         let send_js = muse_scripts::build_group_send_js(&adapter, &job_id, text);
@@ -3687,14 +5322,22 @@ impl AppManager {
           return Err(last_err);
         }
         {
-          self.inner.lock().await.account_bot_states.insert(acc_id.to_string(), "working".into());
+          self
+            .inner
+            .lock()
+            .await
+            .account_bot_states
+            .insert(acc_id.to_string(), "working".into());
         }
         self.emit_snapshot(app).await;
         Ok(json!({ "sent": true, "accountId": acc_id }))
       }
 
       "relay.newChat" => {
-        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
+        let acc_id = params
+          .get("accountId")
+          .and_then(|v| v.as_str())
+          .ok_or("缺少 accountId")?;
         let label = self.ensure_account_view(app, acc_id, false).await?;
         if let Some(wv) = app.get_webview(&label) {
           let _ = wv.navigate(Url::parse("https://muse.ai/").unwrap());
@@ -3703,7 +5346,10 @@ impl AppManager {
       }
 
       "relay.listThreads" => {
-        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
+        let acc_id = params
+          .get("accountId")
+          .and_then(|v| v.as_str())
+          .ok_or("缺少 accountId")?;
         let label = self.ensure_account_view(app, acc_id, false).await?;
         let wv = app.get_webview(&label).ok_or("账号视图不可用")?;
         let mut obj = Self::eval_json(&wv, muse_scripts::RELAY_LIST_THREADS_JS)
@@ -3712,7 +5358,10 @@ impl AppManager {
         let need_open = obj
           .get("threads")
           .and_then(|v| v.as_array())
-          .map(|a| a.is_empty() || (a.len() == 1 && a[0].get("isSideChat").and_then(|b| b.as_bool()) != Some(true)))
+          .map(|a| {
+            a.is_empty()
+              || (a.len() == 1 && a[0].get("isSideChat").and_then(|b| b.as_bool()) != Some(true))
+          })
           .unwrap_or(true);
         if need_open {
           if let Some(op) = Self::eval_json(&wv, muse_scripts::RELAY_OPEN_SIDE_CHATS_JS).await {
@@ -3721,7 +5370,12 @@ impl AppManager {
               if let Some(o2) = Self::eval_json(&wv, muse_scripts::RELAY_LIST_THREADS_JS).await {
                 obj = o2;
               }
-              if obj.get("threads").and_then(|v| v.as_array()).map(|a| a.is_empty()).unwrap_or(true) {
+              if obj
+                .get("threads")
+                .and_then(|v| v.as_array())
+                .map(|a| a.is_empty())
+                .unwrap_or(true)
+              {
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 if let Some(o3) = Self::eval_json(&wv, muse_scripts::RELAY_LIST_THREADS_JS).await {
                   obj = o3;
@@ -3730,7 +5384,11 @@ impl AppManager {
             }
           }
         }
-        let url_str = wv.url().ok().map(|u| u.to_string()).unwrap_or_else(|| "https://muse.ai/".into());
+        let url_str = wv
+          .url()
+          .ok()
+          .map(|u| u.to_string())
+          .unwrap_or_else(|| "https://muse.ai/".into());
         Ok(json!({
           "accountId": acc_id,
           "url": obj.get("url").and_then(|v| v.as_str()).unwrap_or(&url_str),
@@ -3745,13 +5403,20 @@ impl AppManager {
       }
 
       "relay.listSpaces" => {
-        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
+        let acc_id = params
+          .get("accountId")
+          .and_then(|v| v.as_str())
+          .ok_or("缺少 accountId")?;
         let wv_label = self.ensure_account_view(app, acc_id, false).await?;
         let wv = app.get_webview(&wv_label).ok_or("账号视图不可用")?;
         let mut obj = Self::eval_json(&wv, muse_scripts::RELAY_LIST_THREADS_JS)
           .await
           .unwrap_or_else(|| json!({}));
-        let mut empty_spaces = obj.get("spaces").and_then(|v| v.as_array()).map(|a| a.is_empty()).unwrap_or(true);
+        let mut empty_spaces = obj
+          .get("spaces")
+          .and_then(|v| v.as_array())
+          .map(|a| a.is_empty())
+          .unwrap_or(true);
         if empty_spaces {
           let clicked_sp = Self::eval_json(&wv, muse_scripts::RELAY_OPEN_SPACES_JS)
             .await
@@ -3761,7 +5426,11 @@ impl AppManager {
             tokio::time::sleep(Duration::from_millis(550)).await;
             if let Some(o2) = Self::eval_json(&wv, muse_scripts::RELAY_LIST_THREADS_JS).await {
               obj = o2;
-              empty_spaces = obj.get("spaces").and_then(|v| v.as_array()).map(|a| a.is_empty()).unwrap_or(true);
+              empty_spaces = obj
+                .get("spaces")
+                .and_then(|v| v.as_array())
+                .map(|a| a.is_empty())
+                .unwrap_or(true);
             }
           }
         }
@@ -3780,7 +5449,11 @@ impl AppManager {
         let view_obj = Self::eval_json(&wv, muse_scripts::RELAY_READ_SECTION_VIEW_JS)
           .await
           .unwrap_or_else(|| json!({}));
-        let url_str = wv.url().ok().map(|u| u.to_string()).unwrap_or_else(|| "https://muse.ai/".into());
+        let url_str = wv
+          .url()
+          .ok()
+          .map(|u| u.to_string())
+          .unwrap_or_else(|| "https://muse.ai/".into());
         Ok(json!({
           "accountId": acc_id,
           "title": obj.get("title").and_then(|v| v.as_str()).unwrap_or("空间"),
@@ -3796,9 +5469,20 @@ impl AppManager {
       }
 
       "relay.openSpace" => {
-        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
-        let href = params.get("href").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty());
-        let label_txt = params.get("label").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty());
+        let acc_id = params
+          .get("accountId")
+          .and_then(|v| v.as_str())
+          .ok_or("缺少 accountId")?;
+        let href = params
+          .get("href")
+          .and_then(|v| v.as_str())
+          .map(|s| s.trim())
+          .filter(|s| !s.is_empty());
+        let label_txt = params
+          .get("label")
+          .and_then(|v| v.as_str())
+          .map(|s| s.trim())
+          .filter(|s| !s.is_empty());
         let wv_label = self.ensure_account_view(app, acc_id, false).await?;
         let wv = app.get_webview(&wv_label).ok_or("账号视图不可用")?;
         if href.is_some() || label_txt.is_some() {
@@ -3840,7 +5524,10 @@ impl AppManager {
         for attempt in 0..8 {
           if let Some(o) = Self::eval_json(&wv, muse_scripts::RELAY_CAPTURE_SPACE_HTML_JS).await {
             html_obj = o;
-            let tlen = html_obj.get("textLen").and_then(|v| v.as_u64()).unwrap_or(0);
+            let tlen = html_obj
+              .get("textLen")
+              .and_then(|v| v.as_u64())
+              .unwrap_or(0);
             if tlen >= 25 && attempt >= 1 {
               break;
             }
@@ -3855,7 +5542,11 @@ impl AppManager {
         let chat_obj = Self::eval_json(&wv, muse_scripts::RELAY_READ_CHAT_JS)
           .await
           .unwrap_or_else(|| json!({}));
-        let url_str = wv.url().ok().map(|u| u.to_string()).unwrap_or_else(|| "https://muse.ai/".into());
+        let url_str = wv
+          .url()
+          .ok()
+          .map(|u| u.to_string())
+          .unwrap_or_else(|| "https://muse.ai/".into());
         let title_str = label_txt
           .or_else(|| view_obj.get("title").and_then(|v| v.as_str()))
           .unwrap_or("空间");
@@ -3895,15 +5586,34 @@ impl AppManager {
       }
 
       "relay.interactSpace" => {
-        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
-        let action = params.get("action").and_then(|v| v.as_str()).unwrap_or("refresh").to_lowercase();
+        let acc_id = params
+          .get("accountId")
+          .and_then(|v| v.as_str())
+          .ok_or("缺少 accountId")?;
+        let action = params
+          .get("action")
+          .and_then(|v| v.as_str())
+          .unwrap_or("refresh")
+          .to_lowercase();
         let wv_label = self.ensure_account_view(app, acc_id, false).await?;
         let wv = app.get_webview(&wv_label).ok_or("账号视图不可用")?;
         let crop = params.get("cropRect");
-        let cx = crop.and_then(|c| c.get("x")).and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let cy = crop.and_then(|c| c.get("y")).and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let cw = crop.and_then(|c| c.get("w")).and_then(|v| v.as_f64()).unwrap_or(900.0);
-        let ch = crop.and_then(|c| c.get("h")).and_then(|v| v.as_f64()).unwrap_or(700.0);
+        let cx = crop
+          .and_then(|c| c.get("x"))
+          .and_then(|v| v.as_f64())
+          .unwrap_or(0.0);
+        let cy = crop
+          .and_then(|c| c.get("y"))
+          .and_then(|v| v.as_f64())
+          .unwrap_or(0.0);
+        let cw = crop
+          .and_then(|c| c.get("w"))
+          .and_then(|v| v.as_f64())
+          .unwrap_or(900.0);
+        let ch = crop
+          .and_then(|c| c.get("h"))
+          .and_then(|v| v.as_f64())
+          .unwrap_or(700.0);
         if action == "clickact" {
           let act_id = params.get("actId").and_then(|v| v.as_str()).unwrap_or("");
           let act_lbl = params.get("label").and_then(|v| v.as_str()).unwrap_or("");
@@ -3911,13 +5621,24 @@ impl AppManager {
           let _ = Self::eval_json(&wv, &js).await;
           tokio::time::sleep(Duration::from_millis(600)).await;
         } else if action == "tap" {
-          let rx = params.get("rx").and_then(|v| v.as_f64()).unwrap_or(0.5).clamp(0.0, 1.0);
-          let ry = params.get("ry").and_then(|v| v.as_f64()).unwrap_or(0.5).clamp(0.0, 1.0);
+          let rx = params
+            .get("rx")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.5)
+            .clamp(0.0, 1.0);
+          let ry = params
+            .get("ry")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.5)
+            .clamp(0.0, 1.0);
           let js = muse_scripts::build_relay_tap_point_js(cx + rx * cw, cy + ry * ch);
           let _ = Self::eval_json(&wv, &js).await;
           tokio::time::sleep(Duration::from_millis(550)).await;
         } else if action == "scroll" {
-          let dy = params.get("deltaY").and_then(|v| v.as_f64()).unwrap_or(420.0);
+          let dy = params
+            .get("deltaY")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(420.0);
           let js = muse_scripts::build_relay_scroll_space_js(cx + cw * 0.5, cy + ch * 0.5, dy);
           let _ = Self::eval_json(&wv, &js).await;
           tokio::time::sleep(Duration::from_millis(350)).await;
@@ -3933,7 +5654,11 @@ impl AppManager {
         let chat_obj = Self::eval_json(&wv, muse_scripts::RELAY_READ_CHAT_JS)
           .await
           .unwrap_or_else(|| json!({}));
-        let url_str = wv.url().ok().map(|u| u.to_string()).unwrap_or_else(|| "https://muse.ai/".into());
+        let url_str = wv
+          .url()
+          .ok()
+          .map(|u| u.to_string())
+          .unwrap_or_else(|| "https://muse.ai/".into());
         let title_str = params
           .get("title")
           .and_then(|v| v.as_str())
@@ -3976,9 +5701,20 @@ impl AppManager {
       }
 
       "relay.selectThread" => {
-        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
-        let href = params.get("href").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty());
-        let label_txt = params.get("label").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty());
+        let acc_id = params
+          .get("accountId")
+          .and_then(|v| v.as_str())
+          .ok_or("缺少 accountId")?;
+        let href = params
+          .get("href")
+          .and_then(|v| v.as_str())
+          .map(|s| s.trim())
+          .filter(|s| !s.is_empty());
+        let label_txt = params
+          .get("label")
+          .and_then(|v| v.as_str())
+          .map(|s| s.trim())
+          .filter(|s| !s.is_empty());
         let wv_label = self.ensure_account_view(app, acc_id, false).await?;
         let wv = app.get_webview(&wv_label).ok_or("账号视图不可用")?;
         let prev_url = wv.url().ok().map(|u| u.to_string()).unwrap_or_default();
@@ -4020,8 +5756,19 @@ impl AppManager {
         let obj = Self::eval_json(&wv, muse_scripts::RELAY_READ_CHAT_JS)
           .await
           .unwrap_or_else(|| json!({}));
-        let url_str = wv.url().ok().map(|u| u.to_string()).unwrap_or_else(|| "https://muse.ai/".into());
-        let bot_state = self.inner.lock().await.account_bot_states.get(acc_id).cloned().unwrap_or_else(|| "idle".into());
+        let url_str = wv
+          .url()
+          .ok()
+          .map(|u| u.to_string())
+          .unwrap_or_else(|| "https://muse.ai/".into());
+        let bot_state = self
+          .inner
+          .lock()
+          .await
+          .account_bot_states
+          .get(acc_id)
+          .cloned()
+          .unwrap_or_else(|| "idle".into());
         Ok(json!({
           "accountId": acc_id,
           "title": obj.get("title").and_then(|v| v.as_str()).unwrap_or("Muse"),
@@ -4033,10 +5780,25 @@ impl AppManager {
       }
 
       "relay.navigateSection" => {
-        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
-        let section = params.get("section").and_then(|v| v.as_str()).unwrap_or("spaces").to_lowercase();
-        let custom_url = params.get("url").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty());
-        let click_label = params.get("clickLabel").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty());
+        let acc_id = params
+          .get("accountId")
+          .and_then(|v| v.as_str())
+          .ok_or("缺少 accountId")?;
+        let section = params
+          .get("section")
+          .and_then(|v| v.as_str())
+          .unwrap_or("spaces")
+          .to_lowercase();
+        let custom_url = params
+          .get("url")
+          .and_then(|v| v.as_str())
+          .map(|s| s.trim())
+          .filter(|s| !s.is_empty());
+        let click_label = params
+          .get("clickLabel")
+          .and_then(|v| v.as_str())
+          .map(|s| s.trim())
+          .filter(|s| !s.is_empty());
 
         if section == "focusdesktop" {
           {
@@ -4068,21 +5830,32 @@ impl AppManager {
           "spaces" => {
             let _ = Self::eval_json(&wv, muse_scripts::RELAY_CLOSE_OVERLAY_JS).await;
             if !cur_url.contains("/spaces") {
-              let js = muse_scripts::build_relay_click_item_js(Some("https://muse.ai/spaces"), Some("Spaces"));
+              let js = muse_scripts::build_relay_click_item_js(
+                Some("https://muse.ai/spaces"),
+                Some("Spaces"),
+              );
               let _ = Self::eval_json(&wv, &js).await;
               tokio::time::sleep(Duration::from_millis(900)).await;
             }
           }
           "settings" => {
-            if let Some(op) = Self::eval_json(&wv, muse_scripts::RELAY_OPEN_MUSE_SETTINGS_JS).await {
+            if let Some(op) = Self::eval_json(&wv, muse_scripts::RELAY_OPEN_MUSE_SETTINGS_JS).await
+            {
               if op.get("needsSecondClick").and_then(|v| v.as_bool()) == Some(true) {
                 tokio::time::sleep(Duration::from_millis(420)).await;
-                let ok1 = Self::eval_json(&wv, &muse_scripts::build_relay_click_item_js(None, Some("设置")))
-                  .await
-                  .and_then(|v| v.get("ok").and_then(|b| b.as_bool()))
-                  .unwrap_or(false);
+                let ok1 = Self::eval_json(
+                  &wv,
+                  &muse_scripts::build_relay_click_item_js(None, Some("设置")),
+                )
+                .await
+                .and_then(|v| v.get("ok").and_then(|b| b.as_bool()))
+                .unwrap_or(false);
                 if !ok1 {
-                  let _ = Self::eval_json(&wv, &muse_scripts::build_relay_click_item_js(None, Some("Settings"))).await;
+                  let _ = Self::eval_json(
+                    &wv,
+                    &muse_scripts::build_relay_click_item_js(None, Some("Settings")),
+                  )
+                  .await;
                 }
               }
             }
@@ -4109,7 +5882,11 @@ impl AppManager {
         let view_obj = Self::eval_json(&wv, muse_scripts::RELAY_READ_SECTION_VIEW_JS)
           .await
           .unwrap_or_else(|| json!({}));
-        let url_str = wv.url().ok().map(|u| u.to_string()).unwrap_or_else(|| "https://muse.ai/".into());
+        let url_str = wv
+          .url()
+          .ok()
+          .map(|u| u.to_string())
+          .unwrap_or_else(|| "https://muse.ai/".into());
         Ok(json!({
           "accountId": acc_id,
           "section": section,
@@ -4125,7 +5902,10 @@ impl AppManager {
       }
 
       "relay.approvePending" => {
-        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
+        let acc_id = params
+          .get("accountId")
+          .and_then(|v| v.as_str())
+          .ok_or("缺少 accountId")?;
         let label = self
           .inner
           .lock()
@@ -4139,22 +5919,36 @@ impl AppManager {
           .await
           .unwrap_or_else(|| json!({ "ok": true, "approved": false }));
         if obj.get("approved").and_then(|v| v.as_bool()) == Some(true) {
-          self.inner.lock().await.account_bot_states.insert(acc_id.to_string(), "working".into());
+          self
+            .inner
+            .lock()
+            .await
+            .account_bot_states
+            .insert(acc_id.to_string(), "working".into());
           self.emit_snapshot(app).await;
         }
         Ok(obj)
       }
 
       "relay.switchBest" => {
-        let current_id = params.get("currentAccountId").and_then(|v| v.as_str()).map(String::from);
-        let handoff = params.get("handoff").and_then(|v| v.as_bool()).unwrap_or(false);
+        let current_id = params
+          .get("currentAccountId")
+          .and_then(|v| v.as_str())
+          .map(String::from);
+        let handoff = params
+          .get("handoff")
+          .and_then(|v| v.as_bool())
+          .unwrap_or(false);
         let best = {
           let st = self.inner.lock().await;
           let mut cands: Vec<MuseAccountRecord> = st
             .store
             .accounts
             .iter()
-            .filter(|a| a.auth_state != "logged_out" && (!handoff || Some(a.id.as_str()) != current_id.as_deref()))
+            .filter(|a| {
+              a.auth_state != "logged_out"
+                && (!handoff || Some(a.id.as_str()) != current_id.as_deref())
+            })
             .cloned()
             .collect();
           cands.sort_by(|a, b| {
@@ -4165,23 +5959,43 @@ impl AppManager {
               .then(qa.tier.cmp(&qb.tier))
               .then(qa.effective_used_percent.cmp(&qb.effective_used_percent))
           });
-          cands.into_iter().next().or_else(|| st.store.accounts.first().cloned())
+          cands
+            .into_iter()
+            .next()
+            .or_else(|| st.store.accounts.first().cloned())
         }
         .ok_or("暂无可用账号")?;
 
         if handoff {
           if let Some(src_id) = current_id {
-            let src_label = self.inner.lock().await.warm_pool.get(&src_id).map(|e| e.webview_label.clone());
+            let src_label = self
+              .inner
+              .lock()
+              .await
+              .warm_pool
+              .get(&src_id)
+              .map(|e| e.webview_label.clone());
             if let Some(lbl) = src_label {
               if let Some(src_wv) = app.get_webview(&lbl) {
-                if let Some(obj) = Self::eval_json(&src_wv, muse_scripts::RELAY_READ_CHAT_JS).await {
+                if let Some(obj) = Self::eval_json(&src_wv, muse_scripts::RELAY_READ_CHAT_JS).await
+                {
                   if let Some(arr) = obj.get("messages").and_then(|v| v.as_array()) {
                     let start = arr.len().saturating_sub(6);
                     let tail: Vec<String> = arr[start..]
                       .iter()
                       .map(|m| {
-                        let role = if m.get("role").and_then(|v| v.as_str()) == Some("user") { "用户" } else { "Muse" };
-                        let txt: String = m.get("content").and_then(|v| v.as_str()).unwrap_or("").chars().take(600).collect();
+                        let role = if m.get("role").and_then(|v| v.as_str()) == Some("user") {
+                          "用户"
+                        } else {
+                          "Muse"
+                        };
+                        let txt: String = m
+                          .get("content")
+                          .and_then(|v| v.as_str())
+                          .unwrap_or("")
+                          .chars()
+                          .take(600)
+                          .collect();
                         format!("[{role}] {txt}")
                       })
                       .collect();
@@ -4209,17 +6023,35 @@ impl AppManager {
       }
 
       "relay.getGroup" => {
-        let gid = params.get("groupId").and_then(|v| v.as_str()).ok_or("缺少 groupId")?;
+        let gid = params
+          .get("groupId")
+          .and_then(|v| v.as_str())
+          .ok_or("缺少 groupId")?;
         let st = self.inner.lock().await;
-        let g = st.store.group_chats.iter().find(|x| x.id == gid).ok_or("群聊不存在")?;
+        let g = st
+          .store
+          .group_chats
+          .iter()
+          .find(|x| x.id == gid)
+          .ok_or("群聊不存在")?;
         let members: Vec<Value> = g
           .members
           .iter()
           .map(|m| {
             let name = if m.kind == "muse" {
-              st.store.accounts.iter().find(|a| a.id == m.id).map(|a| a.alias.clone()).unwrap_or_else(|| "Muse".into())
+              st.store
+                .accounts
+                .iter()
+                .find(|a| a.id == m.id)
+                .map(|a| a.alias.clone())
+                .unwrap_or_else(|| "Muse".into())
             } else {
-              st.store.external_agents.iter().find(|e| e.id == m.id).map(|e| e.name.clone()).unwrap_or_else(|| m.id.clone())
+              st.store
+                .external_agents
+                .iter()
+                .find(|e| e.id == m.id)
+                .map(|e| e.name.clone())
+                .unwrap_or_else(|| m.id.clone())
             };
             json!({ "kind": m.kind, "id": m.id, "name": name })
           })
@@ -4251,8 +6083,15 @@ impl AppManager {
       }
 
       "relay.sendGroup" => {
-        let gid = params.get("groupId").and_then(|v| v.as_str()).ok_or("缺少 groupId")?;
-        let text = params.get("text").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let gid = params
+          .get("groupId")
+          .and_then(|v| v.as_str())
+          .ok_or("缺少 groupId")?;
+        let text = params
+          .get("text")
+          .and_then(|v| v.as_str())
+          .unwrap_or("")
+          .trim();
         if text.is_empty() {
           return Err("消息内容不能为空".into());
         }

@@ -53,6 +53,8 @@ export interface MuseAccountRecord {
   createdAtMs: number;
   autoAlias: boolean;
   proxyUrl: string | null;
+  proxyPoolId?: string | null;
+  proxyPoolNodeId?: string | null;
   timezone: string | null;
   avatarUrl: string | null;
   quotaText: string | null;
@@ -64,6 +66,31 @@ export interface MuseAccountRecord {
   lastSyncedAtMs: number | null;
   pinned?: boolean;
   tags?: string[];
+}
+
+export interface ProxyPool {
+  id: string;
+  name: string;
+  proxies: string[];
+  timezone: string | null;
+  dynamicRotating: boolean;
+  updatedAtMs: number;
+}
+
+export interface ProxyPoolNodeTestResult {
+  nodeId: string | null;
+  proxy: string;
+  ok: boolean;
+  latencyMs: number;
+  message: string;
+}
+
+export interface AccountProxyHealthResult {
+  accountId: string;
+  configured: boolean;
+  ok: boolean;
+  latencyMs: number | null;
+  message: string;
 }
 
 export interface QuickPromptRecord {
@@ -292,6 +319,7 @@ export interface AppSettings {
   webdav: WebDavConfig;
   autoCheckUpdates?: boolean;
   relay?: RelayConfig;
+  includeProxyInSync?: boolean;
 }
 
 export type UpdateStatusKind =
@@ -327,6 +355,8 @@ export interface ProxyTestResult {
   targetHost: string;
   usedProxy: boolean;
   message: string;
+  exitIp?: string | null;
+  exitLocation?: string | null;
 }
 
 export interface CookieSpec {
@@ -355,6 +385,7 @@ export interface SyncImportSummary {
   mergedExternalAgents: number;
   mergedSkills: number;
   mergedPlugins: number;
+  mergedProxyPools?: number;
 }
 
 export interface WebDavTestResult {
@@ -381,6 +412,7 @@ export interface MuseStoreFile {
   plugins: PluginRecord[];
   siteAdapterOverrides: SiteAdapterConfig[];
   settings: AppSettings;
+  proxyPools?: ProxyPool[];
 }
 
 export interface ManagerSnapshot {
@@ -409,4 +441,5 @@ export interface ManagerSnapshot {
   updateState?: UpdateState;
   downloads?: DownloadItemRecord[];
   relayState?: RelayState;
+  proxyPools?: ProxyPool[];
 }

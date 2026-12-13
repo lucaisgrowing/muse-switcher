@@ -9,7 +9,7 @@
     "typecheck": "tsc -p tsconfig.renderer.json --noEmit",
     "build:app": "bash scripts/build-app.sh",
     "build:dmg": "bash scripts/build-dmg.sh",
-    "build:win": "npm run build:ui && cd windows && npx --yes @tauri-apps/cli@2 build --bundles nsis",
+    "build:win": "npm run build:ui && npm run build:mobile && cd windows && npx --yes @tauri-apps/cli@2 build --bundles nsis",
     "start": "npm run build:app && open \"dist/Muse Switcher.app\"",
     "test": "tsc -p tsconfig.tests.json && node --test dist-tests/tests/*.test.js"
   },

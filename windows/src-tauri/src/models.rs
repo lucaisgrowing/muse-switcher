@@ -38,6 +38,12 @@ pub struct MuseAccountRecord {
   #[serde(default)]
   pub auto_alias: bool,
   pub proxy_url: Option<String>,
+  #[serde(default)]
+  pub proxy_pool_id: Option<String>,
+  #[serde(default)]
+  pub proxy_pool_node_id: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub proxy_session_nonce: Option<String>,
   pub timezone: Option<String>,
   pub avatar_url: Option<String>,
   pub quota_text: Option<String>,
@@ -59,6 +65,21 @@ pub struct MuseAccountRecord {
 
 fn default_unknown() -> String {
   "unknown".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyPool {
+  pub id: String,
+  pub name: String,
+  #[serde(default)]
+  pub proxies: Vec<String>,
+  #[serde(default)]
+  pub timezone: Option<String>,
+  #[serde(default)]
+  pub dynamic_rotating: bool,
+  #[serde(default)]
+  pub updated_at_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -460,6 +481,8 @@ pub struct AppSettings {
   pub auto_check_updates: bool,
   #[serde(default)]
   pub relay: RelayConfig,
+  #[serde(default)]
+  pub include_proxy_in_sync: bool,
 }
 
 fn default_system() -> String {
@@ -491,6 +514,7 @@ impl Default for AppSettings {
       webdav: WebDavConfig::default(),
       auto_check_updates: true,
       relay: RelayConfig::default(),
+      include_proxy_in_sync: false,
     }
   }
 }
@@ -598,11 +622,13 @@ pub struct MuseStoreFile {
   #[serde(default)]
   pub site_adapter_overrides: Vec<SiteAdapterConfig>,
   #[serde(default)]
+  pub proxy_pools: Vec<ProxyPool>,
+  #[serde(default)]
   pub settings: AppSettings,
 }
 
 fn default_store_ver() -> i32 {
-  3
+  4
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -633,6 +659,7 @@ pub struct ManagerSnapshot {
   pub update_state: UpdateState,
   pub downloads: Vec<DownloadItemRecord>,
   pub relay_state: RelayState,
+  pub proxy_pools: Vec<ProxyPool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -642,6 +669,37 @@ pub struct ProxyTestResult {
   pub status_code: Option<i32>,
   pub latency_ms: i64,
   pub message: String,
+  #[serde(default)]
+  pub target_host: String,
+  #[serde(default)]
+  pub used_proxy: bool,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub exit_ip: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub exit_location: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub route_label: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyPoolNodeTestResult {
+  pub node_id: Option<String>,
+  pub proxy: String,
+  pub ok: bool,
+  pub latency_ms: i64,
+  pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountProxyHealthResult {
+  pub account_id: String,
+  pub configured: bool,
+  pub ok: bool,
+  pub latency_ms: Option<i64>,
+  pub message: String,
+  pub route_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -650,12 +708,22 @@ pub struct BackupPayload {
   pub version: i32,
   pub exported_at_ms: i64,
   pub accounts: Vec<MuseAccountRecord>,
+  #[serde(default)]
   pub account_cookies: HashMap<String, Vec<CookieSpec>>,
+  #[serde(default)]
   pub group_chats: Vec<GroupChatRecord>,
+  #[serde(default)]
   pub external_agents: Vec<ExternalAgentRecord>,
+  #[serde(default)]
   pub skills: Vec<SkillRecord>,
+  #[serde(default)]
   pub plugins: Vec<PluginRecord>,
+  #[serde(default)]
   pub site_adapter_overrides: Vec<SiteAdapterConfig>,
+  #[serde(default)]
+  pub proxy_pools: Vec<ProxyPool>,
+  #[serde(default)]
+  pub include_proxy: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -694,6 +762,8 @@ pub struct SyncImportSummary {
   pub merged_external_agents: usize,
   pub merged_skills: usize,
   pub merged_plugins: usize,
+  #[serde(default)]
+  pub merged_proxy_pools: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -806,7 +876,8 @@ pub fn default_builtin_plugins(ts: i64) -> Vec<PluginRecord> {
       id: "builtin-auto-approve".into(),
       name: "Muse 自动授权确认守护".into(),
       version: "1.0.0".into(),
-      description: "监听 Muse 工具/网页操作授权弹窗，自动点击「单次允许」；遇到删除、支付、登出等高危操作自动跳过。".into(),
+      description: "监听 Muse 工具/网页操作授权弹窗，自动点击「单次允许」；遇到删除、支付、登出等高危操作自动跳过。"
+        .into(),
       author: "Muse Switcher".into(),
       builtin: true,
       enabled: false,
@@ -822,7 +893,8 @@ pub fn default_builtin_plugins(ts: i64) -> Vec<PluginRecord> {
       id: "builtin-quick-skill-palette".into(),
       name: "页内 Skill 快捷指令 (/slash)".into(),
       version: "1.0.0".into(),
-      description: "在 Muse 对话框中输入 / 触发全局 Skill 与插件快捷指令补全，一键展开技能模板，并支持顶栏快捷注入。".into(),
+      description: "在 Muse 对话框中输入 / 触发全局 Skill 与插件快捷指令补全，一键展开技能模板，并支持顶栏快捷注入。"
+        .into(),
       author: "Muse Switcher".into(),
       builtin: true,
       enabled: true,
@@ -840,7 +912,8 @@ pub fn default_builtin_plugins(ts: i64) -> Vec<PluginRecord> {
           command: "translate".into(),
           title: "中英互译（信达雅）".into(),
           description: "自动识别语言并给出自然流畅的译文".into(),
-          template: "请将以下内容自然流畅地翻译（中文翻英文，其他语言翻简体中文），保留术语准确性：\n\n{{input}}".into(),
+          template: "请将以下内容自然流畅地翻译（中文翻英文，其他语言翻简体中文），保留术语准确性：\n\n{{input}}"
+            .into(),
         },
       ]),
       webhooks: None,
@@ -931,20 +1004,69 @@ pub fn builtin_site_adapters() -> Vec<SiteAdapterConfig> {
       id: "muse".into(),
       name: "Muse · Meta".into(),
       host_patterns: sv(&["muse.ai", "*.muse.ai"]),
-      composer_selectors: sv(&["textarea[placeholder*=\"消息\"]", "textarea[placeholder*=\"Message\" i]", "textarea"]),
-      send_button_selectors: sv(&["button[aria-label*=\"发送\"]", "button[title*=\"发送\"]", "button[aria-label*=\"Send\" i]", "button[type=\"submit\"]"]),
-      stop_button_selectors: sv(&["button[aria-label*=\"停止\"]", "button[aria-label*=\"Stop\" i]", "button[data-testid*=\"stop\" i]"]),
+      composer_selectors: sv(&[
+        "textarea[placeholder*=\"消息\"]",
+        "textarea[placeholder*=\"Message\" i]",
+        "textarea",
+      ]),
+      send_button_selectors: sv(&[
+        "button[aria-label*=\"发送\"]",
+        "button[title*=\"发送\"]",
+        "button[aria-label*=\"Send\" i]",
+        "button[type=\"submit\"]",
+      ]),
+      stop_button_selectors: sv(&[
+        "button[aria-label*=\"停止\"]",
+        "button[aria-label*=\"Stop\" i]",
+        "button[data-testid*=\"stop\" i]",
+      ]),
       message_list_selectors: sv(&["[data-testid=\"message-list\"]"]),
-      assistant_message_selectors: sv(&["[data-message-author-role=\"assistant\"]", "[data-testid*=\"assistant\" i]"]),
-      new_chat_selectors: sv(&["button[aria-label*=\"新对话\"]", "button[aria-label*=\"New chat\" i]", "a[aria-label*=\"New chat\" i]"]),
+      assistant_message_selectors: sv(&[
+        "[data-message-author-role=\"assistant\"]",
+        "[data-testid*=\"assistant\" i]",
+      ]),
+      new_chat_selectors: sv(&[
+        "button[aria-label*=\"新对话\"]",
+        "button[aria-label*=\"New chat\" i]",
+        "a[aria-label*=\"New chat\" i]",
+      ]),
       new_chat_url: Some("https://muse.ai/".into()),
       thread_url_patterns: sv(&["/c/", "/chat/", "/thread/", "/s/"]),
       transient_status_words: sv(&[
-        "正在预热", "预热中", "空闲中", "已连接", "连接中", "正在连接", "仍在发送中", "发送中",
-        "努力工作中", "工作中", "努力思考中", "检索中", "正在检索", "正在回复", "回复中",
-        "正在分析", "分析中", "正在查询", "查询中", "正在处理", "处理中", "正在生成", "生成中",
-        "正在准备", "准备中", "搜索中", "正在搜索", "正在搜索网页", "正在联网搜索",
-        "Researching channels", "Researching", "Searching", "加载中", "待命中",
+        "正在预热",
+        "预热中",
+        "空闲中",
+        "已连接",
+        "连接中",
+        "正在连接",
+        "仍在发送中",
+        "发送中",
+        "努力工作中",
+        "工作中",
+        "努力思考中",
+        "检索中",
+        "正在检索",
+        "正在回复",
+        "回复中",
+        "正在分析",
+        "分析中",
+        "正在查询",
+        "查询中",
+        "正在处理",
+        "处理中",
+        "正在生成",
+        "生成中",
+        "正在准备",
+        "准备中",
+        "搜索中",
+        "正在搜索",
+        "正在搜索网页",
+        "正在联网搜索",
+        "Researching channels",
+        "Researching",
+        "Searching",
+        "加载中",
+        "待命中",
       ]),
       chat_api_patterns: sv(&["/api/", "/events", "/chat", "/view"]),
       prefer_enter_submit: false,
@@ -954,12 +1076,35 @@ pub fn builtin_site_adapters() -> Vec<SiteAdapterConfig> {
       id: "generic".into(),
       name: "通用适配兜底".into(),
       host_patterns: sv(&["*"]),
-      composer_selectors: sv(&["textarea", "[contenteditable=\"true\"]", "[role=\"textbox\"]"]),
-      send_button_selectors: sv(&["button[data-testid*=\"send\" i]", "button[aria-label*=\"Send\" i]", "button[aria-label*=\"发送\"]", "button[type=\"submit\"]"]),
-      stop_button_selectors: sv(&["button[aria-label*=\"Stop\" i]", "button[aria-label*=\"停止\"]", "button[data-testid*=\"stop\" i]", "[aria-busy=\"true\"]"]),
-      message_list_selectors: sv(&["[data-testid=\"message-list\"]", "[data-testid*=\"chat-messages\" i]"]),
-      assistant_message_selectors: sv(&["[data-message-author-role=\"assistant\"]", "[data-role=\"assistant\"]"]),
-      new_chat_selectors: sv(&["button[aria-label*=\"New chat\" i]", "button[aria-label*=\"新对话\"]"]),
+      composer_selectors: sv(&[
+        "textarea",
+        "[contenteditable=\"true\"]",
+        "[role=\"textbox\"]",
+      ]),
+      send_button_selectors: sv(&[
+        "button[data-testid*=\"send\" i]",
+        "button[aria-label*=\"Send\" i]",
+        "button[aria-label*=\"发送\"]",
+        "button[type=\"submit\"]",
+      ]),
+      stop_button_selectors: sv(&[
+        "button[aria-label*=\"Stop\" i]",
+        "button[aria-label*=\"停止\"]",
+        "button[data-testid*=\"stop\" i]",
+        "[aria-busy=\"true\"]",
+      ]),
+      message_list_selectors: sv(&[
+        "[data-testid=\"message-list\"]",
+        "[data-testid*=\"chat-messages\" i]",
+      ]),
+      assistant_message_selectors: sv(&[
+        "[data-message-author-role=\"assistant\"]",
+        "[data-role=\"assistant\"]",
+      ]),
+      new_chat_selectors: sv(&[
+        "button[aria-label*=\"New chat\" i]",
+        "button[aria-label*=\"新对话\"]",
+      ]),
       new_chat_url: None,
       thread_url_patterns: sv(&["/c/", "/chat/", "/app/", "/s/", "cid="]),
       transient_status_words: vec![],
@@ -1014,7 +1159,7 @@ pub fn resolve_adapter_for_host(overrides: &[SiteAdapterConfig], host: &str) -> 
 pub fn create_default_store() -> MuseStoreFile {
   let ts = now_ms();
   MuseStoreFile {
-    version: 3,
+    version: 4,
     accounts: vec![],
     last_active_account_id: None,
     group_chats: vec![],
@@ -1023,6 +1168,7 @@ pub fn create_default_store() -> MuseStoreFile {
     plugins: default_builtin_plugins(ts),
     quick_prompts: default_quick_prompts(),
     site_adapter_overrides: vec![],
+    proxy_pools: vec![],
     settings: AppSettings::default(),
   }
 }
@@ -1041,8 +1187,51 @@ pub fn load_store(path: &Path) -> MuseStoreFile {
   if parsed.quick_prompts.is_empty() {
     parsed.quick_prompts = default_quick_prompts();
   }
-  if let Some(pl) = parsed.plugins.iter_mut().find(|p| p.id == "builtin-auto-approve") {
+  if let Some(pl) = parsed
+    .plugins
+    .iter_mut()
+    .find(|p| p.id == "builtin-auto-approve")
+  {
     pl.enabled = parsed.settings.auto_approve;
+  }
+  parsed.version = parsed.version.max(4);
+  // Migration: unknown fields from newer/other builds (e.g. subscription
+  // nodes or chained-proxy settings) are ignored by serde. Pools left with
+  // no manual proxies after that cannot route traffic, so drop them and
+  // clear any account bindings that would otherwise dangle.
+  parsed
+    .proxy_pools
+    .retain(|pool| pool.proxies.iter().any(|proxy| !proxy.trim().is_empty()));
+  let pools_by_id: HashMap<&str, &ProxyPool> = parsed
+    .proxy_pools
+    .iter()
+    .map(|pool| (pool.id.as_str(), pool))
+    .collect();
+  for account in &mut parsed.accounts {
+    let bound_pool = account
+      .proxy_pool_id
+      .as_deref()
+      .and_then(|pool_id| pools_by_id.get(pool_id).copied());
+    match bound_pool {
+      Some(pool) => {
+        account.proxy_url = None;
+        let node_valid = account
+          .proxy_pool_node_id
+          .as_deref()
+          .is_some_and(|node_id| {
+            node_id
+              .strip_prefix("manual:")
+              .is_some_and(|raw| pool.proxies.iter().any(|proxy| proxy == raw))
+          });
+        if !node_valid {
+          account.proxy_pool_node_id = None;
+        }
+      }
+      None => {
+        account.proxy_pool_id = None;
+        account.proxy_pool_node_id = None;
+      }
+    }
   }
   parsed
 }
@@ -1060,5 +1249,157 @@ pub fn save_store_atomic(store: &MuseStoreFile, path: &Path) {
       let _ = fs::copy(&tmp, path);
       let _ = fs::remove_file(&tmp);
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn account_json(id: &str, proxy_pool_id: &str, proxy_pool_node_id: &str) -> String {
+    format!(
+      r#"{{
+        "id": "{id}",
+        "alias": "Main",
+        "email": null,
+        "displayName": null,
+        "proxyUrl": "http://127.0.0.1:7890",
+        "proxyViaRelay": true,
+        "proxyPoolId": {proxy_pool_id},
+        "proxyPoolNodeId": {proxy_pool_node_id},
+        "timezone": null,
+        "avatarUrl": null,
+        "quotaText": null,
+        "quotaPercent": null,
+        "quotaDetail": null,
+        "cookieExpiresAtMs": null,
+        "lastSyncedAtMs": null
+      }}"#
+    )
+  }
+
+  #[test]
+  fn migrates_old_store_ignoring_unknown_proxy_fields_and_clearing_dangling_bindings() {
+    let path = std::env::temp_dir().join(format!(
+      "muse-switcher-store-test-{}.json",
+      uuid::Uuid::new_v4()
+    ));
+    // Simulates a store written by a build with subscription pools and
+    // chained-proxy settings: those fields must be ignored, the
+    // subscription-only pool dropped, and dangling bindings cleared,
+    // while the manual pool and its valid pinned node survive.
+    let raw = format!(
+      r#"{{
+      "version": 3,
+      "accounts": [{}, {}, {}],
+      "lastActiveAccountId": "acc-1",
+      "proxyPools": [
+        {{
+          "id": "manual-pool",
+          "name": "Manual",
+          "proxies": ["http://127.0.0.1:17891"],
+          "timezone": "Asia/Tokyo",
+          "subscriptionUrl": "https://example.com/sub",
+          "subscriptionNodes": [{{"id": "n1", "name": "N1", "protocol": "ss",
+            "server": "example.com", "port": 443, "outbound": {{}}, "enabled": true}}],
+          "bypassTun": true,
+          "dynamicRotating": false,
+          "updatedAtMs": 1
+        }},
+        {{
+          "id": "subscription-only-pool",
+          "name": "Subscription only",
+          "proxies": [],
+          "subscriptionNodes": [{{"id": "n2", "name": "N2", "protocol": "ss",
+            "server": "example.com", "port": 443, "outbound": {{}}, "enabled": true}}],
+          "updatedAtMs": 1
+        }}
+      ],
+      "settings": {{
+        "relayProxy": {{
+          "enabled": true,
+          "poolId": "manual-pool",
+          "nodeId": "n1",
+          "manualUrl": null,
+          "bypassTun": true,
+          "enableIpv6": false
+        }}
+      }}
+    }}"#,
+      account_json(
+        "acc-1",
+        r#""manual-pool""#,
+        r#""manual:http://127.0.0.1:17891""#
+      ),
+      account_json("acc-2", r#""subscription-only-pool""#, r#""n2""#),
+      account_json("acc-3", r#""missing-pool""#, r#""node-1""#),
+    );
+    fs::write(&path, raw).unwrap();
+    let store = load_store(&path);
+    let _ = fs::remove_file(&path);
+    assert_eq!(store.version, 4);
+    assert_eq!(store.proxy_pools.len(), 1);
+    assert_eq!(store.proxy_pools[0].id, "manual-pool");
+    // Valid binding kept, pinned manual node kept, single proxy cleared.
+    assert_eq!(
+      store.accounts[0].proxy_pool_id.as_deref(),
+      Some("manual-pool")
+    );
+    assert_eq!(
+      store.accounts[0].proxy_pool_node_id.as_deref(),
+      Some("manual:http://127.0.0.1:17891")
+    );
+    assert_eq!(store.accounts[0].proxy_url, None);
+    // Subscription-only and missing pools: bindings cleared.
+    for account in &store.accounts[1..] {
+      assert_eq!(account.proxy_pool_id, None);
+      assert_eq!(account.proxy_pool_node_id, None);
+    }
+    assert!(!store.settings.include_proxy_in_sync);
+  }
+
+  #[test]
+  fn old_backup_without_proxy_fields_still_deserializes() {
+    let payload: BackupPayload = serde_json::from_str(
+      r#"{
+        "version": 1,
+        "exportedAtMs": 1,
+        "accounts": [],
+        "groupChats": [],
+        "externalAgents": [],
+        "skills": [],
+        "plugins": []
+      }"#,
+    )
+    .unwrap();
+    assert!(payload.proxy_pools.is_empty());
+    assert!(!payload.include_proxy);
+  }
+
+  #[test]
+  fn backup_with_unknown_proxy_fields_still_deserializes() {
+    let payload: BackupPayload = serde_json::from_str(
+      r#"{
+        "version": 2,
+        "exportedAtMs": 1,
+        "accounts": [],
+        "proxyPools": [{
+          "id": "pool-1",
+          "name": "Manual",
+          "proxies": ["socks5://127.0.0.1:1080"],
+          "subscriptionUrl": "https://example.com/sub",
+          "subscriptionNodes": [{"id": "n1", "name": "N1", "protocol": "ss",
+            "server": "example.com", "port": 443, "outbound": {}, "enabled": true}],
+          "bypassTun": false,
+          "updatedAtMs": 1
+        }],
+        "relayProxy": {"enabled": true, "poolId": "pool-1", "bypassTun": true},
+        "includeProxy": true
+      }"#,
+    )
+    .unwrap();
+    assert_eq!(payload.proxy_pools.len(), 1);
+    assert_eq!(payload.proxy_pools[0].proxies, ["socks5://127.0.0.1:1080"]);
+    assert!(payload.include_proxy);
   }
 }
