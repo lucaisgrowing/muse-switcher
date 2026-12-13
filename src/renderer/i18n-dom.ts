@@ -61,6 +61,9 @@ const EXACT_PHRASES: Record<string, string> = {
   "基础已满": "Base Full",
   "未登录": "Signed Out",
   "待登录": "Not Signed In",
+  "会话 Cookie": "Session",
+  "有效期未知": "Unknown",
+  "Cookie 已过期": "Expired",
 
   // Settings page
   "软件更新与自动升级": "Software Updates",
@@ -551,6 +554,14 @@ const REGEX_RULES: Array<[RegExp, string]> = [
   [/^新版本\s*v([\d.]+)$/, "New v$1"],
   [/^更新中\s*(\d+)%$/, "Updating $1%"],
   [/^剩余\s*(\d+)\s*天$/, "$1d left"],
+  [/^剩余\s*(\d+)\s*小时$/, "$1h left"],
+  [/^(\d+)\s*天$/, "$1d"],
+  [/^(\d+)\s*小时$/, "$1h"],
+  [/^免费版\s*[·•]?\s*(\d+)%$/, "Free $1%"],
+  [/^专业版\s*[·•]?\s*(\d+)%$/, "Pro $1%"],
+  [/^基础版\s*[·•]?\s*(\d+)%$/, "Basic $1%"],
+  [/^团队版\s*[·•]?\s*(\d+)%$/, "Team $1%"],
+  [/^额外\s*(\d+)%$/, "Extra $1%"],
   [/^已使用\s*(\d+)%$/, "$1% used"],
   [/^已使用\s*(\d+)%\s*（剩余\s*([^）]+)）$/, "$1% used ($2 left)"],
   [/^周限额重置时间[：:]\s*(.+)$/, "Weekly reset: $1"],
@@ -572,6 +583,34 @@ const REGEX_RULES: Array<[RegExp, string]> = [
   [/^(\d+)\s*个账号等待确认\/批准$/, "$1 account(s) awaiting approval"],
 ];
 
+const EN_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+function localizeEmbeddedUnits(text: string): string {
+  if (!/[\u4e00-\u9fff]/.test(text)) return text;
+  let out = text;
+  // Dates like "12月16日" -> "Dec 16"
+  out = out.replace(/(\d{1,2})\s*月\s*(\d{1,2})\s*日/g, (_m, mo, day) => {
+    const idx = Number(mo) - 1;
+    const mon = idx >= 0 && idx < 12 ? EN_MONTHS[idx] : `${mo}/`;
+    return mon.endsWith("/") ? `${mon}${day}` : `${mon} ${day}`;
+  });
+  // Token counts like "265 亿个词元" -> "26.5B tokens", "120 万个词元" -> "1.2M tokens", "500 个词元" -> "500 tokens"
+  out = out.replace(/([\d.]+)\s*亿\s*个?\s*词元/g, (_m, num) => {
+    const b = Number(num) / 10;
+    const fmt = Number.isFinite(b) ? (Number.isInteger(b) ? String(b) : b.toFixed(1).replace(/\.0$/, "")) : num;
+    return `${fmt}B tokens`;
+  });
+  out = out.replace(/([\d.]+)\s*万\s*个?\s*词元/g, (_m, num) => {
+    const n = Number(num);
+    if (!Number.isFinite(n)) return `${num}0K tokens`;
+    if (n >= 100) return `${(n / 100).toFixed(1).replace(/\.0$/, "")}M tokens`;
+    return `${(n * 10).toFixed(0)}K tokens`;
+  });
+  out = out.replace(/([\d.,]+)\s*个?\s*词元/g, "$1 tokens");
+  out = out.replace(/明天/g, "Tomorrow").replace(/今天/g, "Today");
+  return out;
+}
+
 export function translateZhToEn(raw: string): string {
   if (!raw || !/[\u4e00-\u9fff]/.test(raw)) return raw;
   const trimmed = raw.trim();
@@ -583,8 +622,13 @@ export function translateZhToEn(raw: string): string {
   }
   for (const [pattern, replacement] of REGEX_RULES) {
     if (pattern.test(trimmed)) {
-      return raw.replace(trimmed, trimmed.replace(pattern, replacement));
+      const replaced = localizeEmbeddedUnits(trimmed.replace(pattern, replacement));
+      return raw.replace(trimmed, replaced);
     }
+  }
+  const unitPass = localizeEmbeddedUnits(trimmed);
+  if (unitPass !== trimmed) {
+    return raw.replace(trimmed, unitPass);
   }
   return raw;
 }
