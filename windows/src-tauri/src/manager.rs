@@ -3912,6 +3912,7 @@ impl AppManager {
         let label_txt = params.get("label").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty());
         let wv_label = self.ensure_account_view(app, acc_id, false).await?;
         let wv = app.get_webview(&wv_label).ok_or("账号视图不可用")?;
+        let prev_url = wv.url().ok().map(|u| u.to_string()).unwrap_or_default();
         let click_js = muse_scripts::build_relay_click_item_js(href, label_txt);
         let mut ok_click = Self::eval_json(&wv, &click_js)
           .await
@@ -3920,7 +3921,7 @@ impl AppManager {
         if !ok_click {
           if let Some(op) = Self::eval_json(&wv, muse_scripts::RELAY_OPEN_SIDE_CHATS_JS).await {
             if op.get("clicked").and_then(|v| v.as_bool()) == Some(true) {
-              tokio::time::sleep(Duration::from_millis(500)).await;
+              tokio::time::sleep(Duration::from_millis(220)).await;
               ok_click = Self::eval_json(&wv, &click_js)
                 .await
                 .and_then(|v| v.get("ok").and_then(|b| b.as_bool()))
@@ -3939,7 +3940,14 @@ impl AppManager {
             }
           }
         }
-        tokio::time::sleep(Duration::from_millis(850)).await;
+        tokio::time::sleep(Duration::from_millis(180)).await;
+        for _ in 0..5 {
+          let cur_url = wv.url().ok().map(|u| u.to_string()).unwrap_or_default();
+          if !cur_url.is_empty() && cur_url != prev_url {
+            break;
+          }
+          tokio::time::sleep(Duration::from_millis(120)).await;
+        }
         let obj = Self::eval_json(&wv, muse_scripts::RELAY_READ_CHAT_JS)
           .await
           .unwrap_or_else(|| json!({}));

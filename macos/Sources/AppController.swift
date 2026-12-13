@@ -1276,7 +1276,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let isSecondary = splitActive && accId == splitSecondaryAccountId
       let shouldShow = isPrimary || isSecondary
       let targetFrame = isSecondary ? rightFrame : leftFrame
-      if entry.webView.frame != targetFrame {
+      if (shouldShow || !entry.hasPaintedOnce) && entry.webView.frame != targetFrame {
         entry.webView.frame = targetFrame
       }
       let becameForeground = shouldShow && !entry.isForeground
@@ -4517,6 +4517,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         let href = (params["href"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let label = (params["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let entry = try await prepareAccountViewForRelay(accId)
+        let prevUrl = entry.webView.url?.absoluteString ?? ""
         let clickJs = MuseScripts.buildRelayClickItemJs(href: href, label: label)
         var raw = (try? await entry.webView.evaluateJavaScript(clickJs)) as? String ?? "{}"
         var res = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
@@ -4524,7 +4525,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           let openRaw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayOpenSideChatsJs)) as? String ?? "{}"
           let openObj = (try? JSONSerialization.jsonObject(with: Data(openRaw.utf8)) as? [String: Any]) ?? [:]
           if (openObj["clicked"] as? Bool) == true {
-            try? await Task.sleep(nanoseconds: 500_000_000)
+            try? await Task.sleep(nanoseconds: 220_000_000)
             raw = (try? await entry.webView.evaluateJavaScript(clickJs)) as? String ?? "{}"
             res = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
           }
@@ -4533,7 +4534,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
            let host = u.host?.lowercased(), host == "muse.ai" || host.hasSuffix(".muse.ai") {
           entry.webView.load(URLRequest(url: u))
         }
-        try? await Task.sleep(nanoseconds: 850_000_000)
+        // Adaptive fast settle: return as soon as SPA route changes (~180-300ms instead of fixed 850ms)
+        try? await Task.sleep(nanoseconds: 180_000_000)
+        for _ in 0..<5 {
+          let curUrl = entry.webView.url?.absoluteString ?? ""
+          if !curUrl.isEmpty && curUrl != prevUrl { break }
+          try? await Task.sleep(nanoseconds: 120_000_000)
+        }
         let chatObj = await readChatWithHydrationRetry(entry)
         return (true, [
           "accountId": accId,

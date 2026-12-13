@@ -1036,10 +1036,8 @@ enum MuseScripts {
     try {
       requestAnimationFrame(() => {
         try {
-          void document.documentElement.offsetHeight;
           document.dispatchEvent(new Event('visibilitychange'));
           window.dispatchEvent(new Event('focus'));
-          window.dispatchEvent(new Event('resize'));
         } catch (_) {}
       });
     } catch (_) {}
