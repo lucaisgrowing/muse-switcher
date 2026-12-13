@@ -835,31 +835,55 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       ctx.setAllowsAntialiasing(true)
       ctx.setShouldAntialias(true)
 
-      // Crisp optical-tuned handwritten Muse cursive 'm' for 18pt Retina menu bar (SF Symbols Medium weight)
-      let box = CGRect(x: 1.6, y: 3.8, width: 14.8, height: 10.4)
+      // Option A: Stacked multi-account card silhouette with the official Muse cursive 'm' cut out of the front card.
+      // 1) Back card peeking out top-right (AppKit bottom-left origin: high x, high y)
+      let backPath = CGMutablePath()
+      backPath.move(to: CGPoint(x: 5.8, y: 15.8))
+      backPath.addLine(to: CGPoint(x: 13.8, y: 15.8))
+      backPath.addArc(
+        tangent1End: CGPoint(x: 16.4, y: 15.8),
+        tangent2End: CGPoint(x: 16.4, y: 13.2),
+        radius: 2.5
+      )
+      backPath.addLine(to: CGPoint(x: 16.4, y: 5.8))
+      ctx.addPath(backPath)
+      ctx.setStrokeColor(NSColor.black.cgColor)
+      ctx.setLineWidth(1.45)
+      ctx.setLineCap(.round)
+      ctx.setLineJoin(.round)
+      ctx.strokePath()
+
+      // 2) Solid rounded front card
+      let cardRect = CGRect(x: 1.5, y: 1.7, width: 12.2, height: 11.8)
+      let cardPath = CGPath(roundedRect: cardRect, cornerWidth: 2.8, cornerHeight: 2.8, transform: nil)
+      ctx.addPath(cardPath)
+      ctx.setFillColor(NSColor.black.cgColor)
+      ctx.fillPath()
+
+      // 3) Knock out the official Muse cursive 'm' inside the front card
+      let box = CGRect(x: 2.85, y: 4.15, width: 9.5, height: 6.9)
       func pt(_ nx: CGFloat, _ ny: CGFloat) -> CGPoint {
         CGPoint(x: box.minX + nx * box.width, y: box.maxY - ny * box.height)
       }
 
-      let path = CGMutablePath()
-      path.move(to: pt(0.03, 0.42))
-      // Arch 1
-      path.addCurve(to: pt(0.22, 0.12), control1: pt(0.08, 0.25), control2: pt(0.16, 0.12))
-      path.addCurve(to: pt(0.16, 0.86), control1: pt(0.26, 0.12), control2: pt(0.17, 0.62))
-      // Arch 2 (generous counter spacing so stems stay razor-sharp at 18pt)
-      path.addCurve(to: pt(0.51, 0.17), control1: pt(0.22, 0.66), control2: pt(0.41, 0.17))
-      path.addCurve(to: pt(0.45, 0.86), control1: pt(0.56, 0.17), control2: pt(0.46, 0.64))
-      // Arch 3 + crisp upward tail
-      path.addCurve(to: pt(0.79, 0.26), control1: pt(0.51, 0.66), control2: pt(0.70, 0.26))
-      path.addCurve(to: pt(0.75, 0.84), control1: pt(0.84, 0.26), control2: pt(0.73, 0.68))
-      path.addCurve(to: pt(0.97, 0.56), control1: pt(0.78, 0.90), control2: pt(0.90, 0.72))
+      let mPath = CGMutablePath()
+      mPath.move(to: pt(0.03, 0.42))
+      mPath.addCurve(to: pt(0.22, 0.12), control1: pt(0.08, 0.25), control2: pt(0.16, 0.12))
+      mPath.addCurve(to: pt(0.16, 0.86), control1: pt(0.26, 0.12), control2: pt(0.17, 0.62))
+      mPath.addCurve(to: pt(0.51, 0.17), control1: pt(0.22, 0.66), control2: pt(0.41, 0.17))
+      mPath.addCurve(to: pt(0.45, 0.86), control1: pt(0.56, 0.17), control2: pt(0.46, 0.64))
+      mPath.addCurve(to: pt(0.79, 0.26), control1: pt(0.51, 0.66), control2: pt(0.70, 0.26))
+      mPath.addCurve(to: pt(0.75, 0.84), control1: pt(0.84, 0.26), control2: pt(0.73, 0.68))
+      mPath.addCurve(to: pt(0.97, 0.56), control1: pt(0.78, 0.90), control2: pt(0.90, 0.72))
 
-      ctx.addPath(path)
-      ctx.setStrokeColor(NSColor.black.cgColor)
-      ctx.setLineWidth(1.65)
+      ctx.saveGState()
+      ctx.setBlendMode(.clear)
+      ctx.addPath(mPath)
+      ctx.setLineWidth(1.38)
       ctx.setLineCap(.round)
       ctx.setLineJoin(.round)
       ctx.strokePath()
+      ctx.restoreGState()
       return true
     }
     img.isTemplate = true
