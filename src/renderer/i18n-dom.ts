@@ -83,6 +83,243 @@ const EXACT_PHRASES: Record<string, string> = {
     "Accounts without dedicated proxies share one network exit. Default keeps at most 2 recent accounts warm; accounts with custom proxies are unaffected.",
   "仅当前 1 个（最稳妥）": "Active only (1 · Lowest RAM)",
   "最多 2 个（推荐）": "Up to 2 (Recommended)",
+  "设为 0 表示仅手动刷新。": "Set to 0 for manual refresh only.",
+  "Muse 站点选择器适配器覆盖（高级）": "Muse Site Selector Adapter Overrides (Advanced)",
+  "当 muse.ai 前端 DOM 更新导致群聊无法定位输入框或回复区域时，可在此覆盖选择器配置（JSON 数组）。":
+    "Override DOM selectors (JSON arrays) if muse.ai frontend updates break composer or reply detection in group chat.",
+  "保存适配覆盖": "Save Overrides",
+  "喜欢欢迎点个 Star 支持，有新需求或问题欢迎提交 Issue。":
+    "Star on GitHub if you like Muse Switcher, or open an Issue for feedback & feature requests.",
+  "数据目录：": "Data Dir:",
+  "Skills 目录：": "Skills Dir:",
+
+  // Empty states, onboarding & shortcuts
+  "二维码生成失败": "Failed to generate QR code",
+  "正在同步额度与状态…": "Syncing quota & status…",
+  "待确认": "Pending",
+  "秒切": "Instant",
+  "暂无 Muse 账号。": "No Muse accounts yet.",
+  "点击右上角「添加账号」开始使用。": 'Click "Add Account" in the top-right to get started.',
+  "未找到匹配的账号。": "No matching accounts found.",
+  "暂无群聊。": "No group chats yet.",
+  "将多个 Muse 账号或外部 Agent 拉入同一群聊协作。":
+    "Bring multiple Muse accounts and external agents into one collaborative group chat.",
+  "群聊列表": "Group Chats",
+  "可直接呼出 Skill 快捷补全。": "to trigger quick Skill autocomplete.",
+  "在一个桌面里，": "In one desktop app,",
+  "并行驾驭多个 Muse": "Command Multiple Muse Accounts",
+  "告别浏览器反复扫码与 Cookie 串号。为每个 Meta Muse 账号分配独立 WebKit 容器、独立代理与额度探测，同时支持多号群聊与 SKILL.md 扩展。":
+    "No more repeated logins or cookie mix-ups. Every Meta Muse account runs in its own isolated container with dedicated proxy, live quota tracking, multi-account group chat, and SKILL.md support.",
+  "原生容器隔离": "Native Container Isolation",
+  "每个账号独占独立 WKWebsiteDataStore、Cookie、代理与时区，无刷新秒切不串号。":
+    "Dedicated storage, cookies, proxy, and timezone per account for instant switching.",
+  "多号协同群聊": "Multi-Account Group Chat",
+  "将多个 Muse 与外部 API/CLI 拉入同一群聊，支持并行讨论、评审流与按额度智能选号。":
+    "Collaborate across Muse accounts and external API/CLI agents with parallel, review pipeline, and quota-aware routing.",
+  "技能与插件工作流": "Skills & Plugins Workflow",
+  "兼容标准 SKILL.md、页内 /slash 技能补全、工具权限自动审批与对话一键导出。":
+    "SKILL.md library, in-page /slash completion, auto-approve permissions, and Markdown export.",
+  "快捷键：": "Shortcuts:",
+  "⌘1–9 切号": "⌘1–9 Switch",
+  "⌘[ / ] 上下号": "⌘[ / ] Prev/Next",
+  "⌘\\ 侧栏": "⌘\\ Sidebar",
+  "⌘\\\\ 侧栏": "⌘\\ Sidebar",
+
+  // Group chat & skills & plugins
+  "将多个独立隔离的 Muse 账号与 OpenAI 兼容 API / 本地 CLI Agent 拉入群聊，支持并行讨论、评审流水线、A2A 接力与按额度自动选号。":
+    "Combine isolated Muse accounts with OpenAI-compatible API or local CLI agents for parallel discussions, review pipelines, A2A relay, and quota-aware routing.",
+  "在下方输入问题，可点名特定成员、使用「@Muse 自动选号」按剩余额度智能路由，或直接发给全体成员。":
+    "Ask below — mention specific members, use @Muse for quota-aware auto-routing, or send to everyone.",
+  "协作模式": "Workflow",
+  "并行": "Parallel",
+  "评审流": "Review",
+  "A2A接力": "A2A Relay",
+  "接力上限": "Max Hops",
+  "@全体成员": "@Everyone",
+  "插件附带": "From Plugin",
+  "内置预设：": "Built-in Presets:",
+  "目录：": "Directory:",
+  "没有匹配的技能。": "No matching skills.",
+  "内置": "Built-in",
+  "自定义": "Custom",
+
+  // Sync & Backup
+  "加密备份与云同步": "Encrypted Backup & Cloud Sync",
+  "所有账号 Cookie、代理配置、群聊记录与 Skill/插件均采用本地 AES-256-GCM 端到端加密。":
+    "All account cookies, proxies, group chats, skills, and plugins are encrypted locally with AES-256-GCM.",
+  "口令仅在本地用于 PBKDF2-SHA256 密钥派生与加解密，绝不上传。导入采用增量合并，不会覆盖本地已有数据。":
+    "Passphrase is used locally for PBKDF2-SHA256 key derivation and never uploaded. Imports merge incrementally.",
+  "加密 / 解密口令（至少 4 位）": "Encryption / Decryption Passphrase (min 4 chars)",
+  "兼容坚果云、Nextcloud、AList / OpenList、NAS 等标准 WebDAV 服务（公网强制 HTTPS，局域网支持 HTTP）。":
+    "Compatible with Nextcloud, Jianguoyun, AList/OpenList, and NAS WebDAV (HTTPS required for public endpoints).",
+  "WebDAV 目录地址": "WebDAV Directory URL",
+  "用户名": "Username",
+  "应用密码": "App Password",
+  "同步文件名": "Sync Filename",
+  "测试连接": "Test Connection",
+  "选择旧版扩展导出的": "Select legacy extension export",
+  "，一键迁移全部账号与登录态到独立桌面容器。": "to migrate all accounts and sessions in one click.",
+
+  // Mobile Relay modal
+  "未开启": "Off",
+  "正在启动局域网服务…": "Starting LAN relay server…",
+  "启用手机端远程连接": "Enable Mobile Remote Connection",
+  "电脑保持开机时，手机浏览器扫码即可像 App 一样控制所有 Muse 账号与群聊":
+    "Scan the QR code on your phone to control all desktop Muse accounts and group chats over E2EE.",
+  "局域网 / Tailscale 直连": "LAN / Tailscale Direct",
+  "公网加密中继 (4G/5G)": "Public E2EE Relay (4G/5G)",
+  "手机相机扫码即用（可添加到主屏幕）": "Scan with phone camera (Add to Home Screen for PWA)",
+  "复制配对链接": "Copy Pairing URL",
+  "本机浏览器预览": "Preview in Browser",
+  "点击上方「立即开启」后，将自动生成局域网 / Tailscale 扫码配对二维码。":
+    'Enable the toggle above to generate a LAN / Tailscale pairing QR code.',
+  "监听端口": "Listen Port",
+  "应用端口": "Apply Port",
+  "手机需与电脑在同一 Wi-Fi 或 Tailscale 虚拟局域网":
+    "Phone and computer must be on the same Wi-Fi or Tailscale network",
+  "Cloudflare Worker 中继地址（AES-256-GCM 端到端加密，服务器看不到明文）":
+    "Cloudflare Worker Relay URL (AES-256-GCM E2EE; server never sees plaintext)",
+  "保存并连接": "Save & Connect",
+  "查看 1 分钟部署说明": "View 1-min Deploy Guide",
+  "🔧 部署报错 / 不确定好没好？粘贴终端输出一键排障":
+    "🔧 Deploy issue? Paste terminal output for instant diagnosis",
+  "自动识别常见部署报错，或自动提取网址并实测连通性":
+    "Automatically detects common deploy errors or extracts URL and tests connectivity",
+  "立即诊断": "Diagnose",
+  "原因：": "Cause:",
+  "解决：": "Fix:",
+  "复制命令": "Copy Command",
+  "4G / 5G 外网端到端加密配对码": "4G / 5G Public E2EE Pairing QR",
+  "加密密钥仅保存在二维码与本地设备中，中继服务器仅转发密文。":
+    "Encryption keys stay only in the QR code and your devices; relay only forwards ciphertext.",
+  "复制外网配对链接": "Copy Public Pairing URL",
+  "填入你的 Cloudflare Worker 中继地址并开启服务后，这里会生成外网端到端加密配对二维码。":
+    "Enter your Cloudflare Worker URL and enable relay to generate the public E2EE QR code.",
+  "重置配对密钥": "Reset Pairing Secret",
+  "完成": "Done",
+
+  // Downloads & Update modals
+  "当前没有下载记录": "No downloads yet",
+  "下载管理 · 保存至「下载」文件夹": "Downloads · Saved to Downloads folder",
+  "清空已完成": "Clear Finished",
+  "打开下载文件夹": "Open Downloads Folder",
+  "软件更新 · Muse Switcher": "Software Update · Muse Switcher",
+  "⚠️ 自动更新失败（未重启）": "⚠️ Auto-update failed (not restarted)",
+  "点击下方「重试自动更新」将自动启用兼容通道重试；若网络仍受限，可点「前往 GitHub」手动下载安装包覆盖安装。":
+    'Click "Retry Update" below, or open GitHub Releases to download and install manually.',
+  "前往 GitHub": "Open GitHub",
+  "稍后再说": "Later",
+  "知道了": "Got It",
+
+  // Account, Quick Prompts, Group, Agent, Skill, Plugin modals
+  "账号名称 / 备注名（留空则自动识别邮箱）": "Account Alias (leave blank to auto-detect email)",
+  "登录关联邮箱（修改后自动锁定，不会被 Muse 内绑定的收发信邮箱覆盖）":
+    "Login Email (locked once edited; won't be overwritten by in-app mail)",
+  "备注说明（选填）": "Notes (optional)",
+  "分组标签（选填，多个标签用逗号分隔）": "Tags (optional, comma-separated)",
+  "独立代理（选填，支持 HTTP / SOCKS5，如 http://127.0.0.1:7890）":
+    "Dedicated Proxy (optional, HTTP / SOCKS5, e.g. http://127.0.0.1:7890)",
+  "自定义时区（选填，如 America/Los_Angeles、Asia/Shanghai）":
+    "Custom Timezone (optional, e.g. America/Los_Angeles)",
+  "导入 Cookie（可选，支持 JSON 数组 / Netscape cookies.txt / HTTP Cookie 请求头）":
+    "Import Cookies (optional: JSON array / Netscape cookies.txt / HTTP Cookie header)",
+  "提示：同时包含 .muse.ai 与 .meta.com Cookie 时，可自动识别真实邮箱。":
+    "Tip: Include both .muse.ai and .meta.com cookies to auto-detect account email.",
+  "管理常用 Prompt 快捷指令": "Manage Quick Prompts",
+  "暂无常用指令，可在下方新增。": "No quick prompts yet. Add one below.",
+  "指令内容（点击胶囊填入 Muse 输入框，Shift+点击直接发送）":
+    "Prompt Content (click pill to insert, Shift+Click to send immediately)",
+  "群聊名称": "Group Chat Name",
+  "选择群成员（可多选 Muse 账号与外部 API/CLI Agent）":
+    "Select Members (Muse accounts and external API/CLI agents)",
+  "暂无可选账号或外部 Agent，请先添加。": "No accounts or external agents available yet.",
+  "保存群聊": "Save Group Chat",
+  "尚未添加外部 API 或 CLI Agent。": "No external API or CLI agents added yet.",
+  "外部 API / 本地 CLI Agent 管理": "External API / Local CLI Agents",
+  "快速填充：": "Quick Fill:",
+  "Ollama 本地": "Ollama Local",
+  "类型": "Type",
+  "OpenAI 兼容 API": "OpenAI-Compatible API",
+  "本地 CLI 工具": "Local CLI Tool",
+  "成员名称": "Member Name",
+  "CLI 命令": "CLI Command",
+  "工作目录（选填）": "Working Directory (optional)",
+  "共享背景上下文（自动同步给所有群成员）": "Shared Background Context (synced to all members)",
+  "从全局 Skill 库一键引入：": "Attach from Global Skill Library:",
+  "当前群聊暂未挂载技能，点击上方按钮从 Skill 库引入。":
+    "No skills attached to this group yet. Pick one above.",
+  "群聊知识库、技能与角色": "Group Knowledge, Skills & Roles",
+  "共享上下文": "Shared Context",
+  "成员角色": "Member Roles",
+  "技能名称": "Skill Name",
+  "Slash 触发词 (/slug)": "Slash Trigger (/slug)",
+  "分类": "Category",
+  "生效范围": "Scope",
+  "全局（Muse 对话 + 群聊）": "Global (Muse + Group Chat)",
+  "仅 Muse 对话": "Muse Chat Only",
+  "仅群聊": "Group Chat Only",
+  "简短描述": "Short Description",
+  "保存 Skill": "Save Skill",
+  "安装自定义 Muse 插件（JSON 清单）": "Install Custom Muse Plugin (JSON Manifest)",
+  "支持声明": "Supports declaring",
+  "与": "and",
+  "填入示例插件": "Fill Example Plugin",
+  "验证并安装": "Validate & Install",
+  "点击冷却时间（毫秒）": "Click Cooldown (ms)",
+  "额外拦截高危关键词（逗号分隔，命中则绝不自动点击）":
+    "Extra Dangerous Keywords (comma-separated, never auto-clicked)",
+  "后台巡检间隔（分钟，0 为仅手动）": "Background Check Interval (minutes, 0 = manual)",
+  "注入到 Muse 页面的自定义 CSS": "Custom CSS Injected into Muse Pages",
+
+  // Placeholders & Tooltips
+  "输入群聊问题（⌘/Ctrl + Enter 发送，支持 @成员名 或 @Muse）…":
+    "Ask the group (⌘/Ctrl + Enter to send, @member or @Muse)…",
+  "搜索技能名 / slug / 分类…": "Search skills by name / slug / category…",
+  "输入自定义口令…": "Enter custom passphrase…",
+  "例如 https://dav.jianguoyun.com/dav/muse-switcher/":
+    "e.g. https://dav.example.com/dav/muse-switcher/",
+  "留空表示使用内置 Muse 适配规则…": "Leave blank to use built-in Muse selectors…",
+  "例如：wss://muse-switcher-relay.your-name.workers.dev":
+    "e.g. wss://muse-switcher-relay.your-name.workers.dev",
+  "把终端的报错信息（如 ✘ [ERROR] ...）或部署后打印的网址整段粘贴到这里…":
+    "Paste terminal error output or deployed Worker URL here…",
+  "例如 Muse 主号 / work@gmail.com": "e.g. Primary Muse / work@gmail.com",
+  "留空则重新从 Meta 账户中心自动识别": "Leave blank to auto-detect from Meta Account Center",
+  "如：Plus 订阅 / 备用号": "e.g. Pro account / backup",
+  "例如：主力, 调研, 免费备用": "e.g. primary, research, backup",
+  "留空则跟随系统代理": "Leave blank to follow system proxy",
+  "留空跟随系统时区": "Leave blank to follow system timezone",
+  "粘贴 muse.ai（及可选 meta.com）Cookie，系统自动过滤其他域名…":
+    "Paste muse.ai (and optional meta.com) cookies; other domains are filtered out…",
+  "例如：翻译成英文 / 生成周报": "e.g. Translate to English / Weekly Summary",
+  "输入完整提示词…": "Enter full prompt text…",
+  "例如：架构评审组 / Muse 讨论群": "e.g. Architecture Review / Muse Squad",
+  "如 DeepSeek / Claude-Code": "e.g. DeepSeek / Claude Code",
+  "输入项目背景、目标约束或已沉淀的讨论结论…":
+    "Enter project context, constraints, or pinned conclusions…",
+  "例如：资深架构师 / 安全审计官 / 产品经理":
+    "e.g. Principal Architect / Security Auditor / PM",
+  "如：代码安全审查": "e.g. Code Security Review",
+  "如：sec-review": "e.g. sec-review",
+  "工程 / 调研 / 写作": "Engineering / Research / Writing",
+  "一句话说明这个技能做什么": "One-line summary of what this skill does",
+  "输入详细的提示词或工作流指令…": "Enter detailed prompt or workflow instructions…",
+  "粘贴插件清单 JSON…": "Paste plugin manifest JSON…",
+  "例如：drop table, 生产环境, 格式化": "e.g. drop table, production, format",
+  "查看下载进度与文件": "View downloads & files",
+  "查看最近下载的文件": "View recent downloads",
+  "已后台预热，点击即可秒切": "Warm in background — click for instant switch",
+  "已置顶": "Pinned",
+  "账号设置 / 标签 / 代理 / Cookie": "Account settings / tags / proxy / cookies",
+  "点击立即切换到该账号处理确认": "Click to open this account and review approval",
+  "刷新所有账号额度": "Refresh all account quotas",
+  "删除群聊": "Delete group chat",
+  "填入当前 Muse 对话框": "Insert into active Muse composer",
+  "导出 SKILL.md": "Export SKILL.md",
+  "导出插件 JSON": "Export Plugin JSON",
+  "卸载插件": "Uninstall Plugin",
+  "立即作废旧二维码与已配对手机": "Immediately revoke old QR codes and paired phones",
+  "移除": "Remove",
   "最多 3 个（更流畅）": "Up to 3 (Faster Switch)",
   "最多 8 个（全预热）": "Up to 8 (Keep All Warm)",
   "后台账号静默休眠（降低同 IP 风控）": "Hibernate & Auto-Reclaim Idle Background Accounts",
@@ -166,6 +403,10 @@ const EXACT_PHRASES: Record<string, string> = {
 
 const REGEX_RULES: Array<[RegExp, string]> = [
   [/^当前\s*v([\d.]+)$/, "Current v$1"],
+  [/^当前已是最新版本[（(]\s*v?([\d.]+)\s*[）)]$/, "You're up to date (v$1)"],
+  [/^发现新版本\s*v?([\d.]+).*$/, "New version v$1 available"],
+  [/^正在检查更新.*$/, "Checking for updates…"],
+  [/^检查更新失败[：:]\s*(.+)$/, "Update check failed: $1"],
   [/^新版本\s*v([\d.]+)$/, "New v$1"],
   [/^更新中\s*(\d+)%$/, "Updating $1%"],
   [/^剩余\s*(\d+)\s*天$/, "$1d left"],

@@ -1921,7 +1921,7 @@ function renderSettingsStage(): string {
                 <strong>同网络最大预热账号数</strong>
                 <small>未单独配置代理的账号共用同一网络出口；默认最多预热 2 个最近使用的账号，兼顾秒切与账号安全。配置了独立代理的账号不受此上限限制。</small>
               </div>
-              <select id="set-same-proxy-limit" class="select" style="width:168px">
+              <select id="set-same-proxy-limit" class="select" style="min-width:205px">
                 ${[
                   { v: 1, label: "仅当前 1 个（最稳妥）" },
                   { v: 2, label: "最多 2 个（推荐）" },
