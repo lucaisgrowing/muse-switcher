@@ -26,6 +26,7 @@ import {
   wrapGroupMemoryIsolationPrompt,
 } from "./capability-sync";
 import { loadLanguagePref, resolveLang, saveLanguagePref, t } from "./i18n";
+import { applyEnglishDomPass, translateZhToEn } from "./i18n-dom";
 import { BRAND_LOGO_SVG, ICO } from "./icons";
 
 const api: MuseDesktopApi = createNativeMuseApi();
@@ -516,7 +517,8 @@ function esc(s: unknown): string {
 }
 
 function showToast(text: string, isError = false): void {
-  localToast = { text, isError };
+  const displayText = resolveLang(languagePref) === "en-US" ? translateZhToEn(text) : text;
+  localToast = { text: displayText, isError };
   if (toastTimer) window.clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => {
     localToast = null;
@@ -1943,6 +1945,13 @@ function renderSettingsStage(): string {
             </div>
             <div class="toggle-row">
               <div>
+                <strong>立即释放后台内存</strong>
+                <small>立即卸载所有非当前展示的后台 WebView 进程以释放内存（账号登录态与 Cookie 会完整保留在本地磁盘）。</small>
+              </div>
+              <button class="btn sm" id="btn-free-bg-memory">${ICO.zap} 释放内存</button>
+            </div>
+            <div class="toggle-row">
+              <div>
                 <strong>后台任务完成与授权提醒（macOS 系统通知）</strong>
                 <small>当后台或最小化的 Muse 账号完成回复，或等待授权确认时，发送系统通知，点击直达对应账号。</small>
               </div>
@@ -3074,6 +3083,11 @@ function render(): void {
     ${renderModal()}
   `;
   modalNeedsAnim = false;
+  const resolvedLang = resolveLang(languagePref);
+  document.documentElement.lang = resolvedLang;
+  if (resolvedLang === "en-US") {
+    applyEnglishDomPass(root);
+  }
 
   bindEvents();
 
@@ -4153,6 +4167,16 @@ function bindEvents(): void {
     void runAction(() =>
       api.updateSettings({ pauseBackgroundConnections: (e.target as HTMLInputElement).checked })
     );
+  });
+  document.getElementById("btn-free-bg-memory")?.addEventListener("click", () => {
+    void runAction(async () => {
+      const res = await api.freeBackgroundMemory();
+      showToast(
+        res.freed > 0
+          ? `已释放 ${res.freed} 个后台容器内存`
+          : "暂无可释放的后台容器"
+      );
+    });
   });
   document.getElementById("set-desktop-notify")?.addEventListener("change", (e) => {
     void runAction(() =>

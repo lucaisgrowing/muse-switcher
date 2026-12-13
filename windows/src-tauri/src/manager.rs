@@ -406,6 +406,57 @@ impl AppManager {
     st.store.settings.same_proxy_warm_limit.clamp(1, MAX_WARM_VIEWS as i32) as usize
   }
 
+  fn reclaim_idle_background_views_locked(
+    app: &AppHandle,
+    st: &mut InnerState,
+    force_all: bool,
+  ) -> usize {
+    if !force_all && !st.store.settings.pause_background_connections {
+      return 0;
+    }
+    let now = now_ms();
+    let threshold_ms: i64 = if force_all { 0 } else { 4 * 60 * 1000 };
+    let to_evict: Vec<String> = st
+      .warm_pool
+      .iter()
+      .filter(|(acc_id, entry)| {
+        if st.active_account_id.as_deref() == Some(acc_id.as_str()) {
+          return false;
+        }
+        if st.split_secondary_account_id.as_deref() == Some(acc_id.as_str()) {
+          return false;
+        }
+        if entry.is_foreground {
+          return false;
+        }
+        if st.busy_members.contains(&format!("muse:{acc_id}")) {
+          return false;
+        }
+        if st.syncing_account_ids.contains(*acc_id) {
+          return false;
+        }
+        if !force_all {
+          if let Some(bot) = st.account_bot_states.get(*acc_id) {
+            if bot == "working" || bot == "needs_auth" {
+              return false;
+            }
+          }
+        }
+        force_all || (now - entry.last_used_ms >= threshold_ms)
+      })
+      .map(|(k, _)| k.clone())
+      .collect();
+    let count = to_evict.len();
+    for id in to_evict {
+      if let Some(rem) = st.warm_pool.remove(&id) {
+        if let Some(wv) = app.get_webview(&rem.webview_label) {
+          let _ = wv.close();
+        }
+      }
+    }
+    count
+  }
+
   fn release_same_proxy_peers_locked(
     app: &AppHandle,
     st: &mut InnerState,
@@ -488,6 +539,7 @@ impl AppManager {
           .filter(|(k, _)| {
             k.as_str() != account_id
               && st.active_account_id.as_deref() != Some(k.as_str())
+              && st.split_secondary_account_id.as_deref() != Some(k.as_str())
               && !st.busy_members.contains(&format!("muse:{k}"))
           })
           .min_by_key(|(_, e)| e.last_used_ms)
@@ -975,6 +1027,13 @@ impl AppManager {
         for bg in bg_ids {
           mgr_probe.probe_background_bot_status(&app_probe, &bg).await;
         }
+        let freed = {
+          let mut st = mgr_probe.inner.lock().await;
+          Self::reclaim_idle_background_views_locked(&app_probe, &mut st, false)
+        };
+        if freed > 0 {
+          let _ = mgr_probe.emit_snapshot(&app_probe).await;
+        }
       }
     });
 
@@ -1172,6 +1231,18 @@ impl AppManager {
         }
         let _ = acc_id;
         Ok(json!({ "zoomPercent": (next_zoom * 100.0).round() as i64 }))
+      }
+
+      "freeBackgroundMemory" => {
+        let (freed, warm_count) = {
+          let mut st = self.inner.lock().await;
+          let f = Self::reclaim_idle_background_views_locked(app, &mut st, true);
+          (f, st.warm_pool.len())
+        };
+        if freed > 0 {
+          let _ = self.emit_snapshot(app).await;
+        }
+        Ok(json!({ "freed": freed, "warmCount": warm_count }))
       }
 
       "scanScheduledTasks" => {

@@ -1417,7 +1417,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     releaseSameProxyPeers(for: acc, reservingNewSlot: true)
     if warmPool.count >= MAX_WARM_VIEWS {
       if let oldest = warmPool.values
-        .filter({ $0.accountId != accountId && $0.accountId != activeAccountId && !busyMembers.contains("muse:\($0.accountId)") })
+        .filter({ $0.accountId != accountId && $0.accountId != activeAccountId && $0.accountId != splitSecondaryAccountId && !busyMembers.contains("muse:\($0.accountId)") })
         .min(by: { $0.lastUsedMs < $1.lastUsedMs }) {
         removeWarmEntry(oldest.accountId)
       }
@@ -1462,10 +1462,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     return count >= limit
   }
 
-  /// Gently prewarms authenticated cold accounts into `warmPool` (hidden, media suspended, real viewport frame)
-  /// so switching between accounts takes <50ms with zero page reload.
+  /// Gently prewarms authenticated cold accounts into `warmPool` only when background hibernation is disabled
+  /// (when `pauseBackgroundConnections` is on, accounts load on-demand to keep RAM footprint low).
   private func prewarmEligibleColdAccounts() async {
     guard !prewarmInflight && !isQuitting else { return }
+    guard !store.settings.pauseBackgroundConnections else { return }
     prewarmInflight = true
     defer { prewarmInflight = false }
 
@@ -1480,6 +1481,35 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       emitSnapshot()
       try? await Task.sleep(nanoseconds: 1_200_000_000)
     }
+  }
+
+  /// Evicts idle background WKWebViews to release OS WebContent RAM while keeping cookies/session persisted on disk.
+  @discardableResult
+  private func reclaimIdleBackgroundViews(forceAll: Bool = false) -> Int {
+    if !forceAll && !store.settings.pauseBackgroundConnections { return 0 }
+    let now = nowMs()
+    let idleThresholdMs: Int64 = forceAll ? 0 : 4 * 60 * 1000
+    var toEvict: [String] = []
+    for (accId, entry) in warmPool {
+      if accId == activeAccountId || accId == splitSecondaryAccountId { continue }
+      if entry.isForeground { continue }
+      if busyMembers.contains("muse:\(accId)") { continue }
+      if (relayActiveUntilMs[accId] ?? 0) > now { continue }
+      if syncingAccountIds.contains(accId) { continue }
+      let bot = accountBotStates[accId] ?? "idle"
+      if !forceAll && (bot == "working" || bot == "needs_auth") { continue }
+      if forceAll || (now - entry.lastUsedMs >= idleThresholdMs) {
+        toEvict.append(accId)
+      }
+    }
+    for id in toEvict {
+      removeWarmEntry(id)
+    }
+    if !toEvict.isEmpty {
+      layoutWebViews()
+      emitSnapshot()
+    }
+    return toEvict.count
   }
 
   func syncPluginsToView(_ entry: WarmMuseView) async {
@@ -1932,6 +1962,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         for (bgId, entry) in self.warmPool where bgId != self.activeAccountId && entry.ready {
           await self.probeBackgroundBotStatus(bgId)
         }
+        self.reclaimIdleBackgroundViews(forceAll: false)
       }
     }
     restartSilentSyncTimer()
@@ -2168,6 +2199,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let nextZoom: CGFloat = delta == 0 ? 1.0 : max(0.6, min(1.8, entry.webView.pageZoom + CGFloat(delta)))
       entry.webView.pageZoom = nextZoom
       return ["zoomPercent": Int(round(nextZoom * 100))]
+
+    case "freeBackgroundMemory":
+      let freed = reclaimIdleBackgroundViews(forceAll: true)
+      return ["freed": freed, "warmCount": warmPool.count]
 
     case "scanScheduledTasks":
       var results: [[String: Any]] = []

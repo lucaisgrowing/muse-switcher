@@ -31,6 +31,7 @@ export interface MuseDesktopApi {
     ratio?: number
   ) => Promise<{ secondaryAccountId: string | null; ratio: number }>;
   setActiveMuseZoom: (deltaOrZero: number) => Promise<{ zoomPercent: number }>;
+  freeBackgroundMemory: () => Promise<{ freed: number; warmCount: number }>;
   scanScheduledTasks: () => Promise<ScheduledTaskItem[]>;
   readActiveMuseLatestReply: () => Promise<{ ok: boolean; text: string; accountId?: string }>;
 
@@ -244,6 +245,7 @@ export function createNativeMuseApi(): MuseDesktopApi {
     setSplitView: (secondaryAccountId, ratio) =>
       invoke("setSplitView", secondaryAccountId ?? "", typeof ratio === "number" ? ratio : -1),
     setActiveMuseZoom: (deltaOrZero) => invoke("setActiveMuseZoom", Number(deltaOrZero)),
+    freeBackgroundMemory: () => invoke("freeBackgroundMemory"),
     scanScheduledTasks: () => invoke("scanScheduledTasks"),
     readActiveMuseLatestReply: () => invoke("readActiveMuseLatestReply"),
 
