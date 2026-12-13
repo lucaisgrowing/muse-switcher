@@ -116,7 +116,18 @@ const EXACT_PHRASES: Record<string, string> = {
   "重新检查": "Recheck",
   "添加成员": "Add Member",
   "更新中": "Updating",
-  "已删除 Muse 账号": "Muse account deleted",
+  "已删除常用指令": "Quick prompt deleted",
+  "已打开 Meta 账户中心（将自动同步真实登录邮箱）": "Opened Meta Account Center (email will sync automatically)",
+  "已重置配对密钥，旧设备需重新扫码配对": "Pairing secret reset — re-scan QR on previously paired devices",
+  "已沉淀到共享上下文": "Pinned to shared context",
+  "Webhook 结果已复制": "Webhook result copied",
+  "Webhook 结果已填入 Muse 输入框": "Webhook result inserted into composer",
+  "已更新站点适配规则": "Site adapter overrides updated",
+  "已恢复默认 Muse 站点适配规则": "Restored default Muse site adapter rules",
+  "已同步当前账号额度、头像与状态": "Synced current account quota, avatar & status",
+  "正在逐个同步所有账号的额度、邮箱与状态…": "Syncing quota, email & status across all accounts…",
+  "已复制当前 Muse 页面链接": "Copied current Muse page URL",
+  "已删除账号及其隔离数据目录": "Deleted account and its isolated data directory",
   "准备中…": "Preparing…",
   "正在同步额度…": "Syncing quota…",
   "已登录 · 正在同步邮箱与额度…": "Signed in · Syncing email & quota…",
@@ -510,8 +521,31 @@ const REGEX_RULES: Array<[RegExp, string]> = [
   [/^(\d+)\s*成员$/, "$1 members"],
   [/^(\d+)\s*群聊\s*·\s*(\d+)\s*外部成员$/, "$1 groups · $2 external"],
   [/^自动选号:\s*(.+)$/, "Auto-route: $1"],
-  [/^当前已是最新版本[（(]\s*v?([\d.]+)\s*[）)]$/, "You're up to date (v$1)"],
+  [/^当前已是最新版本\s*[（(]?\s*v?([\d.]+)\s*[）)]?$/, "You're up to date (v$1)"],
   [/^发现新版本\s*v?([\d.]+).*$/, "New version v$1 available"],
+  [/^正在更新至\s*v?([\d.]+).*$/, "Updating to v$1, app will restart automatically…"],
+  [/^已完成全部\s*(\d+)\s*个账号的额度与状态同步$/, "Synced quota & status for all $1 account(s)"],
+  [/^已清空旧会话并为「(.+)」导入\s*(\d+)\s*条 Cookie$/, 'Cleared session and imported $2 cookies for "$1"'],
+  [/^已删除账号「(.+)」$/, 'Deleted account "$1"'],
+  [/^已清理「(.+)」会话数据，请重新登录$/, 'Cleared session for "$1" — please sign in again'],
+  [/^已复制\s*(\d+)\s*条 Cookie[（(]([^）)]+)[）)]$/, "Copied $1 cookies ($2)"],
+  [/^已切换至额度最充裕的「(.+)」$/, 'Switched to best-quota account "$1"'],
+  [/^已切至「(.+)」并将最近对话上下文填入输入框.*$/, 'Switched to "$1" and inserted recent context into composer'],
+  [/^已保存常用指令「(.+)」$/, 'Saved quick prompt "$1"'],
+  [/^已导出\s*(\d+)\s*段对话至\s*(.+)$/, "Exported $1 messages to $2"],
+  [/^已导入\s*(\d+)\s*个 SKILL\.md$/, "Imported $1 SKILL.md file(s)"],
+  [/^已导出\s*(.+)$/, "Exported $1"],
+  [/^已将「(.+)」挂载到群聊「(.+)」$/, 'Attached "$1" to group "$2"'],
+  [/^已保存插件「(.+)」配置$/, 'Saved plugin "$1" configuration'],
+  [/^已安装插件「(.+)」$/, 'Installed plugin "$1"'],
+  [/^已导出插件「(.+)」$/, 'Exported plugin "$1"'],
+  [/^已卸载插件「(.+)」$/, 'Uninstalled plugin "$1"'],
+  [/^Webhook「(.+)」执行成功$/, 'Webhook "$1" succeeded'],
+  [/^已加密导出\s*(\d+)\s*个账号$/, "Encrypted & exported $1 account(s)"],
+  [/^增量导入完成[：:]新增\s*(\d+)\s*个账号、(\d+)\s*个技能$/, "Import complete: +$1 account(s), +$2 skill(s)"],
+  [/^已从旧版 Chrome 扩展迁移\s*(\d+)\s*个 Muse 账号$/, "Migrated $1 Muse account(s) from legacy Chrome extension"],
+  [/^已加密上传\s*(\d+)\s*个账号至 WebDAV$/, "Encrypted & uploaded $1 account(s) to WebDAV"],
+  [/^WebDAV 拉取合并完成[：:]新增\s*(\d+)\s*账号$/, "WebDAV pull complete: +$1 account(s)"],
   [/^正在检查更新.*$/, "Checking for updates…"],
   [/^检查更新失败[：:]\s*(.+)$/, "Update check failed: $1"],
   [/^新版本\s*v([\d.]+)$/, "New v$1"],
@@ -556,6 +590,16 @@ export function translateZhToEn(raw: string): string {
 }
 
 const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "TEXTAREA", "CODE", "PRE"]);
+
+export function pickLocalizedReleaseNotes(raw: string, lang: "zh-CN" | "en-US"): string {
+  const text = (raw || "").trim();
+  if (!text) return "";
+  const enMatch = text.match(/(?:^|\n)#{1,3}\s*English\s*\n([\s\S]*?)(?=\n#{1,3}\s|$)/i);
+  const zhMatch = text.match(/(?:^|\n)#{1,3}\s*中文\s*\n([\s\S]*?)(?=\n#{1,3}\s|$)/);
+  if (lang === "en-US" && enMatch?.[1]?.trim()) return enMatch[1].trim();
+  if (lang === "zh-CN" && zhMatch?.[1]?.trim()) return zhMatch[1].trim();
+  return text;
+}
 
 export function applyEnglishDomPass(root: HTMLElement): void {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
