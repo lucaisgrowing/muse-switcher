@@ -2235,6 +2235,14 @@ code {
 .top-icon-btn.has-online-dot {
   position: relative;
 }
+.top-lang-btn {
+  width: auto;
+  min-width: 28px;
+  padding: 0 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
 .top-icon-btn.has-online-dot::after {
   content: "";
   position: absolute;
