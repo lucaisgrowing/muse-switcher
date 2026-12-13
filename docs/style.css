@@ -1509,3 +1509,259 @@ footer {
   .btn { width: 100%; }
   .cta-row { flex-direction: column; }
 }
+
+/* ==================== Multi-Account Isolation Architecture Diagram ==================== */
+.iso-section {
+  padding: 28px 0 44px;
+}
+.iso-board {
+  position: relative;
+  border-radius: 24px;
+  padding: 40px 32px 30px;
+  border: 1px solid var(--border);
+  background-color: var(--surface);
+  background-image:
+    radial-gradient(ellipse 68% 48% at 50% 0%, rgba(0, 88, 214, 0.08), transparent 70%),
+    linear-gradient(to right, var(--border) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--border) 1px, transparent 1px);
+  background-size: 100% 100%, 34px 34px, 34px 34px;
+  box-shadow: var(--shadow-md);
+  overflow: hidden;
+}
+.iso-header {
+  text-align: center;
+  margin-bottom: 28px;
+}
+.iso-title {
+  font-size: clamp(24px, 3.2vw, 34px);
+  font-weight: 850;
+  letter-spacing: -0.03em;
+  line-height: 1.2;
+  color: var(--text);
+}
+.iso-title .accent {
+  color: var(--primary);
+}
+.iso-sub {
+  margin-top: 8px;
+  font-size: 14px;
+  color: var(--text-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+.iso-hub-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  z-index: 2;
+}
+.iso-hub {
+  width: 100%;
+  max-width: 340px;
+  border-radius: 14px;
+  border: 1.5px solid var(--primary-border);
+  background: var(--surface);
+  box-shadow: 0 14px 34px rgba(0, 88, 214, 0.14), 0 2px 8px rgba(15, 23, 42, 0.06);
+  overflow: hidden;
+}
+.iso-hub-top {
+  background: linear-gradient(135deg, var(--primary) 0%, var(--primary-2) 100%);
+  color: #ffffff;
+  padding: 10px 14px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.iso-hub-body {
+  padding: 13px 15px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+.iso-hub-main {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+  margin-bottom: 8px;
+}
+.iso-hub-pills {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.iso-pill-ok {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+.iso-pill-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+}
+.iso-side-note {
+  position: absolute;
+  left: calc(50% + 190px);
+  top: 50%;
+  transform: translateY(-50%);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  max-width: 170px;
+}
+.iso-pipes {
+  width: 100%;
+  height: 92px;
+  display: block;
+  margin: -2px 0;
+}
+.iso-pipe-bg {
+  fill: none;
+  stroke: var(--primary-soft);
+  stroke-width: 12;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.iso-pipe-line {
+  fill: none;
+  stroke: var(--primary);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.72;
+}
+.iso-pipe-line.alt {
+  stroke: #0ea5e9;
+}
+.iso-pipe-flow {
+  fill: none;
+  stroke: var(--primary);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-dasharray: 6 18;
+  animation: isoFlow 2.2s linear infinite;
+}
+.iso-pipe-flow.alt {
+  stroke: #0ea5e9;
+  animation-delay: -0.7s;
+}
+.iso-pipe-flow.mid {
+  animation-delay: -1.3s;
+}
+@keyframes isoFlow {
+  from { stroke-dashoffset: 48; }
+  to { stroke-dashoffset: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .iso-pipe-flow { animation: none; }
+}
+.iso-nodes {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+  position: relative;
+  z-index: 2;
+}
+.iso-card {
+  border-radius: 14px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+  padding: 13px 14px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.iso-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.iso-card-id {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 750;
+  color: var(--text);
+}
+.iso-avatar {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 800;
+  color: #ffffff;
+  flex-shrink: 0;
+}
+.iso-avatar.a { background: linear-gradient(135deg, #2563eb, #3b82f6); }
+.iso-avatar.b { background: linear-gradient(135deg, #0891b2, #06b6d4); }
+.iso-avatar.c { background: linear-gradient(135deg, #4f46e5, #6366f1); }
+.iso-mini-win {
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  overflow: hidden;
+}
+.iso-mini-bar {
+  height: 22px;
+  padding: 0 9px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  border-bottom: 1px solid var(--border);
+}
+.iso-mini-bar i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.iso-mini-bar i:nth-child(1) { background: #ff5f57; }
+.iso-mini-bar i:nth-child(2) { background: #febc2e; }
+.iso-mini-bar i:nth-child(3) { background: #28c840; }
+.iso-mini-code {
+  padding: 9px 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.65;
+  color: var(--text-sub);
+}
+.iso-mini-code strong {
+  color: var(--text);
+  font-weight: 700;
+}
+.iso-footer {
+  margin-top: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+@media (max-width: 860px) {
+  .iso-board { padding: 26px 18px 22px; }
+  .iso-side-note { display: none; }
+  .iso-pipes { height: 56px; }
+  .iso-nodes { grid-template-columns: 1fr; gap: 12px; }
+}
