@@ -198,4 +198,12 @@ export const ICO = {
     `<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>`,
     14
   ),
+  columns: svg(
+    `<rect x="3" y="4" width="18" height="16" rx="2.5"/><line x1="12" y1="4" x2="12" y2="20"/>`,
+    15
+  ),
+  swap: svg(
+    `<path d="M8 7h12m0 0-3-3m3 3-3 3"/><path d="M16 17H4m0 0 3 3m-3-3 3-3"/>`,
+    13
+  ),
 };

@@ -7,6 +7,8 @@ import WebKit
 private let SIDEBAR_WIDTH: CGFloat = 284
 private let TOP_BAR_HEIGHT: CGFloat = 44
 private let ACCOUNT_SUBBAR_HEIGHT: CGFloat = 78 // 44px main subbar + 34px quick-prompt bar
+private let SPLIT_HEADER_HEIGHT: CGFloat = 32
+private let SPLIT_DIVIDER_WIDTH: CGFloat = 6
 private let MAX_WARM_VIEWS = 8
 
 @MainActor
@@ -470,6 +472,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   private var sidebarCollapsed: Bool = false
   private var miniMode: Bool = false
   private var preMiniFrame: NSRect?
+  private var splitSecondaryAccountId: String? = nil
+  private var splitRatio: CGFloat = 0.5
   private var notice: String?
   private var updateState: UpdateState = UpdateState.initial(
     currentVersion: (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1.0"
@@ -1213,15 +1217,43 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     }
   }
 
+  private var isSplitActive: Bool {
+    guard !miniMode,
+          let secId = splitSecondaryAccountId,
+          secId != activeAccountId,
+          store.accounts.contains(where: { $0.id == secId }) else {
+      return false
+    }
+    return true
+  }
+
   func layoutWebViews() {
     guard containerView != nil, uiWebView != nil else { return }
     let showStage = activeSection == "accounts" && !modalOpen && activeAccountId != nil
-    let visibleFrame = currentStageFrame()
+    let baseFrame = currentStageFrame()
+    let splitActive = showStage && isSplitActive
+
+    let leftFrame: NSRect
+    let rightFrame: NSRect
+    if splitActive {
+      let paneH = max(160, baseFrame.height - SPLIT_HEADER_HEIGHT)
+      let usableW = max(240, baseFrame.width - SPLIT_DIVIDER_WIDTH)
+      let leftW = round(usableW * splitRatio)
+      let rightW = max(120, usableW - leftW)
+      leftFrame = NSRect(x: baseFrame.minX, y: 0, width: leftW, height: paneH)
+      rightFrame = NSRect(x: baseFrame.minX + leftW + SPLIT_DIVIDER_WIDTH, y: 0, width: rightW, height: paneH)
+    } else {
+      leftFrame = baseFrame
+      rightFrame = baseFrame
+    }
 
     for (accId, entry) in warmPool {
-      let shouldShow = showStage && accId == activeAccountId
-      if entry.webView.frame != visibleFrame {
-        entry.webView.frame = visibleFrame
+      let isPrimary = showStage && accId == activeAccountId
+      let isSecondary = splitActive && accId == splitSecondaryAccountId
+      let shouldShow = isPrimary || isSecondary
+      let targetFrame = isSecondary ? rightFrame : leftFrame
+      if entry.webView.frame != targetFrame {
+        entry.webView.frame = targetFrame
       }
       let becameForeground = shouldShow && !entry.isForeground
       if shouldShow {
@@ -1984,6 +2016,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
   func selectAccount(_ accountId: String) async throws -> ManagerSnapshot {
     guard let acc = store.accounts.first(where: { $0.id == accountId }) else { throw AppError("账号不存在") }
+    let prevActive = activeAccountId
+    if splitSecondaryAccountId == accountId {
+      splitSecondaryAccountId = (prevActive != nil && prevActive != accountId) ? prevActive : nil
+    }
     activeAccountId = accountId
     store.lastActiveAccountId = accountId
     activeSection = "accounts"
@@ -2105,6 +2141,24 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         layoutWebViews()
       }
       return ["mini": miniMode]
+
+    case "setSplitView":
+      let rawId = ((args.first as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let rawRatio = (args.count > 1 ? (args[1] as? NSNumber)?.doubleValue : nil) ?? -1
+      if rawRatio > 0 {
+        splitRatio = CGFloat(max(0.28, min(0.72, rawRatio)))
+      }
+      if rawId.isEmpty {
+        splitSecondaryAccountId = nil
+      } else if store.accounts.contains(where: { $0.id == rawId }), rawId != activeAccountId {
+        splitSecondaryAccountId = rawId
+        _ = try? await ensureAccountView(rawId, foreground: true)
+      }
+      layoutWebViews()
+      return [
+        "secondaryAccountId": splitSecondaryAccountId as Any,
+        "ratio": Double(splitRatio),
+      ]
 
     case "setActiveMuseZoom":
       let delta = (args.first as? NSNumber)?.doubleValue ?? 0
@@ -2242,7 +2296,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         }
       } else if needsRecreate, let old = warmPool.removeValue(forKey: id) {
         old.webView.removeFromSuperview()
-        if activeAccountId == id {
+        if activeAccountId == id || splitSecondaryAccountId == id {
           _ = try await ensureAccountView(id, foreground: true)
         }
       }
@@ -2263,6 +2317,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         store.groupChats[i].members.removeAll { $0 == key }
         store.groupChats[i].memberRoles.removeAll { $0.member == key }
         store.groupChats[i].threadBindings.removeAll { $0.member == key }
+      }
+      if splitSecondaryAccountId == id {
+        splitSecondaryAccountId = nil
       }
       if activeAccountId == id {
         activeAccountId = store.accounts.first?.id
@@ -2560,6 +2617,18 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let text = (args.first as? String) ?? ""
       let autoSub = (args.count > 1 ? args[1] as? Bool : nil) ?? false
       let entry = try await ensureAccountView(id, foreground: true)
+      let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildInjectComposerJs(text: text, autoSubmit: autoSub))) as? String ?? "{\"ok\":false,\"error\":\"注入失败\"}"
+      return (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) ?? ["ok": false]
+
+    case "injectTextToAccount":
+      let id = ((args.first as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !id.isEmpty, store.accounts.contains(where: { $0.id == id }) else {
+        return ["ok": false, "error": "账号不存在"]
+      }
+      let text = (args.count > 1 ? args[1] as? String : nil) ?? ""
+      let autoSub = (args.count > 2 ? args[2] as? Bool : nil) ?? false
+      let isFg = id == activeAccountId || id == splitSecondaryAccountId
+      let entry = try await ensureAccountView(id, foreground: isFg)
       let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildInjectComposerJs(text: text, autoSubmit: autoSub))) as? String ?? "{\"ok\":false,\"error\":\"注入失败\"}"
       return (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) ?? ["ok": false]
 

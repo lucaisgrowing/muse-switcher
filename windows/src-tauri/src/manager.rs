@@ -35,6 +35,8 @@ use url::Url;
 const SIDEBAR_WIDTH: f64 = 284.0;
 const TOP_BAR_HEIGHT: f64 = 44.0;
 const ACCOUNT_SUBBAR_HEIGHT: f64 = 78.0;
+const SPLIT_HEADER_HEIGHT: f64 = 32.0;
+const SPLIT_DIVIDER_WIDTH: f64 = 6.0;
 const MAX_WARM_VIEWS: usize = 8;
 const AUTO_ROUTE_COOLDOWN_MS: i64 = 45_000;
 
@@ -58,6 +60,8 @@ struct InnerState {
   sidebar_collapsed: bool,
   mini_mode: bool,
   pre_mini_size: Option<(f64, f64)>,
+  split_secondary_account_id: Option<String>,
+  split_ratio: f64,
   active_zoom: HashMap<String, f64>,
   notice: Option<String>,
   update_state: UpdateState,
@@ -111,6 +115,8 @@ impl AppManager {
         sidebar_collapsed: false,
         mini_mode: false,
         pre_mini_size: None,
+        split_secondary_account_id: None,
+        split_ratio: 0.5,
         active_zoom: HashMap::new(),
         notice: None,
         update_state: UpdateState::initial(app_version),
@@ -261,17 +267,42 @@ impl AppManager {
       st.active_section == "accounts" && !st.modal_open && st.active_account_id.is_some();
     let (left_w, top_inset, stage_w, stage_h) =
       Self::stage_bounds_for_window(app, st.sidebar_collapsed, st.mini_mode);
+    let split_active = show_stage
+      && !st.mini_mode
+      && st.split_secondary_account_id.as_deref().is_some_and(|sid| {
+        st.active_account_id.as_deref() != Some(sid)
+          && st.store.accounts.iter().any(|a| a.id == sid)
+      });
+
+    let (pane_top, pane_h, left_pane_w, right_pane_x, right_pane_w) = if split_active {
+      let pt = top_inset + SPLIT_HEADER_HEIGHT;
+      let ph = (stage_h - SPLIT_HEADER_HEIGHT).max(160.0);
+      let usable_w = (stage_w - SPLIT_DIVIDER_WIDTH).max(240.0);
+      let lw = (usable_w * st.split_ratio.clamp(0.28, 0.72)).round();
+      let rw = (usable_w - lw).max(120.0);
+      (pt, ph, lw, left_w + lw + SPLIT_DIVIDER_WIDTH, rw)
+    } else {
+      (top_inset, stage_h, stage_w, left_w, stage_w)
+    };
 
     for (acc_id, entry) in st.warm_pool.iter_mut() {
-      let should_show = show_stage && st.active_account_id.as_deref() == Some(acc_id.as_str());
+      let is_primary = show_stage && st.active_account_id.as_deref() == Some(acc_id.as_str());
+      let is_secondary =
+        split_active && st.split_secondary_account_id.as_deref() == Some(acc_id.as_str());
+      let should_show = is_primary || is_secondary;
       let Some(wv) = app.get_webview(&entry.webview_label) else {
         continue;
       };
       if should_show {
         let became_fg = !entry.is_foreground;
+        let (bx, bw) = if is_secondary {
+          (right_pane_x, right_pane_w)
+        } else {
+          (left_w, left_pane_w)
+        };
         let _ = wv.set_bounds(tauri::Rect {
-          position: LogicalPosition::new(left_w, top_inset).into(),
-          size: LogicalSize::new(stage_w, stage_h).into(),
+          position: LogicalPosition::new(bx, pane_top).into(),
+          size: LogicalSize::new(bw, pane_h).into(),
         });
         let _ = wv.show();
         entry.is_foreground = true;
@@ -1093,6 +1124,37 @@ impl AppManager {
         Ok(json!({ "mini": st.mini_mode }))
       }
 
+      "setSplitView" => {
+        let raw_id = arg0.as_str().unwrap_or("").trim().to_string();
+        let raw_ratio = arg1.as_f64().unwrap_or(-1.0);
+        let ensure_id: Option<String> = {
+          let mut st = self.inner.lock().await;
+          if raw_ratio > 0.0 {
+            st.split_ratio = raw_ratio.clamp(0.28, 0.72);
+          }
+          if raw_id.is_empty() {
+            st.split_secondary_account_id = None;
+            None
+          } else if st.store.accounts.iter().any(|a| a.id == raw_id)
+            && st.active_account_id.as_deref() != Some(raw_id.as_str())
+          {
+            st.split_secondary_account_id = Some(raw_id.clone());
+            Some(raw_id)
+          } else {
+            None
+          }
+        };
+        if let Some(sec_id) = ensure_id {
+          let _ = self.ensure_account_view(app, &sec_id, true).await;
+        }
+        let mut st = self.inner.lock().await;
+        Self::apply_layout_locked(app, &mut st);
+        Ok(json!({
+          "secondaryAccountId": st.split_secondary_account_id,
+          "ratio": st.split_ratio
+        }))
+      }
+
       "setActiveMuseZoom" => {
         let delta = arg0.as_f64().unwrap_or(0.0);
         let (acc_id, next_zoom) = {
@@ -1224,6 +1286,10 @@ impl AppManager {
           if !st.store.accounts.iter().any(|a| a.id == id) {
             return Err("账号不存在".into());
           }
+          let prev_active = st.active_account_id.clone();
+          if st.split_secondary_account_id.as_deref() == Some(id.as_str()) {
+            st.split_secondary_account_id = prev_active.filter(|p| p != &id);
+          }
           st.active_account_id = Some(id.clone());
           st.store.last_active_account_id = Some(id.clone());
           st.active_section = "accounts".into();
@@ -1341,6 +1407,9 @@ impl AppManager {
           st.store.accounts.retain(|a| a.id != id);
           for g in &mut st.store.group_chats {
             g.members.retain(|m| !(m.kind == "muse" && m.id == id));
+          }
+          if st.split_secondary_account_id.as_deref() == Some(id.as_str()) {
+            st.split_secondary_account_id = None;
           }
           if st.active_account_id.as_deref() == Some(id.as_str()) {
             st.active_account_id = st.store.accounts.first().map(|a| a.id.clone());
@@ -1756,6 +1825,36 @@ impl AppManager {
         let auto_sub = arg1.as_bool().unwrap_or(false);
         let Some(wv) = self.active_muse_webview(app).await else {
           return Ok(json!({ "ok": false, "error": "当前未选中 Muse 账号" }));
+        };
+        let js = muse_scripts::build_inject_composer_js(text, auto_sub);
+        let res = Self::eval_json(&wv, &js)
+          .await
+          .unwrap_or_else(|| json!({ "ok": false, "error": "注入失败" }));
+        Ok(res)
+      }
+
+      "injectTextToAccount" => {
+        let target_id = arg0.as_str().unwrap_or("").trim().to_string();
+        let text = arg1.as_str().unwrap_or("");
+        let auto_sub = arg2.as_bool().unwrap_or(false);
+        if target_id.is_empty() {
+          return Ok(json!({ "ok": false, "error": "缺少目标账号 ID" }));
+        }
+        let is_fg = {
+          let st = self.inner.lock().await;
+          st.active_account_id.as_deref() == Some(target_id.as_str())
+            || st.split_secondary_account_id.as_deref() == Some(target_id.as_str())
+        };
+        let _ = self.ensure_account_view(app, &target_id, is_fg).await;
+        let label_opt = {
+          let st = self.inner.lock().await;
+          st.warm_pool.get(&target_id).map(|e| e.webview_label.clone())
+        };
+        let Some(label) = label_opt else {
+          return Ok(json!({ "ok": false, "error": "账号容器未就绪" }));
+        };
+        let Some(wv) = app.get_webview(&label) else {
+          return Ok(json!({ "ok": false, "error": "账号视图不可用" }));
         };
         let js = muse_scripts::build_inject_composer_js(text, auto_sub);
         let res = Self::eval_json(&wv, &js)

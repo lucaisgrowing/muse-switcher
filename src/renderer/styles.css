@@ -2564,3 +2564,133 @@ code {
   display: grid;
   place-items: center;
 }
+
+/* Split View Workbench (v1.7.6) */
+.split-stage-shell {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  background: var(--bg-app);
+}
+.split-header-bar {
+  height: 32px;
+  flex-shrink: 0;
+  display: grid;
+  align-items: center;
+  background: var(--panel-subtle);
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+}
+.split-pane-head {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 10px;
+  min-width: 0;
+  font-size: 12px;
+}
+.split-pane-head.primary {
+  border-top: 2px solid var(--primary);
+}
+.split-pane-head.secondary {
+  border-top: 2px solid transparent;
+}
+.split-pane-tag {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  flex-shrink: 0;
+}
+.split-pane-tag.secondary {
+  background: var(--sidebar-hover);
+  color: var(--text-sub);
+}
+.split-pane-name {
+  font-weight: 600;
+  color: var(--text-main);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.split-pane-select {
+  height: 24px;
+  max-width: 190px;
+  padding: 0 22px 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--panel-bg);
+  color: var(--text-main);
+  cursor: pointer;
+}
+.split-header-cap {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: col-resize;
+}
+.split-header-cap::after {
+  content: "";
+  width: 2px;
+  height: 14px;
+  border-radius: 99px;
+  background: var(--border);
+}
+.split-divider-track {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+}
+.split-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: col-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 5;
+  touch-action: none;
+}
+.split-divider::after {
+  content: "";
+  width: 1px;
+  height: 100%;
+  background: var(--border);
+  transition: width 0.14s ease, background 0.14s ease;
+}
+.split-divider:hover::after,
+.split-divider.dragging::after {
+  width: 3px;
+  background: var(--primary);
+}
+.prompt-dual-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 99px;
+  border: 1px solid var(--border);
+  background: var(--panel-bg);
+  color: var(--text-sub);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.15s ease;
+}
+.prompt-dual-toggle.active {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary);
+}
