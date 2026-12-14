@@ -72,7 +72,8 @@ jobs:
         shell: pwsh
         working-directory: windows
         run: |
-          npx --yes @tauri-apps/cli@^2.5.0 build --bundles nsis
+          npx --yes @tauri-apps/cli@2 build --bundles nsis
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $exe = Get-ChildItem -Path "src-tauri/target/release/bundle/nsis" -Filter "*-setup.exe" | Select-Object -First 1
           if ($exe) {
             $mb = [math]::Round($exe.Length / 1MB, 2)
