@@ -2061,6 +2061,7 @@ function renderSettingsStage(): string {
 function renderModal(): string {
   if (!modal || !snapshot) return "";
 
+  const modalBackdropCls = modalNeedsAnim ? "modal-backdrop animate-in" : "modal-backdrop";
   const modalBoxCls = modalNeedsAnim ? "modal-box animate-in" : "modal-box";
 
   if (modal.kind === "relay") {
@@ -2092,7 +2093,7 @@ function renderModal(): string {
           : `<span class="relay-status-pill">正在启动局域网服务…</span>`;
 
     return `
-      <div class="modal-backdrop" id="modal-backdrop">
+      <div class="${modalBackdropCls}" id="modal-backdrop">
         <div class="${modalBoxCls}" style="max-width:560px">
           <div class="modal-head">
             <span>${ICO.phone} 手机互联 · Muse Relay</span>
@@ -2316,7 +2317,7 @@ function renderModal(): string {
             .join("");
 
     return `
-      <div class="modal-backdrop" id="modal-backdrop">
+      <div class="${modalBackdropCls}" id="modal-backdrop">
         <div class="${modalBoxCls}">
           <div class="modal-head">
             <span>下载管理 · 保存至「下载」文件夹</span>
@@ -2340,7 +2341,7 @@ function renderModal(): string {
     const isBusy = upd?.status === "downloading" || upd?.status === "installing" || upd?.status === "checking";
     const pct = Math.round((upd?.progress || 0) * 100);
     return `
-      <div class="modal-backdrop" id="modal-backdrop">
+      <div class="${modalBackdropCls}" id="modal-backdrop">
         <div class="${modalBoxCls}">
           <div class="modal-head">
             <span>软件更新 · Muse Switcher</span>
@@ -2398,7 +2399,7 @@ function renderModal(): string {
 
   if (modal.kind === "account") {
     return `
-      <div class="modal-backdrop" id="modal-backdrop">
+      <div class="${modalBackdropCls}" id="modal-backdrop">
         <div class="modal-box">
           <div class="modal-head">
             <span>${modal.editingId ? "账号设置与 Cookie 导入" : "新增 Muse 账号"}</span>
@@ -2452,7 +2453,7 @@ function renderModal(): string {
   if (modal.kind === "quick_prompts") {
     const prompts = snapshot.quickPrompts || [];
     return `
-      <div class="modal-backdrop" id="modal-backdrop">
+      <div class="${modalBackdropCls}" id="modal-backdrop">
         <div class="modal-box">
           <div class="modal-head">
             <span>管理常用 Prompt 快捷指令</span>
@@ -2513,7 +2514,7 @@ function renderModal(): string {
     ];
 
     return `
-      <div class="modal-backdrop" id="modal-backdrop">
+      <div class="${modalBackdropCls}" id="modal-backdrop">
         <div class="modal-box">
           <div class="modal-head">
             <span>${modal.editingId ? "编辑群聊" : "新建群聊"}</span>
@@ -2574,7 +2575,7 @@ function renderModal(): string {
             .join("");
 
     return `
-      <div class="modal-backdrop" id="modal-backdrop">
+      <div class="${modalBackdropCls}" id="modal-backdrop">
         <div class="modal-box">
           <div class="modal-head">
             <span>外部 API / 本地 CLI Agent 管理</span>
@@ -2711,7 +2712,7 @@ function renderModal(): string {
           `;
 
     return `
-      <div class="modal-backdrop" id="modal-backdrop">
+      <div class="${modalBackdropCls}" id="modal-backdrop">
         <div class="modal-box">
           <div class="modal-head">
             <span>群聊知识库、技能与角色</span>
@@ -2736,7 +2737,7 @@ function renderModal(): string {
 
   if (modal.kind === "skill_editor") {
     return `
-      <div class="modal-backdrop" id="modal-backdrop">
+      <div class="${modalBackdropCls}" id="modal-backdrop">
         <div class="modal-box">
           <div class="modal-head">
             <span>${modal.editingId ? "编辑 Skill" : "新建自定义 Skill"}</span>
@@ -2787,7 +2788,7 @@ function renderModal(): string {
 
   if (modal.kind === "plugin_install") {
     return `
-      <div class="modal-backdrop" id="modal-backdrop">
+      <div class="${modalBackdropCls}" id="modal-backdrop">
         <div class="modal-box">
           <div class="modal-head">
             <span>安装自定义 Muse 插件（JSON 清单）</span>
@@ -2813,7 +2814,7 @@ function renderModal(): string {
     const pcModal = modal;
     const pl = snapshot.plugins.find((p) => p.id === pcModal.pluginId);
     return `
-      <div class="modal-backdrop" id="modal-backdrop">
+      <div class="${modalBackdropCls}" id="modal-backdrop">
         <div class="modal-box">
           <div class="modal-head">
             <span>配置插件：${esc(pl?.name || pcModal.pluginId)}</span>
@@ -2876,7 +2877,7 @@ function renderModal(): string {
       )
       .join("");
     return `
-      <div class="modal-backdrop" id="modal-backdrop">
+      <div class="${modalBackdropCls}" id="modal-backdrop">
         <div class="modal-box" style="max-width:560px">
           <div class="modal-head">
             <span>${ICO.calendar} ${t("tasksTitle", languagePref)}</span>
@@ -2921,7 +2922,7 @@ function renderModal(): string {
     );
     const hasAny = accHits.length > 0 || actions.length > 0 || promptHits.length > 0;
     return `
-      <div class="modal-backdrop" id="modal-backdrop">
+      <div class="${modalBackdropCls}" id="modal-backdrop">
         <div class="modal-box" style="max-width:520px">
           <div class="modal-head">
             <span>${ICO.search} ${t("cmdTitle", languagePref)}</span>
@@ -2990,7 +2991,7 @@ function renderModal(): string {
 
   if (modal.kind === "pin_setup") {
     return `
-      <div class="modal-backdrop" id="modal-backdrop">
+      <div class="${modalBackdropCls}" id="modal-backdrop">
         <div class="modal-box" style="max-width:380px">
           <div class="modal-head">
             <span>${ICO.lock} ${t("settingsPinTitle", languagePref)}</span>
@@ -3067,6 +3068,7 @@ function render(): void {
 
   const prevSidebarScroll = document.querySelector(".sidebar-body")?.scrollTop ?? 0;
   const prevStageScroll = document.querySelector(".stage-body")?.scrollTop ?? 0;
+  const prevModalScroll = document.querySelector(".modal-body")?.scrollTop ?? 0;
 
   let stageHtml = "";
   if (miniMode) stageHtml = `<main class="stage"></main>`;
@@ -3105,6 +3107,8 @@ function render(): void {
   if (nextSidebar && prevSidebarScroll > 0) nextSidebar.scrollTop = prevSidebarScroll;
   const nextStage = document.querySelector(".stage-body");
   if (nextStage && prevStageScroll > 0) nextStage.scrollTop = prevStageScroll;
+  const nextModal = document.querySelector(".modal-body");
+  if (nextModal && prevModalScroll > 0) nextModal.scrollTop = prevModalScroll;
   const feed = document.getElementById("chat-feed");
   if (feed) feed.scrollTop = feed.scrollHeight;
 }
@@ -4846,7 +4850,19 @@ async function init(): Promise<void> {
       snapshot = next;
       return;
     }
+    const prevSnap = snapshot;
     snapshot = next;
+    // Never interrupt an active modal with unrelated background account/quota snapshots
+    if (modal && modal.kind !== "update" && modal.kind !== "downloads") {
+      if (modal.kind === "relay") {
+        const relaySame =
+          JSON.stringify(prevSnap?.relayState ?? null) === JSON.stringify(next.relayState ?? null) &&
+          JSON.stringify(prevSnap?.settings?.relay ?? null) === JSON.stringify(next.settings?.relay ?? null);
+        if (relaySame) return;
+      } else {
+        return;
+      }
+    }
     render();
     maybeAutoPromptUpdate(next);
   });

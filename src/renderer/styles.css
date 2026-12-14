@@ -470,7 +470,6 @@ html, body, #app {
   gap: 7px;
   overflow: hidden;
   text-align: left;
-  animation: toastIn 200ms var(--ease-out);
   transition: background-color 150ms var(--ease-out), border-color 150ms var(--ease-out), box-shadow 150ms var(--ease-out), transform 140ms var(--ease-out);
 }
 
@@ -662,7 +661,6 @@ html, body, #app {
   display: flex;
   align-items: flex-start;
   gap: 6px;
-  animation: toastIn 180ms var(--ease-out);
 }
 
 .notice-bar-text {
@@ -2128,6 +2126,9 @@ button {
   justify-content: center;
   z-index: 999;
   padding: 20px;
+}
+
+.modal-backdrop.animate-in {
   animation: backdropIn 150ms var(--ease-out);
 }
 

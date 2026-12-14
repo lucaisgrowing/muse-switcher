@@ -681,7 +681,6 @@ input, textarea, select {
   padding: 6px 14px 4px;
   scrollbar-width: none;
   touch-action: pan-x;
-  animation: fadeIn 140ms var(--ease-out);
 }
 .quick-chips::-webkit-scrollbar { display: none; }
 
