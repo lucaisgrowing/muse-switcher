@@ -230,6 +230,10 @@ const EXACT_PHRASES: Record<string, string> = {
   "⌘[ / ] 上下号": "⌘[ / ] Prev/Next",
   "⌘\\ 侧栏": "⌘\\ Sidebar",
   "⌘\\\\ 侧栏": "⌘\\ Sidebar",
+  "Ctrl+1–9 切号": "Ctrl+1–9 Switch",
+  "Ctrl+[ / ] 上下号": "Ctrl+[ / ] Prev/Next",
+  "Ctrl+\\ 侧栏": "Ctrl+\\ Sidebar",
+  "Ctrl+\\\\ 侧栏": "Ctrl+\\ Sidebar",
 
   // Group chat & skills & plugins
   "将多个独立隔离的 Muse 账号与 OpenAI 兼容 API / 本地 CLI Agent 拉入群聊，支持并行讨论、评审流水线、A2A 接力与按额度自动选号。":

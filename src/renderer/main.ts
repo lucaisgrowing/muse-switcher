@@ -680,7 +680,7 @@ function renderTopBar(): string {
           <div class="mini-acc-rail" data-no-drag="1">${chips}</div>
         </div>
         <div class="topbar-right" style="gap:4px">
-          <button class="top-icon-btn" id="btn-toggle-mini-mode" data-no-drag="1" title="${t("miniExpand", languagePref)} (⌘M)">${ICO.layout}</button>
+          <button class="top-icon-btn" id="btn-toggle-mini-mode" data-no-drag="1" title="${t("miniExpand", languagePref)} (${modKeyLabel()}M)">${ICO.layout}</button>
         </div>
       </header>
     `;
@@ -722,7 +722,7 @@ function renderTopBar(): string {
       <div class="topbar-left">
         ${
           hasSidebar
-            ? `<button class="top-icon-btn ${sidebarCollapsed ? "" : "active"} ${sidebarCollapsed && pendingAuthCount > 0 ? "has-alert-dot" : ""}" id="btn-toggle-sidebar" data-no-drag="1" title="${pendingAuthCount > 0 ? `有 ${pendingAuthCount} 个账号等待确认，展开侧栏查看` : "展开 / 收起侧栏 (⌘\\)"}">${ICO.sidebar}</button>`
+            ? `<button class="top-icon-btn ${sidebarCollapsed ? "" : "active"} ${sidebarCollapsed && pendingAuthCount > 0 ? "has-alert-dot" : ""}" id="btn-toggle-sidebar" data-no-drag="1" title="${pendingAuthCount > 0 ? `有 ${pendingAuthCount} 个账号等待确认，展开侧栏查看` : `展开 / 收起侧栏 (${modKeyLabel()}\\)`}">${ICO.sidebar}</button>`
             : ""
         }
         <div class="brand-pill">
@@ -808,8 +808,8 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
     quotaHtml = `
       <div class="quota-box">
         <div class="quota-row">
-          <span>${esc(d.planLabel)}</span>
-          <strong>${esc(d.planValue)}</strong>
+          <span class="quota-label">${esc(d.planLabel)}</span>
+          <strong class="quota-val">${esc(d.planValue)}</strong>
         </div>
         ${
           typeof d.planUsedPercent === "number"
@@ -819,9 +819,9 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
         ${d.planSubtext ? `<div class="quota-row"><span style="color:var(--text-muted)">${esc(d.planSubtext)}</span></div>` : ""}
         ${
           d.extraLabel
-            ? `<div class="quota-row" style="margin-top:2px;padding-top:4px;border-top:1px dashed var(--border)">
-                <span>${esc(d.extraLabel)}</span>
-                <strong>${esc(d.extraValue || "")}</strong>
+            ? `<div class="quota-row quota-row-extra">
+                <span class="quota-label">${esc(d.extraLabel)}</span>
+                <strong class="quota-val">${esc(d.extraValue || "")}</strong>
               </div>
               ${extraPct !== null ? `<div class="quota-bar"><div class="quota-fill ${extraFillCls}" style="width:${extraPct}%"></div></div>` : ""}`
             : ""
@@ -912,7 +912,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
               <span class="acc-name">${esc(acc.alias)}</span>
               ${warmPill}
               <span class="compact-expiry ${expiry.tone}">${esc(compactExpiry)}</span>
-              ${idx < 9 ? `<span class="kbd">⌘${idx + 1}</span>` : ""}
+              ${idx < 9 ? `<span class="kbd">${modKeyLabel()}${idx + 1}</span>` : ""}
             </div>
             ${
               needsAuth
@@ -954,7 +954,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
           <div class="acc-name-row">
             ${acc.pinned ? `<span class="acc-pin-badge" title="已置顶">${ICO.pin}</span>` : ""}
             <span class="acc-name">${esc(acc.alias)}</span>
-            ${idx < 9 ? `<span class="kbd">⌘${idx + 1}</span>` : ""}
+            ${idx < 9 ? `<span class="kbd">${modKeyLabel()}${idx + 1}</span>` : ""}
           </div>
           <div class="acc-sub">${esc(subText)}</div>
         </div>
@@ -1254,9 +1254,9 @@ function renderAccountsStage(): string {
               </div>
               <div class="atelier-shortcuts">
                 <span>快捷键：</span>
-                <span class="kbd" style="margin-left:0">⌘1–9 切号</span>
-                <span class="kbd" style="margin-left:0">⌘[ / ] 上下号</span>
-                <span class="kbd" style="margin-left:0">⌘\\ 侧栏</span>
+                <span class="kbd" style="margin-left:0">${modKeyLabel()}1–9 切号</span>
+                <span class="kbd" style="margin-left:0">${modKeyLabel()}[ / ] 上下号</span>
+                <span class="kbd" style="margin-left:0">${modKeyLabel()}\\ 侧栏</span>
               </div>
             </div>
           </div>
@@ -2905,14 +2905,14 @@ function renderModal(): string {
       (a) => !q || a.alias.toLowerCase().includes(q) || (a.email || "").toLowerCase().includes(q)
     );
     const actions: Array<{ id: string; label: string; hint: string }> = [
-      { id: "mini", label: t("cmdMiniToggle", languagePref), hint: "⌘M" },
+      { id: "mini", label: t("cmdMiniToggle", languagePref), hint: `${modKeyLabel()}M` },
       { id: "tasks", label: t("cmdTasksOpen", languagePref), hint: "" },
       { id: "best", label: t("cmdBestQuota", languagePref), hint: "" },
       { id: "handoff", label: t("cmdHandoff", languagePref), hint: "" },
       { id: "relay", label: t("cmdRelay", languagePref), hint: "" },
-      { id: "zoom_in", label: t("cmdZoomIn", languagePref), hint: "⌘+" },
-      { id: "zoom_out", label: t("cmdZoomOut", languagePref), hint: "⌘-" },
-      { id: "zoom_reset", label: t("cmdZoomReset", languagePref), hint: "⌘0" },
+      { id: "zoom_in", label: t("cmdZoomIn", languagePref), hint: `${modKeyLabel()}+` },
+      { id: "zoom_out", label: t("cmdZoomOut", languagePref), hint: `${modKeyLabel()}-` },
+      { id: "zoom_reset", label: t("cmdZoomReset", languagePref), hint: `${modKeyLabel()}0` },
       { id: "theme", label: t("cmdTheme", languagePref), hint: "" },
       { id: "lang", label: t("cmdLang", languagePref), hint: "" },
       ...(privacyPin ? [{ id: "lock", label: t("cmdLock", languagePref), hint: "" }] : []),
