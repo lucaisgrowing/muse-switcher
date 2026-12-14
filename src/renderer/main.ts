@@ -1915,10 +1915,26 @@ function renderSettingsStage(): string {
             <div class="toggle-row">
               <div>
                 <strong>工具权限自动审批（Muse 前台与后台保活账号）</strong>
-                <small>自动点击单次授权按钮（「允许一次」「允许」等），严格拦截删除、退出、支付、改密等高危操作。</small>
+                <small>自动点击授权按钮，严格拦截删除、退出、支付、改密等高危操作。</small>
               </div>
               <input type="checkbox" class="switch" id="set-auto-approve" ${st.autoApprove ? "checked" : ""} />
             </div>
+            ${(() => {
+              const autoPl = snapshot.plugins.find((p) => p.id === "builtin-auto-approve");
+              const preferSingle = autoPl?.config?.preferSingleAllow !== false;
+              return `
+                <div class="toggle-row">
+                  <div>
+                    <strong>${bi("自动审批策略", "Auto-Approve Strategy")}</strong>
+                    <small>${bi("默认优先点击「允许一次」；也可切换为优先点击「总是允许 / 始终允许」（仍严格拦截高危操作）。", "Defaults to clicking Allow Once; can switch to prefer Always Allow (high-risk actions remain blocked).")}</small>
+                  </div>
+                  <select id="set-auto-approve-mode" class="select" style="min-width:205px">
+                    <option value="single" ${preferSingle ? "selected" : ""}>${bi("优先「允许一次」（推荐）", "Prefer Allow Once (Recommended)")}</option>
+                    <option value="always" ${!preferSingle ? "selected" : ""}>${bi("优先「总是允许」", "Prefer Always Allow")}</option>
+                  </select>
+                </div>
+              `;
+            })()}
             <div class="toggle-row">
               <div>
                 <strong>同网络最大预热账号数</strong>
@@ -4174,6 +4190,10 @@ function bindEvents(): void {
   });
   document.getElementById("set-auto-approve")?.addEventListener("change", (e) => {
     void runAction(() => api.updateSettings({ autoApprove: (e.target as HTMLInputElement).checked }));
+  });
+  document.getElementById("set-auto-approve-mode")?.addEventListener("change", (e) => {
+    const preferSingleAllow = (e.target as HTMLSelectElement).value !== "always";
+    void runAction(() => api.updatePluginConfig("builtin-auto-approve", { preferSingleAllow }));
   });
   document.getElementById("set-same-proxy-limit")?.addEventListener("change", (e) => {
     const val = Number((e.target as HTMLSelectElement).value);

@@ -779,6 +779,10 @@ impl AppManager {
       let auto_pl = st.store.plugins.iter().find(|p| p.id == "builtin-auto-approve");
       let auto_enabled =
         st.store.settings.auto_approve || auto_pl.map(|p| p.enabled).unwrap_or(false);
+      let prefer_single_allow = auto_pl
+        .and_then(|p| p.config.get("preferSingleAllow"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
       let cooldown_ms = auto_pl
         .and_then(|p| p.config.get("cooldownMs"))
         .and_then(|v| v.as_i64())
@@ -824,8 +828,9 @@ impl AppManager {
         .collect::<Vec<_>>()
         .join("\n");
       let js = format!(
-        "(() => {{ window.__museAutoApprove = {}; window.__museAutoApproveCooldownMs = {}; window.__museAutoApproveExtraDanger = {}; window.__museSlashEnabled = {}; window.__museSlashItems = {}; let st = document.getElementById('__muse_plugin_css__'); if (!st) {{ st = document.createElement('style'); st.id = '__muse_plugin_css__'; (document.head || document.documentElement).appendChild(st); }} st.textContent = {}; }})();",
+        "(() => {{ window.__museAutoApprove = {}; window.__museAutoApprovePreferAlways = {}; window.__museAutoApproveCooldownMs = {}; window.__museAutoApproveExtraDanger = {}; window.__museSlashEnabled = {}; window.__museSlashItems = {}; let st = document.getElementById('__muse_plugin_css__'); if (!st) {{ st = document.createElement('style'); st.id = '__muse_plugin_css__'; (document.head || document.documentElement).appendChild(st); }} st.textContent = {}; }})();",
         if auto_enabled { "true" } else { "false" },
+        if prefer_single_allow { "false" } else { "true" },
         cooldown_ms,
         serde_json::to_string(extra_danger).unwrap_or_else(|_| "\"\"".into()),
         if slash_enabled { "true" } else { "false" },

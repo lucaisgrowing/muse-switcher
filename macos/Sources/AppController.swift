@@ -1539,6 +1539,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   func syncPluginsToView(_ entry: WarmMuseView) async {
     let autoPl = store.plugins.first(where: { $0.id == "builtin-auto-approve" })
     let autoEnabled = store.settings.autoApprove || (autoPl?.enabled ?? false)
+    let preferSingleAllow = autoPl?.config["preferSingleAllow"]?.boolValue ?? true
     let cooldownMs = autoPl?.config["cooldownMs"]?.intValue ?? 4000
     let extraDanger = autoPl?.config["extraDangerKeywords"]?.stringValue ?? ""
 
@@ -1559,6 +1560,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     let js = """
     (() => {
       window.__museAutoApprove = \(autoEnabled ? "true" : "false");
+      window.__museAutoApprovePreferAlways = \(preferSingleAllow ? "false" : "true");
       window.__museAutoApproveCooldownMs = \(cooldownMs);
       window.__museAutoApproveExtraDanger = \(MuseScripts.jsonString(extraDanger));
       window.__museSlashEnabled = \(slashEnabled ? "true" : "false");
