@@ -4833,9 +4833,58 @@ function patchDownloadProgressInPlace(next: ManagerSnapshot): boolean {
   return Boolean(metaEl || modal?.kind === "downloads");
 }
 
+let lastPendingAuthIds = new Set<string>();
+let lastPendingChimeAt = 0;
+
+function playPendingAuthChime(): void {
+  const now = Date.now();
+  if (now - lastPendingChimeAt < 8000) return;
+  lastPendingChimeAt = now;
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const playTone = (freq: number, startOffset: number, dur: number) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, ctx.currentTime + startOffset);
+      gain.gain.setValueAtTime(0.001, ctx.currentTime + startOffset);
+      gain.gain.exponentialRampToValueAtTime(0.11, ctx.currentTime + startOffset + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + startOffset + dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(ctx.currentTime + startOffset);
+      osc.stop(ctx.currentTime + startOffset + dur + 0.02);
+    };
+    playTone(659.25, 0, 0.14);
+    playTone(880, 0.13, 0.18);
+    setTimeout(() => {
+      ctx.close().catch(() => {});
+    }, 500);
+  } catch {
+    // Ignore audio autoplay restrictions
+  }
+}
+
 async function init(): Promise<void> {
   setupNativeWindowInteractions();
   api.onSnapshot((next) => {
+    const nextPendingIds = new Set(
+      (next.accountBotStates || []).filter((b) => b.status === "needs_auth").map((b) => b.accountId)
+    );
+    let hasNewlyPending = false;
+    for (const id of nextPendingIds) {
+      if (!lastPendingAuthIds.has(id)) {
+        hasNewlyPending = true;
+        break;
+      }
+    }
+    lastPendingAuthIds = nextPendingIds;
+    if (hasNewlyPending) {
+      playPendingAuthChime();
+    }
+
     const prevActiveId = snapshot?.activeAccountId ?? null;
     if (splitSecondaryAccountId) {
       if (!next.accounts.some((a) => a.id === splitSecondaryAccountId)) {

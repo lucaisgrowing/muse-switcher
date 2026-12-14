@@ -10,6 +10,99 @@ use std::time::Duration;
 const GITHUB_RELEASE_API: &str =
   "https://api.github.com/repos/lucaisgrowing/muse-switcher/releases/latest";
 
+fn normalize_proxy_entry(raw: &str) -> Option<String> {
+  let trimmed = raw.trim().trim_matches('"');
+  if trimmed.is_empty() {
+    return None;
+  }
+  if trimmed.contains("://") {
+    return Some(trimmed.to_string());
+  }
+  // Windows ProxyServer may be "http=127.0.0.1:7890;https=127.0.0.1:7890" or "socks=127.0.0.1:7891" or "127.0.0.1:7890"
+  if trimmed.contains('=') {
+    let mut https_val: Option<String> = None;
+    let mut http_val: Option<String> = None;
+    let mut socks_val: Option<String> = None;
+    for part in trimmed.split(';') {
+      let Some((k, v)) = part.split_once('=') else { continue };
+      let key = k.trim().to_ascii_lowercase();
+      let val = v.trim();
+      if val.is_empty() {
+        continue;
+      }
+      if key == "https" {
+        https_val = Some(if val.contains("://") { val.to_string() } else { format!("http://{val}") });
+      } else if key == "http" {
+        http_val = Some(if val.contains("://") { val.to_string() } else { format!("http://{val}") });
+      } else if key == "socks" || key == "socks5" {
+        socks_val = Some(if val.contains("://") { val.to_string() } else { format!("socks5h://{val}") });
+      }
+    }
+    return https_val.or(http_val).or(socks_val);
+  }
+  Some(format!("http://{trimmed}"))
+}
+
+fn detect_system_proxy() -> Option<String> {
+  for key in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy"] {
+    if let Ok(val) = std::env::var(key) {
+      if let Some(norm) = normalize_proxy_entry(&val) {
+        return Some(norm);
+      }
+    }
+  }
+  #[cfg(target_os = "windows")]
+  {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let out = Command::new("reg")
+      .args([
+        "query",
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+      ])
+      .creation_flags(CREATE_NO_WINDOW)
+      .output()
+      .ok()?;
+    if !out.status.success() {
+      return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut enabled = false;
+    let mut server: Option<String> = None;
+    for line in text.lines() {
+      let cols: Vec<&str> = line.split_whitespace().collect();
+      if cols.len() >= 3 && cols[0].eq_ignore_ascii_case("ProxyEnable") {
+        let v = cols[2].trim();
+        enabled = v == "0x1" || v == "1";
+      } else if cols.len() >= 3 && cols[0].eq_ignore_ascii_case("ProxyServer") {
+        server = Some(cols[2..].join(" "));
+      }
+    }
+    if enabled {
+      if let Some(srv) = server {
+        return normalize_proxy_entry(&srv);
+      }
+    }
+  }
+  None
+}
+
+fn build_updater_client(timeout_secs: u64, http1_only: bool, proxy_url: Option<&str>) -> Result<reqwest::Client, reqwest::Error> {
+  let mut builder = reqwest::Client::builder()
+    .timeout(Duration::from_secs(timeout_secs))
+    .connect_timeout(Duration::from_secs(15))
+    .user_agent("Muse-Switcher-Windows");
+  if http1_only {
+    builder = builder.http1_only();
+  }
+  if let Some(px) = proxy_url {
+    if let Ok(proxy) = reqwest::Proxy::all(px) {
+      builder = builder.proxy(proxy);
+    }
+  }
+  builder.build()
+}
+
 fn compare_semver(a: &str, b: &str) -> std::cmp::Ordering {
   let parse = |s: &str| -> Vec<u32> {
     s.trim()
@@ -34,11 +127,8 @@ fn compare_semver(a: &str, b: &str) -> std::cmp::Ordering {
 pub async fn fetch_latest_github_release(current_version: &str) -> UpdateState {
   let mut st = UpdateState::initial(current_version);
   st.checked_at_ms = Some(now_ms());
-  let client = match reqwest::Client::builder()
-    .timeout(Duration::from_secs(15))
-    .user_agent("Muse-Switcher-Windows")
-    .build()
-  {
+  let sys_proxy = detect_system_proxy();
+  let client = match build_updater_client(15, false, sys_proxy.as_deref()) {
     Ok(c) => c,
     Err(e) => {
       st.status = "error".into();
@@ -135,24 +225,24 @@ where
   let mut last_err = String::from("下载更新包失败");
   let mut downloaded_ok = false;
 
+  let sys_proxy = detect_system_proxy();
   for attempt in 1..=3 {
     if attempt > 1 {
       on_progress(0.05, format!("网络波动，正在第 {attempt} 次重试下载…"));
       tokio::time::sleep(Duration::from_millis(900)).await;
     }
     let _ = std::fs::remove_file(&out_path);
-    let client = match reqwest::Client::builder()
-      .timeout(Duration::from_secs(300))
-      .http1_only()
-      .user_agent("Muse-Switcher-Windows")
-      .build()
-    {
+    // Attempt 1: system proxy + HTTP/2; Attempt 2: system proxy + HTTP/1.1; Attempt 3: direct fallback if proxy failed
+    let use_proxy = if attempt <= 2 { sys_proxy.as_deref() } else { None };
+    let http1_only = attempt >= 2;
+    let client = match build_updater_client(300, http1_only, use_proxy) {
       Ok(c) => c,
       Err(e) => {
         last_err = e.to_string();
         continue;
       }
     };
+    let via_proxy = use_proxy.is_some();
     let resp = match client.get(download_url).send().await {
       Ok(r) => r,
       Err(e) => {
@@ -190,7 +280,12 @@ where
             0.5
           };
           let mb = (downloaded as f64) / (1024.0 * 1024.0);
-          on_progress(prog, format!("正在下载 Windows 安装包（{mb:.1} MB）…"));
+          let label = if via_proxy {
+            format!("正在通过系统代理下载 Windows 安装包（{mb:.1} MB）…")
+          } else {
+            format!("正在下载 Windows 安装包（{mb:.1} MB）…")
+          };
+          on_progress(prog, label);
         }
         Err(e) => {
           stream_err = Some(format!("下载中断：{e}"));

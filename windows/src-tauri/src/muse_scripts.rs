@@ -580,9 +580,9 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
 
         // Auto-approve watcher
         const BASE_DANGER_RE = /删除|移除|注销|清空|退出登录|退出账户|确认退出|支付|付款|购买|订阅|充值|转账|密码|更改邮箱|停用|封禁|delete|remove|logout|log out|sign out|payment|purchase|billing|checkout|subscribe|charge|transfer|password|deactivate/i;
-        const PROMPT_RE = /授权|审批|权限|批准|请求允许|请求执行|需要你的允许|需要您的允许|需要确认|等待确认|待确认|待批准|是否(?:允许|批准|授权|同意|继续)|要允许|你的助手想要|助手想要|approve|approval|authorize|permission|wants to|would like to|needs approval|waiting for (?:your )?(?:approval|confirmation)|confirm|allow\s+.{0,32}\bto\b/i;
-        const SINGLE_APPROVE_BTN_RE = /^(?:允许(?!.*(?:始终|总是))[^，。！？]{0,10}|本次允许|仅允许一次|批准(?!.*(?:始终|总是))[^，。！？]{0,10}|同意(?:并继续)?|确认授权|确认允许|继续执行|allow(?!\s+always)(?:\s+(?:once|this\s+time))?|approve(?:\s+once)?|authorize|grant)$/i;
-        const APPROVE_BTN_RE = /^(?:(?:允许|本次允许|仅允许一次|始终允许|总是允许|批准|始终批准|确认)[^，。！？]{0,18}|同意(?:并继续)?|确认授权|确认允许|继续执行|(?:allow|always\s+allow|approve|always\s+approve|authorize|grant|confirm)(?:\s+[\w\s'-]{1,28})?)$/i;
+        const PROMPT_RE = /授权|审批|权限|批准|请求允许|请求执行|需要你的允许|需要您的允许|需要确认|等待确认|待确认|待批准|是否(?:允许|批准|授权|同意|继续)|要允许|你的助手想要|助手想要|访问网站|打开网站|访问该网站|允许访问|浏览网页|approve|approval|authorize|permission|wants to|would like to|needs approval|waiting for (?:your )?(?:approval|confirmation)|confirm|allow\s+.{0,32}\bto\b|access\s+(?:this\s+)?(?:website|site|url|page)|visit\s+(?:this\s+)?(?:website|site|url)/i;
+        const SINGLE_APPROVE_BTN_RE = /^(?:允许(?!.*(?:始终|总是))[^，。！？]{0,12}|本次允许|仅允许一次|允许访问|允许本次访问|允许此网站|批准(?!.*(?:始终|总是))[^，。！？]{0,12}|同意(?:并继续)?|确认授权|确认允许|继续执行|allow(?!\s+always)(?:\s+(?:once|this\s+time|access|this\s+site))?|approve(?:\s+once)?|authorize|grant)$/i;
+        const APPROVE_BTN_RE = /^(?:(?:允许|本次允许|仅允许一次|允许访问|允许此网站|始终允许|总是允许|批准|始终批准|确认)[^，。！？]{0,18}|同意(?:并继续)?|确认授权|确认允许|继续执行|(?:allow|always\s+allow|approve|always\s+approve|authorize|grant|confirm)(?:\s+[\w\s'-]{1,28})?)$/i;
         const REJECT_BTN_RE = /^(?:(?:拒绝|不允许|不批准)[^，。！？]{0,12}|取消|暂不|以后再说|(?:deny|decline|reject|don't allow)|cancel|never)$/i;
         const clickedAt = new WeakMap();
         const getLbl = (b) => ((b.textContent || b.getAttribute('aria-label') || '') + '').replace(/\s+/g, ' ').trim();
@@ -602,7 +602,7 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
           return true;
         };
         const findApprovalTarget = () => {
-          const scopes = document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [class*="permission" i], [class*="approval" i]');
+          const scopes = document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [class*="permission" i], [class*="approval" i], [class*="confirm" i], [data-testid*="approval" i], [data-testid*="permission" i]');
           for (const box of scopes) {
             if (!isNotHidden(box)) continue;
             const r = box.getBoundingClientRect();
@@ -613,6 +613,28 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
             if (!btns.some((b) => REJECT_BTN_RE.test(getLbl(b)))) continue;
             const hit = btns.find((b) => SINGLE_APPROVE_BTN_RE.test(getLbl(b))) || btns.find((b) => APPROVE_BTN_RE.test(getLbl(b)));
             if (hit && !isDanger(getLbl(hit))) return hit;
+          }
+          // Inline approval cards inside chat stream (e.g. "允许访问网站" / tool call Allow/Deny cards)
+          const mainEl = document.querySelector('main, [role="main"]');
+          if (mainEl) {
+            const allBtns = Array.from(mainEl.querySelectorAll('button, [role="button"]'));
+            const tailBtns = allBtns.length > 16 ? allBtns.slice(-16) : allBtns;
+            const approveBtns = tailBtns.filter((b) => !b.disabled && isNotHidden(b) && (SINGLE_APPROVE_BTN_RE.test(getLbl(b)) || APPROVE_BTN_RE.test(getLbl(b))));
+            for (const ab of approveBtns) {
+              if (isDanger(getLbl(ab))) continue;
+              let parent = ab.parentElement;
+              for (let depth = 0; depth < 5 && parent && parent !== mainEl; depth++) {
+                const siblingBtns = Array.from(parent.querySelectorAll('button, [role="button"]')).filter((b) => !b.disabled && isNotHidden(b));
+                if (siblingBtns.length <= 8 && siblingBtns.some((b) => REJECT_BTN_RE.test(getLbl(b)))) {
+                  const ctxTxt = (parent.textContent || '').trim();
+                  if (ctxTxt.length > 0 && ctxTxt.length <= 2200 && PROMPT_RE.test(ctxTxt) && !isDanger(ctxTxt)) {
+                    const preferred = siblingBtns.find((b) => SINGLE_APPROVE_BTN_RE.test(getLbl(b)) && !isDanger(getLbl(b))) || ab;
+                    return preferred;
+                  }
+                }
+                parent = parent.parentElement;
+              }
+            }
           }
           return null;
         };
