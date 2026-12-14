@@ -143,6 +143,8 @@ let privacyPin = (() => {
 let appLocked = Boolean(privacyPin);
 let lockError = "";
 let lastAccentAvatarKey = "";
+let lastRenderedShellHtml = "";
+let lastRenderedShellLang = "";
 
 function applyDynamicAvatarAccent(): void {
   const root = document.documentElement;
@@ -3040,6 +3042,7 @@ function render(): void {
   if (!root || !snapshot) return;
 
   if (appLocked && privacyPin) {
+    lastRenderedShellHtml = "";
     void api.setModalOpen(true);
     root.innerHTML = renderLockScreen();
     const inp = document.getElementById("lock-pin-input") as HTMLInputElement | null;
@@ -3073,7 +3076,7 @@ function render(): void {
   else if (snapshot.activeSection === "sync") stageHtml = renderSyncStage();
   else stageHtml = renderSettingsStage();
 
-  root.innerHTML = `
+  const nextHtml = `
     <div class="app-frame">
       ${renderTopBar()}
       <div class="workspace">
@@ -3083,9 +3086,15 @@ function render(): void {
     </div>
     ${renderModal()}
   `;
-  modalNeedsAnim = false;
   const resolvedLang = resolveLang(languagePref);
   document.documentElement.lang = resolvedLang;
+  if (nextHtml === lastRenderedShellHtml && resolvedLang === lastRenderedShellLang) {
+    return;
+  }
+  lastRenderedShellHtml = nextHtml;
+  lastRenderedShellLang = resolvedLang;
+  root.innerHTML = nextHtml;
+  modalNeedsAnim = false;
   if (resolvedLang === "en-US") {
     applyEnglishDomPass(root);
   }

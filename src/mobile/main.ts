@@ -1544,6 +1544,8 @@ function patchGroupChatInPlace(groupId: string): boolean {
   return true;
 }
 
+let lastRenderedMobileHtml = "";
+
 function render(scrollToBottom = false): void {
   const root = document.getElementById("app");
   if (!root) return;
@@ -1555,24 +1557,35 @@ function render(scrollToBottom = false): void {
       ? activeEl.value
       : null;
 
+  let nextHtml = "";
   if (!transport) {
-    root.innerHTML = renderPairingScreen();
+    nextHtml = renderPairingScreen();
   } else if (viewMode === "group_chat" && openGroupId) {
-    root.innerHTML = renderGroupChatScreen(openGroupId);
+    nextHtml = renderGroupChatScreen(openGroupId);
   } else if (viewMode === "groups") {
-    root.innerHTML = renderGroupsScreen();
+    nextHtml = renderGroupsScreen();
   } else if (viewMode === "spaces") {
     ensureActiveAccountSelected();
-    root.innerHTML = renderSpacesScreen();
+    nextHtml = renderSpacesScreen();
   } else if (viewMode === "account_settings") {
     ensureActiveAccountSelected();
-    root.innerHTML = renderAccountSettingsScreen();
+    nextHtml = renderAccountSettingsScreen();
   } else if (viewMode === "relay_settings") {
-    root.innerHTML = renderRelaySettingsScreen();
+    nextHtml = renderRelaySettingsScreen();
   } else {
     ensureActiveAccountSelected();
-    root.innerHTML = renderAccountChatScreen(openAccountId);
+    nextHtml = renderAccountChatScreen(openAccountId);
   }
+
+  if (nextHtml === lastRenderedMobileHtml) {
+    if (scrollToBottom) {
+      const sb = document.getElementById("chat-messages-scroll");
+      if (sb) sb.scrollTop = sb.scrollHeight;
+    }
+    return;
+  }
+  lastRenderedMobileHtml = nextHtml;
+  root.innerHTML = nextHtml;
 
   if (savedInputVal !== null && activeId) {
     const restored = document.getElementById(activeId) as HTMLTextAreaElement | HTMLInputElement | null;

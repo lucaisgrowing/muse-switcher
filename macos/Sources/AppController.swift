@@ -1622,7 +1622,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         changed = true
       }
       let exp = summarizeCookieExpiry(cookies)
-      if store.accounts[idx].cookieExpiresAtMs != exp.expiresAtMs || store.accounts[idx].cookieSessionOnly != exp.sessionOnly {
+      let expChanged: Bool = {
+        switch (store.accounts[idx].cookieExpiresAtMs, exp.expiresAtMs) {
+        case (nil, nil): return false
+        case let (a?, b?): return abs(a - b) >= 3_600_000
+        default: return true
+        }
+      }()
+      if expChanged || store.accounts[idx].cookieSessionOnly != exp.sessionOnly {
         store.accounts[idx].cookieExpiresAtMs = exp.expiresAtMs
         store.accounts[idx].cookieSessionOnly = exp.sessionOnly
         changed = true
@@ -1772,7 +1779,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
     if store.accounts[idx].authState != "logged_out" {
       let exp = summarizeCookieExpiry(cookies)
-      if store.accounts[idx].cookieExpiresAtMs != exp.expiresAtMs || store.accounts[idx].cookieSessionOnly != exp.sessionOnly {
+      let expChanged: Bool = {
+        switch (store.accounts[idx].cookieExpiresAtMs, exp.expiresAtMs) {
+        case (nil, nil): return false
+        case let (a?, b?): return abs(a - b) >= 3_600_000
+        default: return true
+        }
+      }()
+      if expChanged || store.accounts[idx].cookieSessionOnly != exp.sessionOnly {
         store.accounts[idx].cookieExpiresAtMs = exp.expiresAtMs
         store.accounts[idx].cookieSessionOnly = exp.sessionOnly
         changed = true
