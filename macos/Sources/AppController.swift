@@ -2537,9 +2537,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       guard let best = bestQuotaAccount(excluding: curId) else {
         throw AppError("暂无其他可用的已登录账号可接力续聊")
       }
-      let raw = (try? await curEntry.webView.evaluateJavaScript(MuseScripts.exportConversationJs)) as? String ?? "{}"
-      let obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
-      let msgs = (obj["messages"] as? [[String: Any]]) ?? []
+      var raw = (try? await curEntry.webView.evaluateJavaScript(MuseScripts.relayReadChatJs)) as? String ?? "{}"
+      var obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
+      var msgs = (obj["messages"] as? [[String: Any]]) ?? []
+      if msgs.isEmpty {
+        raw = (try? await curEntry.webView.evaluateJavaScript(MuseScripts.exportConversationJs)) as? String ?? "{}"
+        obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
+        msgs = (obj["messages"] as? [[String: Any]]) ?? []
+      }
       guard !msgs.isEmpty else {
         throw AppError("当前页面未提取到对话记录，请先在对话页使用续聊")
       }
@@ -2568,8 +2573,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         for _ in 0..<24 where !targetEntry.ready {
           try? await Task.sleep(nanoseconds: 250_000_000)
         }
-        try? await Task.sleep(nanoseconds: 450_000_000)
-        _ = try? await targetEntry.webView.evaluateJavaScript(MuseScripts.buildInjectComposerJs(text: handoff, autoSubmit: false))
+        try? await Task.sleep(nanoseconds: 350_000_000)
+        let injectJs = MuseScripts.buildInjectComposerJs(text: handoff, autoSubmit: false)
+        for _ in 0..<8 {
+          if let resRaw = (try? await targetEntry.webView.evaluateJavaScript(injectJs)) as? String,
+             let resObj = (try? JSONSerialization.jsonObject(with: Data(resRaw.utf8)) as? [String: Any]),
+             (resObj["ok"] as? Bool) == true {
+            break
+          }
+          try? await Task.sleep(nanoseconds: 350_000_000)
+        }
       }
       notice = "已切至「\(best.alias)」并将最近对话上下文填入输入框（同时已备份到剪贴板）"
       return try toJsonObj(persistAndEmit())
@@ -2720,10 +2733,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         throw AppError("请先在「技能插件」中启用「Muse 对话导出 Markdown」插件")
       }
       guard let id = activeAccountId, let entry = warmPool[id] else { throw AppError("请先打开一个 Muse 账号") }
-      guard let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.exportConversationJs)) as? String,
-            let obj = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
-            (obj["ok"] as? Bool) == true,
-            let msgs = obj["messages"] as? [[String: Any]], !msgs.isEmpty else {
+      var raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayReadChatJs)) as? String ?? "{}"
+      var obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
+      var msgs = (obj["messages"] as? [[String: Any]]) ?? []
+      if msgs.isEmpty {
+        raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.exportConversationJs)) as? String ?? "{}"
+        obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
+        msgs = (obj["messages"] as? [[String: Any]]) ?? []
+      }
+      guard !msgs.isEmpty else {
         throw AppError("当前页面没有可导出的对话内容")
       }
       let accName = store.accounts.first(where: { $0.id == id })?.alias ?? "Muse"

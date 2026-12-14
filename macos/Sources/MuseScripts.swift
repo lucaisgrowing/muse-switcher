@@ -2109,8 +2109,24 @@ enum MuseScripts {
           el.dispatchEvent(new Event('input', { bubbles: true }));
         } else {
           const cur = (el.textContent || '').trim();
-          el.textContent = cur ? (cur + '\\n\\n' + text) : text;
-          el.dispatchEvent(new Event('input', { bubbles: true }));
+          const insertStr = cur ? ('\\n\\n' + text) : text;
+          let inserted = false;
+          try {
+            const sel = window.getSelection();
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            range.collapse(false);
+            if (sel) { sel.removeAllRanges(); sel.addRange(range); }
+            inserted = document.execCommand('insertText', false, insertStr);
+          } catch (_) {}
+          if (!inserted || !(el.textContent || '').includes(text.slice(0, 24))) {
+            el.textContent = cur ? (cur + '\\n\\n' + text) : text;
+            try {
+              el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: insertStr }));
+            } catch (_) {
+              el.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+          }
         }
         if (autoSubmit) {
           setTimeout(() => {

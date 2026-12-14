@@ -1663,22 +1663,45 @@ impl AppManager {
       "continueConversationOnBestAccount" => {
         let mut excerpt = String::new();
         if let Some(wv) = self.active_muse_webview(app).await {
-          if let Some(val) = Self::eval_json(&wv, muse_scripts::EXPORT_CONVERSATION_JS).await {
-            if let Some(msgs) = val.get("messages").and_then(|m| m.as_array()) {
-              let recent: Vec<String> = msgs
-                .iter()
-                .rev()
-                .take(8)
-                .rev()
-                .filter_map(|m| {
-                  let role = m.get("role").and_then(|r| r.as_str()).unwrap_or("消息");
-                  let txt = m.get("text").and_then(|t| t.as_str()).unwrap_or("");
-                  if txt.is_empty() { None } else { Some(format!("【{role}】{}", txt.chars().take(600).collect::<String>())) }
-                })
-                .collect();
-              excerpt = recent.join("\n\n");
-            }
+          let mut msgs: Vec<Value> = Self::eval_json(&wv, muse_scripts::RELAY_READ_CHAT_JS)
+            .await
+            .and_then(|v| v.get("messages").and_then(|m| m.as_array()).cloned())
+            .unwrap_or_default();
+          if msgs.is_empty() {
+            msgs = Self::eval_json(&wv, muse_scripts::EXPORT_CONVERSATION_JS)
+              .await
+              .and_then(|v| v.get("messages").and_then(|m| m.as_array()).cloned())
+              .unwrap_or_default();
           }
+          let recent: Vec<String> = msgs
+            .iter()
+            .rev()
+            .take(8)
+            .rev()
+            .filter_map(|m| {
+              let role_raw = m.get("role").and_then(|r| r.as_str()).unwrap_or("message");
+              let role = match role_raw {
+                "user" => "用户",
+                "assistant" => "Muse",
+                other => other,
+              };
+              let txt = m
+                .get("content")
+                .or_else(|| m.get("text"))
+                .and_then(|t| t.as_str())
+                .unwrap_or("")
+                .trim();
+              if txt.is_empty() {
+                None
+              } else {
+                Some(format!("【{role}】{}", txt.chars().take(900).collect::<String>()))
+              }
+            })
+            .collect();
+          excerpt = recent.join("\n\n").chars().take(3600).collect();
+        }
+        if excerpt.trim().is_empty() {
+          return Err("当前页面未提取到对话记录，请先在对话页使用续聊".into());
         }
         let best_id = {
           let st = self.inner.lock().await;
@@ -1696,12 +1719,30 @@ impl AppManager {
           st.active_account_id = Some(best_id.clone());
           st.store.last_active_account_id = Some(best_id.clone());
           st.active_section = "accounts".into();
-          st.notice = Some("已切换至最充裕账号并填入交接上下文".into());
+          st.notice = Some("已切换至最充裕账号并填入交接上下文（同时已备份到剪贴板）".into());
         }
         let lbl = self.ensure_account_view(app, &best_id, true).await?;
-        tokio::time::sleep(Duration::from_millis(600)).await;
+        for _ in 0..24 {
+          let is_ready = {
+            let st = self.inner.lock().await;
+            st.warm_pool.get(&best_id).map(|e| e.ready).unwrap_or(false)
+          };
+          if is_ready {
+            break;
+          }
+          tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(350)).await;
         if let Some(wv) = app.get_webview(&lbl) {
-          let _ = wv.eval(&muse_scripts::build_inject_composer_js(&handoff, false));
+          let inject_js = muse_scripts::build_inject_composer_js(&handoff, false);
+          for _ in 0..8 {
+            if let Some(res) = Self::eval_json(&wv, &inject_js).await {
+              if res.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                break;
+              }
+            }
+            tokio::time::sleep(Duration::from_millis(350)).await;
+          }
         }
         Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
       }
@@ -1960,18 +2001,46 @@ impl AppManager {
         let Some(wv) = self.active_muse_webview(app).await else {
           return Err("请先打开一个 Muse 账号会话".into());
         };
-        let val = Self::eval_json(&wv, muse_scripts::EXPORT_CONVERSATION_JS)
+        let mut val = Self::eval_json(&wv, muse_scripts::RELAY_READ_CHAT_JS)
           .await
           .unwrap_or(Value::Null);
-        let msgs = val.get("messages").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let mut msgs = val.get("messages").and_then(|v| v.as_array()).cloned().unwrap_or_default();
         if msgs.is_empty() {
+          val = Self::eval_json(&wv, muse_scripts::EXPORT_CONVERSATION_JS)
+            .await
+            .unwrap_or(Value::Null);
+          msgs = val.get("messages").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        }
+        let clean_msgs: Vec<(String, String)> = msgs
+          .iter()
+          .filter_map(|m| {
+            let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("MESSAGE").to_uppercase();
+            let txt = m
+              .get("content")
+              .or_else(|| m.get("text"))
+              .and_then(|v| v.as_str())
+              .unwrap_or("")
+              .trim()
+              .to_string();
+            if txt.is_empty() { None } else { Some((role, txt)) }
+          })
+          .collect();
+        if clean_msgs.is_empty() {
           return Err("当前页面未检测到可导出的对话消息".into());
         }
-        let mut md = format!("# Muse 对话导出\n\n");
-        for m in &msgs {
-          let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("消息");
-          let txt = m.get("text").and_then(|v| v.as_str()).unwrap_or("");
-          md.push_str(&format!("## {role}\n\n{txt}\n\n"));
+        let title = val
+          .get("title")
+          .and_then(|v| v.as_str())
+          .filter(|s| !s.trim().is_empty())
+          .unwrap_or("Muse 对话导出");
+        let url = val
+          .get("url")
+          .and_then(|v| v.as_str())
+          .filter(|s| !s.trim().is_empty())
+          .unwrap_or("https://muse.ai/");
+        let mut md = format!("# {title}\n\n- 页面：{url}\n\n---\n\n");
+        for (role, txt) in &clean_msgs {
+          md.push_str(&format!("### {role}\n\n{txt}\n\n"));
         }
         if let Some(save_path) = rfd::FileDialog::new()
           .set_file_name("muse-conversation.md")
@@ -1981,12 +2050,12 @@ impl AppManager {
           fs::write(&save_path, md).map_err(|e| format!("保存失败：{e}"))?;
           {
             let mut st = self.inner.lock().await;
-            st.notice = Some(format!("已导出 {} 条对话", msgs.len()));
+            st.notice = Some(format!("已导出 {} 条对话", clean_msgs.len()));
           }
           self.emit_snapshot(app).await;
-          return Ok(json!({ "savedPath": save_path.to_string_lossy(), "messageCount": msgs.len() }));
+          return Ok(json!({ "savedPath": save_path.to_string_lossy(), "messageCount": clean_msgs.len() }));
         }
-        Ok(json!({ "savedPath": Value::Null, "messageCount": msgs.len() }))
+        Ok(json!({ "savedPath": Value::Null, "messageCount": clean_msgs.len() }))
       }
 
       // ---- Group Chat ----
