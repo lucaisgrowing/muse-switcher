@@ -1,0 +1,80 @@
+name: PR Check (macOS & Windows)
+
+on:
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos-and-frontend:
+    name: Frontend & macOS Build
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install dependencies, typecheck, and test
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+
+      - name: Build macOS app bundle (regression check)
+        run: npm run build:app
+
+  windows:
+    name: Windows Rust Tests & NSIS Build
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust build cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: windows/src-tauri
+
+      - name: Install dependencies and build shared UI
+        shell: pwsh
+        run: |
+          npm ci
+          npm run build:ui
+          npm run build:mobile
+
+      - name: Run Windows Rust tests
+        shell: pwsh
+        working-directory: windows/src-tauri
+        run: cargo test --all-targets
+
+      - name: Build Windows NSIS installer and report size
+        shell: pwsh
+        working-directory: windows
+        run: |
+          npx --yes @tauri-apps/cli@^2.5.0 build --bundles nsis
+          $exe = Get-ChildItem -Path "src-tauri/target/release/bundle/nsis" -Filter "*-setup.exe" | Select-Object -First 1
+          if ($exe) {
+            $mb = [math]::Round($exe.Length / 1MB, 2)
+            Write-Host "Built NSIS installer: $($exe.Name) ($mb MB)"
+          }
