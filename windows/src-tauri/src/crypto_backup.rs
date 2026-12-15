@@ -324,7 +324,8 @@ pub fn encrypt_backup_payload(
   payload: &BackupPayload,
   passphrase: &str,
 ) -> Result<BackupEnvelope, String> {
-  if passphrase.trim().len() < 4 {
+  let clean_pass = passphrase.trim();
+  if clean_pass.len() < 4 {
     return Err("加密口令至少需要 4 位字符".to_string());
   }
   let plain = serde_json::to_vec(payload).map_err(|e| format!("序列化失败: {e}"))?;
@@ -334,7 +335,7 @@ pub fn encrypt_backup_payload(
   rand::thread_rng().fill_bytes(&mut iv);
 
   let mut key = [0u8; 32];
-  let _ = pbkdf2::<Hmac<Sha256>>(passphrase.as_bytes(), &salt, PBKDF2_ITERATIONS, &mut key);
+  let _ = pbkdf2::<Hmac<Sha256>>(clean_pass.as_bytes(), &salt, PBKDF2_ITERATIONS, &mut key);
   let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| "初始化加密器失败".to_string())?;
   let sealed = cipher
     .encrypt(Nonce::from_slice(&iv), plain.as_ref())
@@ -351,27 +352,36 @@ pub fn encrypt_backup_payload(
   Ok(BackupEnvelope {
     format: BACKUP_FORMAT.into(),
     version: 1,
-    kdf: "PBKDF2-HMAC-SHA256".into(),
+    kdf: "pbkdf2-sha256".into(),
     iterations: PBKDF2_ITERATIONS,
     cipher: "AES-256-GCM".into(),
     salt: B64.encode(salt),
     iv: B64.encode(iv),
     tag: B64.encode(tag),
     ciphertext: B64.encode(ct),
-    created_at_ms: now_ms(),
+    exported_at_ms: if payload.exported_at_ms > 0 {
+      payload.exported_at_ms
+    } else {
+      now_ms()
+    },
     summary: BackupSummary {
       account_count: payload.accounts.len(),
       cookie_account_count,
       group_count: payload.group_chats.len(),
       skill_count: payload.skills.len(),
-      plugin_count: payload.plugins.len(),
+      plugin_count: payload.plugins.iter().filter(|p| !p.builtin).count(),
     },
   })
 }
 
 pub fn decrypt_backup_envelope(raw: &[u8], passphrase: &str) -> Result<BackupPayload, String> {
+  let clean_pass = passphrase.trim();
+  if clean_pass.len() < 4 {
+    return Err("请输入至少 4 位解密口令".to_string());
+  }
+  let stripped = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(raw);
   let env: BackupEnvelope =
-    serde_json::from_slice(raw).map_err(|_| "备份文件格式无效".to_string())?;
+    serde_json::from_slice(stripped).map_err(|_| "备份文件格式无效".to_string())?;
   if env.format != BACKUP_FORMAT {
     return Err("不支持的备份文件格式".to_string());
   }
@@ -384,16 +394,30 @@ pub fn decrypt_backup_envelope(raw: &[u8], passphrase: &str) -> Result<BackupPay
   if iv.len() != 12 || tag.len() != 16 {
     return Err("备份加密头无效".to_string());
   }
-  let mut key = [0u8; 32];
-  let _ = pbkdf2::<Hmac<Sha256>>(passphrase.as_bytes(), &salt, env.iterations.max(10_000), &mut key);
-  let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| "解密初始化失败".to_string())?;
   let mut combined = Vec::with_capacity(ct.len() + tag.len());
   combined.extend_from_slice(&ct);
   combined.extend_from_slice(&tag);
-  let plain = cipher
-    .decrypt(Nonce::from_slice(&iv), combined.as_ref())
+  let iters = env.iterations.max(10_000);
+
+  let try_decrypt = |pw: &str| -> Result<Vec<u8>, ()> {
+    let mut key = [0u8; 32];
+    let _ = pbkdf2::<Hmac<Sha256>>(pw.as_bytes(), &salt, iters, &mut key);
+    let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| ())?;
+    cipher
+      .decrypt(Nonce::from_slice(&iv), combined.as_ref())
+      .map_err(|_| ())
+  };
+
+  let plain = try_decrypt(clean_pass)
+    .or_else(|_| {
+      if clean_pass != passphrase {
+        try_decrypt(passphrase)
+      } else {
+        Err(())
+      }
+    })
     .map_err(|_| "口令错误或备份文件已损坏".to_string())?;
-  serde_json::from_slice::<BackupPayload>(&plain).map_err(|_| "解密后内容解析失败".to_string())
+  serde_json::from_slice::<BackupPayload>(&plain).map_err(|e| format!("解密后内容解析失败: {e}"))
 }
 
 pub async fn test_proxy_connection(raw_proxy: &str) -> ProxyTestResult {
@@ -553,4 +577,78 @@ pub async fn pull_encrypted_webdav(
   }
   let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
   decrypt_backup_envelope(&bytes, passphrase)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use std::collections::HashMap;
+
+  fn sample_payload() -> BackupPayload {
+    BackupPayload {
+      version: 1,
+      exported_at_ms: 1_765_000_000_000,
+      accounts: vec![],
+      account_cookies: HashMap::new(),
+      group_chats: vec![],
+      external_agents: vec![],
+      skills: vec![],
+      plugins: vec![],
+      site_adapter_overrides: vec![],
+    }
+  }
+
+  #[test]
+  fn decrypts_macos_envelope_without_version_cipher_or_created_at() {
+    let env = encrypt_backup_payload(&sample_payload(), "  pass1234  ").expect("encrypt");
+    // Simulate exact macOS / TypeScript envelope JSON (no version/cipher, uses exportedAtMs)
+    let macos_json = serde_json::json!({
+      "format": "muse-switcher-backup-v1",
+      "kdf": "pbkdf2-sha256",
+      "iterations": env.iterations,
+      "salt": env.salt,
+      "iv": env.iv,
+      "tag": env.tag,
+      "ciphertext": env.ciphertext,
+      "exportedAtMs": env.exported_at_ms,
+      "summary": {
+        "accountCount": 0,
+        "cookieAccountCount": 0,
+        "groupCount": 0,
+        "skillCount": 0,
+        "pluginCount": 0
+      }
+    });
+    let mut raw = vec![0xEF, 0xBB, 0xBF];
+    raw.extend_from_slice(serde_json::to_string(&macos_json).unwrap().as_bytes());
+    let decoded = decrypt_backup_envelope(&raw, "pass1234").expect("decrypt macos backup");
+    assert_eq!(decoded.exported_at_ms, 1_765_000_000_000);
+  }
+
+  #[test]
+  fn decrypts_legacy_windows_envelope_with_created_at_ms() {
+    let env = encrypt_backup_payload(&sample_payload(), "win-secret").expect("encrypt");
+    let legacy_win_json = serde_json::json!({
+      "format": "muse-switcher-backup-v1",
+      "version": 1,
+      "kdf": "PBKDF2-HMAC-SHA256",
+      "iterations": env.iterations,
+      "cipher": "AES-256-GCM",
+      "salt": env.salt,
+      "iv": env.iv,
+      "tag": env.tag,
+      "ciphertext": env.ciphertext,
+      "createdAtMs": env.exported_at_ms,
+      "summary": {
+        "accountCount": 0,
+        "cookieAccountCount": 0,
+        "groupCount": 0,
+        "skillCount": 0,
+        "pluginCount": 0
+      }
+    });
+    let raw = serde_json::to_vec(&legacy_win_json).unwrap();
+    let decoded = decrypt_backup_envelope(&raw, "win-secret").expect("decrypt legacy win backup");
+    assert_eq!(decoded.version, 1);
+  }
 }

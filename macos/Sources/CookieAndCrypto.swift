@@ -562,6 +562,61 @@ struct EncryptedBackupEnvelope: Codable {
   var ciphertext: String
   var exportedAtMs: Int64
   var summary: Summary
+
+  enum CodingKeys: String, CodingKey {
+    case format, kdf, iterations, salt, iv, tag, ciphertext, exportedAtMs, createdAtMs, summary
+  }
+
+  init(
+    format: String,
+    kdf: String,
+    iterations: Int,
+    salt: String,
+    iv: String,
+    tag: String,
+    ciphertext: String,
+    exportedAtMs: Int64,
+    summary: Summary
+  ) {
+    self.format = format
+    self.kdf = kdf
+    self.iterations = iterations
+    self.salt = salt
+    self.iv = iv
+    self.tag = tag
+    self.ciphertext = ciphertext
+    self.exportedAtMs = exportedAtMs
+    self.summary = summary
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    format = try c.decode(String.self, forKey: .format)
+    kdf = (try? c.decode(String.self, forKey: .kdf)) ?? "pbkdf2-sha256"
+    iterations = (try? c.decode(Int.self, forKey: .iterations)) ?? 120_000
+    salt = try c.decode(String.self, forKey: .salt)
+    iv = try c.decode(String.self, forKey: .iv)
+    tag = try c.decode(String.self, forKey: .tag)
+    ciphertext = try c.decode(String.self, forKey: .ciphertext)
+    exportedAtMs = (try? c.decode(Int64.self, forKey: .exportedAtMs))
+      ?? (try? c.decode(Int64.self, forKey: .createdAtMs))
+      ?? nowMs()
+    summary = (try? c.decode(Summary.self, forKey: .summary))
+      ?? Summary(accountCount: 0, cookieAccountCount: 0, groupCount: 0, skillCount: 0, pluginCount: 0)
+  }
+
+  func encode(to encoder: Encoder) throws {
+    var c = encoder.container(keyedBy: CodingKeys.self)
+    try c.encode(format, forKey: .format)
+    try c.encode(kdf, forKey: .kdf)
+    try c.encode(iterations, forKey: .iterations)
+    try c.encode(salt, forKey: .salt)
+    try c.encode(iv, forKey: .iv)
+    try c.encode(tag, forKey: .tag)
+    try c.encode(ciphertext, forKey: .ciphertext)
+    try c.encode(exportedAtMs, forKey: .exportedAtMs)
+    try c.encode(summary, forKey: .summary)
+  }
 }
 
 private func pbkdf2Sha256(password: String, salt: Data, iterations: Int) throws -> SymmetricKey {
