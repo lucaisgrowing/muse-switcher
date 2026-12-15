@@ -3,6 +3,19 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <script>
+    (function () {
+      try {
+        var params = new URLSearchParams(location.search);
+        var v = params.get("v");
+        if (v === "1") { sessionStorage.setItem("ms_site_v", "1"); return; }
+        if (v === "2") { sessionStorage.setItem("ms_site_v", "2"); location.replace("./v2/" + location.hash); return; }
+        if (sessionStorage.getItem("ms_site_v") === "1") return;
+        var isWin = (navigator.userAgentData && navigator.userAgentData.platform === "Windows") || /Windows|Win32|Win64/i.test(navigator.userAgent || "");
+        if (isWin) location.replace("./v2/" + location.hash);
+      } catch (_) {}
+    })();
+  </script>
   <meta name="google-site-verification" content="a18g4CIbBMvACPnMSNbiMg5_VfHyQmsDq9dES4-oIf8" />
   <title>Muse Switcher — Native macOS &amp; Windows Multi-Account Client for Meta Muse (muse.ai)</title>
   <meta name="description" content="Muse Switcher is an ultra-light native macOS 14+ (~3.4 MB) &amp; Windows 10/11 (~4 MB) client for Meta Muse (muse.ai) featuring OS-level multi-account isolation, instant switching, per-account proxy, quota handoff, and built-in Muse Relay mobile companion with real chat history sync, AES-256-GCM E2EE 4G/5G relay &amp; 1-click self-check diagnostics." />

@@ -122,12 +122,32 @@
               <div class="iso-core-sub" id="iso-badge-text">UUID-01 · 零串号</div>
             </div>
 
-            <svg class="iso-svg" viewBox="0 0 600 76" preserveAspectRatio="none" aria-hidden="true">
-              <path class="iso-pipe-base" d="M 300 0 L 300 28 Q 300 38 290 38 L 110 38 Q 100 38 100 48 L 100 76" />
-              <path class="iso-pipe-base" d="M 300 0 L 300 76" />
-              <path class="iso-pipe-base" d="M 300 0 L 300 28 Q 300 38 310 38 L 490 38 Q 500 38 500 48 L 500 76" />
-              <path class="iso-pipe-active" id="iso-active-pipe" d="M 300 0 L 300 28 Q 300 38 290 38 L 110 38 Q 100 38 100 48 L 100 76" />
-            </svg>
+            <div class="iso-flow">
+              <div class="iso-hub"><span class="iso-hub-dot"></span><span>独立沙箱路由分发</span></div>
+              <svg class="iso-svg" viewBox="0 0 600 64" preserveAspectRatio="none" aria-hidden="true">
+                <path class="iso-pipe-base" d="M 300 0 L 300 22 Q 300 32 290 32 L 106 32 Q 96 32 96 42 L 96 64" />
+                <path class="iso-pipe-base" d="M 300 0 L 300 64" />
+                <path class="iso-pipe-base" d="M 300 0 L 300 22 Q 300 32 310 32 L 494 32 Q 504 32 504 42 L 504 64" />
+                <path class="iso-pipe-active" id="iso-active-pipe" d="M 300 0 L 300 22 Q 300 32 290 32 L 106 32 Q 96 32 96 42 L 96 64" />
+              </svg>
+              <div class="iso-nodes" role="tablist" aria-label="隔离容器节点">
+                <button type="button" class="iso-node is-active" data-iso="a">
+                  <span class="iso-node-id">UUID-01</span>
+                  <span class="iso-node-name">主力账号</span>
+                  <span class="iso-node-tag">直连 · 活跃</span>
+                </button>
+                <button type="button" class="iso-node" data-iso="b">
+                  <span class="iso-node-id">UUID-02</span>
+                  <span class="iso-node-name">调研副号</span>
+                  <span class="iso-node-tag">SOCKS5 · 分屏</span>
+                </button>
+                <button type="button" class="iso-node" data-iso="c">
+                  <span class="iso-node-id">UUID-03</span>
+                  <span class="iso-node-name">备用小号</span>
+                  <span class="iso-node-tag">HTTP · 休眠</span>
+                </button>
+              </div>
+            </div>
 
             <dl class="iso-detail-grid">
               <div class="iso-kv">
@@ -475,36 +495,38 @@
         store: "UUID-01 (独立 Cookie / IndexedDB)",
         proxy: "直连 · Asia/Shanghai",
         state: "前台活跃 · 快捷键 ⌘1 / Ctrl+1",
-        path: "M 300 0 L 300 28 Q 300 38 290 38 L 110 38 Q 100 38 100 48 L 100 76"
+        path: "M 300 0 L 300 22 Q 300 32 290 32 L 106 32 Q 96 32 96 42 L 96 64"
       },
       b: {
         badge: "UUID-02 · 独立代理",
         store: "UUID-02 (独立 Cookie / IndexedDB)",
         proxy: "SOCKS5 :7890 · America/Los_Angeles",
         state: "分屏对照 · 快捷键 ⌘2 / Ctrl+2",
-        path: "M 300 0 L 300 76"
+        path: "M 300 0 L 300 64"
       },
       c: {
         badge: "UUID-03 · 自动休眠",
         store: "UUID-03 (独立 Cookie / IndexedDB)",
         proxy: "HTTP :8080 · Asia/Tokyo",
         state: "闲置回收 · 点击瞬时唤醒",
-        path: "M 300 0 L 300 28 Q 300 38 310 38 L 490 38 Q 500 38 500 48 L 500 76"
+        path: "M 300 0 L 300 22 Q 300 32 310 32 L 494 32 Q 504 32 504 42 L 504 64"
       }
     };
 
-    document.querySelectorAll(".iso-tab").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll(".iso-tab").forEach((t) => t.setAttribute("aria-selected", "false"));
-        btn.setAttribute("aria-selected", "true");
-        const d = ISO[btn.dataset.iso];
-        if (!d) return;
-        document.getElementById("iso-badge-text").textContent = d.badge;
-        document.getElementById("iso-store").textContent = d.store;
-        document.getElementById("iso-proxy").textContent = d.proxy;
-        document.getElementById("iso-state").textContent = d.state;
-        document.getElementById("iso-active-pipe").setAttribute("d", d.path);
-      });
+    const selectIso = (key) => {
+      const d = ISO[key];
+      if (!d) return;
+      document.querySelectorAll(".iso-tab").forEach((t) => t.setAttribute("aria-selected", t.dataset.iso === key ? "true" : "false"));
+      document.querySelectorAll(".iso-node").forEach((n) => n.classList.toggle("is-active", n.dataset.iso === key));
+      document.getElementById("iso-badge-text").textContent = d.badge;
+      document.getElementById("iso-store").textContent = d.store;
+      document.getElementById("iso-proxy").textContent = d.proxy;
+      document.getElementById("iso-state").textContent = d.state;
+      document.getElementById("iso-active-pipe").setAttribute("d", d.path);
+    };
+
+    document.querySelectorAll(".iso-tab, .iso-node").forEach((btn) => {
+      btn.addEventListener("click", () => selectIso(btn.dataset.iso));
     });
 
     const PHONE_MOCK = {
