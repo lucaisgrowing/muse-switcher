@@ -17,7 +17,8 @@
     "shortDescription": "Meta Muse 多账号隔离切换器与多账号群聊桌面客户端",
     "targets": ["nsis"],
     "resources": {
-      "../../dist-mobile/**/*": "mobile/"
+      "../../dist-mobile/**/*": "mobile/",
+      "../../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md"
     },
     "windows": {
       "nsis": {

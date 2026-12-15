@@ -39,8 +39,15 @@ jobs:
         shell: pwsh
         run: |
           npm ci
+          npm run typecheck
+          npm test
           npm run build:ui
           npm run build:mobile
+
+      - name: Test Windows Rust backend
+        shell: pwsh
+        working-directory: windows/src-tauri
+        run: cargo test --all-targets
 
       - name: Build Windows NSIS installer
         shell: pwsh

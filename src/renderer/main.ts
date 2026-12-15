@@ -12,7 +12,10 @@ import type {
   ManagerSnapshot,
   MemberKey,
   MemberKind,
+  AccountProxyHealthResult,
   MuseAccountRecord,
+  ProxyPool,
+  ProxyPoolNodeTestResult,
   ScheduledTaskItem,
   SharedCapabilityItem,
   SkillScope,
@@ -233,6 +236,53 @@ let selectedAutoChannels: MemberKind[] = [];
 let groupDraftInput = "";
 let syncPassphrase = "";
 
+interface ProxyPoolDraft {
+  id: string;
+  name: string;
+  proxiesText: string;
+  timezone: string;
+  accountIds: string[];
+  dynamicRotating: boolean;
+}
+
+let proxyPoolEditorOpen = false;
+let proxyPoolDraft: ProxyPoolDraft | null = null;
+let proxyPoolTestResults: ProxyPoolNodeTestResult[] = [];
+let proxyPoolBusy = "";
+let proxyHealthResults: AccountProxyHealthResult[] = [];
+
+function emptyProxyPoolDraft(): ProxyPoolDraft {
+  return {
+    id: "",
+    name: "",
+    proxiesText: "",
+    timezone: "",
+    accountIds: [],
+    dynamicRotating: false,
+  };
+}
+
+function proxyPoolById(poolId?: string | null): ProxyPool | undefined {
+  return (snapshot?.proxyPools || []).find((pool) => pool.id === poolId);
+}
+
+function accountProxyBadge(acc: MuseAccountRecord): string {
+  const pool = proxyPoolById(acc.proxyPoolId);
+  if (pool) {
+    const nodeLabel = acc.proxyPoolNodeId
+      ? bi("固定节点", "Pinned node")
+      : pool.dynamicRotating
+        ? bi("动态轮换", "Rotating")
+        : bi("自动分配", "Auto-assign");
+    const label = bi(`代理池 · ${esc(pool.name)}`, `Proxy Pool · ${esc(pool.name)}`);
+    return `<span class="badge muted" title="${esc(pool.name)} · ${nodeLabel}">${label}</span>`;
+  }
+  if (acc.proxyUrl) {
+    return `<span class="badge muted" title="${esc(acc.proxyUrl)}">${bi("独立代理", "Custom Proxy")}</span>`;
+  }
+  return "";
+}
+
 const AVATAR_GRADIENTS = [
   "linear-gradient(135deg, #0058d6, #2589ff)",
   "linear-gradient(135deg, #0284c7, #06b6d4)",
@@ -260,6 +310,9 @@ type ModalState =
       note: string;
       tags: string;
       proxyUrl: string;
+      proxyMode: "system" | "single" | "pool";
+      proxyPoolId: string;
+      proxyPoolNodeId: string;
       timezone: string;
       cookieText: string;
       proxyTestMsg: string;
@@ -965,7 +1018,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
 
       <div class="acc-meta-row">
         ${acc.authState !== "logged_out" ? `<span class="badge ${expiry.tone}">${esc(expiry.text)}</span>` : `<span class="badge danger">未登录</span>`}
-        ${acc.proxyUrl ? `<span class="badge muted" title="${esc(acc.proxyUrl)}">独立代理</span>` : ""}
+        ${accountProxyBadge(acc)}
         ${botState === "working" ? `<span class="badge">工作中</span>` : botState === "needs_auth" ? `<span class="badge warn">待授权</span>` : isWarm ? `<span class="badge ok">在线</span>` : ""}
         ${isSyncing ? `<span class="badge muted">同步中</span>` : ""}
         ${(acc.tags || []).map((t) => `<span class="acc-tag-pill">${esc(t)}</span>`).join("")}
@@ -1288,7 +1341,7 @@ function renderAccountsStage(): string {
           ${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" draggable="false" />` : esc(initial)}
         </div>
         <span class="subbar-title">${esc(acc.alias)}</span>
-        ${acc.proxyUrl ? `<span class="badge muted">${esc(acc.proxyUrl)}</span>` : ""}
+        ${accountProxyBadge(acc)}
         <div class="spacer"></div>
         ${
           hasMultipleAccounts
@@ -1785,7 +1838,7 @@ function renderSyncStage(): string {
           <div class="canvas-header">
             <div>
               <h1>加密备份与云同步</h1>
-              <p>所有账号 Cookie、代理配置、群聊记录与 Skill/插件均采用本地 AES-256-GCM 端到端加密。</p>
+              <p>${bi("账号 Cookie、群聊记录与 Skill/插件均采用本地 AES-256-GCM 端到端加密；代理池与代理凭据默认不进入备份，可在下方显式开启。", "Account cookies, group chats, skills and plugins are encrypted locally with AES-256-GCM. Proxy pools and proxy credentials stay out of backups unless you explicitly opt in below.")}</p>
             </div>
           </div>
           ${noticeHtml}
@@ -1796,6 +1849,13 @@ function renderSyncStage(): string {
             <div class="field">
               <label>加密 / 解密口令（至少 4 位）</label>
               <input id="sync-passphrase" class="input" type="password" placeholder="输入自定义口令…" value="${esc(syncPassphrase)}" />
+            </div>
+            <div class="toggle-row">
+              <div>
+                <strong>${bi("备份 / WebDAV 同步包含代理池与代理凭据", "Include proxy pools & credentials in backup / WebDAV sync")}</strong>
+                <small>${bi("默认关闭。开启后，代理池、账号代理绑定与代理凭据会进入加密备份；请妥善保管口令。", "Off by default. When on, proxy pools, account proxy bindings and proxy credentials are included in the encrypted backup — keep your passphrase safe.")}</small>
+              </div>
+              <input type="checkbox" class="switch" id="set-include-proxy-sync" ${snapshot.settings.includeProxyInSync ? "checked" : ""} />
             </div>
             <div class="field-row">
               <button class="btn primary" id="btn-export-backup">${ICO.download} 导出加密备份</button>
@@ -1840,6 +1900,141 @@ function renderSyncStage(): string {
       </div>
     </main>
   `;
+}
+
+
+function renderProxyPoolPanel(): string {
+  if (!snapshot) return "";
+  if (!isWinPlatform()) {
+    return `
+      <div class="panel-card">
+        <div class="panel-card-title">${bi("代理池", "Proxy Pools")}</div>
+        <div class="panel-card-desc">${bi("代理池当前仅在 Windows 版提供；macOS 仍可使用账号独立代理。", "Proxy pools are currently available on Windows only; macOS keeps per-account custom proxies.")}</div>
+      </div>`;
+  }
+  const pools = snapshot.proxyPools || [];
+  const draft = proxyPoolDraft;
+
+  const poolCards = pools.length
+    ? pools
+        .map((pool) => {
+          const bound = snapshot!.accounts.filter((account) => account.proxyPoolId === pool.id);
+          return `
+            <div class="proxy-pool-card">
+              <div style="min-width:0;flex:1">
+                <div class="field-row" style="flex-wrap:wrap">
+                  <strong>${esc(pool.name)}</strong>
+                  <span class="badge muted">${bi(`${pool.proxies.length} 手动节点`, `${pool.proxies.length} manual node(s)`)}</span>
+                  <span class="badge muted">${bi(`${bound.length} 个账号`, `${bound.length} account(s)`)}</span>
+                  ${pool.dynamicRotating ? `<span class="badge">${bi("动态轮换", "Rotating")}</span>` : ""}
+                </div>
+                <div class="hint-text">
+                  ${pool.timezone ? `${bi("时区", "Timezone")} ${esc(pool.timezone)} · ` : ""}${bound.length ? `${bi("绑定：", "Bound: ")}${esc(bound.map((a) => a.alias).join(bi("、", ", ")))}` : bi("尚未绑定账号", "No accounts bound yet")}
+                </div>
+              </div>
+              <div class="field-row">
+                <button class="btn sm" data-edit-proxy-pool="${esc(pool.id)}">${bi("编辑", "Edit")}</button>
+                <button class="btn sm danger" data-delete-proxy-pool="${esc(pool.id)}">${bi("删除", "Delete")}</button>
+              </div>
+            </div>`;
+        })
+        .join("")
+    : `<div class="hint-text">${bi("尚未创建代理池。可添加手动 HTTP / HTTPS / SOCKS5 节点（含鉴权、端口范围与动态模板），再绑定到多个账号。", "No proxy pools yet. Add manual HTTP / HTTPS / SOCKS5 nodes (auth, port ranges and dynamic templates supported), then bind them to accounts.")}</div>`;
+
+  let editorHtml = "";
+  if (proxyPoolEditorOpen && draft) {
+    editorHtml = `
+      <div class="proxy-pool-editor">
+        <div class="panel-card-title">${draft.id ? bi("编辑代理池", "Edit Proxy Pool") : bi("新建代理池", "New Proxy Pool")}</div>
+        <div class="field-row">
+          <div class="field" style="flex:2">
+            <label>${bi("代理池名称", "Pool Name")}</label>
+            <input id="pp-name" class="input" placeholder="${bi("例如：美国住宅 / 备用出口", "e.g. US Residential / Backup Exit")}" value="${esc(draft.name)}" />
+          </div>
+          <div class="field" style="flex:1">
+            <label>${bi("池时区（选填）", "Pool Timezone (optional)")}</label>
+            <input id="pp-timezone" class="input" placeholder="America/Los_Angeles" value="${esc(draft.timezone)}" />
+          </div>
+        </div>
+        <div class="field">
+          <label>${bi("手动节点（每行一条；支持 HTTP / HTTPS / SOCKS5、鉴权、端口范围与动态模板）", "Manual Nodes (one per line; HTTP / HTTPS / SOCKS5, auth, port ranges, dynamic templates)")}</label>
+          <textarea id="pp-proxies" class="textarea mono" rows="5" placeholder="socks5://user:pass@host:1080&#10;http://127.0.0.1:17891-17895&#10;socks5://u-{session}-{account}:pass@proxy.example.com:1000">${esc(draft.proxiesText)}</textarea>
+          <div class="hint-text">${bi("模板变量：{account}、{session}、{rand}、{provider}、{uuid}、{short_uuid}、{alias}。端口范围最多展开 101 个端口。", "Template variables: {account}, {session}, {rand}, {provider}, {uuid}, {short_uuid}, {alias}. A port range expands to at most 101 ports.")}</div>
+        </div>
+        ${
+          proxyPoolTestResults.length
+            ? `<div class="proxy-test-list">${proxyPoolTestResults
+                .map(
+                  (result) => `
+                    <div class="proxy-test-row">
+                      <span class="badge ${result.ok ? "ok" : "danger"}">${result.ok ? `${result.latencyMs}ms` : bi("失败", "Failed")}</span>
+                      <span style="min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(result.message)}">${esc(result.proxy)}</span>
+                    </div>`
+                )
+                .join("")}</div>`
+            : ""
+        }
+        <div class="field">
+          <label>${bi("绑定账号（多选；保存后未勾选的原绑定账号会被解绑）", "Bound Accounts (multi-select; previously bound accounts left unchecked are unbound on save)")}</label>
+          <div class="member-check-list">
+            ${snapshot.accounts
+              .map(
+                (account) => `
+                  <label class="member-check-item">
+                    <input type="checkbox" data-pp-account="${esc(account.id)}" ${draft.accountIds.includes(account.id) ? "checked" : ""} />
+                    <span>${esc(account.alias)}</span>
+                    ${account.proxyPoolId && account.proxyPoolId !== draft.id ? `<small>${bi(`当前在「${esc(proxyPoolById(account.proxyPoolId)?.name || "其他代理池")}」`, `Currently in "${esc(proxyPoolById(account.proxyPoolId)?.name || "another pool")}"`)}</small>` : ""}
+                  </label>`
+              )
+              .join("") || `<div class="hint-text">${bi("暂无账号。", "No accounts yet.")}</div>`}
+          </div>
+        </div>
+        <div class="toggle-row">
+          <div><strong>${bi("动态住宅轮换", "Dynamic Rotation")}</strong><small>${bi("每次新连接轮换节点顺序；已建立的 WebSocket 不会中途迁移。", "Rotate node order for each new connection; established WebSockets are not migrated mid-flight.")}</small></div>
+          <input type="checkbox" class="switch" id="pp-dynamic" ${draft.dynamicRotating ? "checked" : ""} />
+        </div>
+        <div class="field-row" style="flex-wrap:wrap">
+          <button class="btn" id="btn-pp-test" ${proxyPoolBusy ? "disabled" : ""}>${proxyPoolBusy === "test" ? bi("测速中…", "Testing…") : bi("测试全部节点", "Test All Nodes")}</button>
+          <div class="spacer"></div>
+          <button class="btn" id="btn-pp-cancel">${bi("取消", "Cancel")}</button>
+          <button class="btn primary" id="btn-pp-save" ${proxyPoolBusy ? "disabled" : ""}>${proxyPoolBusy === "save" ? bi("保存中…", "Saving…") : bi("保存代理池", "Save Pool")}</button>
+        </div>
+      </div>`;
+  }
+
+  const healthHtml = proxyHealthResults.length
+    ? `<div class="proxy-health-list">${proxyHealthResults
+        .map((result) => {
+          const account = snapshot!.accounts.find((item) => item.id === result.accountId);
+          return `
+            <div class="proxy-test-row">
+              <span class="badge ${result.ok ? "ok" : "danger"}">${result.configured ? (result.ok ? bi("可用", "Available") : bi("异常", "Error")) : bi("系统网络", "System Network")}</span>
+              <span style="min-width:0;flex:1">
+                <strong>${esc(account?.alias || result.accountId)}</strong>
+                <small style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(result.message)}">${esc(result.message)}</small>
+              </span>
+              ${result.latencyMs !== null ? `<span class="hint-text">${result.latencyMs}ms</span>` : ""}
+            </div>`;
+        })
+        .join("")}</div>`
+    : "";
+
+  return `
+    <div class="panel-card">
+      <div class="panel-card-head">
+        <div>
+          <div class="panel-card-title">${bi("代理池", "Proxy Pools")}</div>
+          <div class="panel-card-desc">${bi("多账号共享手动 HTTP / HTTPS / SOCKS5 节点池，支持固定节点、自动分配、动态模板、节点测速与故障切换；池内全部节点失败时阻止直连，不会静默改走系统网络。", "Share manual HTTP / HTTPS / SOCKS5 node pools across accounts, with pinned or auto-assigned nodes, dynamic templates, speed tests and failover. If every node in a pool fails, direct connection is blocked instead of silently falling back to the system network.")}</div>
+        </div>
+        <div class="field-row">
+          <button class="btn sm" id="btn-proxy-health" ${proxyPoolBusy ? "disabled" : ""}>${proxyPoolBusy === "health" ? bi("检查中…", "Checking…") : bi("账号代理健康检查", "Account Proxy Health Check")}</button>
+          <button class="btn sm primary" id="btn-new-proxy-pool">${bi("新建代理池", "New Proxy Pool")}</button>
+        </div>
+      </div>
+      <div class="proxy-pool-list">${poolCards}</div>
+      ${editorHtml}
+      ${healthHtml}
+    </div>`;
 }
 
 function renderSettingsStage(): string {
@@ -2038,6 +2233,8 @@ function renderSettingsStage(): string {
               </div>
             </div>
           </div>
+
+          ${renderProxyPoolPanel()}
 
           <div class="panel-card">
             <div class="panel-card-title">Muse 站点选择器适配器覆盖（高级）</div>
@@ -2414,52 +2611,100 @@ function renderModal(): string {
   }
 
   if (modal.kind === "account") {
+    const am = modal;
+    const selectedPool = proxyPoolById(am.proxyPoolId);
     return `
       <div class="${modalBackdropCls}" id="modal-backdrop">
         <div class="modal-box">
           <div class="modal-head">
-            <span>${modal.editingId ? "账号设置与 Cookie 导入" : "新增 Muse 账号"}</span>
+            <span>${am.editingId ? "账号设置与 Cookie 导入" : "新增 Muse 账号"}</span>
             <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
           </div>
           <div class="modal-body">
             <div class="field">
               <label>账号名称 / 备注名（留空则自动识别邮箱）</label>
-              <input id="m-acc-alias" class="input" placeholder="例如 Muse 主号 / work@gmail.com" value="${esc(modal.alias)}" />
+              <input id="m-acc-alias" class="input" placeholder="例如 Muse 主号 / work@gmail.com" value="${esc(am.alias)}" />
             </div>
-            ${modal.editingId ? `
+            ${am.editingId ? `
             <div class="field">
               <label>登录关联邮箱（修改后自动锁定，不会被 Muse 内绑定的收发信邮箱覆盖）</label>
-              <input id="m-acc-email" class="input" placeholder="留空则重新从 Meta 账户中心自动识别" value="${esc(modal.email)}" />
+              <input id="m-acc-email" class="input" placeholder="留空则重新从 Meta 账户中心自动识别" value="${esc(am.email)}" />
             </div>` : ""}
             <div class="field">
               <label>备注说明（选填）</label>
-              <input id="m-acc-note" class="input" placeholder="如：Plus 订阅 / 备用号" value="${esc(modal.note)}" />
+              <input id="m-acc-note" class="input" placeholder="如：Plus 订阅 / 备用号" value="${esc(am.note)}" />
             </div>
             <div class="field">
               <label>分组标签（选填，多个标签用逗号分隔）</label>
-              <input id="m-acc-tags" class="input" placeholder="例如：主力, 调研, 免费备用" value="${esc(modal.tags)}" />
+              <input id="m-acc-tags" class="input" placeholder="例如：主力, 调研, 免费备用" value="${esc(am.tags)}" />
             </div>
             <div class="field">
-              <label>独立代理（选填，支持 HTTP / SOCKS5，如 http://127.0.0.1:7890）</label>
-              <div class="field-row">
-                <input id="m-acc-proxy" class="input" placeholder="留空则跟随系统代理" value="${esc(modal.proxyUrl)}" />
-                <button class="btn sm" id="btn-test-proxy">测试连接</button>
-              </div>
-              ${modal.proxyTestMsg ? `<div class="hint-text">${esc(modal.proxyTestMsg)}</div>` : ""}
+              <label>${bi("账号网络出口", "Account Network Exit")}</label>
+              <select id="m-acc-proxy-mode" class="select">
+                <option value="system" ${am.proxyMode === "system" ? "selected" : ""}>${bi("系统网络", "System Network")}</option>
+                <option value="single" ${am.proxyMode === "single" ? "selected" : ""}>${bi("独立代理", "Custom Proxy")}</option>
+                <option value="pool" ${am.proxyMode === "pool" ? "selected" : ""} ${isWinPlatform() ? "" : "disabled"}>${bi("代理池", "Proxy Pool")}${isWinPlatform() ? "" : bi("（仅 Windows）", " (Windows only)")}</option>
+              </select>
             </div>
+            ${
+              am.proxyMode === "single"
+                ? `
+            <div class="field">
+              <label>${bi("独立代理（支持 HTTP / HTTPS / SOCKS5 与动态模板）", "Custom Proxy (HTTP / HTTPS / SOCKS5 and dynamic templates)")}</label>
+              <div class="field-row">
+                <input id="m-acc-proxy" class="input" placeholder="socks5://user-{session}:pass@host:1080" value="${esc(am.proxyUrl)}" />
+                <button class="btn sm" id="btn-test-proxy">${bi("测试连接", "Test Connection")}</button>
+              </div>
+              <div class="hint-text">${bi("模板变量：{account}、{session}、{rand}、{provider}、{uuid}、{short_uuid}、{alias}。", "Template variables: {account}, {session}, {rand}, {provider}, {uuid}, {short_uuid}, {alias}.")}</div>
+              ${am.proxyTestMsg ? `<div class="hint-text">${esc(am.proxyTestMsg)}</div>` : ""}
+            </div>`
+                : am.proxyMode === "pool" && isWinPlatform()
+                  ? `
+            <div class="field-row">
+              <div class="field" style="flex:1">
+                <label>${bi("选择代理池", "Proxy Pool")}</label>
+                <select id="m-acc-proxy-pool" class="select">
+                  <option value="">${bi("请选择代理池", "Select a proxy pool")}</option>
+                  ${(snapshot.proxyPools || []).map((pool) => `<option value="${esc(pool.id)}" ${am.proxyPoolId === pool.id ? "selected" : ""}>${esc(pool.name)}</option>`).join("")}
+                </select>
+              </div>
+              <div class="field" style="flex:1">
+                <label>${bi("节点分配", "Node Assignment")}</label>
+                <select id="m-acc-proxy-pool-node" class="select">
+                  <option value="">${bi("自动分配 / 故障切换", "Auto-assign / Failover")}</option>
+                  ${(selectedPool?.proxies || []).map((proxy) => `<option value="${esc(`manual:${proxy}`)}" ${am.proxyPoolNodeId === `manual:${proxy}` ? "selected" : ""}>${bi(`固定：${esc(proxy)}`, `Pinned: ${esc(proxy)}`)}</option>`).join("")}
+                </select>
+              </div>
+            </div>
+            <div class="field-row">
+              <button class="btn sm" id="btn-test-proxy">${bi("测试代理池", "Test Proxy Pool")}</button>
+              ${am.proxyTestMsg ? `<span class="hint-text">${esc(am.proxyTestMsg)}</span>` : ""}
+            </div>
+            ${
+              selectedPool
+                ? `<div class="hint-text">${bi(`${esc(selectedPool!.name)}：${selectedPool!.proxies.length} 手动节点${selectedPool!.dynamicRotating ? " · 动态轮换" : ""}${selectedPool!.timezone ? ` · 时区 ${esc(selectedPool!.timezone)}` : ""}`, `${esc(selectedPool!.name)}: ${selectedPool!.proxies.length} manual node(s)${selectedPool!.dynamicRotating ? " · Rotating" : ""}${selectedPool!.timezone ? ` · Timezone ${esc(selectedPool!.timezone)}` : ""}`)}</div>`
+                : `<div class="hint-text">${bi("请先在设置页创建代理池。", "Create a proxy pool in Settings first.")}</div>`
+            }`
+                  : `<div class="hint-text">${bi("该账号跟随系统网络，不使用独立代理或代理池。", "This account follows the system network, without a custom proxy or proxy pool.")}</div>`
+            }
+            ${
+              am.editingId && isWinPlatform() && am.proxyMode !== "system"
+                ? `<div class="field-row"><button class="btn sm" id="btn-rotate-proxy-session">${bi("刷新代理会话 IP", "Refresh Proxy Session IP")}</button><span class="hint-text">${bi("适用于 {session} 动态住宅代理。", "For {session} dynamic residential proxies.")}</span></div>`
+                : ""
+            }
             <div class="field">
               <label>自定义时区（选填，如 America/Los_Angeles、Asia/Shanghai）</label>
-              <input id="m-acc-tz" class="input" placeholder="留空跟随系统时区" value="${esc(modal.timezone)}" />
+              <input id="m-acc-tz" class="input" placeholder="留空跟随系统时区" value="${esc(am.timezone)}" />
             </div>
             <div class="field">
               <label>导入 Cookie（可选，支持 JSON 数组 / Netscape cookies.txt / HTTP Cookie 请求头）</label>
-              <textarea id="m-acc-cookie" class="textarea mono" rows="4" placeholder="粘贴 muse.ai（及可选 meta.com）Cookie，系统自动过滤其他域名…">${esc(modal.cookieText)}</textarea>
+              <textarea id="m-acc-cookie" class="textarea mono" rows="4" placeholder="粘贴 muse.ai（及可选 meta.com）Cookie，系统自动过滤其他域名…">${esc(am.cookieText)}</textarea>
               <div class="hint-text">提示：同时包含 .muse.ai 与 .meta.com Cookie 时，可自动识别真实邮箱。</div>
             </div>
           </div>
           <div class="modal-foot">
             <button class="btn" id="btn-cancel-modal">取消</button>
-            <button class="btn primary" id="btn-submit-account">${modal.editingId ? "保存修改" : "创建并打开"}</button>
+            <button class="btn primary" id="btn-submit-account">${am.editingId ? "保存修改" : "创建并打开"}</button>
           </div>
         </div>
       </div>
@@ -3140,6 +3385,9 @@ function openAddAccountModal(): Promise<void> {
     note: "",
     tags: "",
     proxyUrl: "",
+    proxyMode: "system",
+    proxyPoolId: "",
+    proxyPoolNodeId: "",
     timezone: "",
     cookieText: "",
     proxyTestMsg: "",
@@ -3614,6 +3862,10 @@ function bindEvents(): void {
         note: acc.note,
         tags: (acc.tags || []).join(", "),
         proxyUrl: acc.proxyUrl || "",
+        // Proxy pools are Windows-only; macOS always edits the single-proxy fields.
+        proxyMode: isWinPlatform() && acc.proxyPoolId ? "pool" : acc.proxyUrl ? "single" : "system",
+        proxyPoolId: acc.proxyPoolId || "",
+        proxyPoolNodeId: acc.proxyPoolNodeId || "",
         timezone: acc.timezone || "",
         cookieText: "",
         proxyTestMsg: "",
@@ -4185,6 +4437,178 @@ function bindEvents(): void {
     void runAction(() => api.importLegacyChromeExport());
   });
 
+
+  document.getElementById("set-include-proxy-sync")?.addEventListener("change", (e) => {
+    void runAction(() =>
+      api.updateSettings({ includeProxyInSync: (e.target as HTMLInputElement).checked })
+    );
+  });
+
+  // Proxy-pool methods exist only in the Windows backend; every handler below
+  // is bound to Windows-only UI and re-checks the platform before calling.
+  const readProxyPoolDraftFromDom = (): ProxyPoolDraft | null => {
+    if (!proxyPoolDraft) return null;
+    const draft = proxyPoolDraft;
+    draft.name = (document.getElementById("pp-name") as HTMLInputElement)?.value || draft.name;
+    draft.timezone =
+      (document.getElementById("pp-timezone") as HTMLInputElement)?.value || "";
+    draft.proxiesText =
+      (document.getElementById("pp-proxies") as HTMLTextAreaElement)?.value || "";
+    draft.dynamicRotating =
+      (document.getElementById("pp-dynamic") as HTMLInputElement)?.checked ??
+      draft.dynamicRotating;
+    draft.accountIds = Array.from(
+      document.querySelectorAll<HTMLInputElement>("[data-pp-account]:checked")
+    ).map((input) => input.dataset.ppAccount!);
+    return draft;
+  };
+  const draftProxyLines = (draft: ProxyPoolDraft): string[] =>
+    draft.proxiesText
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+
+  document.getElementById("btn-new-proxy-pool")?.addEventListener("click", () => {
+    if (!isWinPlatform()) return;
+    proxyPoolDraft = emptyProxyPoolDraft();
+    proxyPoolTestResults = [];
+    proxyPoolEditorOpen = true;
+    render();
+  });
+  document.querySelectorAll<HTMLElement>("[data-edit-proxy-pool]").forEach((el) => {
+    el.onclick = () => {
+      if (!isWinPlatform()) return;
+      const pool = proxyPoolById(el.dataset.editProxyPool);
+      if (!pool || !snapshot) return;
+      proxyPoolDraft = {
+        id: pool.id,
+        name: pool.name,
+        proxiesText: pool.proxies.join("\n"),
+        timezone: pool.timezone || "",
+        accountIds: snapshot.accounts
+          .filter((account) => account.proxyPoolId === pool.id)
+          .map((account) => account.id),
+        dynamicRotating: pool.dynamicRotating,
+      };
+      proxyPoolTestResults = [];
+      proxyPoolEditorOpen = true;
+      render();
+    };
+  });
+  document.querySelectorAll<HTMLElement>("[data-delete-proxy-pool]").forEach((el) => {
+    el.onclick = () => {
+      if (!isWinPlatform()) return;
+      const pool = proxyPoolById(el.dataset.deleteProxyPool);
+      if (
+        !pool ||
+        !confirm(
+          bi(
+            `确定删除代理池「${pool.name}」？绑定账号将解除绑定并改走系统网络。`,
+            `Delete proxy pool "${pool.name}"? Bound accounts will be unbound and use the system network.`
+          )
+        )
+      )
+        return;
+      void runAction(async () => {
+        await api.deleteProxyPool(pool.id);
+        if (proxyPoolDraft?.id === pool.id) {
+          proxyPoolDraft = null;
+          proxyPoolEditorOpen = false;
+        }
+      });
+    };
+  });
+  for (const id of ["pp-name", "pp-timezone", "pp-proxies"]) {
+    document.getElementById(id)?.addEventListener("input", () => {
+      readProxyPoolDraftFromDom();
+    });
+  }
+  document.getElementById("pp-dynamic")?.addEventListener("change", () => {
+    readProxyPoolDraftFromDom();
+  });
+  document.querySelectorAll<HTMLInputElement>("[data-pp-account]").forEach((input) => {
+    input.addEventListener("change", () => {
+      readProxyPoolDraftFromDom();
+    });
+  });
+  document.getElementById("btn-pp-test")?.addEventListener("click", () => {
+    if (!isWinPlatform()) return;
+    const draft = readProxyPoolDraftFromDom();
+    if (!draft) return;
+    proxyPoolBusy = "test";
+    render();
+    void runAction(async () => {
+      try {
+        proxyPoolTestResults = await api.testProxyPool({
+          proxies: draftProxyLines(draft),
+        });
+        const ok = proxyPoolTestResults.filter((result) => result.ok).length;
+        showToast(
+          bi(
+            `节点测速完成：${ok}/${proxyPoolTestResults.length} 可用`,
+            `Node test complete: ${ok}/${proxyPoolTestResults.length} available`
+          ),
+          ok === 0
+        );
+      } finally {
+        proxyPoolBusy = "";
+        render();
+      }
+    });
+  });
+  document.getElementById("btn-pp-cancel")?.addEventListener("click", () => {
+    proxyPoolDraft = null;
+    proxyPoolEditorOpen = false;
+    proxyPoolTestResults = [];
+    render();
+  });
+  document.getElementById("btn-pp-save")?.addEventListener("click", () => {
+    if (!isWinPlatform()) return;
+    const draft = readProxyPoolDraftFromDom();
+    if (!draft) return;
+    if (!draft.name.trim()) {
+      showToast(bi("请填写代理池名称", "Enter a proxy pool name"), true);
+      return;
+    }
+    if (!draftProxyLines(draft).length) {
+      showToast(bi("请至少填写一条手动节点", "Add at least one manual node"), true);
+      return;
+    }
+    proxyPoolBusy = "save";
+    render();
+    void runAction(async () => {
+      try {
+        await api.saveProxyPool({
+          id: draft.id || undefined,
+          name: draft.name.trim(),
+          proxies: draftProxyLines(draft),
+          timezone: draft.timezone.trim() || null,
+          accountIds: draft.accountIds,
+          dynamicRotating: draft.dynamicRotating,
+        });
+        proxyPoolDraft = null;
+        proxyPoolEditorOpen = false;
+        proxyPoolTestResults = [];
+      } finally {
+        proxyPoolBusy = "";
+        render();
+      }
+    });
+  });
+  document.getElementById("btn-proxy-health")?.addEventListener("click", () => {
+    if (!isWinPlatform()) return;
+    proxyPoolBusy = "health";
+    render();
+    void runAction(async () => {
+      try {
+        proxyHealthResults = await api.checkAccountsProxyHealth();
+      } finally {
+        proxyPoolBusy = "";
+        render();
+      }
+    });
+  });
+
   document.getElementById("set-auto-updates")?.addEventListener("change", (e) => {
     void runAction(() => api.updateSettings({ autoCheckUpdates: (e.target as HTMLInputElement).checked }));
   });
@@ -4433,51 +4857,140 @@ function bindEvents(): void {
 
   if (modal?.kind === "account") {
     const m = modal;
-    document.getElementById("btn-test-proxy")?.addEventListener("click", () => {
-      const proxy = (document.getElementById("m-acc-proxy") as HTMLInputElement)?.value || "";
+    const captureAccountModal = () => {
       m.alias = (document.getElementById("m-acc-alias") as HTMLInputElement)?.value || "";
       m.email = (document.getElementById("m-acc-email") as HTMLInputElement)?.value || m.email || "";
       m.note = (document.getElementById("m-acc-note") as HTMLInputElement)?.value || "";
       m.tags = (document.getElementById("m-acc-tags") as HTMLInputElement)?.value || "";
-      m.proxyUrl = proxy;
+      m.proxyMode =
+        ((document.getElementById("m-acc-proxy-mode") as HTMLSelectElement)?.value as
+          | "system"
+          | "single"
+          | "pool") || m.proxyMode;
+      m.proxyUrl = (document.getElementById("m-acc-proxy") as HTMLInputElement)?.value ?? m.proxyUrl;
+      m.proxyPoolId =
+        (document.getElementById("m-acc-proxy-pool") as HTMLSelectElement)?.value ?? m.proxyPoolId;
+      m.proxyPoolNodeId =
+        (document.getElementById("m-acc-proxy-pool-node") as HTMLSelectElement)?.value ??
+        m.proxyPoolNodeId;
       m.timezone = (document.getElementById("m-acc-tz") as HTMLInputElement)?.value || "";
       m.cookieText = (document.getElementById("m-acc-cookie") as HTMLTextAreaElement)?.value || "";
-      m.proxyTestMsg = "正在测速…";
+    };
+
+    document.getElementById("m-acc-proxy-mode")?.addEventListener("change", () => {
+      captureAccountModal();
+      if (m.proxyMode === "pool" && !m.proxyPoolId) {
+        m.proxyPoolId = snapshot?.proxyPools?.[0]?.id || "";
+        m.proxyPoolNodeId = "";
+      }
+      m.proxyTestMsg = "";
+      render();
+    });
+    document.getElementById("m-acc-proxy-pool")?.addEventListener("change", () => {
+      captureAccountModal();
+      m.proxyPoolNodeId = "";
+      m.proxyTestMsg = "";
+      render();
+    });
+    document.getElementById("btn-test-proxy")?.addEventListener("click", () => {
+      captureAccountModal();
+      m.proxyTestMsg = bi("正在测速…", "Testing latency…");
       render();
       void runAction(async () => {
-        const res = await api.testProxy(proxy);
-        m.proxyTestMsg = res.message;
+        if (m.proxyMode === "pool") {
+          if (!isWinPlatform()) {
+            throw new Error(bi("代理池仅在 Windows 版提供", "Proxy pools are available on Windows only"));
+          }
+          const pool = proxyPoolById(m.proxyPoolId);
+          if (!pool) throw new Error(bi("请先选择代理池", "Select a proxy pool first"));
+          const results = await api.testProxyPool({ proxies: pool.proxies });
+          const okResults = results.filter((result) => result.ok);
+          const best = okResults.length
+            ? Math.min(...okResults.map((result) => result.latencyMs))
+            : null;
+          m.proxyTestMsg = bi(
+            `代理池「${pool.name}」：${okResults.length}/${results.length} 节点可用${best !== null ? `，最快 ${best}ms` : ""}`,
+            `Proxy pool "${pool.name}": ${okResults.length}/${results.length} node(s) available${best !== null ? `, fastest ${best}ms` : ""}`
+          );
+        } else {
+          const res = await api.testProxy(m.proxyUrl);
+          m.proxyTestMsg = res.message;
+        }
+        render();
+      });
+    });
+    document.getElementById("btn-rotate-proxy-session")?.addEventListener("click", () => {
+      if (!m.editingId || !isWinPlatform()) return;
+      captureAccountModal();
+      void runAction(async () => {
+        await api.rotateAccountProxySession(m.editingId!);
+        m.proxyTestMsg = bi(
+          "已刷新代理会话 IP，账号页面已按新出口重开。",
+          "Proxy session IP refreshed; the account page reopened on the new exit."
+        );
         render();
       });
     });
 
     document.getElementById("btn-submit-account")?.addEventListener("click", () => {
-      const alias = (document.getElementById("m-acc-alias") as HTMLInputElement)?.value || "";
+      captureAccountModal();
       const emailEl = document.getElementById("m-acc-email") as HTMLInputElement | null;
-      const email = emailEl ? emailEl.value.trim() : undefined;
-      const note = (document.getElementById("m-acc-note") as HTMLInputElement)?.value || "";
-      const tagsRaw = (document.getElementById("m-acc-tags") as HTMLInputElement)?.value || "";
-      const tags = tagsRaw
+      const tags = m.tags
         .split(/[,，、;；]+/)
         .map((t) => t.trim())
         .filter(Boolean);
-      const proxyUrl = (document.getElementById("m-acc-proxy") as HTMLInputElement)?.value || "";
-      const timezone = (document.getElementById("m-acc-tz") as HTMLInputElement)?.value || "";
-      const cookieText = (document.getElementById("m-acc-cookie") as HTMLTextAreaElement)?.value || "";
+      if (m.proxyMode === "pool" && (!isWinPlatform() || !m.proxyPoolId)) {
+        showToast(
+          bi(
+            "请选择代理池，或先在设置页创建代理池",
+            "Select a proxy pool, or create one in Settings first"
+          ),
+          true
+        );
+        return;
+      }
+      // Pool binding fields are Windows-only; macOS sends just the single proxy.
+      const proxyPayload = isWinPlatform()
+        ? m.proxyMode === "pool"
+          ? {
+              proxyUrl: null,
+              proxyPoolId: m.proxyPoolId,
+              proxyPoolNodeId: m.proxyPoolNodeId || null,
+            }
+          : m.proxyMode === "single"
+            ? {
+                proxyUrl: m.proxyUrl || null,
+                proxyPoolId: null,
+                proxyPoolNodeId: null,
+              }
+            : {
+                proxyUrl: null,
+                proxyPoolId: null,
+                proxyPoolNodeId: null,
+              }
+        : { proxyUrl: m.proxyMode === "single" ? m.proxyUrl || null : null };
       void runAction(async () => {
         if (m.editingId) {
           await api.updateAccount({
             accountId: m.editingId,
-            alias,
-            email: emailEl ? (email || null) : undefined,
-            note,
+            alias: m.alias,
+            email: emailEl ? (m.email.trim() || null) : undefined,
+            note: m.note,
             tags,
-            proxyUrl: proxyUrl || null,
-            timezone: timezone || null,
-            cookieText: cookieText || undefined,
+            ...proxyPayload,
+            timezone: m.timezone || null,
+            cookieText: m.cookieText || undefined,
           });
         } else {
-          await api.createAccount({ alias, note, tags, proxyUrl, timezone, cookieText });
+          await api.createAccount({
+            alias: m.alias,
+            note: m.note,
+            tags,
+            ...proxyPayload,
+            proxyUrl: proxyPayload.proxyUrl || undefined,
+            timezone: m.timezone,
+            cookieText: m.cookieText,
+          });
         }
         await openModal(null);
       });

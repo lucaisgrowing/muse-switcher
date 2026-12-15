@@ -47,7 +47,8 @@ Stop logging in and out on mobile Safari. Control every isolated Muse account ru
 ### 1. OS-Level Multi-Account Isolation & Instant Switching
 - **True Container Isolation**: Each Muse account gets its own UUID-backed macOS `WKWebsiteDataStore(forIdentifier:)`, completely isolating cookies, `localStorage`, and `IndexedDB`.
 - **Smart Warm-Pool Switching**: Configurable same-IP warm-account cap (default 2 most-recently-used accounts; independent proxies unaffected) + background quiet mode for fast `⌘1–9` / `⌘[` / `⌘]` switching while minimizing same-IP concurrency.
-- **Per-Account Proxy & Timezone**: Native macOS 14+ `WKWebsiteDataStore.proxyConfigurations` supporting HTTP CONNECT & SOCKS5 proxies with built-in latency testing, plus per-account custom IANA timezones.
+- **Per-Account Proxy & Timezone**: HTTP CONNECT & SOCKS5 proxies with built-in latency testing, plus per-account custom IANA timezones.
+- **Windows Proxy Pools**: Multiple manual HTTP/HTTPS/SOCKS5 pools with authentication and port ranges, pinned or automatic node allocation, dynamic residential templates/sessions, speed tests, failover with cooldown and no direct-connection fallback, node/account health checks, opt-in proxy-credential sync, and per-pool timezones.
 - **Cookie Import / Export, Tags & Pinning**: Paste JSON, Netscape `cookies.txt`, or HTTP `Cookie:` headers directly into an isolated container; organize accounts with custom tags, tag filters, and pinning.
 
 ### 2. Muse Power Workflow Tools (`v1.3.0`)
@@ -84,7 +85,7 @@ npm start           # Build and launch
 
 # Windows (requires Rust stable, Node.js 20+)
 npm install
-npm run build:win   # Outputs windows/src-tauri/target/release/bundle/nsis/*-setup.exe (~3.8 MB)
+npm run build:win   # Outputs windows/src-tauri/target/release/bundle/nsis/*-setup.exe (~4 MB)
 ```
 
 ### Verification & Tests

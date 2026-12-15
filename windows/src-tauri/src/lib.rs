@@ -3,6 +3,8 @@ mod group_engine;
 mod manager;
 mod models;
 mod muse_scripts;
+mod proxy_bridge;
+mod proxy_pool;
 mod relay;
 mod updater;
 
@@ -49,7 +51,8 @@ pub fn run() {
   tauri::Builder::default()
     .manage(Arc::clone(&mgr))
     .setup(move |app| {
-      let show_item = MenuItemBuilder::with_id("tray_toggle", "显示 / 隐藏 Muse Switcher").build(app)?;
+      let show_item =
+        MenuItemBuilder::with_id("tray_toggle", "显示 / 隐藏 Muse Switcher").build(app)?;
       let upd_item = MenuItemBuilder::with_id("tray_update", "检查更新…").build(app)?;
       let quit_item = MenuItemBuilder::with_id("tray_quit", "退出 Muse Switcher").build(app)?;
       let tray_menu = MenuBuilder::new(app)
@@ -130,7 +133,8 @@ pub fn run() {
           if !QUIT_REQUESTED.load(Ordering::SeqCst) {
             let a = app_for_ev.clone();
             let m = Arc::clone(&mgr_for_ev);
-            let minimize = tauri::async_runtime::block_on(async { m.minimize_to_tray_enabled().await });
+            let minimize =
+              tauri::async_runtime::block_on(async { m.minimize_to_tray_enabled().await });
             if minimize {
               api.prevent_close();
               if let Some(win) = a.get_window("main") {

@@ -2724,3 +2724,32 @@ code {
   background: var(--primary-soft);
   color: var(--primary);
 }
+
+/* Proxy pools (Windows) — theme variables only, follows light/dark */
+.proxy-pool-list,
+.proxy-health-list,
+.proxy-test-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+.proxy-pool-card,
+.proxy-test-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-subtle);
+  color: var(--text-main);
+}
+.proxy-pool-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}

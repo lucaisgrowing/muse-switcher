@@ -8,6 +8,8 @@ import type {
   ManagerSnapshot,
   MemberKey,
   MemberKind,
+  AccountProxyHealthResult,
+  ProxyPoolNodeTestResult,
   ProxyTestResult,
   ScheduledTaskItem,
   SkillScope,
@@ -39,6 +41,8 @@ export interface MuseDesktopApi {
     alias?: string;
     note?: string;
     proxyUrl?: string;
+    proxyPoolId?: string | null;
+    proxyPoolNodeId?: string | null;
     timezone?: string;
     cookieText?: string;
     tags?: string[];
@@ -51,6 +55,8 @@ export interface MuseDesktopApi {
     email?: string | null;
     note?: string;
     proxyUrl?: string | null;
+    proxyPoolId?: string | null;
+    proxyPoolNodeId?: string | null;
     timezone?: string | null;
     cookieText?: string;
     tags?: string[];
@@ -66,6 +72,20 @@ export interface MuseDesktopApi {
     format: "json" | "netscape" | "header"
   ) => Promise<{ count: number; format: string }>;
   testProxy: (proxyUrl: string) => Promise<ProxyTestResult>;
+  saveProxyPool: (payload: {
+    id?: string;
+    name: string;
+    proxies: string[];
+    timezone?: string | null;
+    accountIds: string[];
+    dynamicRotating: boolean;
+  }) => Promise<ManagerSnapshot>;
+  deleteProxyPool: (poolId: string) => Promise<ManagerSnapshot>;
+  testProxyPool: (payload: {
+    proxies: string[];
+  }) => Promise<ProxyPoolNodeTestResult[]>;
+  checkAccountsProxyHealth: () => Promise<AccountProxyHealthResult[]>;
+  rotateAccountProxySession: (accountId: string) => Promise<ManagerSnapshot>;
   reloadActiveMuse: () => Promise<void>;
   navigateActiveMuse: (action: "back" | "forward" | "home") => Promise<void>;
   copyActiveMuseUrl: () => Promise<{ url: string }>;
@@ -259,6 +279,11 @@ export function createNativeMuseApi(): MuseDesktopApi {
     refreshAccountQuota: (accountId) => invoke("refreshAccountQuota", accountId ?? ""),
     copyAccountCookies: (accountId, format) => invoke("copyAccountCookies", accountId, format),
     testProxy: (proxyUrl) => invoke("testProxy", proxyUrl),
+    saveProxyPool: (payload) => invoke("saveProxyPool", payload),
+    deleteProxyPool: (poolId) => invoke("deleteProxyPool", poolId),
+    testProxyPool: (payload) => invoke("testProxyPool", payload),
+    checkAccountsProxyHealth: () => invoke("checkAccountsProxyHealth"),
+    rotateAccountProxySession: (accountId) => invoke("rotateAccountProxySession", accountId),
     reloadActiveMuse: () => invoke("reloadActiveMuse"),
     navigateActiveMuse: (action) => invoke("navigateActiveMuse", action),
     copyActiveMuseUrl: () => invoke("copyActiveMuseUrl"),

@@ -11,3 +11,5 @@ icons/AppIcon.iconset/
 icons/dmg-bg.png
 windows/src-tauri/target/
 dist-windows/
+windows/src-tauri/gen/
+windows/src-tauri/permissions/
