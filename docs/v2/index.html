@@ -1,0 +1,566 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Muse Switcher | Native macOS and Windows Multi-Account Client for Meta Muse</title>
+  <meta name="description" content="Ultra-light native macOS and Windows workspace for Meta Muse (muse.ai) with isolated per-account containers, proxies, quota handoff, group chat, and end-to-end encrypted mobile relay." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+  <link rel="icon" type="image/png" href="../favicon.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="../apple-touch-icon.png" />
+</head>
+<body>
+  <header class="site-header" id="site-header">
+    <div class="wrap nav-bar">
+      <a class="brand" href="index.html">
+        <svg width="28" height="28" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <rect x="16" y="8" width="40" height="40" rx="10" transform="rotate(6 36 28)" fill="#0052ff"/>
+          <rect x="8" y="13" width="44" height="44" rx="11" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+          <path d="M16 37 C18.5 32.5,21 27.5,22.5 27.5 C24 27.5,20.5 41.5,21.5 43.5 C23 40.5,28.5 29.5,30.5 29.5 C32 29.5,29 42,30 43.5 C31.5 40.5,36 32,37.5 32 C39 32,36 41.5,37 43 C38 44,41 40.5,43 37.5" stroke="#0052ff" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span>Muse Switcher</span>
+      </a>
+      <nav class="nav-links" aria-label="Main navigation">
+        <a href="#isolation">Isolation</a>
+        <a href="#relay">Mobile Relay</a>
+        <a href="#capabilities">Features</a>
+        <a href="#compare">Compare</a>
+        <a href="#faq">FAQ</a>
+        <a class="nav-gh" href="https://github.com/lucaisgrowing/muse-switcher" target="_blank" rel="noopener">GitHub</a>
+        <a class="nav-lang" href="zh.html">简体中文</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="wrap hero-inner">
+        <h1>Every Meta Muse account, one native window.</h1>
+        <p class="hero-sub">
+          Isolated system containers, per-account proxies, instant context handoff, and end-to-end encrypted mobile sync in a 3.4 MB native desktop client.
+        </p>
+
+        <div class="hero-controls">
+          <div class="segmented" role="radiogroup" aria-label="Choose download platform">
+            <input type="radio" name="hero-os" id="os-mac" value="mac" checked />
+            <label for="os-mac">macOS (3.4 MB)</label>
+            <input type="radio" name="hero-os" id="os-win" value="win" />
+            <label for="os-win">Windows (4 MB)</label>
+          </div>
+          <a class="cta-primary" id="hero-dl-btn" href="https://github.com/lucaisgrowing/muse-switcher/releases/download/v1.7.12/Muse-Switcher-1.7.12-macOS-arm64.dmg" target="_blank" rel="noopener">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span id="hero-dl-label">Download v1.7.12 (.dmg)</span>
+          </a>
+        </div>
+
+        <p class="hero-footnote" id="hero-os-note">
+          MIT open source for macOS 14+ Apple Silicon and Windows 10/11. See all builds on <a href="https://github.com/lucaisgrowing/muse-switcher/releases" target="_blank" rel="noopener">GitHub Releases</a>.
+        </p>
+      </div>
+
+      <div class="stage-wrap">
+        <div class="stage-toolbar">
+          <span>Desktop multi-account workspace and iPhone Muse Relay preview</span>
+          <div class="segmented" role="radiogroup" aria-label="Switch preview appearance">
+            <input type="radio" name="stage-theme" id="theme-light" value="light" checked />
+            <label for="theme-light">Light</label>
+            <input type="radio" name="stage-theme" id="theme-dark" value="dark" />
+            <label for="theme-dark">Dark</label>
+          </div>
+        </div>
+        <div class="stage-frame" id="stage-frame" data-theme="light">
+          <img
+            class="stage-img"
+            src="../assets/showcase-en.png?v=1.7.12"
+            alt="Muse Switcher light desktop workspace with iPhone Muse Relay preview"
+            width="2400"
+            height="1530"
+          />
+          <img
+            class="stage-img dark-layer"
+            src="../assets/showcase-en-dark.png?v=1.7.12"
+            alt="Muse Switcher dark desktop workspace with iPhone Muse Relay preview"
+            width="2400"
+            height="1530"
+          />
+        </div>
+      </div>
+    </section>
+
+    <section id="isolation" class="iso-band">
+      <div class="wrap">
+        <div class="iso-head">
+          <h2>Container-level isolation with zero session bleed</h2>
+          <p>Each account gets its own UUID data store, cookie sandbox, dedicated HTTP or SOCKS5 proxy, and custom timezone. Idle views hibernate automatically.</p>
+        </div>
+
+        <div class="iso-interactive">
+          <div class="iso-tabs" role="tablist" aria-label="Inspect isolated accounts">
+            <button type="button" class="iso-tab" role="tab" aria-selected="true" data-iso="a">
+              <span class="iso-tab-title"><i class="iso-tab-dot"></i>Primary account</span>
+              <span class="iso-tab-meta">Active · 22% used</span>
+              <p class="iso-tab-desc">Dedicated cookies and local storage on direct network with sub-second switching.</p>
+            </button>
+            <button type="button" class="iso-tab" role="tab" aria-selected="false" data-iso="b">
+              <span class="iso-tab-title"><i class="iso-tab-dot"></i>Research account</span>
+              <span class="iso-tab-meta">Split view · 46% used</span>
+              <p class="iso-tab-desc">Pinned to a dedicated SOCKS5 proxy and US-West timezone for side-by-side split view.</p>
+            </button>
+            <button type="button" class="iso-tab" role="tab" aria-selected="false" data-iso="c">
+              <span class="iso-tab-title"><i class="iso-tab-dot"></i>Backup account</span>
+              <span class="iso-tab-meta">Hibernated · 8% used</span>
+              <p class="iso-tab-desc">Automatically reclaims background renderer memory while keeping login state intact.</p>
+            </button>
+          </div>
+
+          <div class="iso-diagram" aria-live="polite">
+            <div class="iso-core-row">
+              <div>
+                <div class="iso-core-name">Muse Switcher Core</div>
+                <div class="iso-core-sub">macOS WKWebsiteDataStore / Windows WebView2 Profile</div>
+              </div>
+              <div class="iso-core-sub" id="iso-badge-text">UUID-01 · Isolated</div>
+            </div>
+
+            <svg class="iso-svg" viewBox="0 0 600 76" preserveAspectRatio="none" aria-hidden="true">
+              <path class="iso-pipe-base" d="M 300 0 L 300 28 Q 300 38 290 38 L 110 38 Q 100 38 100 48 L 100 76" />
+              <path class="iso-pipe-base" d="M 300 0 L 300 76" />
+              <path class="iso-pipe-base" d="M 300 0 L 300 28 Q 300 38 310 38 L 490 38 Q 500 38 500 48 L 500 76" />
+              <path class="iso-pipe-active" id="iso-active-pipe" d="M 300 0 L 300 28 Q 300 38 290 38 L 110 38 Q 100 38 100 48 L 100 76" />
+            </svg>
+
+            <dl class="iso-detail-grid">
+              <div class="iso-kv">
+                <dt>Storage sandbox</dt>
+                <dd id="iso-store">UUID-01 (Isolated cookies &amp; IndexedDB)</dd>
+              </div>
+              <div class="iso-kv">
+                <dt>Network and timezone</dt>
+                <dd id="iso-proxy">Direct · Asia/Shanghai</dd>
+              </div>
+              <div class="iso-kv">
+                <dt>Runtime state</dt>
+                <dd id="iso-state">Active foreground · ⌘1 / Ctrl+1</dd>
+              </div>
+              <div class="iso-kv">
+                <dt>Credentials and keys</dt>
+                <dd>Stored locally only</dd>
+              </div>
+            </dl>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="relay" class="section">
+      <div class="wrap relay-grid">
+        <div>
+          <h2 class="sec-title">Carry every desktop Muse account in your pocket</h2>
+          <p class="sec-lead">Scan a QR code once to sync live chat history, check quotas, switch accounts with one thumb, and approve tool prompts from your phone.</p>
+
+          <div class="editorial-list">
+            <div class="editorial-item">
+              <h3>Live history sync and one-handed account drawer</h3>
+              <p>Open any account to pull real muse.ai chat history and images from your desktop. Tap the bottom-left avatar to switch accounts or hand off context.</p>
+            </div>
+            <div class="editorial-item">
+              <h3>End-to-end encrypted relay with zero plaintext storage</h3>
+              <p>Each desktop generates a random room ID and 256-bit AES-256-GCM key locally. Messages are encrypted before leaving your machine and keys can be rotated anytime.</p>
+            </div>
+            <div class="editorial-item">
+              <h3>Built-in diagnostics and remote approval</h3>
+              <p>Run a three-step connectivity check when configuring a relay, and approve desktop tool permission prompts directly from mobile.</p>
+            </div>
+          </div>
+
+          <div class="relay-modes">
+            <div class="relay-mode">
+              <strong>LAN and Tailscale direct</strong>
+              <span>Zero configuration on local Wi-Fi or Tailscale with offline QR pairing.</span>
+            </div>
+            <div class="relay-mode">
+              <strong>4G/5G personal Cloudflare Worker</strong>
+              <span>Deploy the included relay-worker in one minute on Cloudflare's free tier.</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="phone-col">
+          <div class="phone-frame" aria-label="Muse Relay mobile preview">
+            <div class="phone-screen">
+              <div class="phone-status">
+                <span>9:41</span>
+                <div class="phone-island"></div>
+                <span>E2EE · 38ms</span>
+              </div>
+              <div class="phone-head">
+                <button type="button" class="phone-acc-btn" id="phone-open-sheet-head" title="Switch Muse account">
+                  <div class="phone-av" id="phone-head-av" style="background:#0052ff">1</div>
+                  <div>
+                    <div class="phone-acc-name"><span id="phone-head-name">Muse 1</span> ⌄</div>
+                    <div class="phone-acc-sub" id="phone-head-sub">Free 42% · Online</div>
+                  </div>
+                </button>
+                <span class="phone-handoff-label">↪ Handoff</span>
+              </div>
+              <div class="phone-chat">
+                <div class="phone-sync-note">Synced from desktop history</div>
+                <div class="phone-bubble user" id="phone-q">Condense those desktop research notes into 3 action items for my commute.</div>
+                <div class="phone-bubble bot" id="phone-a">Done: 1) Enable live history pull on mobile; 2) Deploy the 4G/5G encrypted relay; 3) Verify latency with the built-in health check.</div>
+                <div class="phone-bubble user" id="phone-q2">Which account has the most quota left right now?</div>
+                <div class="phone-bubble bot" id="phone-a2">Muse 3 is at 18% used. Tap the bottom-left avatar to switch or use Handoff to carry this context over.</div>
+              </div>
+              <div class="phone-composer">
+                <button type="button" class="phone-av-trigger" id="phone-open-sheet-btn" style="background:#0052ff" title="Switch account">
+                  <span id="phone-btn-label">1</span>
+                </button>
+                <div class="phone-input-pill" id="phone-placeholder">Message Muse 1…</div>
+                <div class="phone-send">↑</div>
+              </div>
+
+              <div class="phone-sheet-backdrop" id="phone-sheet-backdrop">
+                <div class="phone-sheet" role="dialog" aria-label="Switch Muse account">
+                  <div class="phone-grabber"></div>
+                  <div class="phone-sheet-head">
+                    <span>Switch account (3)</span>
+                    <button type="button" class="phone-sheet-close" id="phone-sheet-close">×</button>
+                  </div>
+                  <button type="button" class="phone-sheet-item active" data-pmock="muse1">
+                    <div class="phone-av" style="background:#0052ff">1</div>
+                    <div style="flex:1;min-width:0">
+                      <div style="display:flex;justify-content:space-between;font-size:0.875rem;font-weight:700"><span>Muse 1</span><span>42%</span></div>
+                      <div class="phone-sheet-bar"><i style="width:42%"></i></div>
+                    </div>
+                  </button>
+                  <button type="button" class="phone-sheet-item" data-pmock="muse2">
+                    <div class="phone-av" style="background:#059669">2</div>
+                    <div style="flex:1;min-width:0">
+                      <div style="display:flex;justify-content:space-between;font-size:0.875rem;font-weight:700"><span>Muse 2</span><span style="color:#dc2626">Base full · Extra 8%</span></div>
+                      <div class="phone-sheet-bar"><i class="danger" style="width:100%"></i></div>
+                    </div>
+                  </button>
+                  <button type="button" class="phone-sheet-item" data-pmock="muse3">
+                    <div class="phone-av" style="background:#4f46e5">3</div>
+                    <div style="flex:1;min-width:0">
+                      <div style="display:flex;justify-content:space-between;font-size:0.875rem;font-weight:700"><span>Muse 3 · Best quota</span><span style="color:#059669">18%</span></div>
+                      <div class="phone-sheet-bar"><i style="width:18%"></i></div>
+                    </div>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <p class="phone-caption">Tap the avatar or header inside the phone to test the account drawer</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="capabilities" class="section section-border">
+      <div class="wrap">
+        <h2 class="sec-title">Built for high-frequency multi-account work</h2>
+        <p class="sec-lead">Every feature removes friction from running multiple Meta Muse workspaces every day.</p>
+
+        <div class="cap-grid">
+          <div class="cap-cell">
+            <h3>Live quota tracking and context handoff</h3>
+            <p>Monitors base limits, reset dates, and extra allowance across every account. When one runs low, Handoff extracts recent context and loads it into your freshest account.</p>
+          </div>
+          <div class="cap-cell">
+            <h3>Side-by-side split view and quick prompts</h3>
+            <p>Pin two accounts side by side with dual-send support, direct Spaces access, Markdown export, and reusable prompt pills.</p>
+          </div>
+          <div class="cap-cell">
+            <h3>Multi-account group chat and SKILL.md</h3>
+            <p>Collaborate across Muse accounts, OpenAI-compatible APIs, and local CLI agents in one thread, backed by a standard SKILL.md library and auto-approve guard.</p>
+          </div>
+          <div class="cap-cell">
+            <h3>Audio alerts and encrypted cross-platform sync</h3>
+            <p>Get visual and audio alerts when background tasks need approval, and sync accounts across macOS and Windows with AES-256-GCM encrypted WebDAV backups.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-border">
+      <div class="wrap arch-grid">
+        <div>
+          <h2 class="sec-title">Native speed without Electron bloat</h2>
+          <p class="sec-lead">Swift 6, AppKit, and system WebKit on macOS; Rust, Tauri v2, and Edge WebView2 on Windows. No bundled Chromium overhead, with built-in updates and system proxy support.</p>
+        </div>
+        <div class="arch-metrics">
+          <div class="arch-metric">
+            <strong>3.4 / 4 MB</strong>
+            <span>macOS / Windows installer size</span>
+          </div>
+          <div class="arch-metric">
+            <strong>0 Electron</strong>
+            <span>Zero bundled browser runtime</span>
+          </div>
+          <div class="arch-metric">
+            <strong>AES-256</strong>
+            <span>Encrypted backup and relay</span>
+          </div>
+          <div class="arch-metric">
+            <strong>MIT</strong>
+            <span>Fully open-source code</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="compare" class="section section-border">
+      <div class="wrap">
+        <h2 class="sec-title">Lighter than browser profiles, stronger than wrappers</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Capability</th>
+                <th class="col-muse">Muse Switcher (v1.7.12)</th>
+                <th>Browser profiles</th>
+                <th>Electron wrapper</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Installer size</td>
+                <td class="col-muse">macOS 3.4 MB / Windows 4 MB</td>
+                <td>500+ MB</td>
+                <td>180 to 350 MB</td>
+              </tr>
+              <tr>
+                <td>Per-account proxy and timezone</td>
+                <td class="col-muse">Native HTTP / SOCKS5</td>
+                <td>Requires extensions</td>
+                <td>Usually global only</td>
+              </tr>
+              <tr>
+                <td>Quota tracking and handoff</td>
+                <td class="col-muse">Auto sync + one-click handoff</td>
+                <td>Manual checks</td>
+                <td>Not supported</td>
+              </tr>
+              <tr>
+                <td>Mobile access (Muse Relay)</td>
+                <td class="col-muse">History sync + drawer + E2EE</td>
+                <td>Not supported</td>
+                <td>Not supported</td>
+              </tr>
+              <tr>
+                <td>Group chat and SKILL.md</td>
+                <td class="col-muse">Built-in orchestration</td>
+                <td>Not supported</td>
+                <td>Not supported</td>
+              </tr>
+              <tr>
+                <td>Encrypted sync</td>
+                <td class="col-muse">AES-256-GCM cross-platform</td>
+                <td>Tied to browser cloud</td>
+                <td>Rarely supported</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="faq" class="section section-border">
+      <div class="wrap faq-wrap">
+        <h2 class="sec-title">Frequently asked questions</h2>
+        <div class="faq-list">
+          <details open>
+            <summary>How does Muse Switcher isolate multiple Meta Muse accounts?</summary>
+            <p>Each account is assigned a dedicated UUID system container (WKWebsiteDataStore on macOS, isolated WebView2 profile on Windows) so cookies, localStorage, and IndexedDB never mix.</p>
+          </details>
+          <details>
+            <summary>Can I assign a different proxy and timezone to each account?</summary>
+            <p>Yes. Each account supports its own HTTP CONNECT or SOCKS5 proxy with one-click latency testing and timezone override. Accounts sharing a network default to warming at most 2 active sessions.</p>
+          </details>
+          <details>
+            <summary>What happens when my current account hits its quota limit?</summary>
+            <p>Click Handoff in the toolbar to extract recent conversation context, switch to the account with the most remaining quota, and pre-fill the composer automatically.</p>
+          </details>
+          <details>
+            <summary>Is Muse Relay private over 4G/5G?</summary>
+            <p>Yes. No public relay is hardcoded. Use direct LAN or Tailscale locally, or deploy your own Cloudflare Worker from relay-worker with end-to-end AES-256-GCM encryption.</p>
+          </details>
+          <details>
+            <summary>Why does Windows SmartScreen appear on first install?</summary>
+            <p>Muse Switcher is an open-source MIT project without a commercial EV code-signing certificate. Click More info and Run anyway to complete installation.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <section class="closing">
+      <div class="wrap">
+        <h2>Move all your Meta Muse accounts in one minute</h2>
+        <p>Free and open source for macOS 14+ and Windows 10/11, with in-app updates and encrypted sync.</p>
+        <div class="hero-controls">
+          <div class="segmented" role="radiogroup" aria-label="Choose footer download platform">
+            <input type="radio" name="foot-os" id="foot-mac" value="mac" checked />
+            <label for="foot-mac">macOS (.dmg)</label>
+            <input type="radio" name="foot-os" id="foot-win" value="win" />
+            <label for="foot-win">Windows (.exe)</label>
+          </div>
+          <a class="cta-primary" id="foot-dl-btn" href="https://github.com/lucaisgrowing/muse-switcher/releases/download/v1.7.12/Muse-Switcher-1.7.12-macOS-arm64.dmg" target="_blank" rel="noopener">
+            <span id="foot-dl-label">Download macOS v1.7.12</span>
+          </a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap foot-inner">
+      <span>Muse Switcher · MIT License · Native desktop client for Meta Muse (muse.ai)</span>
+      <div class="foot-links">
+        <a href="https://github.com/lucaisgrowing/muse-switcher" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/lucaisgrowing/muse-switcher/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="../llms.txt">llms.txt</a>
+        <a href="zh.html">简体中文</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    const header = document.getElementById("site-header");
+    const syncHeader = () => header && header.classList.toggle("scrolled", window.scrollY > 12);
+    window.addEventListener("scroll", syncHeader, { passive: true });
+    syncHeader();
+
+    const DL = {
+      mac: {
+        url: "https://github.com/lucaisgrowing/muse-switcher/releases/download/v1.7.12/Muse-Switcher-1.7.12-macOS-arm64.dmg",
+        heroLabel: "Download v1.7.12 (.dmg)",
+        footLabel: "Download macOS v1.7.12",
+        note: 'MIT open source for macOS 14+ Apple Silicon and Windows 10/11. See all builds on <a href="https://github.com/lucaisgrowing/muse-switcher/releases" target="_blank" rel="noopener">GitHub Releases</a>.'
+      },
+      win: {
+        url: "https://github.com/lucaisgrowing/muse-switcher/releases/download/v1.7.12/Muse-Switcher-1.7.12-Windows-x64-setup.exe",
+        heroLabel: "Download v1.7.12 (.exe)",
+        footLabel: "Download Windows v1.7.12",
+        note: "If Windows SmartScreen appears on first launch, choose More info then Run anyway."
+      }
+    };
+
+    const syncPlatform = (os) => {
+      const cfg = DL[os] || DL.mac;
+      document.getElementById("hero-dl-btn").href = cfg.url;
+      document.getElementById("hero-dl-label").textContent = cfg.heroLabel;
+      document.getElementById("hero-os-note").innerHTML = cfg.note;
+      document.getElementById("foot-dl-btn").href = cfg.url;
+      document.getElementById("foot-dl-label").textContent = cfg.footLabel;
+      document.getElementById(os === "win" ? "os-win" : "os-mac").checked = true;
+      document.getElementById(os === "win" ? "foot-win" : "foot-mac").checked = true;
+    };
+
+    document.querySelectorAll('input[name="hero-os"], input[name="foot-os"]').forEach((el) => {
+      el.addEventListener("change", () => syncPlatform(el.value));
+    });
+    if (/Windows/i.test(navigator.userAgent)) syncPlatform("win");
+
+    const stageFrame = document.getElementById("stage-frame");
+    document.querySelectorAll('input[name="stage-theme"]').forEach((el) => {
+      el.addEventListener("change", () => stageFrame.setAttribute("data-theme", el.value));
+    });
+    if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {
+      document.getElementById("theme-dark").checked = true;
+      stageFrame.setAttribute("data-theme", "dark");
+    }
+
+    const ISO = {
+      a: {
+        badge: "UUID-01 · Isolated",
+        store: "UUID-01 (Isolated cookies & IndexedDB)",
+        proxy: "Direct · Asia/Shanghai",
+        state: "Active foreground · ⌘1 / Ctrl+1",
+        path: "M 300 0 L 300 28 Q 300 38 290 38 L 110 38 Q 100 38 100 48 L 100 76"
+      },
+      b: {
+        badge: "UUID-02 · Dedicated proxy",
+        store: "UUID-02 (Isolated cookies & IndexedDB)",
+        proxy: "SOCKS5 :7890 · America/Los_Angeles",
+        state: "Split view · ⌘2 / Ctrl+2",
+        path: "M 300 0 L 300 76"
+      },
+      c: {
+        badge: "UUID-03 · Hibernated",
+        store: "UUID-03 (Isolated cookies & IndexedDB)",
+        proxy: "HTTP :8080 · Asia/Tokyo",
+        state: "Idle reclaimed · Instant wake",
+        path: "M 300 0 L 300 28 Q 300 38 310 38 L 490 38 Q 500 38 500 48 L 500 76"
+      }
+    };
+
+    document.querySelectorAll(".iso-tab").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".iso-tab").forEach((t) => t.setAttribute("aria-selected", "false"));
+        btn.setAttribute("aria-selected", "true");
+        const d = ISO[btn.dataset.iso];
+        if (!d) return;
+        document.getElementById("iso-badge-text").textContent = d.badge;
+        document.getElementById("iso-store").textContent = d.store;
+        document.getElementById("iso-proxy").textContent = d.proxy;
+        document.getElementById("iso-state").textContent = d.state;
+        document.getElementById("iso-active-pipe").setAttribute("d", d.path);
+      });
+    });
+
+    const PHONE_MOCK = {
+      muse1: {
+        num: "1", bg: "#0052ff", name: "Muse 1", sub: "Free 42% · Online",
+        q: "Condense those desktop research notes into 3 action items for my commute.",
+        a: "Done: 1) Enable live history pull on mobile; 2) Deploy the 4G/5G encrypted relay; 3) Verify latency with the built-in health check.",
+        q2: "Which account has the most quota left right now?",
+        a2: "Muse 3 is at 18% used. Tap the bottom-left avatar to switch or use Handoff to carry this context over."
+      },
+      muse2: {
+        num: "2", bg: "#059669", name: "Muse 2", sub: "Base full · Extra 8%",
+        q: "Send me the short version of the competitor table from desktop.",
+        a: "Synced from desktop: native installer is 3.4 MB with end-to-end encrypted mobile relay over 4G/5G.",
+        q2: "Is base quota full on this account?",
+        a2: "Yes, base is at 100% (8% extra used). Tap Handoff to move this conversation to Muse 3."
+      },
+      muse3: {
+        num: "3", bg: "#4f46e5", name: "Muse 3", sub: "Free 18% · Dedicated proxy",
+        q: "Draft crisp release notes from that context.",
+        a: "Drafted release notes highlighting live history sync, one-handed drawer switching, and relay diagnostics.",
+        q2: "5G feels instant on the train.",
+        a2: "Traffic flows end-to-end encrypted through your own Cloudflare Worker with zero plaintext storage."
+      }
+    };
+    const sheetBackdrop = document.getElementById("phone-sheet-backdrop");
+    const openSheet = () => sheetBackdrop && sheetBackdrop.classList.add("open");
+    const closeSheet = () => sheetBackdrop && sheetBackdrop.classList.remove("open");
+    document.getElementById("phone-open-sheet-head")?.addEventListener("click", openSheet);
+    document.getElementById("phone-open-sheet-btn")?.addEventListener("click", openSheet);
+    document.getElementById("phone-sheet-close")?.addEventListener("click", closeSheet);
+    sheetBackdrop?.addEventListener("click", (e) => { if (e.target === sheetBackdrop) closeSheet(); });
+    document.querySelectorAll(".phone-sheet-item").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const d = PHONE_MOCK[btn.dataset.pmock];
+        if (!d) return;
+        document.querySelectorAll(".phone-sheet-item").forEach((i) => i.classList.remove("active"));
+        btn.classList.add("active");
+        const headAv = document.getElementById("phone-head-av");
+        const trigBtn = document.getElementById("phone-open-sheet-btn");
+        if (headAv) { headAv.textContent = d.num; headAv.style.background = d.bg; }
+        if (trigBtn) trigBtn.style.background = d.bg;
+        document.getElementById("phone-btn-label").textContent = d.num;
+        document.getElementById("phone-head-name").textContent = d.name;
+        document.getElementById("phone-head-sub").textContent = d.sub;
+        document.getElementById("phone-q").textContent = d.q;
+        document.getElementById("phone-a").textContent = d.a;
+        document.getElementById("phone-q2").textContent = d.q2;
+        document.getElementById("phone-a2").textContent = d.a2;
+        document.getElementById("phone-placeholder").textContent = `Message ${d.name}…`;
+        closeSheet();
+      });
+    });
+  </script>
+</body>
+</html>

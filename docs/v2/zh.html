@@ -1,0 +1,566 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Muse Switcher | Meta Muse 原生 macOS 与 Windows 多账号客户端</title>
+  <meta name="description" content="专为 Meta Muse (muse.ai) 打造的原生 macOS 与 Windows 多账号客户端：系统级容器隔离秒切、独立代理、实时额度追踪与跨号续聊、多号群聊与端到端加密手机互联。" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+  <link rel="icon" type="image/png" href="../favicon.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="../apple-touch-icon.png" />
+</head>
+<body>
+  <header class="site-header" id="site-header">
+    <div class="wrap nav-bar">
+      <a class="brand" href="zh.html">
+        <svg width="28" height="28" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <rect x="16" y="8" width="40" height="40" rx="10" transform="rotate(6 36 28)" fill="#0052ff"/>
+          <rect x="8" y="13" width="44" height="44" rx="11" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+          <path d="M16 37 C18.5 32.5,21 27.5,22.5 27.5 C24 27.5,20.5 41.5,21.5 43.5 C23 40.5,28.5 29.5,30.5 29.5 C32 29.5,29 42,30 43.5 C31.5 40.5,36 32,37.5 32 C39 32,36 41.5,37 43 C38 44,41 40.5,43 37.5" stroke="#0052ff" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span>Muse Switcher</span>
+      </a>
+      <nav class="nav-links" aria-label="主导航">
+        <a href="#isolation">容器隔离</a>
+        <a href="#relay">手机互联</a>
+        <a href="#capabilities">桌面能力</a>
+        <a href="#compare">对比优势</a>
+        <a href="#faq">常见问题</a>
+        <a class="nav-gh" href="https://github.com/lucaisgrowing/muse-switcher" target="_blank" rel="noopener">GitHub</a>
+        <a class="nav-lang" href="index.html">English</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="wrap hero-inner">
+        <h1>一个原生窗口，<br>并行驾驭所有 Meta Muse</h1>
+        <p class="hero-sub">
+          为每个 muse.ai 账号分配独立系统容器、代理与时区，支持快捷键瞬时切号、跨号带上下文续聊，以及手机扫码端到端加密随身续聊。
+        </p>
+
+        <div class="hero-controls">
+          <div class="segmented" role="radiogroup" aria-label="选择下载平台">
+            <input type="radio" name="hero-os" id="os-mac" value="mac" checked />
+            <label for="os-mac">macOS (3.4 MB)</label>
+            <input type="radio" name="hero-os" id="os-win" value="win" />
+            <label for="os-win">Windows (4 MB)</label>
+          </div>
+          <a class="cta-primary" id="hero-dl-btn" href="https://github.com/lucaisgrowing/muse-switcher/releases/download/v1.7.12/Muse-Switcher-1.7.12-macOS-arm64.dmg" target="_blank" rel="noopener">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span id="hero-dl-label">下载 v1.7.12 (.dmg)</span>
+          </a>
+        </div>
+
+        <p class="hero-footnote" id="hero-os-note">
+          MIT 免费开源，支持 macOS 14+ Apple Silicon 与 Windows 10/11，可在 <a href="https://github.com/lucaisgrowing/muse-switcher/releases" target="_blank" rel="noopener">GitHub Releases</a> 查看全部版本。
+        </p>
+      </div>
+
+      <div class="stage-wrap">
+        <div class="stage-toolbar">
+          <span>桌面端多账号工作台与 iPhone 手机互联实时预览</span>
+          <div class="segmented" role="radiogroup" aria-label="切换预览明暗主题">
+            <input type="radio" name="stage-theme" id="theme-light" value="light" checked />
+            <label for="theme-light">亮色界面</label>
+            <input type="radio" name="stage-theme" id="theme-dark" value="dark" />
+            <label for="theme-dark">暗色界面</label>
+          </div>
+        </div>
+        <div class="stage-frame" id="stage-frame" data-theme="light">
+          <img
+            class="stage-img"
+            src="../assets/showcase-zh.png?v=1.7.12"
+            alt="Muse Switcher 亮色工作台与 iPhone 手机端 Muse Relay 同步预览"
+            width="2400"
+            height="1530"
+          />
+          <img
+            class="stage-img dark-layer"
+            src="../assets/showcase-zh-dark.png?v=1.7.12"
+            alt="Muse Switcher 暗色工作台与 iPhone 手机端 Muse Relay 同步预览"
+            width="2400"
+            height="1530"
+          />
+        </div>
+      </div>
+    </section>
+
+    <section id="isolation" class="iso-band">
+      <div class="wrap">
+        <div class="iso-head">
+          <h2>容器级硬隔离，告别串号与风控</h2>
+          <p>每个账号独占独立 UUID 数据容器、Cookie 沙箱、独立 HTTP 或 SOCKS5 代理与时区，闲置账号自动休眠省内存。</p>
+        </div>
+
+        <div class="iso-interactive">
+          <div class="iso-tabs" role="tablist" aria-label="查看独立隔离账号示例">
+            <button type="button" class="iso-tab" role="tab" aria-selected="true" data-iso="a">
+              <span class="iso-tab-title"><i class="iso-tab-dot"></i>主力账号</span>
+              <span class="iso-tab-meta">前台活跃 · 额度 22%</span>
+              <p class="iso-tab-desc">独立 Cookie 与本地存储，系统默认网络直连，保持亚秒级响应。</p>
+            </button>
+            <button type="button" class="iso-tab" role="tab" aria-selected="false" data-iso="b">
+              <span class="iso-tab-title"><i class="iso-tab-dot"></i>调研副号</span>
+              <span class="iso-tab-meta">分屏对照 · 额度 46%</span>
+              <p class="iso-tab-desc">绑定独立 SOCKS5 代理端口与美西时区，可与主力账号左右分屏并行工作。</p>
+            </button>
+            <button type="button" class="iso-tab" role="tab" aria-selected="false" data-iso="c">
+              <span class="iso-tab-title"><i class="iso-tab-dot"></i>备用小号</span>
+              <span class="iso-tab-meta">闲置休眠 · 额度 8%</span>
+              <p class="iso-tab-desc">超过空闲时长自动回收后台渲染进程，切入时秒级唤醒并保留完整登录态。</p>
+            </button>
+          </div>
+
+          <div class="iso-diagram" aria-live="polite">
+            <div class="iso-core-row">
+              <div>
+                <div class="iso-core-name">Muse Switcher Core</div>
+                <div class="iso-core-sub">macOS WKWebsiteDataStore / Windows WebView2 Profile</div>
+              </div>
+              <div class="iso-core-sub" id="iso-badge-text">UUID-01 · 零串号</div>
+            </div>
+
+            <svg class="iso-svg" viewBox="0 0 600 76" preserveAspectRatio="none" aria-hidden="true">
+              <path class="iso-pipe-base" d="M 300 0 L 300 28 Q 300 38 290 38 L 110 38 Q 100 38 100 48 L 100 76" />
+              <path class="iso-pipe-base" d="M 300 0 L 300 76" />
+              <path class="iso-pipe-base" d="M 300 0 L 300 28 Q 300 38 310 38 L 490 38 Q 500 38 500 48 L 500 76" />
+              <path class="iso-pipe-active" id="iso-active-pipe" d="M 300 0 L 300 28 Q 300 38 290 38 L 110 38 Q 100 38 100 48 L 100 76" />
+            </svg>
+
+            <dl class="iso-detail-grid">
+              <div class="iso-kv">
+                <dt>存储沙箱</dt>
+                <dd id="iso-store">UUID-01 (独立 Cookie / IndexedDB)</dd>
+              </div>
+              <div class="iso-kv">
+                <dt>网络与时区</dt>
+                <dd id="iso-proxy">直连 · Asia/Shanghai</dd>
+              </div>
+              <div class="iso-kv">
+                <dt>运行状态</dt>
+                <dd id="iso-state">前台活跃 · 快捷键 ⌘1 / Ctrl+1</dd>
+              </div>
+              <div class="iso-kv">
+                <dt>密钥与数据位置</dt>
+                <dd>100% 仅存本机</dd>
+              </div>
+            </dl>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="relay" class="section">
+      <div class="wrap relay-grid">
+        <div>
+          <h2 class="sec-title">把电脑里的全部 Muse 账号装进口袋</h2>
+          <p class="sec-lead">手机端无需反复登录和切换浏览器。扫码 3 秒连接，添加到主屏幕即可全屏同步真实对话记录、查看余量并远程遥控电脑上的全部账号。</p>
+
+          <div class="editorial-list">
+            <div class="editorial-item">
+              <h3>同步电脑端真实历史记录与单手切号</h3>
+              <p>打开任意账号自动同步电脑端 muse.ai 对话历史与图片，支持向上拉取更早记录。轻点左下角头像呼出底部抽屉，实时查看各号余量或一键带上下文跨号续聊。</p>
+            </div>
+            <div class="editorial-item">
+              <h3>端到端加密转发，中继零明文存储</h3>
+              <p>每台电脑本地生成独立随机房间号与 256 位 AES-256-GCM 密钥，对话和指令先加密再转发，支持随时一键重置密钥作废旧设备。</p>
+            </div>
+            <div class="editorial-item">
+              <h3>三步一键体检与远程批准工具授权</h3>
+              <p>保存中继地址时自动校验格式、健康状态与真实加密握手延迟。电脑端跑长任务弹出授权确认时，手机端直接一键远程放行。</p>
+            </div>
+          </div>
+
+          <div class="relay-modes">
+            <div class="relay-mode">
+              <strong>局域网与 Tailscale 直连</strong>
+              <span>同 Wi-Fi 下零配置开箱即用，离线生成配对二维码，极速低延迟。</span>
+            </div>
+            <div class="relay-mode">
+              <strong>出门 4G/5G 自建免费中继</strong>
+              <span>使用仓库 relay-worker 1 分钟部署个人 Cloudflare Worker，每天 10 万次免费额度。</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="phone-col">
+          <div class="phone-frame" aria-label="Muse Relay 手机端界面交互预览">
+            <div class="phone-screen">
+              <div class="phone-status">
+                <span>9:41</span>
+                <div class="phone-island"></div>
+                <span>E2EE · 38ms</span>
+              </div>
+              <div class="phone-head">
+                <button type="button" class="phone-acc-btn" id="phone-open-sheet-head" title="切换 Muse 账号">
+                  <div class="phone-av" id="phone-head-av" style="background:#0052ff">1</div>
+                  <div>
+                    <div class="phone-acc-name"><span id="phone-head-name">Muse 1</span> ⌄</div>
+                    <div class="phone-acc-sub" id="phone-head-sub">免费版 42% · 在线</div>
+                  </div>
+                </button>
+                <span class="phone-handoff-label">↪ 续聊</span>
+              </div>
+              <div class="phone-chat">
+                <div class="phone-sync-note">已同步电脑端历史记录</div>
+                <div class="phone-bubble user" id="phone-q">把刚才电脑上那份调研纪要浓缩成 3 条行动项，我路上在手机上看。</div>
+                <div class="phone-bubble bot" id="phone-a">已同步整理完成：1）开启手机端历史记录拉取；2）配置 4G/5G 端到端加密中继；3）在桌面端一键体检验证延迟。</div>
+                <div class="phone-bubble user" id="phone-q2">顺便看看哪个号现在额度最充裕？</div>
+                <div class="phone-bubble bot" id="phone-a2">当前 Muse 3 仅使用 18%，点左下角头像即可单手切过去，或点右上角续聊自动带上下文接力。</div>
+              </div>
+              <div class="phone-composer">
+                <button type="button" class="phone-av-trigger" id="phone-open-sheet-btn" style="background:#0052ff" title="切换账号">
+                  <span id="phone-btn-label">1</span>
+                </button>
+                <div class="phone-input-pill" id="phone-placeholder">给 Muse 1 发消息…</div>
+                <div class="phone-send">↑</div>
+              </div>
+
+              <div class="phone-sheet-backdrop" id="phone-sheet-backdrop">
+                <div class="phone-sheet" role="dialog" aria-label="切换 Muse 账号">
+                  <div class="phone-grabber"></div>
+                  <div class="phone-sheet-head">
+                    <span>切换 Muse 账号 (3)</span>
+                    <button type="button" class="phone-sheet-close" id="phone-sheet-close">×</button>
+                  </div>
+                  <button type="button" class="phone-sheet-item active" data-pmock="muse1">
+                    <div class="phone-av" style="background:#0052ff">1</div>
+                    <div style="flex:1;min-width:0">
+                      <div style="display:flex;justify-content:space-between;font-size:0.875rem;font-weight:700"><span>Muse 1</span><span>42%</span></div>
+                      <div class="phone-sheet-bar"><i style="width:42%"></i></div>
+                    </div>
+                  </button>
+                  <button type="button" class="phone-sheet-item" data-pmock="muse2">
+                    <div class="phone-av" style="background:#059669">2</div>
+                    <div style="flex:1;min-width:0">
+                      <div style="display:flex;justify-content:space-between;font-size:0.875rem;font-weight:700"><span>Muse 2</span><span style="color:#dc2626">基础满 · 额外 8%</span></div>
+                      <div class="phone-sheet-bar"><i class="danger" style="width:100%"></i></div>
+                    </div>
+                  </button>
+                  <button type="button" class="phone-sheet-item" data-pmock="muse3">
+                    <div class="phone-av" style="background:#4f46e5">3</div>
+                    <div style="flex:1;min-width:0">
+                      <div style="display:flex;justify-content:space-between;font-size:0.875rem;font-weight:700"><span>Muse 3 · 最充裕</span><span style="color:#059669">18%</span></div>
+                      <div class="phone-sheet-bar"><i style="width:18%"></i></div>
+                    </div>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <p class="phone-caption">点击手机左下角头像或顶栏「Muse 1 ⌄」体验底部抽屉切号</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="capabilities" class="section section-border">
+      <div class="wrap">
+        <h2 class="sec-title">为高频多号工作流打磨每一处细节</h2>
+        <p class="sec-lead">围绕真实使用场景设计，不做多余装饰，把多账号切换、额度接力、分屏与自动化做到顺手。</p>
+
+        <div class="cap-grid">
+          <div class="cap-cell">
+            <h3>实时额度追踪与带上下文续聊</h3>
+            <p>自动同步每个账号的基础额度、重置时间与额外额度。当前号额度紧张时自动高亮提醒，点击续聊即可提取最近上下文并无缝填入余量最充裕的账号输入框。</p>
+          </div>
+          <div class="cap-cell">
+            <h3>双账号左右分屏与快捷指令栏</h3>
+            <p>支持将任意两个账号并排对照查看或同步发送消息，顶栏集成导航、直达 Spaces、导出 Markdown 与自定义常用指令，单击填入、Shift+点击直接发送。</p>
+          </div>
+          <div class="cap-cell">
+            <h3>多账号群聊与 SKILL.md 技能中心</h3>
+            <p>把多个 Muse 与 OpenAI 兼容 API、Claude Code 或 Codex CLI 拉入同一群聊并行协作；内置标准 SKILL.md 管理、页内 /slash 补全与自动授权审批守护。</p>
+          </div>
+          <div class="cap-cell">
+            <h3>后台待确认提示音与加密跨端同步</h3>
+            <p>后台账号完成长任务或弹出工具授权时触发视觉与提示音双兜底提醒；支持 AES-256-GCM 端到端加密备份与 WebDAV 同步，macOS 与 Windows 完全互通。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-border">
+      <div class="wrap arch-grid">
+        <div>
+          <h2 class="sec-title">拒绝 Electron 臃肿，回归系统原生性能</h2>
+          <p class="sec-lead">macOS 端采用 Swift 6 + AppKit + 系统原生 WebKit，Windows 端采用 Rust + Tauri v2 + 系统内置 Edge WebView2。省去数百 MB 冗余浏览器运行时，同时内置应用内自动更新与系统代理加速。</p>
+        </div>
+        <div class="arch-metrics">
+          <div class="arch-metric">
+            <strong>3.4 / 4 MB</strong>
+            <span>macOS / Windows 安装包体积</span>
+          </div>
+          <div class="arch-metric">
+            <strong>0 Electron</strong>
+            <span>零冗余内置浏览器进程</span>
+          </div>
+          <div class="arch-metric">
+            <strong>AES-256</strong>
+            <span>本地加密备份与手机中继</span>
+          </div>
+          <div class="arch-metric">
+            <strong>MIT</strong>
+            <span>代码完全开源透明</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="compare" class="section section-border">
+      <div class="wrap">
+        <h2 class="sec-title">比浏览器多开更轻，比套壳客户端更强</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>能力维度</th>
+                <th class="col-muse">Muse Switcher (v1.7.12)</th>
+                <th>浏览器多配置</th>
+                <th>Electron 套壳客户端</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>安装包体积</td>
+                <td class="col-muse">macOS 3.4 MB / Windows 4 MB</td>
+                <td>500+ MB</td>
+                <td>180 至 350 MB</td>
+              </tr>
+              <tr>
+                <td>单账号独立代理与时区</td>
+                <td class="col-muse">原生支持 HTTP / SOCKS5</td>
+                <td>需装第三方插件</td>
+                <td>通常仅全局代理</td>
+              </tr>
+              <tr>
+                <td>额度监控与跨号续聊</td>
+                <td class="col-muse">自动同步 + 一键续聊</td>
+                <td>需逐个手动查看</td>
+                <td>不支持</td>
+              </tr>
+              <tr>
+                <td>手机随身互联 (Muse Relay)</td>
+                <td class="col-muse">历史同步 + 抽屉切号 + E2EE 中继</td>
+                <td>不支持</td>
+                <td>不支持</td>
+              </tr>
+              <tr>
+                <td>多账号群聊与 SKILL.md</td>
+                <td class="col-muse">内置编排与插件中心</td>
+                <td>不支持</td>
+                <td>不支持</td>
+              </tr>
+              <tr>
+                <td>加密备份与跨端同步</td>
+                <td class="col-muse">AES-256-GCM 跨端互通</td>
+                <td>绑定浏览器云账号</td>
+                <td>极少支持</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="faq" class="section section-border">
+      <div class="wrap faq-wrap">
+        <h2 class="sec-title">常见问题</h2>
+        <div class="faq-list">
+          <details open>
+            <summary>如何在 macOS 和 Windows 上同时使用多个 Meta Muse 账号且不串号？</summary>
+            <p>Muse Switcher 为每个账号分配独立 UUID 的系统级数据容器（macOS 为 WKWebsiteDataStore，Windows 为独立 WebView2 Profile），Cookie、localStorage 与 IndexedDB 彻底物理隔离，支持 ⌘1-9 或 Ctrl+1-9 快捷键瞬时切号。</p>
+          </details>
+          <details>
+            <summary>同一网络下多账号切换会有风控风险吗？支持独立代理吗？</summary>
+            <p>支持在账号配置里为不同账号单独填写 HTTP/SOCKS5 代理端口并一键测速；未配置独立代理时，默认最多预热最近使用的 2 个账号并开启后台静默，可在设置中自由调整。</p>
+          </details>
+          <details>
+            <summary>当前账号额度用完了怎么无缝继续聊？</summary>
+            <p>点击顶栏「续聊」按钮，应用会自动提取当前对话的最近上下文，切换到剩余额度最充裕的账号并填入输入框（同时备份到剪贴板），无需手动复制粘贴。</p>
+          </details>
+          <details>
+            <summary>手机互联 (Muse Relay) 安全吗？出门 4G/5G 也能用吗？</summary>
+            <p>客户端不内置任何公共中继服务器。局域网与 Tailscale 下本地直连；出门 4G/5G 可用仓库自带的 relay-worker 一键部署个人 Cloudflare Worker，全程使用本地生成的 256 位 AES-256-GCM 密钥端到端加密。</p>
+          </details>
+          <details>
+            <summary>Windows 首次安装弹出 SmartScreen 提示怎么办？</summary>
+            <p>本项目为免费开源软件，暂未购买商业代码签名证书。安装包均由 GitHub Actions 官方公开流水线构建，首次双击遇到 SmartScreen 提示时，点击「更多信息 → 仍要运行」即可正常安装。</p>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <section class="closing">
+      <div class="wrap">
+        <h2>一分钟迁移你的全部 Meta Muse 账号</h2>
+        <p>免费开源，支持 macOS 14+ 与 Windows 10/11，内置应用内自动更新与加密跨端同步。</p>
+        <div class="hero-controls">
+          <div class="segmented" role="radiogroup" aria-label="选择底部下载平台">
+            <input type="radio" name="foot-os" id="foot-mac" value="mac" checked />
+            <label for="foot-mac">macOS (.dmg)</label>
+            <input type="radio" name="foot-os" id="foot-win" value="win" />
+            <label for="foot-win">Windows (.exe)</label>
+          </div>
+          <a class="cta-primary" id="foot-dl-btn" href="https://github.com/lucaisgrowing/muse-switcher/releases/download/v1.7.12/Muse-Switcher-1.7.12-macOS-arm64.dmg" target="_blank" rel="noopener">
+            <span id="foot-dl-label">下载 macOS v1.7.12</span>
+          </a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap foot-inner">
+      <span>Muse Switcher · MIT 开源协议 · 面向 Meta Muse (muse.ai) 的原生桌面客户端</span>
+      <div class="foot-links">
+        <a href="https://github.com/lucaisgrowing/muse-switcher" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/lucaisgrowing/muse-switcher/releases" target="_blank" rel="noopener">全部版本</a>
+        <a href="../llms.txt">llms.txt</a>
+        <a href="index.html">English</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    const header = document.getElementById("site-header");
+    const syncHeader = () => header && header.classList.toggle("scrolled", window.scrollY > 12);
+    window.addEventListener("scroll", syncHeader, { passive: true });
+    syncHeader();
+
+    const DL = {
+      mac: {
+        url: "https://github.com/lucaisgrowing/muse-switcher/releases/download/v1.7.12/Muse-Switcher-1.7.12-macOS-arm64.dmg",
+        heroLabel: "下载 v1.7.12 (.dmg)",
+        footLabel: "下载 macOS v1.7.12",
+        note: 'MIT 免费开源，支持 macOS 14+ Apple Silicon 与 Windows 10/11，可在 <a href="https://github.com/lucaisgrowing/muse-switcher/releases" target="_blank" rel="noopener">GitHub Releases</a> 查看全部版本。'
+      },
+      win: {
+        url: "https://github.com/lucaisgrowing/muse-switcher/releases/download/v1.7.12/Muse-Switcher-1.7.12-Windows-x64-setup.exe",
+        heroLabel: "下载 v1.7.12 (.exe)",
+        footLabel: "下载 Windows v1.7.12",
+        note: "Windows 首次安装若遇 SmartScreen 提示，点击「更多信息 → 仍要运行」即可正常安装。"
+      }
+    };
+
+    const syncPlatform = (os) => {
+      const cfg = DL[os] || DL.mac;
+      document.getElementById("hero-dl-btn").href = cfg.url;
+      document.getElementById("hero-dl-label").textContent = cfg.heroLabel;
+      document.getElementById("hero-os-note").innerHTML = cfg.note;
+      document.getElementById("foot-dl-btn").href = cfg.url;
+      document.getElementById("foot-dl-label").textContent = cfg.footLabel;
+      document.getElementById(os === "win" ? "os-win" : "os-mac").checked = true;
+      document.getElementById(os === "win" ? "foot-win" : "foot-mac").checked = true;
+    };
+
+    document.querySelectorAll('input[name="hero-os"], input[name="foot-os"]').forEach((el) => {
+      el.addEventListener("change", () => syncPlatform(el.value));
+    });
+    if (/Windows/i.test(navigator.userAgent)) syncPlatform("win");
+
+    const stageFrame = document.getElementById("stage-frame");
+    document.querySelectorAll('input[name="stage-theme"]').forEach((el) => {
+      el.addEventListener("change", () => stageFrame.setAttribute("data-theme", el.value));
+    });
+    if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {
+      document.getElementById("theme-dark").checked = true;
+      stageFrame.setAttribute("data-theme", "dark");
+    }
+
+    const ISO = {
+      a: {
+        badge: "UUID-01 · 零串号",
+        store: "UUID-01 (独立 Cookie / IndexedDB)",
+        proxy: "直连 · Asia/Shanghai",
+        state: "前台活跃 · 快捷键 ⌘1 / Ctrl+1",
+        path: "M 300 0 L 300 28 Q 300 38 290 38 L 110 38 Q 100 38 100 48 L 100 76"
+      },
+      b: {
+        badge: "UUID-02 · 独立代理",
+        store: "UUID-02 (独立 Cookie / IndexedDB)",
+        proxy: "SOCKS5 :7890 · America/Los_Angeles",
+        state: "分屏对照 · 快捷键 ⌘2 / Ctrl+2",
+        path: "M 300 0 L 300 76"
+      },
+      c: {
+        badge: "UUID-03 · 自动休眠",
+        store: "UUID-03 (独立 Cookie / IndexedDB)",
+        proxy: "HTTP :8080 · Asia/Tokyo",
+        state: "闲置回收 · 点击瞬时唤醒",
+        path: "M 300 0 L 300 28 Q 300 38 310 38 L 490 38 Q 500 38 500 48 L 500 76"
+      }
+    };
+
+    document.querySelectorAll(".iso-tab").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".iso-tab").forEach((t) => t.setAttribute("aria-selected", "false"));
+        btn.setAttribute("aria-selected", "true");
+        const d = ISO[btn.dataset.iso];
+        if (!d) return;
+        document.getElementById("iso-badge-text").textContent = d.badge;
+        document.getElementById("iso-store").textContent = d.store;
+        document.getElementById("iso-proxy").textContent = d.proxy;
+        document.getElementById("iso-state").textContent = d.state;
+        document.getElementById("iso-active-pipe").setAttribute("d", d.path);
+      });
+    });
+
+    const PHONE_MOCK = {
+      muse1: {
+        num: "1", bg: "#0052ff", name: "Muse 1", sub: "免费版 42% · 在线",
+        q: "把刚才电脑上那份调研纪要浓缩成 3 条行动项，我路上在手机上看。",
+        a: "已同步整理完成：1）开启手机端历史记录拉取；2）配置 4G/5G 端到端加密中继；3）在桌面端一键体检验证延迟。",
+        q2: "顺便看看哪个号现在额度最充裕？",
+        a2: "当前 Muse 3 仅使用 18%，点左下角头像即可单手切过去，或点右上角续聊自动带上下文接力。"
+      },
+      muse2: {
+        num: "2", bg: "#059669", name: "Muse 2", sub: "基础已满 · 额外 8%",
+        q: "刚刚后台跑完的竞品对比表格发我一份精简版。",
+        a: "已从电脑端同步该账号的历史回复：原生客户端体积仅 3.4 MB，且支持 4G/5G 端到端加密手机互联。",
+        q2: "这个号基础额度满了吗？",
+        a2: "是的，基础额度已达 100%（额外额度已用 8%）。点右上角续聊就能把上下文无损带到 Muse 3。"
+      },
+      muse3: {
+        num: "3", bg: "#4f46e5", name: "Muse 3", sub: "免费版 18% · 独立代理",
+        q: "接着刚才的上下文，再帮我拟一份面向中文用户的更新说明。",
+        a: "已承接上文并整理好通俗中文版更新说明，重点突出手机端历史记录同步、抽屉式切号与一键中继排障。",
+        q2: "在地铁上用 5G 也很快。",
+        a2: "全程通过您自己的 Cloudflare Worker 端到端加密转发，服务器不保存任何明文对话。"
+      }
+    };
+    const sheetBackdrop = document.getElementById("phone-sheet-backdrop");
+    const openSheet = () => sheetBackdrop && sheetBackdrop.classList.add("open");
+    const closeSheet = () => sheetBackdrop && sheetBackdrop.classList.remove("open");
+    document.getElementById("phone-open-sheet-head")?.addEventListener("click", openSheet);
+    document.getElementById("phone-open-sheet-btn")?.addEventListener("click", openSheet);
+    document.getElementById("phone-sheet-close")?.addEventListener("click", closeSheet);
+    sheetBackdrop?.addEventListener("click", (e) => { if (e.target === sheetBackdrop) closeSheet(); });
+    document.querySelectorAll(".phone-sheet-item").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const d = PHONE_MOCK[btn.dataset.pmock];
+        if (!d) return;
+        document.querySelectorAll(".phone-sheet-item").forEach((i) => i.classList.remove("active"));
+        btn.classList.add("active");
+        const headAv = document.getElementById("phone-head-av");
+        const trigBtn = document.getElementById("phone-open-sheet-btn");
+        if (headAv) { headAv.textContent = d.num; headAv.style.background = d.bg; }
+        if (trigBtn) trigBtn.style.background = d.bg;
+        document.getElementById("phone-btn-label").textContent = d.num;
+        document.getElementById("phone-head-name").textContent = d.name;
+        document.getElementById("phone-head-sub").textContent = d.sub;
+        document.getElementById("phone-q").textContent = d.q;
+        document.getElementById("phone-a").textContent = d.a;
+        document.getElementById("phone-q2").textContent = d.q2;
+        document.getElementById("phone-a2").textContent = d.a2;
+        document.getElementById("phone-placeholder").textContent = `给 ${d.name} 发消息…`;
+        closeSheet();
+      });
+    });
+  </script>
+</body>
+</html>
