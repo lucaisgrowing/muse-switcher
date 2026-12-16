@@ -99,6 +99,49 @@ pub struct GroupMemberRole {
   pub role: String,
 }
 
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+  T: Default + Deserialize<'de>,
+  D: serde::Deserializer<'de>,
+{
+  let opt = Option::deserialize(deserializer)?;
+  Ok(opt.unwrap_or_default())
+}
+
+fn deserialize_thread_bindings<'de, D>(deserializer: D) -> Result<HashMap<String, String>, D::Error>
+where
+  D: serde::Deserializer<'de>,
+{
+  let val = Option::<serde_json::Value>::deserialize(deserializer)?;
+  let mut map = HashMap::new();
+  match val {
+    Some(serde_json::Value::Object(obj)) => {
+      for (k, v) in obj {
+        if let Some(url) = v.as_str() {
+          map.insert(k, url.to_string());
+        } else if let Some(url) = v.get("threadUrl").and_then(|u| u.as_str()) {
+          map.insert(k, url.to_string());
+        }
+      }
+    }
+    Some(serde_json::Value::Array(arr)) => {
+      for item in arr {
+        let Some(url) = item.get("threadUrl").and_then(|v| v.as_str()) else {
+          continue;
+        };
+        if let Some(member) = item.get("member") {
+          let kind = member.get("kind").and_then(|v| v.as_str()).unwrap_or("muse");
+          if let Some(id) = member.get("id").and_then(|v| v.as_str()) {
+            map.insert(format!("{kind}:{id}"), url.to_string());
+          }
+        }
+      }
+    }
+    _ => {}
+  }
+  Ok(map)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GroupChatMessage {
@@ -116,7 +159,7 @@ pub struct GroupChatMessage {
   pub targets: Vec<MemberKey>,
   pub error: Option<String>,
   pub stage_label: Option<String>,
-  #[serde(default)]
+  #[serde(default, deserialize_with = "deserialize_null_default")]
   pub hop_depth: i32,
   pub auto_routed_channel: Option<String>,
 }
@@ -146,7 +189,7 @@ pub struct GroupChatRecord {
   pub workflow_mode: String,
   #[serde(default = "default_hops")]
   pub max_relay_hops: i32,
-  #[serde(default)]
+  #[serde(default, deserialize_with = "deserialize_thread_bindings")]
   pub thread_bindings: HashMap<String, String>,
 }
 

@@ -126,6 +126,33 @@ struct ExternalAgentRecord: Codable, Equatable {
   var workdir: String?
   var createdAtMs: Int64
 
+  enum CodingKeys: String, CodingKey {
+    case id, kind, name, baseUrl, apiKey, model, command, args, workdir, createdAtMs
+  }
+
+  init(
+    id: String, kind: String, name: String, baseUrl: String, apiKey: String,
+    model: String, command: String, args: [String], workdir: String?, createdAtMs: Int64
+  ) {
+    self.id = id; self.kind = kind; self.name = name; self.baseUrl = baseUrl
+    self.apiKey = apiKey; self.model = model; self.command = command
+    self.args = args; self.workdir = workdir; self.createdAtMs = createdAtMs
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(String.self, forKey: .id)
+    kind = (try? c.decodeIfPresent(String.self, forKey: .kind)) ?? "openai_api"
+    name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? id
+    baseUrl = (try? c.decodeIfPresent(String.self, forKey: .baseUrl)) ?? ""
+    apiKey = (try? c.decodeIfPresent(String.self, forKey: .apiKey)) ?? ""
+    model = (try? c.decodeIfPresent(String.self, forKey: .model)) ?? ""
+    command = (try? c.decodeIfPresent(String.self, forKey: .command)) ?? ""
+    args = (try? c.decodeIfPresent([String].self, forKey: .args)) ?? []
+    workdir = try? c.decodeIfPresent(String.self, forKey: .workdir)
+    createdAtMs = (try? c.decodeIfPresent(Int64.self, forKey: .createdAtMs)) ?? nowMs()
+  }
+
   var memberKey: MemberKey {
     MemberKey(kind: kind == "openai_api" ? "api" : "cli", id: id)
   }
@@ -161,6 +188,31 @@ struct PluginWebhookAction: Codable, Equatable {
   var headers: [String: String]
   var bodyTemplate: String
   var insertMode: String // "append_composer" | "copy" | "notify"
+
+  enum CodingKeys: String, CodingKey {
+    case id, name, description, url, method, headers, bodyTemplate, insertMode
+  }
+
+  init(
+    id: String, name: String, description: String, url: String, method: String,
+    headers: [String: String], bodyTemplate: String, insertMode: String
+  ) {
+    self.id = id; self.name = name; self.description = description; self.url = url
+    self.method = method; self.headers = headers; self.bodyTemplate = bodyTemplate
+    self.insertMode = insertMode
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(String.self, forKey: .id)
+    name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? id
+    description = (try? c.decodeIfPresent(String.self, forKey: .description)) ?? ""
+    url = (try? c.decodeIfPresent(String.self, forKey: .url)) ?? ""
+    method = (try? c.decodeIfPresent(String.self, forKey: .method)) ?? "POST"
+    headers = (try? c.decodeIfPresent([String: String].self, forKey: .headers)) ?? [:]
+    bodyTemplate = (try? c.decodeIfPresent(String.self, forKey: .bodyTemplate)) ?? ""
+    insertMode = (try? c.decodeIfPresent(String.self, forKey: .insertMode)) ?? "append_composer"
+  }
 }
 
 struct BundledSkillDef: Codable, Equatable {
@@ -282,6 +334,49 @@ struct GroupChatRecord: Codable, Equatable {
   var workflowMode: String // "parallel" | "review" | "a2a_relay"
   var maxRelayHops: Int
   var threadBindings: [GroupThreadBinding]
+
+  enum CodingKeys: String, CodingKey {
+    case id, name, members, createdAtMs, messages, sharedContext
+    case sharedSkills, memberRoles, workflowMode, maxRelayHops, threadBindings
+  }
+
+  init(
+    id: String, name: String, members: [MemberKey], createdAtMs: Int64,
+    messages: [GroupChatMessage], sharedContext: String, sharedSkills: [GroupSharedSkill],
+    memberRoles: [GroupMemberRole], workflowMode: String, maxRelayHops: Int,
+    threadBindings: [GroupThreadBinding]
+  ) {
+    self.id = id; self.name = name; self.members = members; self.createdAtMs = createdAtMs
+    self.messages = messages; self.sharedContext = sharedContext; self.sharedSkills = sharedSkills
+    self.memberRoles = memberRoles; self.workflowMode = workflowMode
+    self.maxRelayHops = maxRelayHops; self.threadBindings = threadBindings
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(String.self, forKey: .id)
+    name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? id
+    members = (try? c.decodeIfPresent([MemberKey].self, forKey: .members)) ?? []
+    createdAtMs = (try? c.decodeIfPresent(Int64.self, forKey: .createdAtMs)) ?? nowMs()
+    messages = (try? c.decodeIfPresent([GroupChatMessage].self, forKey: .messages)) ?? []
+    sharedContext = (try? c.decodeIfPresent(String.self, forKey: .sharedContext)) ?? ""
+    sharedSkills = (try? c.decodeIfPresent([GroupSharedSkill].self, forKey: .sharedSkills)) ?? []
+    memberRoles = (try? c.decodeIfPresent([GroupMemberRole].self, forKey: .memberRoles)) ?? []
+    workflowMode = (try? c.decodeIfPresent(String.self, forKey: .workflowMode)) ?? "parallel"
+    maxRelayHops = (try? c.decodeIfPresent(Int.self, forKey: .maxRelayHops)) ?? 2
+    if let arr = try? c.decodeIfPresent([GroupThreadBinding].self, forKey: .threadBindings) {
+      threadBindings = arr
+    } else if let dict = try? c.decodeIfPresent([String: String].self, forKey: .threadBindings) {
+      let ts = nowMs()
+      threadBindings = dict.compactMap { key, url in
+        let parts = key.split(separator: ":", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else { return nil }
+        return GroupThreadBinding(member: MemberKey(kind: parts[0], id: parts[1]), threadUrl: url, updatedAtMs: ts)
+      }
+    } else {
+      threadBindings = []
+    }
+  }
 }
 
 struct SiteAdapterConfig: Codable, Equatable {

@@ -651,4 +651,52 @@ mod tests {
     let decoded = decrypt_backup_envelope(&raw, "win-secret").expect("decrypt legacy win backup");
     assert_eq!(decoded.version, 1);
   }
+
+  #[test]
+  fn deserializes_macos_group_chat_thread_bindings_array_and_null_hop_depth() {
+    let macos_payload = serde_json::json!({
+      "version": 1,
+      "exportedAtMs": 1_765_000_000_000_i64,
+      "accounts": [],
+      "accountCookies": {},
+      "groupChats": [{
+        "id": "grp-1",
+        "name": "Test Group",
+        "members": [{ "kind": "muse", "id": "acc-1" }],
+        "createdAtMs": 1_765_000_000_000_i64,
+        "messages": [{
+          "id": "msg-1",
+          "role": "user",
+          "sender": null,
+          "senderName": "Me",
+          "content": "hello",
+          "createdAtMs": 1_765_000_000_000_i64,
+          "status": "done",
+          "targets": [],
+          "hopDepth": null
+        }],
+        "sharedContext": "",
+        "sharedSkills": [],
+        "memberRoles": [],
+        "workflowMode": "parallel",
+        "maxRelayHops": 2,
+        "threadBindings": [{
+          "member": { "kind": "muse", "id": "acc-1" },
+          "threadUrl": "https://muse.ai/c/abc",
+          "updatedAtMs": 1_765_000_000_000_i64
+        }]
+      }],
+      "externalAgents": [],
+      "skills": [],
+      "plugins": [],
+      "siteAdapterOverrides": []
+    });
+    let payload: BackupPayload = serde_json::from_value(macos_payload).expect("parse macos group payload");
+    assert_eq!(payload.group_chats.len(), 1);
+    assert_eq!(
+      payload.group_chats[0].thread_bindings.get("muse:acc-1").map(String::as_str),
+      Some("https://muse.ai/c/abc")
+    );
+    assert_eq!(payload.group_chats[0].messages[0].hop_depth, 0);
+  }
 }
