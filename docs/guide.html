@@ -6,16 +6,16 @@
   <title>Documentation &amp; Setup Guide — Muse Switcher</title>
   <meta name="description" content="Official Muse Switcher documentation: macOS/Windows install tips, per-account authenticated proxies, encrypted sync, Muse Relay mobile pairing, Muse Code loopback proxy, and usage analytics." />
   <link rel="icon" type="image/png" href="favicon.png" />
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="style.css?v=20261217" />
   <style>
-    .doc-shell { max-width: 1120px; margin: 0 auto; padding: 36px 20px 88px; display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 36px; align-items: start; }
+    .doc-shell { max-width: 1100px; margin: 0 auto; padding: 36px 24px 80px; display: grid; grid-template-columns: 236px minmax(0, 1fr); gap: 32px; align-items: start; }
     .doc-toc { position: sticky; top: 82px; background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 16px; box-shadow: var(--shadow-sm); }
-    .doc-toc-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-sub); margin-bottom: 10px; }
+    .doc-toc-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); margin-bottom: 10px; padding: 0 6px; }
     .doc-toc a { display: block; padding: 7px 10px; border-radius: 9px; font-size: 13.5px; color: var(--text-sub); font-weight: 550; text-decoration: none; transition: background .14s ease, color .14s ease; }
-    .doc-toc a:hover { background: rgba(13,110,253,.08); color: var(--primary); }
+    .doc-toc a:hover { background: var(--primary-soft); color: var(--primary); text-decoration: none; }
     .doc-main { min-width: 0; }
-    .doc-hero { margin-bottom: 30px; padding-bottom: 22px; border-bottom: 1px solid var(--border); }
-    .doc-hero h1 { font-size: clamp(26px, 3.6vw, 36px); margin: 0 0 10px; letter-spacing: -0.02em; }
+    .doc-hero { margin-bottom: 26px; padding-bottom: 20px; border-bottom: 1px solid var(--border); }
+    .doc-hero h1 { font-size: clamp(26px, 3.6vw, 36px); max-width: none; margin: 0 0 10px; letter-spacing: -0.025em; }
     .doc-hero p { margin: 0; color: var(--text-sub); font-size: 15px; line-height: 1.65; }
     .doc-sec { scroll-margin-top: 86px; background: var(--surface); border: 1px solid var(--border); border-radius: 18px; padding: 26px 28px; margin-bottom: 22px; box-shadow: var(--shadow-sm); }
     .doc-sec h2 { margin: 0 0 12px; font-size: 20px; letter-spacing: -0.01em; }
@@ -37,8 +37,8 @@
   </style>
 </head>
 <body>
-  <header class="site-header">
-    <div class="wrap nav-inner">
+  <header>
+    <div class="wrap nav">
       <a class="brand" href="index.html">
         <svg width="28" height="28" viewBox="0 0 64 64" fill="none" aria-hidden="true">
           <rect x="16" y="8" width="40" height="40" rx="10" transform="rotate(6 36 28)" fill="#1d7bff"/>

@@ -6,36 +6,122 @@
   <title>Sponsor, Ecosystem &amp; Media Kit — Muse Switcher</title>
   <meta name="description" content="Live GitHub metrics (Media Kit), recommended ecosystem tools, and sponsorship options for Muse Switcher." />
   <link rel="icon" type="image/png" href="favicon.png" />
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="style.css?v=20261217" />
   <style>
-    .mk-wrap { max-width: 980px; margin: 0 auto; padding: 48px 20px 84px; }
-    .mk-hero { text-align: center; margin-bottom: 42px; }
-    .mk-hero h1 { font-size: clamp(28px, 4.2vw, 40px); margin: 12px 0 12px; letter-spacing: -0.02em; }
-    .mk-hero p { color: var(--text-sub); max-width: 680px; margin: 0 auto; line-height: 1.65; }
-    .mk-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin: 28px 0 42px; }
-    .mk-stat { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 20px; box-shadow: var(--shadow-sm); }
-    .mk-stat .k { font-size: 12.5px; color: var(--text-sub); font-weight: 600; }
-    .mk-stat .v { font-size: 28px; font-weight: 800; color: var(--text); margin: 6px 0 4px; font-variant-numeric: tabular-nums; }
-    .mk-stat .s { font-size: 12px; color: var(--text-sub); }
-    .mk-sec { margin-top: 44px; }
-    .mk-sec h2 { font-size: 22px; margin: 0 0 8px; }
-    .mk-sec .sub { color: var(--text-sub); font-size: 14px; margin: 0 0 20px; }
-    .mk-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 16px; }
-    .mk-card { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 22px; display: flex; flex-direction: column; gap: 10px; box-shadow: var(--shadow-sm); }
-    .mk-card h3 { margin: 0; font-size: 16.5px; }
-    .mk-card p { margin: 0; font-size: 13.5px; color: var(--text-sub); line-height: 1.6; }
-    .mk-pill { display: inline-flex; align-items: center; width: fit-content; padding: 3px 10px; border-radius: 99px; font-size: 11.5px; font-weight: 600; background: rgba(13,110,253,.09); color: var(--primary); }
-    .mk-pill.muted { background: rgba(100,116,139,.12); color: var(--text-sub); }
-    .mk-list { margin: 0; padding-left: 18px; color: var(--text-sub); font-size: 13.5px; line-height: 1.7; }
-    .mk-cta-box { margin-top: 40px; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 18px; padding: 26px; text-align: center; }
-    .mk-cta-box h3 { margin: 0 0 8px; font-size: 19px; }
-    .mk-cta-box p { margin: 0 0 18px; color: var(--text-sub); font-size: 14px; }
+    .mk-wrap { max-width: 1100px; margin: 0 auto; padding: 48px 24px 72px; }
+    .mk-hero { text-align: center; max-width: 760px; margin: 0 auto 38px; scroll-margin-top: 88px; }
+    .mk-hero h1 { font-size: clamp(30px, 4.2vw, 42px); margin: 14px auto 14px; letter-spacing: -0.03em; line-height: 1.18; }
+    .mk-hero p { color: var(--text-sub); max-width: 640px; margin: 0 auto; font-size: 15.5px; line-height: 1.7; }
+
+    .mk-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-bottom: 52px; }
+    .mk-stat {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 20px 22px;
+      box-shadow: var(--shadow-sm);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      text-align: left;
+      min-height: 126px;
+    }
+    .mk-stat .k { font-size: 12.5px; color: var(--text-muted); font-weight: 600; letter-spacing: 0.01em; }
+    .mk-stat .v {
+      font-size: clamp(24px, 2.4vw, 30px);
+      font-weight: 850;
+      color: var(--text);
+      margin: 10px 0 8px;
+      line-height: 1.1;
+      letter-spacing: -0.025em;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .mk-stat .s { font-size: 12px; color: var(--text-sub); line-height: 1.45; }
+
+    .mk-sec {
+      padding-top: 44px;
+      margin-top: 44px;
+      border-top: 1px solid var(--border);
+      scroll-margin-top: 76px;
+    }
+    .mk-sec-head { max-width: 720px; margin-bottom: 24px; }
+    .mk-sec h2 { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin: 0 0 8px; }
+    .mk-sec .sub { color: var(--text-sub); font-size: 14.5px; margin: 0; line-height: 1.65; }
+
+    .mk-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+    .mk-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      box-shadow: var(--shadow-sm);
+      transition: transform .16s ease, border-color .16s ease, box-shadow .16s ease;
+    }
+    .mk-card:hover { transform: translateY(-2px); border-color: var(--border-strong); box-shadow: var(--shadow-md); }
+    .mk-card.featured {
+      border-color: var(--primary-border);
+      background: linear-gradient(180deg, color-mix(in srgb, var(--primary) 4%, var(--surface)) 0%, var(--surface) 60%);
+    }
+    .mk-card h3 { margin: 2px 0 0; font-size: 17px; font-weight: 750; letter-spacing: -0.015em; }
+    .mk-card p { margin: 0; font-size: 13.5px; color: var(--text-sub); line-height: 1.65; }
+    .mk-card .mk-foot-note {
+      margin-top: auto;
+      padding-top: 12px;
+      border-top: 1px dashed var(--border);
+      font-size: 12.5px;
+      color: var(--text-muted);
+      line-height: 1.55;
+    }
+
+    .mk-pill {
+      display: inline-flex;
+      align-items: center;
+      width: fit-content;
+      padding: 4px 11px;
+      border-radius: 99px;
+      font-size: 11.5px;
+      font-weight: 650;
+      background: var(--primary-soft);
+      color: var(--primary);
+    }
+    .mk-pill.muted { background: var(--surface-subtle); color: var(--text-sub); border: 1px solid var(--border); }
+
+    .mk-list { margin: 2px 0 0; padding-left: 18px; color: var(--text-sub); font-size: 13.5px; line-height: 1.75; }
+    .mk-list li + li { margin-top: 4px; }
+
+    .mk-cta-box {
+      margin-top: 32px;
+      background:
+        radial-gradient(ellipse 65% 80% at 50% 0%, var(--primary-soft), transparent 72%),
+        var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 20px;
+      padding: 32px 24px;
+      text-align: center;
+      box-shadow: var(--shadow-sm);
+    }
+    .mk-cta-box h3 { margin: 0 0 8px; font-size: 20px; font-weight: 800; letter-spacing: -0.02em; }
+    .mk-cta-box p { margin: 0 auto 20px; max-width: 560px; color: var(--text-sub); font-size: 14px; line-height: 1.65; }
     .mk-btn-row { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+
+    @media (max-width: 900px) {
+      .mk-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .mk-cards { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 520px) {
+      .mk-wrap { padding: 32px 16px 56px; }
+      .mk-grid { grid-template-columns: 1fr; }
+      .mk-stat { min-height: auto; }
+    }
   </style>
 </head>
 <body>
-  <header class="site-header">
-    <div class="wrap nav-inner">
+  <header>
+    <div class="wrap nav">
       <a class="brand" href="index.html">
         <svg width="28" height="28" viewBox="0 0 64 64" fill="none" aria-hidden="true">
           <rect x="16" y="8" width="40" height="40" rx="10" transform="rotate(6 36 28)" fill="#1d7bff"/>
@@ -46,9 +132,10 @@
       </a>
       <nav class="nav-links" aria-label="Primary">
         <a href="index.html">Home</a>
+        <a href="guide.html">Docs</a>
         <a href="#mediakit">Metrics</a>
         <a href="#ecosystem">Ecosystem</a>
-        <a href="#cooperation">Partner</a>
+        <a href="#cooperation" style="color:var(--primary)">Partner</a>
         <a class="nav-icon-btn" href="https://t.me/+-8ryRmNiBM9hODNh" target="_blank" rel="noopener" title="Telegram Group" aria-label="Telegram"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M21.944 4.107a1.5 1.5 0 0 0-1.622-.224L2.98 11.17a1.35 1.35 0 0 0 .08 2.52l4.18 1.38 1.62 5.06a1.15 1.15 0 0 0 1.88.5l2.44-2.18 4.44 3.26a1.45 1.45 0 0 0 2.28-.86l2.62-15.16a1.5 1.5 0 0 0-.596-1.583ZM9.62 14.37l8.24-6.02-6.56 7.36-.34 3.16-1.34-4.5Z"/></svg></a>
         <a class="nav-icon-btn" href="https://github.com/lucaisgrowing/muse-switcher" target="_blank" rel="noopener" title="GitHub" aria-label="GitHub"><svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56v-2c-3.2.7-3.87-1.54-3.87-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.78 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.58.24 2.75.12 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.26 5.67.42.36.79 1.07.79 2.16v3.2c0 .31.21.67.8.56A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg></a>
         <a class="lang-pill" href="sponsor-zh.html">简体中文</a>
@@ -61,62 +148,66 @@
       <span class="mk-pill">Media Kit · Ecosystem &amp; Sponsorship</span>
       <h1>Support or Partner with Muse Switcher</h1>
       <p>Muse Switcher is an open-source native macOS &amp; Windows desktop workstation for Meta Muse &amp; Muse Code power users — reaching AI Agent builders, multi-account operators, and indie developers. Metrics below are pulled live from GitHub.</p>
-
-      <div class="mk-grid">
-        <div class="mk-stat">
-          <div class="k">GitHub Stars</div>
-          <div class="v" id="mk-stars">125+</div>
-          <div class="s">Organic growth · active releases</div>
-        </div>
-        <div class="mk-stat">
-          <div class="k">Installer Downloads</div>
-          <div class="v" id="mk-downloads">1,340+</div>
-          <div class="s">GitHub Releases (excl. CN mirrors)</div>
-        </div>
-        <div class="mk-stat">
-          <div class="k">Platform Split</div>
-          <div class="v" id="mk-split">65% Win / 35% Mac</div>
-          <div class="s">macOS 14+ &amp; Windows 10/11</div>
-        </div>
-        <div class="mk-stat">
-          <div class="k">14-Day Unique Visitors</div>
-          <div class="v">1,100+</div>
-          <div class="s">Google Search · X · GitHub · Meta</div>
-        </div>
-      </div>
     </section>
 
+    <div class="mk-grid" aria-label="Live repository metrics">
+      <div class="mk-stat">
+        <div class="k">GitHub Stars</div>
+        <div class="v" id="mk-stars">126+</div>
+        <div class="s">Organic growth · active releases</div>
+      </div>
+      <div class="mk-stat">
+        <div class="k">Installer Downloads</div>
+        <div class="v" id="mk-downloads">1,340+</div>
+        <div class="s">GitHub Releases (excl. CN mirrors)</div>
+      </div>
+      <div class="mk-stat">
+        <div class="k">Platform Split</div>
+        <div class="v" id="mk-split">65% / 35%</div>
+        <div class="s" id="mk-split-sub">Windows 65% · macOS 35%</div>
+      </div>
+      <div class="mk-stat">
+        <div class="k">14-Day Unique Visitors</div>
+        <div class="v">1,100+</div>
+        <div class="s">Google Search · X · GitHub · Meta</div>
+      </div>
+    </div>
+
     <section class="mk-sec" id="ecosystem">
-      <h2>Recommended Ecosystem Tools</h2>
-      <p class="sub">Curated, reliable tools tested for multi-account &amp; Muse Code workflows. We never inject spam or popups into the app. Affiliate links help fund open-source development at zero extra cost to users.</p>
+      <div class="mk-sec-head">
+        <h2>Recommended Ecosystem Tools</h2>
+        <p class="sub">Curated, reliable tools tested for multi-account &amp; Muse Code workflows. We never inject spam or popups into the app. Affiliate links help fund open-source development at zero extra cost to users.</p>
+      </div>
       <div class="mk-cards">
         <div class="mk-card">
           <span class="mk-pill muted">Partner Slot Open · Residential Proxies</span>
           <h3>Dedicated / Residential Proxies</h3>
           <p>Clean SOCKS5 &amp; HTTP authenticated proxies tailored for per-account container isolation on macOS and Windows.</p>
-          <p style="font-size:12.5px">Currently vetting 1–2 reliable providers with official affiliate programs.</p>
+          <div class="mk-foot-note">Currently vetting 1–2 reliable providers with official affiliate programs.</div>
         </div>
         <div class="mk-card">
           <span class="mk-pill muted">Partner Slot Open · AI API Gateways</span>
           <h3>OpenAI-Compatible API Aggregators</h3>
           <p>Works seamlessly with Muse Switcher's built-in Muse Code loopback hot-switch proxy and Group Chat external agents (Gemini / Claude / GPT / DeepSeek).</p>
-          <p style="font-size:12.5px">Open to reputable API platforms with transparent pricing and affiliate programs.</p>
+          <div class="mk-foot-note">Open to reputable API platforms with transparent pricing and affiliate programs.</div>
         </div>
         <div class="mk-card">
           <span class="mk-pill muted">Partner Slot Open · Cloud &amp; Infra</span>
           <h3>VPS &amp; Edge Infrastructure</h3>
           <p>Ideal for hosting self-hosted Muse Relay workers, private WebDAV encrypted backups, and community automation bots.</p>
-          <p style="font-size:12.5px">Open to cloud providers and developer tool partnerships.</p>
+          <div class="mk-foot-note">Open to cloud providers and developer tool partnerships.</div>
         </div>
       </div>
     </section>
 
     <section class="mk-sec" id="cooperation">
-      <h2>Partnership &amp; Sponsorship Options</h2>
-      <p class="sub">Core features stay free and MIT open-source. Sponsorships cover visibility and collaborative content — never editorial control.</p>
+      <div class="mk-sec-head">
+        <h2>Partnership &amp; Sponsorship Options</h2>
+        <p class="sub">Core features stay free and MIT open-source. Sponsorships cover visibility and collaborative content — never editorial control.</p>
+      </div>
       <div class="mk-cards">
-        <div class="mk-card">
-          <span class="mk-pill">Sponsored Preset (High Conversion)</span>
+        <div class="mk-card featured">
+          <span class="mk-pill">Sponsored Preset · High Conversion</span>
           <h3>Built-in Muse Code Provider Preset</h3>
           <ul class="mk-list">
             <li>Dedicated preset card inside the desktop app's Muse Code tab (labeled "Partner")</li>
@@ -155,6 +246,18 @@
     </section>
   </main>
 
+  <footer>
+    <div class="wrap foot-inner">
+      <span>Muse Switcher · MIT License · Ecosystem &amp; Partnerships</span>
+      <span>
+        <a href="index.html">Home</a> ·
+        <a href="guide.html">Docs</a> ·
+        <a href="https://t.me/+-8ryRmNiBM9hODNh" target="_blank" rel="noopener">Telegram Group</a> ·
+        <a href="sponsor-zh.html">简体中文</a>
+      </span>
+    </div>
+  </footer>
+
   <script>
     (async function () {
       try {
@@ -182,7 +285,9 @@
           if (tot > 0) {
             document.getElementById("mk-downloads").textContent = tot.toLocaleString() + "+";
             const wp = Math.round((win / tot) * 100);
-            document.getElementById("mk-split").textContent = `${wp}% Win / ${100 - wp}% Mac`;
+            const mp = 100 - wp;
+            document.getElementById("mk-split").textContent = `${wp}% / ${mp}%`;
+            document.getElementById("mk-split-sub").textContent = `Windows ${wp}% · macOS ${mp}%`;
           }
         }
       } catch (_) {}
