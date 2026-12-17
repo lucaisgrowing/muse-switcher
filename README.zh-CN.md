@@ -11,6 +11,7 @@ macOS 14+ 原生（~4 MB · Swift 6 + WebKit） · Windows 10/11 原生（~4.5 M
   <a href="https://github.com/lucaisgrowing/muse-switcher/stargazers"><img src="https://img.shields.io/github/stars/lucaisgrowing/muse-switcher?style=flat-square&color=f59e0b" alt="GitHub Stars" /></a>
   <a href="https://github.com/lucaisgrowing/muse-switcher/releases"><img src="https://img.shields.io/github/downloads/lucaisgrowing/muse-switcher/total?style=flat-square&color=10b981&label=Downloads" alt="Downloads" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-64748b?style=flat-square" alt="MIT License" /></a>
+  <a href="https://x.com/0xm0reyu"><img src="https://img.shields.io/badge/X-@0xm0reyu-111827?style=flat-square&logo=x&logoColor=white" alt="Follow @0xm0reyu on X" /></a>
 </p>
 
 <p>
@@ -19,6 +20,7 @@ macOS 14+ 原生（~4 MB · Swift 6 + WebKit） · Windows 10/11 原生（~4.5 M
   <a href="https://lucaisgrowing.github.io/muse-switcher/zh.html">项目官网</a> ·
   <a href="https://lucaisgrowing.github.io/muse-switcher/guide-zh.html">使用文档</a> ·
   <a href="https://github.com/lucaisgrowing/muse-switcher/releases/latest">下载最新版</a> ·
+  <a href="https://x.com/0xm0reyu">X (@0xm0reyu)</a> ·
   <a href="https://lucaisgrowing.github.io/muse-switcher/sponsor-zh.html">赞助与合作</a>
 </p>
 
@@ -115,6 +117,7 @@ npm test
 
 - **使用文档与排障手册**：[lucaisgrowing.github.io/muse-switcher/guide-zh.html](https://lucaisgrowing.github.io/muse-switcher/guide-zh.html)
 - **Telegram 官方群（永久入口）**：[点击加入交流群](https://t.me/+-8ryRmNiBM9hODNh)（`@MuseSwitcherBot` 自动播报新版本）
+- **X (Twitter) 开发者动态**：[@0xm0reyu](https://x.com/0xm0reyu)（版本更新、AI 工作流与生态联合内容）
 - **赞助、推荐生态与商务合作**：[查看实时 Media Kit 与合作方案](https://lucaisgrowing.github.io/muse-switcher/sponsor-zh.html)
 - **问题反馈与功能建议**：[GitHub Issues](https://github.com/lucaisgrowing/muse-switcher/issues)
 

@@ -11,6 +11,7 @@ macOS 14+ Native (~4 MB · Swift 6 + WebKit) · Windows 10/11 Native (~4.5 MB ·
   <a href="https://github.com/lucaisgrowing/muse-switcher/stargazers"><img src="https://img.shields.io/github/stars/lucaisgrowing/muse-switcher?style=flat-square&color=f59e0b" alt="GitHub Stars" /></a>
   <a href="https://github.com/lucaisgrowing/muse-switcher/releases"><img src="https://img.shields.io/github/downloads/lucaisgrowing/muse-switcher/total?style=flat-square&color=10b981&label=Downloads" alt="Downloads" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-64748b?style=flat-square" alt="MIT License" /></a>
+  <a href="https://x.com/0xm0reyu"><img src="https://img.shields.io/badge/X-@0xm0reyu-111827?style=flat-square&logo=x&logoColor=white" alt="Follow @0xm0reyu on X" /></a>
 </p>
 
 <p>
@@ -19,6 +20,7 @@ macOS 14+ Native (~4 MB · Swift 6 + WebKit) · Windows 10/11 Native (~4.5 MB ·
   <a href="https://lucaisgrowing.github.io/muse-switcher/">Website</a> ·
   <a href="https://lucaisgrowing.github.io/muse-switcher/guide.html">Docs</a> ·
   <a href="https://github.com/lucaisgrowing/muse-switcher/releases/latest">Download</a> ·
+  <a href="https://x.com/0xm0reyu">X (@0xm0reyu)</a> ·
   <a href="https://lucaisgrowing.github.io/muse-switcher/sponsor.html">Sponsor &amp; Media Kit</a>
 </p>
 
@@ -114,6 +116,7 @@ npm test
 
 - **Documentation**: [lucaisgrowing.github.io/muse-switcher/guide.html](https://lucaisgrowing.github.io/muse-switcher/guide.html)
 - **Telegram Group**: [Join Muse Switcher Official Group](https://t.me/+-8ryRmNiBM9hODNh) (`@MuseSwitcherBot` release alerts)
+- **X (Twitter) Updates &amp; Demos**: [@0xm0reyu](https://x.com/0xm0reyu)
 - **Sponsor, Ecosystem & Media Kit**: [Live Metrics & Partnership Options](https://lucaisgrowing.github.io/muse-switcher/sponsor.html)
 - **Issues & Feature Requests**: [GitHub Issues](https://github.com/lucaisgrowing/muse-switcher/issues)
 
