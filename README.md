@@ -103,6 +103,7 @@ Join the official Muse Switcher community for release announcements, Muse Code /
 
 - **Telegram Group**: [Join Muse Switcher Official Group](https://t.me/+-8ryRmNiBM9hODNh) (Release announcements auto-posted by `@MuseSwitcherBot`)
 - **Bug Reports & Feature Requests**: [GitHub Issues](https://github.com/lucaisgrowing/muse-switcher/issues)
+- **Sponsor, Ecosystem & Media Kit**: [Live Metrics & Partnership Options](https://lucaisgrowing.github.io/muse-switcher/sponsor.html)
 
 ---
 

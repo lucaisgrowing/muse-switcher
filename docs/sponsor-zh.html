@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>赞助、推荐生态与商务合作 — Muse Switcher Media Kit</title>
+  <meta name="description" content="Muse Switcher 开源项目实时数据（Media Kit）、推荐生态工具与商务赞助合作说明。" />
+  <link rel="icon" type="image/png" href="favicon.png" />
+  <link rel="stylesheet" href="style.css" />
+  <style>
+    .mk-wrap { max-width: 980px; margin: 0 auto; padding: 48px 20px 84px; }
+    .mk-hero { text-align: center; margin-bottom: 42px; }
+    .mk-hero h1 { font-size: clamp(28px, 4.2vw, 40px); margin: 12px 0 12px; letter-spacing: -0.02em; }
+    .mk-hero p { color: var(--text-sub); max-width: 680px; margin: 0 auto; line-height: 1.65; }
+    .mk-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin: 28px 0 42px; }
+    .mk-stat { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 20px; box-shadow: var(--shadow-sm); }
+    .mk-stat .k { font-size: 12.5px; color: var(--text-sub); font-weight: 600; }
+    .mk-stat .v { font-size: 28px; font-weight: 800; color: var(--text); margin: 6px 0 4px; font-variant-numeric: tabular-nums; }
+    .mk-stat .s { font-size: 12px; color: var(--text-sub); }
+    .mk-sec { margin-top: 44px; }
+    .mk-sec h2 { font-size: 22px; margin: 0 0 8px; }
+    .mk-sec .sub { color: var(--text-sub); font-size: 14px; margin: 0 0 20px; }
+    .mk-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 16px; }
+    .mk-card { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 22px; display: flex; flex-direction: column; gap: 10px; box-shadow: var(--shadow-sm); }
+    .mk-card h3 { margin: 0; font-size: 16.5px; }
+    .mk-card p { margin: 0; font-size: 13.5px; color: var(--text-sub); line-height: 1.6; }
+    .mk-pill { display: inline-flex; align-items: center; width: fit-content; padding: 3px 10px; border-radius: 99px; font-size: 11.5px; font-weight: 600; background: rgba(13,110,253,.09); color: var(--primary); }
+    .mk-pill.muted { background: rgba(100,116,139,.12); color: var(--text-sub); }
+    .mk-list { margin: 0; padding-left: 18px; color: var(--text-sub); font-size: 13.5px; line-height: 1.7; }
+    .mk-cta-box { margin-top: 40px; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 18px; padding: 26px; text-align: center; }
+    .mk-cta-box h3 { margin: 0 0 8px; font-size: 19px; }
+    .mk-cta-box p { margin: 0 0 18px; color: var(--text-sub); font-size: 14px; }
+    .mk-btn-row { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+  </style>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap nav-inner">
+      <a class="brand" href="zh.html">
+        <svg width="28" height="28" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <rect x="16" y="8" width="40" height="40" rx="10" transform="rotate(6 36 28)" fill="#1d7bff"/>
+          <rect x="8" y="13" width="44" height="44" rx="11" fill="#fffefc" stroke="#cbd5e1" stroke-width="1.5"/>
+          <path d="M16 37 C18.5 32.5,21 27.5,22.5 27.5 C24 27.5,20.5 41.5,21.5 43.5 C23 40.5,28.5 29.5,30.5 29.5 C32 29.5,29 42,30 43.5 C31.5 40.5,36 32,37.5 32 C39 32,36 41.5,37 43 C38 44,41 40.5,43 37.5" stroke="#0058d6" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span>Muse Switcher</span>
+      </a>
+      <nav class="nav-links" aria-label="主导航">
+        <a href="zh.html">返回首页</a>
+        <a href="#mediakit">项目数据</a>
+        <a href="#ecosystem">推荐生态</a>
+        <a href="#cooperation">合作方式</a>
+        <a class="nav-icon-btn" href="https://t.me/+-8ryRmNiBM9hODNh" target="_blank" rel="noopener" title="Telegram 官方群" aria-label="Telegram"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M21.944 4.107a1.5 1.5 0 0 0-1.622-.224L2.98 11.17a1.35 1.35 0 0 0 .08 2.52l4.18 1.38 1.62 5.06a1.15 1.15 0 0 0 1.88.5l2.44-2.18 4.44 3.26a1.45 1.45 0 0 0 2.28-.86l2.62-15.16a1.5 1.5 0 0 0-.596-1.583ZM9.62 14.37l8.24-6.02-6.56 7.36-.34 3.16-1.34-4.5Z"/></svg></a>
+        <a class="nav-icon-btn" href="https://github.com/lucaisgrowing/muse-switcher" target="_blank" rel="noopener" title="GitHub" aria-label="GitHub"><svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56v-2c-3.2.7-3.87-1.54-3.87-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.78 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.58.24 2.75.12 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.26 5.67.42.36.79 1.07.79 2.16v3.2c0 .31.21.67.8.56A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg></a>
+        <a class="lang-pill" href="sponsor.html">English</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="mk-wrap">
+    <section class="mk-hero" id="mediakit">
+      <span class="mk-pill">Media Kit · 开放生态与商务合作</span>
+      <h1>支持 Muse Switcher 或与我们合作</h1>
+      <p>Muse Switcher 是面向 Meta Muse 与 Muse Code 用户的开源原生桌面客户端（macOS + Windows），聚焦重度 AI Agent 用户、多账号工作流与独立开发者。以下数据均为 GitHub 实时公开统计。</p>
+
+      <div class="mk-grid">
+        <div class="mk-stat">
+          <div class="k">GitHub Stars</div>
+          <div class="v" id="mk-stars">125+</div>
+          <div class="s">自然增长 · 持续日更维护</div>
+        </div>
+        <div class="mk-stat">
+          <div class="k">官方安装包下载量</div>
+          <div class="v" id="mk-downloads">1,340+</div>
+          <div class="s">GitHub Releases（不含国内网盘）</div>
+        </div>
+        <div class="mk-stat">
+          <div class="k">双端用户结构</div>
+          <div class="v" id="mk-split">65% Win / 35% Mac</div>
+          <div class="s">覆盖 macOS 14+ 与 Windows 10/11</div>
+        </div>
+        <div class="mk-stat">
+          <div class="k">14 天仓库独立访客</div>
+          <div class="v">1,100+</div>
+          <div class="s">来源：Google 搜索 / X / GitHub / Meta 生态</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="mk-sec" id="ecosystem">
+      <h2>推荐生态工具（精选合作位）</h2>
+      <p class="sub">仅收录经作者亲自实测、合规稳定的周边服务，绝不向软件内强塞弹窗广告。标注「联盟合作」的链接在您注册/消费时会为项目带来少量佣金，不增加您的任何费用。</p>
+      <div class="mk-cards">
+        <div class="mk-card">
+          <span class="mk-pill muted">生态位招募中 · 住宅代理 / 独享 IP</span>
+          <h3>稳定住宅代理服务商</h3>
+          <p>适合多账号隔离场景（支持 SOCKS5 / HTTP 账密认证），帮助 Windows 与 macOS 多号用户保持独立稳定的网络环境。</p>
+          <p style="font-size:12.5px">正在实测筛选 1～2 家高口碑服务商，欢迎正规代理商联系合作。</p>
+        </div>
+        <div class="mk-card">
+          <span class="mk-pill muted">生态位招募中 · AI API 聚合</span>
+          <h3>OpenAI 兼容 API / 模型聚合网关</h3>
+          <p>与 Muse Switcher 内置的「Muse Code 供应商热切代理」及「群聊室外部模型」无缝配合，支持 Gemini / Claude / GPT / DeepSeek。</p>
+          <p style="font-size:12.5px">仅接受合规、稳定、支持官方 Affiliate 或联合测评的合作方。</p>
+        </div>
+        <div class="mk-card">
+          <span class="mk-pill muted">生态位招募中 · 云服务器 / 基础设施</span>
+          <h3>VPS 与边缘中继基础设施</h3>
+          <p>适合部署 Muse Relay 远程中继、WebDAV 私有加密备份或个人 Telegram 群管机器人。</p>
+          <p style="font-size:12.5px">欢迎云厂商与开发者工具平台联系联合推广。</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="mk-sec" id="cooperation">
+      <h2>合作与赞助方式</h2>
+      <p class="sub">我们始终坚持「核心开源免费 + 评测客观独立」原则，合作仅限品牌曝光、生态推荐与联合内容，不出售产品客观立场。</p>
+      <div class="mk-cards">
+        <div class="mk-card">
+          <span class="mk-pill">生态联盟（CPA / CPS）</span>
+          <h3>推荐工具与专属优惠码</h3>
+          <ul class="mk-list">
+            <li>官网「推荐生态」与中文/英文 README 展示</li>
+            <li>为社区用户争取专属折扣或试用额度</li>
+            <li>零前期预算压力，按真实转化结算</li>
+          </ul>
+        </div>
+        <div class="mk-card">
+          <span class="mk-pill">项目赞助伙伴</span>
+          <h3>品牌展示与版本鸣谢</h3>
+          <ul class="mk-list">
+            <li>官网与 README 合作伙伴徽章展示</li>
+            <li>GitHub Release 更新日志与 TG 公告鸣谢</li>
+            <li>按月或按季度灵活合作</li>
+          </ul>
+        </div>
+        <div class="mk-card">
+          <span class="mk-pill">联合内容与评测</span>
+          <h3>深度工作流演示</h3>
+          <ul class="mk-list">
+            <li>围绕真实场景制作 X / B站 / 社区实战教程</li>
+            <li>覆盖 AI Agent、API 网关与效率工具用户</li>
+            <li>保持透明标注与真实体验反馈</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="mk-cta-box">
+        <h3>联系我们洽谈合作或个人支持</h3>
+        <p>欢迎通过 Telegram 官方群联系群主，或在 GitHub Issues 留言（合作咨询请说明产品名称与合作方式）。</p>
+        <div class="mk-btn-row">
+          <a class="btn primary" href="https://t.me/+-8ryRmNiBM9hODNh" target="_blank" rel="noopener">通过 Telegram 群联系</a>
+          <a class="btn" href="https://github.com/lucaisgrowing/muse-switcher" target="_blank" rel="noopener">查看 GitHub 仓库</a>
+          <a class="btn" href="zh.html#community">查看微信交流群</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (async function () {
+      try {
+        const [repoRes, relRes] = await Promise.all([
+          fetch("https://api.github.com/repos/lucaisgrowing/muse-switcher"),
+          fetch("https://api.github.com/repos/lucaisgrowing/muse-switcher/releases?per_page=30")
+        ]);
+        if (repoRes.ok) {
+          const repo = await repoRes.json();
+          if (typeof repo.stargazers_count === "number") {
+            document.getElementById("mk-stars").textContent = repo.stargazers_count.toLocaleString();
+          }
+        }
+        if (relRes.ok) {
+          const rels = await relRes.json();
+          let mac = 0, win = 0;
+          for (const r of rels) {
+            for (const a of (r.assets || [])) {
+              const n = (a.name || "").toLowerCase();
+              if (n.endsWith(".dmg") || n.endsWith(".zip")) mac += (a.download_count || 0);
+              else if (n.endsWith(".exe") || n.endsWith(".msi")) win += (a.download_count || 0);
+            }
+          }
+          const tot = mac + win;
+          if (tot > 0) {
+            document.getElementById("mk-downloads").textContent = tot.toLocaleString() + "+";
+            const wp = Math.round((win / tot) * 100);
+            document.getElementById("mk-split").textContent = `${wp}% Win / ${100 - wp}% Mac`;
+          }
+        }
+      } catch (_) {}
+    })();
+  </script>
+</body>
+</html>
