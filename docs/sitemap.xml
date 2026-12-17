@@ -6,7 +6,7 @@
     <xhtml:link rel="alternate" hreflang="en" href="https://lucaisgrowing.github.io/muse-switcher/" />
     <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://lucaisgrowing.github.io/muse-switcher/zh.html" />
     <xhtml:link rel="alternate" hreflang="x-default" href="https://lucaisgrowing.github.io/muse-switcher/" />
-    <lastmod>2026-11-30</lastmod>
+    <lastmod>2026-12-17</lastmod>
     <changefreq>weekly</changefreq>
     <priority>1.0</priority>
   </url>
@@ -15,13 +15,45 @@
     <xhtml:link rel="alternate" hreflang="en" href="https://lucaisgrowing.github.io/muse-switcher/" />
     <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://lucaisgrowing.github.io/muse-switcher/zh.html" />
     <xhtml:link rel="alternate" hreflang="x-default" href="https://lucaisgrowing.github.io/muse-switcher/" />
-    <lastmod>2026-11-30</lastmod>
+    <lastmod>2026-12-17</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.95</priority>
   </url>
   <url>
+    <loc>https://lucaisgrowing.github.io/muse-switcher/guide.html</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://lucaisgrowing.github.io/muse-switcher/guide.html" />
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://lucaisgrowing.github.io/muse-switcher/guide-zh.html" />
+    <lastmod>2026-12-17</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.9</priority>
+  </url>
+  <url>
+    <loc>https://lucaisgrowing.github.io/muse-switcher/guide-zh.html</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://lucaisgrowing.github.io/muse-switcher/guide.html" />
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://lucaisgrowing.github.io/muse-switcher/guide-zh.html" />
+    <lastmod>2026-12-17</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.9</priority>
+  </url>
+  <url>
+    <loc>https://lucaisgrowing.github.io/muse-switcher/sponsor.html</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://lucaisgrowing.github.io/muse-switcher/sponsor.html" />
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://lucaisgrowing.github.io/muse-switcher/sponsor-zh.html" />
+    <lastmod>2026-12-17</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.85</priority>
+  </url>
+  <url>
+    <loc>https://lucaisgrowing.github.io/muse-switcher/sponsor-zh.html</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://lucaisgrowing.github.io/muse-switcher/sponsor.html" />
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://lucaisgrowing.github.io/muse-switcher/sponsor-zh.html" />
+    <lastmod>2026-12-17</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.85</priority>
+  </url>
+  <url>
     <loc>https://lucaisgrowing.github.io/muse-switcher/llms.txt</loc>
-    <lastmod>2026-11-30</lastmod>
+    <lastmod>2026-12-17</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.7</priority>
   </url>
