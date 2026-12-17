@@ -1349,6 +1349,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       groupChats: store.groupChats,
       activeGroupId: activeGroupId,
       externalAgents: store.externalAgents,
+      museCodeProviders: store.museCodeProviders,
+      museCodeStatus: MuseCodeManager.readStatus(
+        providers: store.museCodeProviders,
+        savedActiveId: store.activeMuseCodeProviderId
+      ),
       skills: store.skills,
       plugins: store.plugins,
       quickPrompts: store.quickPrompts,
@@ -2886,6 +2891,109 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       for i in store.groupChats.indices { store.groupChats[i].members.removeAll { $0 == key } }
       return try toJsonObj(persistAndEmit())
 
+    // MARK: Muse Code Providers
+    case "getMuseCodeStatus":
+      let status = MuseCodeManager.readStatus(
+        providers: store.museCodeProviders,
+        savedActiveId: store.activeMuseCodeProviderId
+      )
+      return try toJsonObj(status)
+
+    case "upsertMuseCodeProvider":
+      let p = (args.first as? [String: Any]) ?? [:]
+      let name = ((p["name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let baseUrl = MuseCodeManager.normalizeBaseUrl((p["baseUrl"] as? String) ?? "")
+      guard !name.isEmpty else { throw AppError("供应商名称不能为空") }
+      guard !baseUrl.isEmpty else { throw AppError("Base URL 不能为空") }
+      let id = ((p["id"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        ? UUID().uuidString.lowercased()
+        : (p["id"] as! String)
+      let preset = (p["preset"] as? String) ?? "custom"
+      let apiKey = (p["apiKey"] as? String) ?? ""
+      let model = ((p["model"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let authMode = ((p["authMode"] as? String) == "none") ? "none" : "bearer"
+      let latency = p["lastLatencyMs"] as? Int
+      let models = (p["availableModels"] as? [String]) ?? []
+      let existing = store.museCodeProviders.first(where: { $0.id == id })
+      let rec = MuseCodeProviderRecord(
+        id: id,
+        name: String(name.prefix(48)),
+        preset: preset,
+        baseUrl: baseUrl,
+        apiKey: apiKey,
+        model: model,
+        authMode: authMode,
+        lastLatencyMs: latency ?? existing?.lastLatencyMs,
+        availableModels: models.isEmpty ? (existing?.availableModels ?? []) : models,
+        updatedAtMs: nowMs()
+      )
+      if let idx = store.museCodeProviders.firstIndex(where: { $0.id == id }) {
+        store.museCodeProviders[idx] = rec
+      } else {
+        store.museCodeProviders.append(rec)
+      }
+      if store.activeMuseCodeProviderId == id {
+        try? MuseCodeManager.applyProvider(rec)
+      }
+      return try toJsonObj(persistAndEmit())
+
+    case "deleteMuseCodeProvider":
+      guard let id = args.first as? String,
+            let idx = store.museCodeProviders.firstIndex(where: { $0.id == id }) else {
+        throw AppError("供应商不存在")
+      }
+      store.museCodeProviders.remove(at: idx)
+      if store.activeMuseCodeProviderId == id {
+        store.activeMuseCodeProviderId = "official"
+        try? MuseCodeManager.applyProvider(nil)
+      }
+      return try toJsonObj(persistAndEmit())
+
+    case "applyMuseCodeProvider":
+      let id = ((args.first as? String) ?? "official").trimmingCharacters(in: .whitespacesAndNewlines)
+      if id.isEmpty || id == "official" {
+        try MuseCodeManager.applyProvider(nil)
+        store.activeMuseCodeProviderId = "official"
+        notice = "已切回 Muse Code 官方默认模式"
+      } else {
+        guard let rec = store.museCodeProviders.first(where: { $0.id == id }) else {
+          throw AppError("供应商不存在")
+        }
+        try MuseCodeManager.applyProvider(rec)
+        store.activeMuseCodeProviderId = rec.id
+        notice = "Muse Code 已切换到 \(rec.name)"
+      }
+      return try toJsonObj(persistAndEmit())
+
+    case "testMuseCodeProvider":
+      let p = (args.first as? [String: Any]) ?? [:]
+      let baseUrl = (p["baseUrl"] as? String) ?? ""
+      let apiKey = (p["apiKey"] as? String) ?? ""
+      let authMode = ((p["authMode"] as? String) == "none") ? "none" : "bearer"
+      let res = await MuseCodeManager.testProvider(baseUrl: baseUrl, apiKey: apiKey, authMode: authMode)
+      if let pid = p["id"] as? String,
+         let idx = store.museCodeProviders.firstIndex(where: { $0.id == pid }) {
+        if res.ok {
+          store.museCodeProviders[idx].lastLatencyMs = res.latencyMs
+          if !res.models.isEmpty {
+            store.museCodeProviders[idx].availableModels = res.models
+          }
+          store.museCodeProviders[idx].updatedAtMs = nowMs()
+          _ = persistAndEmit()
+        }
+      }
+      return try toJsonObj(res)
+
+    case "restoreMuseCodeBackup":
+      try MuseCodeManager.restoreBackup()
+      store.activeMuseCodeProviderId = nil
+      notice = "已从自动备份恢复 Muse Code 原始 settings.json"
+      return try toJsonObj(persistAndEmit())
+
+    case "openMuseCodeSettingsFile":
+      let (ok, path) = MuseCodeManager.openSettingsFile()
+      return ["ok": ok, "path": path]
+
     // MARK: Skills & Plugins
     case "upsertSkill":
       let p = (args.first as? [String: Any]) ?? [:]
@@ -3693,6 +3801,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     return BackupPayload(
       version: 1, exportedAtMs: nowMs(), accounts: store.accounts, accountCookies: ckMap,
       groupChats: store.groupChats, externalAgents: store.externalAgents,
+      museCodeProviders: store.museCodeProviders,
       skills: store.skills, plugins: store.plugins, siteAdapterOverrides: store.siteAdapterOverrides
     )
   }
@@ -3716,6 +3825,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     }
     for e in payload.externalAgents where !store.externalAgents.contains(where: { $0.id == e.id }) {
       store.externalAgents.append(e); s.mergedExternalAgents += 1
+    }
+    for mp in payload.museCodeProviders ?? [] where !store.museCodeProviders.contains(where: { $0.id == mp.id }) {
+      store.museCodeProviders.append(mp)
     }
     for g in payload.groupChats where !store.groupChats.contains(where: { $0.id == g.id }) {
       store.groupChats.append(g); s.mergedGroups += 1

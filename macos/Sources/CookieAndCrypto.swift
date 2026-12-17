@@ -540,6 +540,7 @@ struct BackupPayload: Codable {
   var accountCookies: [String: [CookieSpec]]
   var groupChats: [GroupChatRecord]
   var externalAgents: [ExternalAgentRecord]
+  var museCodeProviders: [MuseCodeProviderRecord]?
   var skills: [SkillRecord]
   var plugins: [PluginRecord]
   var siteAdapterOverrides: [SiteAdapterConfig]

@@ -13,6 +13,10 @@ import type {
   MemberKey,
   MemberKind,
   MuseAccountRecord,
+  MuseCodeAuthMode,
+  MuseCodePresetKind,
+  MuseCodeProviderRecord,
+  MuseCodeTestResult,
   ScheduledTaskItem,
   SharedCapabilityItem,
   SkillScope,
@@ -287,6 +291,19 @@ type ModalState =
       command: string;
       args: string;
       workdir: string;
+    }
+  | {
+      kind: "muse_code_provider";
+      editingId: string | null;
+      preset: MuseCodePresetKind;
+      name: string;
+      baseUrl: string;
+      apiKey: string;
+      model: string;
+      authMode: MuseCodeAuthMode;
+      testing: boolean;
+      testResult: MuseCodeTestResult | null;
+      availableModels: string[];
     }
   | {
       kind: "group_knowledge";
@@ -717,6 +734,8 @@ function renderTopBar(): string {
         : skillsTab === "plugins"
           ? `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.plus} ${t("installPlugin", languagePref)}</button>`
           : `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.refresh} ${bi("盘点当前账号", "Audit Active Account")}</button>`;
+  } else if (sec === "muse_code") {
+    primaryCta = `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.plus} ${bi("新增供应商", "Add Provider")}</button>`;
   } else if (sec === "sync" || sec === "settings") {
     primaryCta = `<button class="btn sm" id="btn-back-workspace" data-no-drag="1">${t("backWorkspace", languagePref)}</button>`;
   }
@@ -760,6 +779,11 @@ function renderTopBar(): string {
         <button class="nav-pill ${sec === "skills_plugins" ? "active" : ""}" data-nav="skills_plugins">
           ${ICO.puzzle}
           <span>${t("navSkills", languagePref)}</span>
+        </button>
+        <button class="nav-pill ${sec === "muse_code" ? "active" : ""}" data-nav="muse_code">
+          ${ICO.terminal}
+          <span>Muse Code</span>
+          ${(snapshot.museCodeProviders?.length ?? 0) > 0 ? `<span class="nav-count">${snapshot.museCodeProviders!.length}</span>` : ""}
         </button>
       </nav>
 
@@ -1773,6 +1797,285 @@ function renderSkillsPluginsStage(): string {
       </div>
       <div class="stage-body">
         <div class="section-grid">${pluginCards}</div>
+      </div>
+    </main>
+  `;
+}
+
+const MUSE_CODE_PRESETS: Array<{
+  preset: MuseCodePresetKind;
+  labelZh: string;
+  labelEn: string;
+  defaultName: string;
+  baseUrl: string;
+  authMode: MuseCodeAuthMode;
+  defaultModel: string;
+  hintZh: string;
+  hintEn: string;
+}> = [
+  {
+    preset: "magpie",
+    labelZh: "本地 Magpie",
+    labelEn: "Local Magpie",
+    defaultName: "Magpie 本地网关",
+    baseUrl: "http://127.0.0.1:3425/v1",
+    authMode: "none",
+    defaultModel: "",
+    hintZh: "零配置对接本地 Magpie 订阅池（auth: none）",
+    hintEn: "Zero-config local Magpie gateway (auth: none)",
+  },
+  {
+    preset: "openrouter",
+    labelZh: "OpenRouter",
+    labelEn: "OpenRouter",
+    defaultName: "OpenRouter",
+    baseUrl: "https://openrouter.ai/api/v1",
+    authMode: "bearer",
+    defaultModel: "google/gemini-2.5-pro",
+    hintZh: "一个 Key 切换 Gemini / GPT / Claude / DeepSeek",
+    hintEn: "One key for Gemini / GPT / Claude / DeepSeek",
+  },
+  {
+    preset: "gemini",
+    labelZh: "Gemini 兼容接口",
+    labelEn: "Gemini OpenAI-Compat",
+    defaultName: "Google Gemini",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+    authMode: "bearer",
+    defaultModel: "gemini-2.5-pro",
+    hintZh: "直连 Google AI Studio OpenAI 兼容端点",
+    hintEn: "Direct Google AI Studio OpenAI-compatible endpoint",
+  },
+  {
+    preset: "openai",
+    labelZh: "OpenAI / GPT",
+    labelEn: "OpenAI / GPT",
+    defaultName: "OpenAI",
+    baseUrl: "https://api.openai.com/v1",
+    authMode: "bearer",
+    defaultModel: "gpt-4.1",
+    hintZh: "直连 OpenAI 官方 API 额度",
+    hintEn: "Direct OpenAI API endpoint",
+  },
+  {
+    preset: "deepseek",
+    labelZh: "DeepSeek",
+    labelEn: "DeepSeek",
+    defaultName: "DeepSeek",
+    baseUrl: "https://api.deepseek.com/v1",
+    authMode: "bearer",
+    defaultModel: "deepseek-chat",
+    hintZh: "直连 DeepSeek 官方 API",
+    hintEn: "Direct DeepSeek API endpoint",
+  },
+  {
+    preset: "custom",
+    labelZh: "自定义中转 / 本地",
+    labelEn: "Custom Relay / Local",
+    defaultName: "自定义 API",
+    baseUrl: "",
+    authMode: "bearer",
+    defaultModel: "",
+    hintZh: "任意 OpenAI 兼容中转站、CLIProxyAPI 或 Ollama",
+    hintEn: "Any OpenAI-compatible relay, CLIProxyAPI, or Ollama",
+  },
+];
+
+function openMuseCodeProviderModal(
+  presetOrRec?: MuseCodePresetKind | MuseCodeProviderRecord
+): void {
+  if (presetOrRec && typeof presetOrRec === "object") {
+    void openModal({
+      kind: "muse_code_provider",
+      editingId: presetOrRec.id,
+      preset: presetOrRec.preset,
+      name: presetOrRec.name,
+      baseUrl: presetOrRec.baseUrl,
+      apiKey: presetOrRec.apiKey || "",
+      model: presetOrRec.model || "",
+      authMode: presetOrRec.authMode || "bearer",
+      testing: false,
+      testResult: null,
+      availableModels: presetOrRec.availableModels || [],
+    });
+    return;
+  }
+  const p = MUSE_CODE_PRESETS.find((x) => x.preset === (presetOrRec || "openrouter")) || MUSE_CODE_PRESETS[1];
+  void openModal({
+    kind: "muse_code_provider",
+    editingId: null,
+    preset: p.preset,
+    name: p.defaultName,
+    baseUrl: p.baseUrl,
+    apiKey: "",
+    model: p.defaultModel,
+    authMode: p.authMode,
+    testing: false,
+    testResult: null,
+    availableModels: [],
+  });
+}
+
+function maskSecretInline(secret: string): string {
+  const s = secret.trim();
+  if (!s) return "";
+  if (s.length <= 8) return "••••";
+  return `${s.slice(0, 4)}••••${s.slice(-4)}`;
+}
+
+function renderMuseCodeStage(): string {
+  if (!snapshot) return `<main class="stage"></main>`;
+  const providers = snapshot.museCodeProviders || [];
+  const st = snapshot.museCodeStatus;
+  const isWin = snapshot.platform === "win32";
+  const installCmd = isWin
+    ? "irm https://dev.meta.ai/install.ps1 | iex"
+    : "curl -fsSL https://dev.meta.ai/install.sh | bash";
+  const isOfficialActive = !st?.currentBaseUrl || st.activeProviderId === "official";
+  const activeProv = providers.find((p) => p.id === st?.activeProviderId) || null;
+  const noticeHtml = localToast
+    ? `<div class="notice-bar ${localToast.isError ? "error" : ""}" style="margin:0">${esc(localToast.text)}</div>`
+    : snapshot.notice
+      ? `<div class="notice-bar" style="margin:0">${esc(snapshot.notice)}</div>`
+      : "";
+
+  const presetChips = MUSE_CODE_PRESETS.map(
+    (p) => `
+      <button class="btn sm" data-mc-preset="${esc(p.preset)}" title="${esc(bi(p.hintZh, p.hintEn))}">
+        ${ICO.plus} ${esc(bi(p.labelZh, p.labelEn))}
+      </button>
+    `
+  ).join("");
+
+  const officialCard = `
+    <div class="card" style="${isOfficialActive ? "border-color:var(--accent);box-shadow:0 0 0 1px var(--accent-soft)" : ""}">
+      <div class="row" style="justify-content:space-between;align-items:flex-start;gap:8px">
+        <div>
+          <div style="font-weight:750;font-size:14px">Meta 官方默认</div>
+          <div class="hint-text" style="margin-top:2px">${bi("移除 endpoint_transport，恢复 Meta 官方 OAuth 登录与原生模型额度", "Removes endpoint_transport to restore native Meta OAuth & quota")}</div>
+        </div>
+        ${
+          isOfficialActive
+            ? `<span class="pill ok">${bi("当前生效", "Active")}</span>`
+            : `<span class="pill">${bi("官方", "Official")}</span>`
+        }
+      </div>
+      <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap">
+        <button class="btn sm ${isOfficialActive ? "" : "primary"}" data-mc-apply="official" ${isOfficialActive ? "disabled" : ""}>
+          ${isOfficialActive ? bi("已生效", "Active") : bi("切回官方默认", "Switch to Official")}
+        </button>
+      </div>
+    </div>
+  `;
+
+  const providerCards = providers
+    .map((p) => {
+      const active = st?.activeProviderId === p.id;
+      const presetMeta = MUSE_CODE_PRESETS.find((x) => x.preset === p.preset);
+      const authLabel =
+        p.authMode === "none"
+          ? bi("无鉴权 (none)", "No Auth (none)")
+          : p.apiKey.trim()
+            ? `Bearer ${maskSecretInline(p.apiKey)}`
+            : bi("环境变量 META_API_KEY", "Env META_API_KEY");
+      return `
+        <div class="card" style="${active ? "border-color:var(--accent);box-shadow:0 0 0 1px var(--accent-soft)" : ""}">
+          <div class="row" style="justify-content:space-between;align-items:flex-start;gap:8px">
+            <div style="min-width:0">
+              <div class="row" style="gap:6px;flex-wrap:wrap">
+                <span style="font-weight:750;font-size:14px">${esc(p.name)}</span>
+                ${presetMeta ? `<span class="pill">${esc(bi(presetMeta.labelZh, presetMeta.labelEn))}</span>` : ""}
+                ${p.lastLatencyMs ? `<span class="pill ok">${p.lastLatencyMs}ms</span>` : ""}
+              </div>
+              <div class="hint-text" style="margin-top:4px;word-break:break-all;font-family:var(--mono);font-size:11.5px">${esc(p.baseUrl)}</div>
+            </div>
+            ${active ? `<span class="pill ok">${bi("当前生效", "Active")}</span>` : ""}
+          </div>
+          <div class="row" style="margin-top:8px;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--text-2)">
+            <span><strong>${bi("模型：", "Model: ")}</strong>${esc(p.model || bi("跟随服务端默认", "Server default"))}</span>
+            <span><strong>${bi("鉴权：", "Auth: ")}</strong>${esc(authLabel)}</span>
+          </div>
+          <div class="row" style="margin-top:12px;gap:6px;flex-wrap:wrap">
+            <button class="btn sm ${active ? "" : "primary"}" data-mc-apply="${esc(p.id)}" ${active ? "disabled" : ""}>
+              ${active ? bi("已生效", "Active") : bi("立即启用", "Activate")}
+            </button>
+            <button class="btn sm" data-mc-test="${esc(p.id)}">${ICO.zap} ${bi("测速/拉模型", "Test & Fetch")}</button>
+            <button class="btn sm" data-mc-sync-group="${esc(p.id)}" title="${bi("一键同步到群聊室外部 Agent，可在群里直接 @ 它", "Sync to Group Chat external agents")}">${ICO.groups} ${bi("同步到群聊", "Add to Group")}</button>
+            <button class="btn sm" data-mc-edit="${esc(p.id)}">${bi("编辑", "Edit")}</button>
+            <button class="btn sm danger" data-mc-del="${esc(p.id)}">${bi("删除", "Delete")}</button>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  return `
+    <main class="stage">
+      <div class="stage-body">
+        <div class="centered-canvas">
+          <div class="canvas-header">
+            <div>
+              <h1>${ICO.terminal} Muse Code ${bi("供应商切换", "Provider Switcher")}</h1>
+              <p class="hint-text" style="margin:4px 0 0">${bi("统一管理本机 ~/.config/muse/settings.json，一键在 Meta 官方默认、本地 Magpie 网关与 OpenRouter / Gemini / GPT / 中转站之间切换，自动保留原有 MCP 等配置。", "Manage ~/.config/muse/settings.json safely to switch between Meta official, local Magpie, OpenRouter, Gemini, GPT, or custom relays while preserving MCP & existing settings.")}</p>
+            </div>
+            <div class="row" style="gap:8px;flex-wrap:wrap">
+              <button class="btn sm" id="btn-mc-refresh">${ICO.refresh} ${bi("刷新状态", "Refresh")}</button>
+              <button class="btn sm primary" id="btn-mc-add">${ICO.plus} ${bi("新增供应商", "Add Provider")}</button>
+            </div>
+          </div>
+
+          ${noticeHtml}
+
+          <div class="card">
+            <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+              <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+                <span class="pill ${st?.cliInstalled ? "ok" : ""}">
+                  ${st?.cliInstalled ? bi("Muse Code CLI 已安装", "Muse Code CLI Installed") : bi("未检测到 muse CLI", "muse CLI Not Found")}
+                </span>
+                <span class="pill ${isOfficialActive ? "" : "ok"}">
+                  ${
+                    isOfficialActive
+                      ? bi("当前生效：Meta 官方默认", "Active: Meta Official")
+                      : `${bi("当前生效：", "Active: ")}${esc(activeProv ? activeProv.name : st?.currentBaseUrl || "Custom")}${st?.currentModel ? ` · ${esc(st.currentModel)}` : ""}`
+                  }
+                </span>
+              </div>
+              <div class="row" style="gap:6px;flex-wrap:wrap">
+                ${
+                  !st?.cliInstalled
+                    ? `<button class="btn xs" id="btn-mc-copy-install" data-install-cmd="${esc(installCmd)}">${ICO.terminal} ${bi("复制安装命令", "Copy Install Cmd")}</button>`
+                    : ""
+                }
+                <button class="btn xs" id="btn-mc-open-file">${ICO.folder} ${bi("查看配置文件", "Reveal File")}</button>
+                ${
+                  st?.hasBackup
+                    ? `<button class="btn xs" id="btn-mc-restore-bak">${ICO.refresh} ${bi("还原自动备份", "Restore Backup")}</button>`
+                    : ""
+                }
+                ${
+                  !isOfficialActive
+                    ? `<button class="btn xs" data-mc-apply="official">${bi("恢复官方默认", "Reset Official")}</button>`
+                    : ""
+                }
+              </div>
+            </div>
+            <div class="hint-text" style="margin-top:8px;font-family:var(--mono);font-size:11.5px;word-break:break-all">
+              ${bi("配置路径：", "Config: ")}${esc(st?.settingsPath || "~/.config/muse/settings.json")}
+              ${st?.currentBaseUrl ? ` · Base URL: ${esc(st.currentBaseUrl)}` : ""}
+              ${st?.currentAuth ? ` · Auth: ${esc(st.currentAuth)}` : ""}
+            </div>
+          </div>
+
+          <div class="card">
+            <div style="font-weight:650;font-size:13px;margin-bottom:8px">${bi("快速套用预设模板", "Quick Preset Templates")}</div>
+            <div class="row" style="gap:8px;flex-wrap:wrap">${presetChips}</div>
+          </div>
+
+          <div class="section-grid">
+            ${officialCard}
+            ${providerCards}
+          </div>
+        </div>
       </div>
     </main>
   `;
@@ -3042,6 +3345,88 @@ function renderModal(): string {
     `;
   }
 
+  if (modal.kind === "muse_code_provider") {
+    const m = modal;
+    const presetButtons = MUSE_CODE_PRESETS.map(
+      (p) => `
+        <button class="btn xs ${m.preset === p.preset ? "primary" : ""}" data-mc-m-preset="${esc(p.preset)}">
+          ${esc(bi(p.labelZh, p.labelEn))}
+        </button>
+      `
+    ).join("");
+    const modelChips = m.availableModels.slice(0, 18).map(
+      (mid) => `
+        <button class="btn xs ${m.model === mid ? "primary" : ""}" data-mc-pick-model="${esc(mid)}" style="font-family:var(--mono);font-size:11px">
+          ${esc(mid)}
+        </button>
+      `
+    ).join("");
+    return `
+      <div class="modal-backdrop">
+        <div class="modal" style="width:580px;max-width:94vw">
+          <div class="modal-head">
+            <h3>${modal.editingId ? bi("编辑 Muse Code 供应商", "Edit Muse Code Provider") : bi("新增 Muse Code 供应商", "Add Muse Code Provider")}</h3>
+            <button class="top-icon-btn" id="btn-close-modal">${ICO.close}</button>
+          </div>
+          <div class="modal-body">
+            <div class="field">
+              <label>${bi("预设模板", "Preset Template")}</label>
+              <div class="row" style="gap:6px;flex-wrap:wrap">${presetButtons}</div>
+            </div>
+            <div class="field">
+              <label>${bi("供应商名称", "Provider Name")}</label>
+              <input id="m-mc-name" class="input" value="${esc(modal.name)}" placeholder="OpenRouter / Gemini / Magpie" />
+            </div>
+            <div class="field">
+              <label>Base URL</label>
+              <input id="m-mc-url" class="input" value="${esc(modal.baseUrl)}" placeholder="https://openrouter.ai/api/v1" />
+            </div>
+            <div class="field">
+              <label>${bi("鉴权模式", "Auth Mode")}</label>
+              <select id="m-mc-auth" class="input">
+                <option value="bearer" ${modal.authMode === "bearer" ? "selected" : ""}>${bi("Bearer API Key（云端 API / 中转站）", "Bearer API Key (Cloud API / Relay)")}</option>
+                <option value="none" ${modal.authMode === "none" ? "selected" : ""}>${bi("无鉴权 none（本地 Magpie / Ollama / 本地网关）", "No Auth - none (Local Magpie / Ollama)")}</option>
+              </select>
+            </div>
+            ${
+              modal.authMode === "bearer"
+                ? `
+              <div class="field">
+                <label>API Key <span class="hint-text" style="font-weight:400">(${bi("留空则写入 auth: bearer，读取终端环境变量 META_API_KEY", "Leave empty to write auth: bearer and use META_API_KEY env")})</span></label>
+                <input id="m-mc-key" class="input" type="password" value="${esc(modal.apiKey)}" placeholder="sk-..." />
+              </div>
+            `
+                : ""
+            }
+            <div class="field">
+              <div class="row" style="justify-content:space-between;align-items:center">
+                <label style="margin:0">${bi("默认模型（可选）", "Default Model (Optional)")}</label>
+                <button class="btn xs" id="btn-mc-modal-test" ${modal.testing ? "disabled" : ""}>
+                  ${ICO.zap} ${modal.testing ? bi("测速中…", "Testing…") : bi("测速并拉取模型列表", "Test & Fetch Models")}
+                </button>
+              </div>
+              <input id="m-mc-model" class="input" value="${esc(modal.model)}" placeholder="google/gemini-2.5-pro / gpt-4.1 / deepseek-chat" />
+              ${
+                modal.testResult
+                  ? `<div class="notice-bar ${modal.testResult.ok ? "" : "error"}" style="margin:6px 0 0">${esc(modal.testResult.message)}</div>`
+                  : ""
+              }
+              ${
+                modelChips
+                  ? `<div class="row" style="gap:5px;flex-wrap:wrap;margin-top:8px;max-height:110px;overflow:auto">${modelChips}</div>`
+                  : ""
+              }
+            </div>
+          </div>
+          <div class="modal-foot">
+            <button class="btn" id="btn-cancel-modal">${bi("取消", "Cancel")}</button>
+            <button class="btn primary" id="btn-submit-mc-provider">${bi("保存供应商", "Save Provider")}</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   return "";
 }
 
@@ -3100,6 +3485,7 @@ function render(): void {
   else if (snapshot.activeSection === "accounts") stageHtml = renderAccountsStage();
   else if (snapshot.activeSection === "groups") stageHtml = renderGroupStage();
   else if (snapshot.activeSection === "skills_plugins") stageHtml = renderSkillsPluginsStage();
+  else if (snapshot.activeSection === "muse_code") stageHtml = renderMuseCodeStage();
   else if (snapshot.activeSection === "sync") stageHtml = renderSyncStage();
   else stageHtml = renderSettingsStage();
 
@@ -3485,6 +3871,8 @@ function bindEvents(): void {
       if (skillsTab === "skills") void openNewSkillModal();
       else if (skillsTab === "sync_hub") document.getElementById("btn-cap-send-audit")?.click();
       else void openModal({ kind: "plugin_install", rawJson: "" });
+    } else if (sec === "muse_code") {
+      openMuseCodeProviderModal("openrouter");
     }
   });
 
@@ -4700,6 +5088,174 @@ function bindEvents(): void {
         }
         await openModal(null);
       });
+    });
+  }
+
+  // ---- Muse Code Stage & Modal Events ----
+  if (snapshot?.activeSection === "muse_code") {
+    document.getElementById("btn-mc-add")?.addEventListener("click", () => openMuseCodeProviderModal("openrouter"));
+    document.getElementById("btn-mc-refresh")?.addEventListener("click", () => {
+      void runAction(async () => {
+        const st = await api.getMuseCodeStatus();
+        if (snapshot) snapshot.museCodeStatus = st;
+        render();
+      }, bi("已刷新 Muse Code 本机配置状态", "Refreshed Muse Code status"));
+    });
+    document.getElementById("btn-mc-open-file")?.addEventListener("click", () => {
+      void runAction(() => api.openMuseCodeSettingsFile());
+    });
+    document.getElementById("btn-mc-restore-bak")?.addEventListener("click", () => {
+      void runAction(() => api.restoreMuseCodeBackup());
+    });
+    document.getElementById("btn-mc-copy-install")?.addEventListener("click", (e) => {
+      const cmd = (e.currentTarget as HTMLElement).dataset.installCmd || "";
+      if (cmd) {
+        navigator.clipboard?.writeText(cmd).catch(() => {});
+        showToast(bi("已复制 Muse Code 安装命令，去终端粘贴执行即可", "Copied Muse Code install command"));
+      }
+    });
+    document.querySelectorAll<HTMLElement>("[data-mc-preset]").forEach((el) => {
+      el.onclick = () => openMuseCodeProviderModal(el.dataset.mcPreset as MuseCodePresetKind);
+    });
+    document.querySelectorAll<HTMLElement>("[data-mc-apply]").forEach((el) => {
+      el.onclick = () => {
+        const id = el.dataset.mcApply || "official";
+        void runAction(() => api.applyMuseCodeProvider(id));
+      };
+    });
+    document.querySelectorAll<HTMLElement>("[data-mc-edit]").forEach((el) => {
+      el.onclick = () => {
+        const rec = (snapshot?.museCodeProviders || []).find((p) => p.id === el.dataset.mcEdit);
+        if (rec) openMuseCodeProviderModal(rec);
+      };
+    });
+    document.querySelectorAll<HTMLElement>("[data-mc-del]").forEach((el) => {
+      el.onclick = () => {
+        const id = el.dataset.mcDel!;
+        void runAction(() => api.deleteMuseCodeProvider(id), bi("已删除供应商", "Provider deleted"));
+      };
+    });
+    document.querySelectorAll<HTMLElement>("[data-mc-test]").forEach((el) => {
+      el.onclick = () => {
+        const rec = (snapshot?.museCodeProviders || []).find((p) => p.id === el.dataset.mcTest);
+        if (!rec) return;
+        void runAction(async () => {
+          const res = await api.testMuseCodeProvider({
+            id: rec.id,
+            baseUrl: rec.baseUrl,
+            apiKey: rec.apiKey,
+            authMode: rec.authMode,
+          });
+          showToast(res.message, !res.ok);
+        });
+      };
+    });
+    document.querySelectorAll<HTMLElement>("[data-mc-sync-group]").forEach((el) => {
+      el.onclick = () => {
+        const rec = (snapshot?.museCodeProviders || []).find((p) => p.id === el.dataset.mcSyncGroup);
+        if (!rec) return;
+        void runAction(
+          () =>
+            api.upsertExternalAgent({
+              kind: "openai_api",
+              name: rec.name,
+              baseUrl: rec.baseUrl,
+              apiKey: rec.apiKey,
+              model: rec.model || rec.availableModels[0] || "gpt-4.1",
+            }),
+          bi(`已将「${rec.name}」同步到群聊室外部成员`, `Synced "${rec.name}" to Group Chat agents`)
+        );
+      };
+    });
+  }
+
+  if (modal?.kind === "muse_code_provider") {
+    const m = modal;
+    const syncMcDraft = () => {
+      const n = document.getElementById("m-mc-name") as HTMLInputElement | null;
+      const u = document.getElementById("m-mc-url") as HTMLInputElement | null;
+      const k = document.getElementById("m-mc-key") as HTMLInputElement | null;
+      const mod = document.getElementById("m-mc-model") as HTMLInputElement | null;
+      const auth = document.getElementById("m-mc-auth") as HTMLSelectElement | null;
+      if (n) m.name = n.value;
+      if (u) m.baseUrl = u.value;
+      if (k) m.apiKey = k.value;
+      if (mod) m.model = mod.value;
+      if (auth) m.authMode = auth.value === "none" ? "none" : "bearer";
+    };
+    document.getElementById("m-mc-auth")?.addEventListener("change", () => {
+      syncMcDraft();
+      render();
+    });
+    document.querySelectorAll<HTMLElement>("[data-mc-m-preset]").forEach((el) => {
+      el.onclick = () => {
+        syncMcDraft();
+        const p = MUSE_CODE_PRESETS.find((x) => x.preset === el.dataset.mcMPreset);
+        if (!p) return;
+        m.preset = p.preset;
+        if (!m.editingId) m.name = p.defaultName;
+        if (p.baseUrl) m.baseUrl = p.baseUrl;
+        m.authMode = p.authMode;
+        if (p.defaultModel) m.model = p.defaultModel;
+        m.testResult = null;
+        render();
+      };
+    });
+    document.querySelectorAll<HTMLElement>("[data-mc-pick-model]").forEach((el) => {
+      el.onclick = () => {
+        syncMcDraft();
+        m.model = el.dataset.mcPickModel || "";
+        render();
+      };
+    });
+    document.getElementById("btn-mc-modal-test")?.addEventListener("click", () => {
+      syncMcDraft();
+      m.testing = true;
+      m.testResult = null;
+      render();
+      void (async () => {
+        try {
+          const res = await api.testMuseCodeProvider({
+            id: m.editingId || undefined,
+            baseUrl: m.baseUrl,
+            apiKey: m.apiKey,
+            authMode: m.authMode,
+          });
+          m.testResult = res;
+          if (res.models.length > 0) {
+            m.availableModels = res.models;
+            if (!m.model.trim()) m.model = res.models[0];
+          }
+        } catch (err) {
+          m.testResult = {
+            ok: false,
+            latencyMs: 0,
+            statusCode: null,
+            models: [],
+            message: err instanceof Error ? err.message : String(err),
+          };
+        } finally {
+          m.testing = false;
+          render();
+        }
+      })();
+    });
+    document.getElementById("btn-submit-mc-provider")?.addEventListener("click", () => {
+      syncMcDraft();
+      void runAction(async () => {
+        await api.upsertMuseCodeProvider({
+          id: m.editingId || undefined,
+          name: m.name,
+          preset: m.preset,
+          baseUrl: m.baseUrl,
+          apiKey: m.apiKey,
+          model: m.model,
+          authMode: m.authMode,
+          lastLatencyMs: m.testResult?.ok ? m.testResult.latencyMs : undefined,
+          availableModels: m.availableModels,
+        });
+        await openModal(null);
+      }, bi("已保存 Muse Code 供应商", "Saved Muse Code provider"));
     });
   }
 }

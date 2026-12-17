@@ -620,6 +620,63 @@ pub struct DownloadItemRecord {
   pub updated_at_ms: i64,
 }
 
+fn default_custom_preset() -> String {
+  "custom".to_string()
+}
+
+fn default_bearer_auth() -> String {
+  "bearer".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MuseCodeProviderRecord {
+  pub id: String,
+  #[serde(default)]
+  pub name: String,
+  #[serde(default = "default_custom_preset")]
+  pub preset: String,
+  #[serde(default)]
+  pub base_url: String,
+  #[serde(default)]
+  pub api_key: String,
+  #[serde(default)]
+  pub model: String,
+  #[serde(default = "default_bearer_auth")]
+  pub auth_mode: String,
+  #[serde(default)]
+  pub last_latency_ms: Option<i64>,
+  #[serde(default)]
+  pub available_models: Vec<String>,
+  #[serde(default = "now_ms")]
+  pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MuseCodeStatus {
+  pub cli_installed: bool,
+  pub cli_path: Option<String>,
+  pub settings_path: String,
+  pub settings_exists: bool,
+  pub has_backup: bool,
+  pub backup_path: String,
+  pub active_provider_id: Option<String>,
+  pub current_base_url: Option<String>,
+  pub current_auth: Option<String>,
+  pub current_model: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MuseCodeTestResult {
+  pub ok: bool,
+  pub latency_ms: i64,
+  pub status_code: Option<i32>,
+  pub models: Vec<String>,
+  pub message: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MuseStoreFile {
@@ -632,6 +689,10 @@ pub struct MuseStoreFile {
   pub group_chats: Vec<GroupChatRecord>,
   #[serde(default)]
   pub external_agents: Vec<ExternalAgentRecord>,
+  #[serde(default)]
+  pub muse_code_providers: Vec<MuseCodeProviderRecord>,
+  #[serde(default)]
+  pub active_muse_code_provider_id: Option<String>,
   #[serde(default)]
   pub skills: Vec<SkillRecord>,
   #[serde(default)]
@@ -663,6 +724,8 @@ pub struct ManagerSnapshot {
   pub group_chats: Vec<GroupChatRecord>,
   pub active_group_id: Option<String>,
   pub external_agents: Vec<ExternalAgentRecord>,
+  pub muse_code_providers: Vec<MuseCodeProviderRecord>,
+  pub muse_code_status: Option<MuseCodeStatus>,
   pub skills: Vec<SkillRecord>,
   pub plugins: Vec<PluginRecord>,
   pub quick_prompts: Vec<QuickPromptRecord>,
@@ -715,6 +778,8 @@ pub struct BackupPayload {
   pub group_chats: Vec<GroupChatRecord>,
   #[serde(default)]
   pub external_agents: Vec<ExternalAgentRecord>,
+  #[serde(default)]
+  pub muse_code_providers: Vec<MuseCodeProviderRecord>,
   #[serde(default)]
   pub skills: Vec<SkillRecord>,
   #[serde(default)]
@@ -1095,6 +1160,8 @@ pub fn create_default_store() -> MuseStoreFile {
     last_active_account_id: None,
     group_chats: vec![],
     external_agents: vec![],
+    muse_code_providers: vec![],
+    active_muse_code_provider_id: None,
     skills: default_skills(ts),
     plugins: default_builtin_plugins(ts),
     quick_prompts: default_quick_prompts(),

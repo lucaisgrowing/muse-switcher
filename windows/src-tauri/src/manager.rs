@@ -16,10 +16,12 @@ use crate::models::{
   merge_site_adapters, now_ms, resolve_adapter_for_host, save_store_atomic, AccountBotState,
   AccountPageError, BackupPayload, CookieSpec, DownloadItemRecord, ExternalAgentRecord,
   GroupChatMessage, GroupChatRecord, GroupMemberRole, GroupSharedSkill, ManagerSnapshot, MemberKey,
-  MuseAccountRecord, MuseStoreFile, PluginSlashCommand, QuickPromptRecord, QuotaDetail, RelayState,
+  MuseAccountRecord, MuseCodeProviderRecord, MuseStoreFile, PluginSlashCommand, QuickPromptRecord,
+  QuotaDetail, RelayState,
   SiteAdapterConfig, SiteAdaptersSnapshot, SkillRecord, SyncImportSummary, UpdateState,
   WebDavConfig,
 };
+use crate::muse_code;
 use crate::muse_scripts;
 use crate::proxy_relay::{parse_authenticated_upstream, ProxyRelay};
 use crate::updater::{download_and_launch_windows_installer, fetch_latest_github_release};
@@ -185,6 +187,11 @@ impl AppManager {
       group_chats: st.store.group_chats.clone(),
       active_group_id: st.active_group_id.clone(),
       external_agents: st.store.external_agents.clone(),
+      muse_code_providers: st.store.muse_code_providers.clone(),
+      muse_code_status: Some(muse_code::read_status(
+        &st.store.muse_code_providers,
+        st.store.active_muse_code_provider_id.as_deref(),
+      )),
       skills: st.store.skills.clone(),
       plugins: st.store.plugins.clone(),
       quick_prompts: st.store.quick_prompts.clone(),
@@ -2310,6 +2317,210 @@ impl AppManager {
         Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
       }
 
+      // ---- Muse Code Providers ----
+      "getMuseCodeStatus" => {
+        let st = self.inner.lock().await;
+        let status = muse_code::read_status(
+          &st.store.muse_code_providers,
+          st.store.active_muse_code_provider_id.as_deref(),
+        );
+        Ok(serde_json::to_value(status).unwrap())
+      }
+
+      "upsertMuseCodeProvider" => {
+        let name = arg0
+          .get("name")
+          .and_then(|v| v.as_str())
+          .unwrap_or("")
+          .trim()
+          .to_string();
+        let base_url = muse_code::normalize_base_url(
+          arg0.get("baseUrl").and_then(|v| v.as_str()).unwrap_or(""),
+        );
+        if name.is_empty() {
+          return Err("供应商名称不能为空".into());
+        }
+        if base_url.is_empty() {
+          return Err("Base URL 不能为空".into());
+        }
+        let id = arg0
+          .get("id")
+          .and_then(|v| v.as_str())
+          .map(str::trim)
+          .filter(|s| !s.is_empty())
+          .map(String::from)
+          .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let preset = arg0
+          .get("preset")
+          .and_then(|v| v.as_str())
+          .unwrap_or("custom")
+          .to_string();
+        let api_key = arg0
+          .get("apiKey")
+          .and_then(|v| v.as_str())
+          .unwrap_or("")
+          .to_string();
+        let model = arg0
+          .get("model")
+          .and_then(|v| v.as_str())
+          .unwrap_or("")
+          .trim()
+          .to_string();
+        let auth_mode = if arg0.get("authMode").and_then(|v| v.as_str()) == Some("none") {
+          "none".to_string()
+        } else {
+          "bearer".to_string()
+        };
+        let latency = arg0.get("lastLatencyMs").and_then(|v| v.as_i64());
+        let models: Vec<String> = arg0
+          .get("availableModels")
+          .and_then(|v| v.as_array())
+          .map(|arr| {
+            arr
+              .iter()
+              .filter_map(|x| x.as_str().map(String::from))
+              .collect()
+          })
+          .unwrap_or_default();
+
+        {
+          let mut st = self.inner.lock().await;
+          let existing = st
+            .store
+            .muse_code_providers
+            .iter()
+            .find(|p| p.id == id)
+            .cloned();
+          let rec = MuseCodeProviderRecord {
+            id: id.clone(),
+            name: name.chars().take(48).collect(),
+            preset,
+            base_url,
+            api_key,
+            model,
+            auth_mode,
+            last_latency_ms: latency.or_else(|| existing.as_ref().and_then(|e| e.last_latency_ms)),
+            available_models: if models.is_empty() {
+              existing
+                .as_ref()
+                .map(|e| e.available_models.clone())
+                .unwrap_or_default()
+            } else {
+              models
+            },
+            updated_at_ms: now_ms(),
+          };
+          if let Some(pos) = st.store.muse_code_providers.iter().position(|p| p.id == id) {
+            st.store.muse_code_providers[pos] = rec.clone();
+          } else {
+            st.store.muse_code_providers.push(rec.clone());
+          }
+          if st.store.active_muse_code_provider_id.as_deref() == Some(id.as_str()) {
+            let _ = muse_code::apply_provider(Some(&rec));
+          }
+        }
+        Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
+      }
+
+      "deleteMuseCodeProvider" => {
+        let id = arg0.as_str().ok_or("缺少供应商 ID")?;
+        {
+          let mut st = self.inner.lock().await;
+          let before = st.store.muse_code_providers.len();
+          st.store.muse_code_providers.retain(|p| p.id != id);
+          if st.store.muse_code_providers.len() == before {
+            return Err("供应商不存在".into());
+          }
+          if st.store.active_muse_code_provider_id.as_deref() == Some(id) {
+            st.store.active_muse_code_provider_id = Some("official".to_string());
+            let _ = muse_code::apply_provider(None);
+          }
+        }
+        Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
+      }
+
+      "applyMuseCodeProvider" => {
+        let id = arg0.as_str().unwrap_or("official").trim().to_string();
+        {
+          let mut st = self.inner.lock().await;
+          if id.is_empty() || id == "official" {
+            muse_code::apply_provider(None)?;
+            st.store.active_muse_code_provider_id = Some("official".to_string());
+            st.notice = Some("已切回 Muse Code 官方默认模式".to_string());
+          } else {
+            let rec = st
+              .store
+              .muse_code_providers
+              .iter()
+              .find(|p| p.id == id)
+              .cloned()
+              .ok_or("供应商不存在")?;
+            muse_code::apply_provider(Some(&rec))?;
+            st.store.active_muse_code_provider_id = Some(rec.id.clone());
+            st.notice = Some(format!("Muse Code 已切换到 {}", rec.name));
+          }
+        }
+        Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
+      }
+
+      "testMuseCodeProvider" => {
+        let base_url = arg0
+          .get("baseUrl")
+          .and_then(|v| v.as_str())
+          .unwrap_or("")
+          .to_string();
+        let api_key = arg0
+          .get("apiKey")
+          .and_then(|v| v.as_str())
+          .unwrap_or("")
+          .to_string();
+        let auth_mode = if arg0.get("authMode").and_then(|v| v.as_str()) == Some("none") {
+          "none"
+        } else {
+          "bearer"
+        };
+        let pid = arg0
+          .get("id")
+          .and_then(|v| v.as_str())
+          .map(String::from);
+        let res = muse_code::test_provider(&base_url, &api_key, auth_mode).await;
+        if let Some(pid) = pid {
+          if res.ok {
+            let mut updated = false;
+            {
+              let mut st = self.inner.lock().await;
+              if let Some(p) = st.store.muse_code_providers.iter_mut().find(|x| x.id == pid) {
+                p.last_latency_ms = Some(res.latency_ms);
+                if !res.models.is_empty() {
+                  p.available_models = res.models.clone();
+                }
+                p.updated_at_ms = now_ms();
+                updated = true;
+              }
+            }
+            if updated {
+              let _ = self.persist_and_emit(app).await;
+            }
+          }
+        }
+        Ok(serde_json::to_value(res).unwrap())
+      }
+
+      "restoreMuseCodeBackup" => {
+        muse_code::restore_backup()?;
+        {
+          let mut st = self.inner.lock().await;
+          st.store.active_muse_code_provider_id = None;
+          st.notice = Some("已从自动备份恢复 Muse Code 原始 settings.json".to_string());
+        }
+        Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
+      }
+
+      "openMuseCodeSettingsFile" => {
+        let path = muse_code::open_settings_file()?;
+        Ok(json!({ "ok": true, "path": path }))
+      }
+
       // ---- Skills & Plugins ----
       "upsertSkill" => {
         let id = arg0.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(String::from);
@@ -2923,6 +3134,7 @@ impl AppManager {
       account_cookies: HashMap::new(),
       group_chats: st.store.group_chats.clone(),
       external_agents: st.store.external_agents.clone(),
+      muse_code_providers: st.store.muse_code_providers.clone(),
       skills: st.store.skills.clone(),
       plugins: st.store.plugins.clone(),
       site_adapter_overrides: st.store.site_adapter_overrides.clone(),
@@ -2956,6 +3168,11 @@ impl AppManager {
         if !st.store.external_agents.iter().any(|x| x.id == e.id) {
           st.store.external_agents.push(e);
           s.merged_external_agents += 1;
+        }
+      }
+      for mp in payload.muse_code_providers {
+        if !st.store.muse_code_providers.iter().any(|x| x.id == mp.id) {
+          st.store.muse_code_providers.push(mp);
         }
       }
       for g in payload.group_chats {

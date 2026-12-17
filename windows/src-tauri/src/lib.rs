@@ -2,6 +2,7 @@ mod crypto_backup;
 mod group_engine;
 mod manager;
 mod models;
+mod muse_code;
 mod muse_scripts;
 mod proxy_relay;
 mod relay;

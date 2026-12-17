@@ -4,6 +4,7 @@ import type {
   ExternalAgentRecord,
   GroupChatRecord,
   MuseAccountRecord,
+  MuseCodeProviderRecord,
   PluginRecord,
   SiteAdapterConfig,
   SkillRecord,
@@ -37,6 +38,7 @@ export interface BackupPayload {
   accountCookies: Record<string, CookieSpec[]>;
   groupChats: GroupChatRecord[];
   externalAgents: ExternalAgentRecord[];
+  museCodeProviders?: MuseCodeProviderRecord[];
   skills: SkillRecord[];
   plugins: PluginRecord[];
   siteAdapterOverrides: SiteAdapterConfig[];

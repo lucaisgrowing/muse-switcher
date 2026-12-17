@@ -659,12 +659,77 @@ struct WebDavPushResult: Codable {
   var sizeBytes: Int
 }
 
+struct MuseCodeProviderRecord: Codable, Equatable {
+  var id: String
+  var name: String
+  var preset: String // "official" | "magpie" | "openrouter" | "gemini" | "openai" | "deepseek" | "custom"
+  var baseUrl: String
+  var apiKey: String
+  var model: String
+  var authMode: String // "none" | "bearer"
+  var lastLatencyMs: Int?
+  var availableModels: [String]
+  var updatedAtMs: Int64
+
+  enum CodingKeys: String, CodingKey {
+    case id, name, preset, baseUrl, apiKey, model, authMode, lastLatencyMs, availableModels, updatedAtMs
+  }
+
+  init(
+    id: String, name: String, preset: String, baseUrl: String, apiKey: String,
+    model: String, authMode: String, lastLatencyMs: Int? = nil,
+    availableModels: [String] = [], updatedAtMs: Int64 = nowMs()
+  ) {
+    self.id = id; self.name = name; self.preset = preset; self.baseUrl = baseUrl
+    self.apiKey = apiKey; self.model = model; self.authMode = authMode
+    self.lastLatencyMs = lastLatencyMs; self.availableModels = availableModels
+    self.updatedAtMs = updatedAtMs
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(String.self, forKey: .id)
+    name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+    preset = try c.decodeIfPresent(String.self, forKey: .preset) ?? "custom"
+    baseUrl = try c.decodeIfPresent(String.self, forKey: .baseUrl) ?? ""
+    apiKey = try c.decodeIfPresent(String.self, forKey: .apiKey) ?? ""
+    model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
+    authMode = try c.decodeIfPresent(String.self, forKey: .authMode) ?? "bearer"
+    lastLatencyMs = try c.decodeIfPresent(Int.self, forKey: .lastLatencyMs)
+    availableModels = try c.decodeIfPresent([String].self, forKey: .availableModels) ?? []
+    updatedAtMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtMs) ?? nowMs()
+  }
+}
+
+struct MuseCodeStatus: Codable, Equatable {
+  var cliInstalled: Bool
+  var cliPath: String?
+  var settingsPath: String
+  var settingsExists: Bool
+  var hasBackup: Bool
+  var backupPath: String
+  var activeProviderId: String?
+  var currentBaseUrl: String?
+  var currentAuth: String?
+  var currentModel: String?
+}
+
+struct MuseCodeTestResult: Codable, Equatable {
+  var ok: Bool
+  var latencyMs: Int
+  var statusCode: Int?
+  var models: [String]
+  var message: String
+}
+
 struct MuseStoreFile: Codable {
   var version: Int
   var accounts: [MuseAccountRecord]
   var lastActiveAccountId: String?
   var groupChats: [GroupChatRecord]
   var externalAgents: [ExternalAgentRecord]
+  var museCodeProviders: [MuseCodeProviderRecord]
+  var activeMuseCodeProviderId: String?
   var skills: [SkillRecord]
   var plugins: [PluginRecord]
   var quickPrompts: [QuickPromptRecord]
@@ -673,17 +738,20 @@ struct MuseStoreFile: Codable {
 
   enum CodingKeys: String, CodingKey {
     case version, accounts, lastActiveAccountId, groupChats, externalAgents
+    case museCodeProviders, activeMuseCodeProviderId
     case skills, plugins, quickPrompts, siteAdapterOverrides, settings
   }
 
   init(
     version: Int, accounts: [MuseAccountRecord], lastActiveAccountId: String?,
     groupChats: [GroupChatRecord], externalAgents: [ExternalAgentRecord],
+    museCodeProviders: [MuseCodeProviderRecord] = [], activeMuseCodeProviderId: String? = nil,
     skills: [SkillRecord], plugins: [PluginRecord], quickPrompts: [QuickPromptRecord] = defaultQuickPrompts(),
     siteAdapterOverrides: [SiteAdapterConfig], settings: AppSettings
   ) {
     self.version = version; self.accounts = accounts; self.lastActiveAccountId = lastActiveAccountId
     self.groupChats = groupChats; self.externalAgents = externalAgents
+    self.museCodeProviders = museCodeProviders; self.activeMuseCodeProviderId = activeMuseCodeProviderId
     self.skills = skills; self.plugins = plugins; self.quickPrompts = quickPrompts
     self.siteAdapterOverrides = siteAdapterOverrides; self.settings = settings
   }
@@ -695,6 +763,8 @@ struct MuseStoreFile: Codable {
     lastActiveAccountId = try c.decodeIfPresent(String.self, forKey: .lastActiveAccountId)
     groupChats = try c.decodeIfPresent([GroupChatRecord].self, forKey: .groupChats) ?? []
     externalAgents = try c.decodeIfPresent([ExternalAgentRecord].self, forKey: .externalAgents) ?? []
+    museCodeProviders = try c.decodeIfPresent([MuseCodeProviderRecord].self, forKey: .museCodeProviders) ?? []
+    activeMuseCodeProviderId = try c.decodeIfPresent(String.self, forKey: .activeMuseCodeProviderId)
     skills = try c.decodeIfPresent([SkillRecord].self, forKey: .skills) ?? []
     plugins = try c.decodeIfPresent([PluginRecord].self, forKey: .plugins) ?? []
     quickPrompts = try c.decodeIfPresent([QuickPromptRecord].self, forKey: .quickPrompts) ?? defaultQuickPrompts()
@@ -716,6 +786,8 @@ struct ManagerSnapshot: Codable {
   var groupChats: [GroupChatRecord]
   var activeGroupId: String?
   var externalAgents: [ExternalAgentRecord]
+  var museCodeProviders: [MuseCodeProviderRecord]
+  var museCodeStatus: MuseCodeStatus?
   var skills: [SkillRecord]
   var plugins: [PluginRecord]
   var quickPrompts: [QuickPromptRecord]

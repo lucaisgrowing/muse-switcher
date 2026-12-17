@@ -8,6 +8,10 @@ import type {
   ManagerSnapshot,
   MemberKey,
   MemberKind,
+  MuseCodeAuthMode,
+  MuseCodePresetKind,
+  MuseCodeStatus,
+  MuseCodeTestResult,
   ProxyTestResult,
   ScheduledTaskItem,
   SkillScope,
@@ -128,6 +132,29 @@ export interface MuseDesktopApi {
     workdir?: string | null;
   }) => Promise<ManagerSnapshot>;
   deleteExternalAgent: (id: string) => Promise<ManagerSnapshot>;
+
+  getMuseCodeStatus: () => Promise<MuseCodeStatus>;
+  upsertMuseCodeProvider: (payload: {
+    id?: string;
+    name: string;
+    preset: MuseCodePresetKind;
+    baseUrl: string;
+    apiKey?: string;
+    model?: string;
+    authMode?: MuseCodeAuthMode;
+    lastLatencyMs?: number | null;
+    availableModels?: string[];
+  }) => Promise<ManagerSnapshot>;
+  deleteMuseCodeProvider: (id: string) => Promise<ManagerSnapshot>;
+  applyMuseCodeProvider: (id: string) => Promise<ManagerSnapshot>;
+  testMuseCodeProvider: (payload: {
+    id?: string;
+    baseUrl: string;
+    apiKey?: string;
+    authMode?: MuseCodeAuthMode;
+  }) => Promise<MuseCodeTestResult>;
+  restoreMuseCodeBackup: () => Promise<ManagerSnapshot>;
+  openMuseCodeSettingsFile: () => Promise<{ ok: boolean; path: string }>;
 
   upsertSkill: (payload: {
     id?: string;
@@ -293,6 +320,14 @@ export function createNativeMuseApi(): MuseDesktopApi {
 
     upsertExternalAgent: (payload) => invoke("upsertExternalAgent", payload),
     deleteExternalAgent: (id) => invoke("deleteExternalAgent", id),
+
+    getMuseCodeStatus: () => invoke("getMuseCodeStatus"),
+    upsertMuseCodeProvider: (payload) => invoke("upsertMuseCodeProvider", payload),
+    deleteMuseCodeProvider: (id) => invoke("deleteMuseCodeProvider", id),
+    applyMuseCodeProvider: (id) => invoke("applyMuseCodeProvider", id),
+    testMuseCodeProvider: (payload) => invoke("testMuseCodeProvider", payload),
+    restoreMuseCodeBackup: () => invoke("restoreMuseCodeBackup"),
+    openMuseCodeSettingsFile: () => invoke("openMuseCodeSettingsFile"),
 
     upsertSkill: (payload) => invoke("upsertSkill", payload),
     toggleSkill: (id, enabled) => invoke("toggleSkill", id, enabled),

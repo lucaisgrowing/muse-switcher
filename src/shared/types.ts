@@ -2,7 +2,7 @@ export type MemberKind = "muse" | "api" | "cli";
 export type AuthState = "unknown" | "authenticated" | "logged_out";
 export type ThemeMode = "system" | "light" | "dark";
 export type LanguageMode = "auto" | "zh-CN" | "en-US";
-export type AppSection = "accounts" | "groups" | "skills_plugins" | "sync" | "settings";
+export type AppSection = "accounts" | "groups" | "skills_plugins" | "muse_code" | "sync" | "settings";
 
 export interface ScheduledTaskItem {
   id: string;
@@ -106,6 +106,51 @@ export interface ExternalAgentRecord {
   args: string[];
   workdir: string | null;
   createdAtMs: number;
+}
+
+export type MuseCodePresetKind =
+  | "official"
+  | "magpie"
+  | "openrouter"
+  | "gemini"
+  | "openai"
+  | "deepseek"
+  | "custom";
+
+export type MuseCodeAuthMode = "none" | "bearer";
+
+export interface MuseCodeProviderRecord {
+  id: string;
+  name: string;
+  preset: MuseCodePresetKind;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  authMode: MuseCodeAuthMode;
+  lastLatencyMs: number | null;
+  availableModels: string[];
+  updatedAtMs: number;
+}
+
+export interface MuseCodeStatus {
+  cliInstalled: boolean;
+  cliPath: string | null;
+  settingsPath: string;
+  settingsExists: boolean;
+  hasBackup: boolean;
+  backupPath: string;
+  activeProviderId: string | null;
+  currentBaseUrl: string | null;
+  currentAuth: string | null;
+  currentModel: string | null;
+}
+
+export interface MuseCodeTestResult {
+  ok: boolean;
+  latencyMs: number;
+  statusCode: number | null;
+  models: string[];
+  message: string;
 }
 
 export type SkillScope = "global" | "muse_chat" | "group_chat";
@@ -377,6 +422,8 @@ export interface MuseStoreFile {
   lastActiveAccountId: string | null;
   groupChats: GroupChatRecord[];
   externalAgents: ExternalAgentRecord[];
+  museCodeProviders?: MuseCodeProviderRecord[];
+  activeMuseCodeProviderId?: string | null;
   skills: SkillRecord[];
   plugins: PluginRecord[];
   siteAdapterOverrides: SiteAdapterConfig[];
@@ -396,6 +443,8 @@ export interface ManagerSnapshot {
   groupChats: GroupChatRecord[];
   activeGroupId: string | null;
   externalAgents: ExternalAgentRecord[];
+  museCodeProviders?: MuseCodeProviderRecord[];
+  museCodeStatus?: MuseCodeStatus;
   skills: SkillRecord[];
   plugins: PluginRecord[];
   quickPrompts?: QuickPromptRecord[];
