@@ -1263,6 +1263,8 @@ pub fn create_default_store() -> MuseStoreFile {
     external_agents: vec![],
     muse_code_providers: vec![],
     active_muse_code_provider_id: None,
+    muse_code_proxy_enabled: true,
+    muse_code_proxy_port: 18421,
     skills: default_skills(ts),
     plugins: default_builtin_plugins(ts),
     quick_prompts: default_quick_prompts(),
