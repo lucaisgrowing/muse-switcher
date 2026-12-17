@@ -11,3 +11,4 @@ icons/AppIcon.iconset/
 icons/dmg-bg.png
 windows/src-tauri/target/
 dist-windows/
+tools/tg-bot/.env

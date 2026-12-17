@@ -1,0 +1,106 @@
+name: Notify Telegram on Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to announce (e.g. v1.8.0); leave empty for latest"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Broadcast Release to Telegram Group
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
+            echo "TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID secret is missing; skipping."
+            exit 0
+          fi
+
+          python3 - <<'PY'
+          import json, os, urllib.request
+
+          token = os.environ["TELEGRAM_BOT_TOKEN"].strip()
+          chat_id = os.environ["TELEGRAM_CHAT_ID"].strip()
+          gh_token = os.environ["GITHUB_TOKEN"].strip()
+          repo = os.environ["REPO"].strip()
+          tag = (os.environ.get("EVENT_TAG") or os.environ.get("INPUT_TAG") or "").strip()
+
+          api_url = (
+              f"https://api.github.com/repos/{repo}/releases/tags/{tag}"
+              if tag
+              else f"https://api.github.com/repos/{repo}/releases/latest"
+          )
+          req = urllib.request.Request(
+              api_url,
+              headers={
+                  "Accept": "application/vnd.github+json",
+                  "Authorization": f"Bearer {gh_token}",
+                  "User-Agent": "muse-switcher-release-notifier",
+              },
+          )
+          with urllib.request.urlopen(req, timeout=20) as r:
+              rel = json.loads(r.read().decode("utf-8"))
+
+          tag_name = rel.get("tag_name") or tag or "latest"
+          title = rel.get("name") or f"Muse Switcher {tag_name}"
+          html_url = rel.get("html_url") or f"https://github.com/{repo}/releases"
+          body = (rel.get("body") or "").strip()
+          if len(body) > 1600:
+              body = body[:1580].rstrip() + "\n…（完整说明请点下方链接查看）"
+
+          msg = (
+              f"🎉 Muse Switcher 新版本发布：{title}\n\n"
+              f"{body}\n\n"
+              f"📥 下载与完整更新日志：\n{html_url}\n"
+              f"🌐 官网文档：https://lucaisgrowing.github.io/muse-switcher/"
+          )
+
+          payload = {
+              "chat_id": chat_id,
+              "text": msg,
+              "disable_web_page_preview": False,
+          }
+          tg_req = urllib.request.Request(
+              f"https://api.telegram.org/bot{token}/sendMessage",
+              data=json.dumps(payload).encode("utf-8"),
+              headers={"Content-Type": "application/json"},
+          )
+          with urllib.request.urlopen(tg_req, timeout=20) as r:
+              resp = json.loads(r.read().decode("utf-8"))
+          if not resp.get("ok"):
+              raise SystemExit(f"Telegram sendMessage failed: {resp}")
+
+          msg_id = resp["result"]["message_id"]
+          print(f"Sent release announcement message_id={msg_id} for {tag_name}")
+
+          # Best-effort pin (ignored if bot lacks pin permission)
+          try:
+              pin_req = urllib.request.Request(
+                  f"https://api.telegram.org/bot{token}/pinChatMessage",
+                  data=json.dumps({
+                      "chat_id": chat_id,
+                      "message_id": msg_id,
+                      "disable_notification": True,
+                  }).encode("utf-8"),
+                  headers={"Content-Type": "application/json"},
+              )
+              urllib.request.urlopen(pin_req, timeout=10).read()
+              print("Pinned release announcement.")
+          except Exception as e:
+              print("Pin skipped:", e)
+          PY
