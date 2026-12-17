@@ -40,7 +40,12 @@ if (!TOKEN) {
 
 const REPO = "lucaisgrowing/muse-switcher";
 const REPO_URL = `https://github.com/${REPO}`;
-const SITE_URL = "https://lucaisgrowing.github.io/muse-switcher/";
+const SITE_URL = "https://lucaisgrowing.github.io/muse-switcher/zh.html";
+const DOCS_URL = "https://lucaisgrowing.github.io/muse-switcher/guide-zh.html";
+const SPONSOR_URL = "https://lucaisgrowing.github.io/muse-switcher/sponsor-zh.html";
+const SPONSOR_EN_URL = "https://lucaisgrowing.github.io/muse-switcher/sponsor.html";
+const ADMIN_USERNAME = (process.env.TELEGRAM_ADMIN_USERNAME || "autumal").replace(/^@/, "");
+const ADMIN_CHAT_ID = (process.env.TELEGRAM_ADMIN_CHAT_ID || "").trim();
 const API_BASE = `https://api.telegram.org/bot${TOKEN}`;
 
 const SPAM_PATTERNS = [
@@ -133,12 +138,29 @@ const RESPONSES = {
     `欢迎直接提交 GitHub Issue（请尽量附带系统版本、App 版本号和报错截图）：\n` +
     `${REPO_URL}/issues/new`,
 
+  docs:
+    `📚 Muse Switcher 官方使用文档\n\n` +
+    `• 中文文档（安装避坑 / 独立代理 / 跨端同步 / Muse Relay / Muse Code）：\n  ${DOCS_URL}\n` +
+    `• English Docs：\n  https://lucaisgrowing.github.io/muse-switcher/guide.html`,
+
+  sponsor:
+    `🤝 Muse Switcher 开放生态与商务合作（Media Kit）\n\n` +
+    `我们坚持核心开源免费，欢迎合规稳定的住宅代理、AI API 聚合网关与云基础设施伙伴共建生态：\n` +
+    `• 客户端 Muse Code 内置合作预设位（高转化推荐）\n` +
+    `• 官网「推荐生态」与中英 README 联盟合作（CPS/CPA）\n` +
+    `• 联合实战演示与 Release 版本鸣谢\n\n` +
+    `📊 实时项目数据与合作方案：\n` +
+    `• 中文：${SPONSOR_URL}\n` +
+    `• English：${SPONSOR_EN_URL}\n\n` +
+    `💬 洽谈合作请直接私聊群主 @${ADMIN_USERNAME}，或私聊本机器人发送 /partner 留下您的产品名称与合作方式。`,
+
   rules:
     `📌 Muse Switcher 社区群规\n\n` +
     `1. 禁止发任何账号买卖、号商推广、中转站/机场硬广与无关引流链接（违者自动删帖或移出）。\n` +
     `2. 提问请尽量附上系统（Mac/Win）、版本号与复现步骤，方便大家快速定位。\n` +
     `3. 严禁分享他人 Cookie、API Key 或隐私备份文件。\n` +
-    `4. 友善交流，欢迎分享好用的 Skill、群聊玩法与 Muse Code 实践！`,
+    `4. 友善交流，欢迎分享好用的 Skill、群聊玩法与 Muse Code 实践！\n` +
+    `5. 正规生态合作/赞助请走 /sponsor 官方通道，切勿在群内直接刷广告。`,
 };
 
 async function handleMessage(msg) {
@@ -207,12 +229,29 @@ async function handleMessage(msg) {
       `可用指令：\n` +
       `• /download — 下载 macOS / Windows 最新版\n` +
       `• /release — 查看最新 GitHub Release 更新日志\n` +
+      `• /docs — 官方使用文档与排障手册\n` +
       `• /faq — 常见问题速查\n` +
       `• /relay — 手机互联配对教程\n` +
+      `• /sponsor — 开放生态、赞助与商务合作（Media Kit）\n` +
       `• /issue — 反馈 Bug 或提建议\n` +
       `• /rules — 查看本群群规`;
   } else if (cmd === "release") {
     replyText = await fetchLatestReleaseText();
+  } else if (cmd === "partner") {
+    const detail = text.replace(/^\/partner(?:@[a-z0-9_]+)?\s*/i, "").trim();
+    if (!detail) {
+      replyText = RESPONSES.sponsor;
+    } else {
+      if (ADMIN_CHAT_ID) {
+        const fromUser = msg.from?.username ? `@${msg.from.username}` : `${msg.from?.first_name || "用户"} (id:${msg.from?.id})`;
+        await tgCall("sendMessage", {
+          chat_id: ADMIN_CHAT_ID,
+          text: `📩 收到新的生态合作意向\n来自：${fromUser}\n内容：${detail}`,
+          disable_web_page_preview: true,
+        });
+      }
+      replyText = `✅ 已收到您的合作意向！您也可以直接私聊群主 @${ADMIN_USERNAME} 加快对接。\n\n实时 Media Kit：${SPONSOR_URL}`;
+    }
   } else if (RESPONSES[cmd]) {
     replyText = RESPONSES[cmd];
   } else {
@@ -227,6 +266,58 @@ async function handleMessage(msg) {
   });
 }
 
+async function registerCommands() {
+  await tgCall("setMyCommands", {
+    commands: [
+      { command: "download", description: "下载 macOS / Windows 最新版" },
+      { command: "release", description: "查看最新 Release 更新日志" },
+      { command: "docs", description: "官方使用文档与排障手册" },
+      { command: "faq", description: "常见问题速查" },
+      { command: "relay", description: "手机互联配对教程" },
+      { command: "sponsor", description: "开放生态与商务合作 (Media Kit)" },
+      { command: "issue", description: "反馈 Bug 或提建议" },
+      { command: "rules", description: "查看本群群规" },
+    ],
+  });
+}
+
+async function pinEcosystemNotice(chatId) {
+  const text =
+    `📌 <b>Muse Switcher 官方导航 &amp; 开放生态合作</b>\n\n` +
+    `• 官网与下载：<a href="${SITE_URL}">项目官网</a> ｜ <a href="${DOCS_URL}">使用文档</a> ｜ <a href="${REPO_URL}/releases/latest">GitHub Releases</a>\n` +
+    `• 快捷指令：发送 <code>/download</code>、<code>/docs</code>、<code>/faq</code>、<code>/sponsor</code>\n\n` +
+    `🤝 <b>开放生态与商务合作（早期红利窗口期）</b>\n` +
+    `欢迎合规稳定的 <b>住宅代理 / AI API 聚合网关 / 云基础设施</b> 伙伴共建生态，支持客户端 <code>Muse Code</code> 内置合作预设位、官网生态推荐与联盟合作（CPS/CPA）。\n\n` +
+    `如需洽谈赞助或生态合作，请查看实时 Media Kit，或直接私聊管理员 @${ADMIN_USERNAME} / 私聊本机器人发送 <code>/partner</code>。`;
+
+  const sent = await tgCall("sendMessage", {
+    chat_id: chatId,
+    text,
+    parse_mode: "HTML",
+    disable_web_page_preview: true,
+    reply_markup: {
+      inline_keyboard: [
+        [
+          { text: "📊 开放生态 & Media Kit", url: SPONSOR_URL },
+          { text: "📚 使用文档", url: DOCS_URL },
+        ],
+        [
+          { text: `💬 联系管理员 @${ADMIN_USERNAME} 洽谈合作`, url: `https://t.me/${ADMIN_USERNAME}` },
+        ],
+      ],
+    },
+  });
+  if (!sent.ok || !sent.result?.message_id) {
+    throw new Error(`sendMessage failed: ${JSON.stringify(sent)}`);
+  }
+  const pinned = await tgCall("pinChatMessage", {
+    chat_id: chatId,
+    message_id: sent.result.message_id,
+    disable_notification: true,
+  });
+  console.log(`[tg-bot] Posted message ${sent.result.message_id} and pinned=${pinned.ok} in ${chatId}`);
+}
+
 async function main() {
   const me = await tgCall("getMe");
   if (!me.ok) {
@@ -234,6 +325,19 @@ async function main() {
     process.exit(1);
   }
   botUsername = me.result.username || "";
+  await registerCommands();
+
+  const pinIdx = process.argv.indexOf("--pin-ecosystem");
+  if (pinIdx !== -1) {
+    const targetChat = process.argv[pinIdx + 1] || process.env.TELEGRAM_CHAT_ID;
+    if (!targetChat) {
+      console.error("[tg-bot] Usage: node tools/tg-bot/index.mjs --pin-ecosystem <chat_id>");
+      process.exit(1);
+    }
+    await pinEcosystemNotice(targetChat);
+    return;
+  }
+
   console.log(`[tg-bot] Running as @${botUsername} (id=${me.result.id}) — long polling started.`);
 
   let offset = 0;
