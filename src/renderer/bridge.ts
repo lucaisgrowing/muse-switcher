@@ -155,6 +155,8 @@ export interface MuseDesktopApi {
   }) => Promise<MuseCodeTestResult>;
   restoreMuseCodeBackup: () => Promise<ManagerSnapshot>;
   openMuseCodeSettingsFile: () => Promise<{ ok: boolean; path: string }>;
+  setMuseCodeProxyConfig: (payload: { enabled: boolean; port?: number }) => Promise<ManagerSnapshot>;
+  resetUsageStats: (scope?: "all" | "muse" | "byok") => Promise<ManagerSnapshot>;
 
   upsertSkill: (payload: {
     id?: string;
@@ -328,6 +330,8 @@ export function createNativeMuseApi(): MuseDesktopApi {
     testMuseCodeProvider: (payload) => invoke("testMuseCodeProvider", payload),
     restoreMuseCodeBackup: () => invoke("restoreMuseCodeBackup"),
     openMuseCodeSettingsFile: () => invoke("openMuseCodeSettingsFile"),
+    setMuseCodeProxyConfig: (payload) => invoke("setMuseCodeProxyConfig", payload),
+    resetUsageStats: (scope) => invoke("resetUsageStats", scope ?? "all"),
 
     upsertSkill: (payload) => invoke("upsertSkill", payload),
     toggleSkill: (id, enabled) => invoke("toggleSkill", id, enabled),

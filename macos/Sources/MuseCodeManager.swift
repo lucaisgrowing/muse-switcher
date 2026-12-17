@@ -55,7 +55,8 @@ enum MuseCodeManager {
 
   static func readStatus(
     providers: [MuseCodeProviderRecord],
-    savedActiveId: String?
+    savedActiveId: String?,
+    proxyStatus: MuseCodeProxyStatus? = nil
   ) -> MuseCodeStatus {
     let fm = FileManager.default
     let settingsURL = settingsFileURL()
@@ -85,9 +86,19 @@ enum MuseCodeManager {
     }
 
     var activeId: String? = "official"
+    var usingProxy = false
     if let curBase = currentBaseUrl {
       let normCur = normalizeBaseUrl(curBase)
-      if let saved = savedActiveId,
+      if let pBase = proxyStatus?.baseUrl, normalizeBaseUrl(pBase) == normCur {
+        usingProxy = true
+        if let saved = savedActiveId, providers.contains(where: { $0.id == saved }) {
+          activeId = saved
+        } else if let pActive = proxyStatus?.activeProviderId {
+          activeId = pActive
+        } else {
+          activeId = nil
+        }
+      } else if let saved = savedActiveId,
          let match = providers.first(where: { $0.id == saved && normalizeBaseUrl($0.baseUrl) == normCur }) {
         activeId = match.id
       } else if let match = providers.first(where: {
@@ -117,11 +128,13 @@ enum MuseCodeManager {
       activeProviderId: activeId,
       currentBaseUrl: currentBaseUrl,
       currentAuth: maskedAuth,
-      currentModel: currentModel
+      currentModel: currentModel,
+      usingProxy: usingProxy,
+      proxy: proxyStatus
     )
   }
 
-  static func applyProvider(_ provider: MuseCodeProviderRecord?) throws {
+  static func applyProvider(_ provider: MuseCodeProviderRecord?, proxyBaseUrl: String? = nil) throws {
     let fm = FileManager.default
     let settingsURL = settingsFileURL()
     let backupURL = backupFileURL()
@@ -147,17 +160,24 @@ enum MuseCodeManager {
       if cleanBase.isEmpty {
         throw NSError(domain: "MuseCode", code: 1, userInfo: [NSLocalizedDescriptionKey: "Base URL 不能为空"])
       }
-      let authVal: String
-      if p.authMode == "none" {
-        authVal = "none"
+      if let pBase = proxyBaseUrl, !pBase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        root["endpoint_transport"] = [
+          "base_url": normalizeBaseUrl(pBase),
+          "auth": "none",
+        ]
       } else {
-        let key = p.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        authVal = key.isEmpty ? "bearer" : "Bearer \(key)"
+        let authVal: String
+        if p.authMode == "none" {
+          authVal = "none"
+        } else {
+          let key = p.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+          authVal = key.isEmpty ? "bearer" : "Bearer \(key)"
+        }
+        root["endpoint_transport"] = [
+          "base_url": cleanBase,
+          "auth": authVal,
+        ]
       }
-      root["endpoint_transport"] = [
-        "base_url": cleanBase,
-        "auth": authVal,
-      ]
       let cleanModel = p.model.trimmingCharacters(in: .whitespacesAndNewlines)
       if !cleanModel.isEmpty {
         root["model"] = cleanModel

@@ -252,7 +252,7 @@ pub async fn execute_openai_api_turn<F>(
   system_prompt: &str,
   user_prompt: &str,
   mut on_partial: F,
-) -> Result<String, String>
+) -> Result<(String, crate::usage::ExternalApiUsage), String>
 where
   F: FnMut(String),
 {
@@ -280,19 +280,45 @@ where
   let body = serde_json::json!({
     "model": model,
     "messages": messages,
-    "stream": true
+    "stream": true,
+    "stream_options": { "include_usage": true }
   });
   let client = reqwest::Client::builder()
     .timeout(Duration::from_secs(120))
     .build()
     .map_err(|e| e.to_string())?;
-  let mut req = client.post(&endpoint).json(&body);
-  if let Some(key) = &agent.api_key {
-    if !key.trim().is_empty() {
-      req = req.bearer_auth(key.trim());
+  let build_req = |payload: &Value| {
+    let mut r = client.post(&endpoint).json(payload);
+    if let Some(key) = &agent.api_key {
+      if !key.trim().is_empty() {
+        r = r.bearer_auth(key.trim());
+      }
+    }
+    r
+  };
+  let mut resp = build_req(&body)
+    .send()
+    .await
+    .map_err(|e| format!("API 请求失败：{e}"))?;
+  if resp.status().as_u16() == 400 {
+    let txt = resp.text().await.unwrap_or_default();
+    if txt.to_ascii_lowercase().contains("stream_options") {
+      let fallback = serde_json::json!({
+        "model": model,
+        "messages": messages,
+        "stream": true
+      });
+      resp = build_req(&fallback)
+        .send()
+        .await
+        .map_err(|e| format!("API 重试失败：{e}"))?;
+    } else {
+      return Err(format!(
+        "API 返回 HTTP 400：{}",
+        txt.chars().take(180).collect::<String>()
+      ));
     }
   }
-  let resp = req.send().await.map_err(|e| format!("API 请求失败：{e}"))?;
   if !resp.status().is_success() {
     let code = resp.status().as_u16();
     let txt = resp.text().await.unwrap_or_default();
@@ -304,6 +330,10 @@ where
 
   let mut full = String::new();
   let mut buf = String::new();
+  let mut exact_in: u64 = 0;
+  let mut exact_out: u64 = 0;
+  let mut exact_tot: u64 = 0;
+  let mut saw_exact = false;
   let mut stream = resp.bytes_stream();
   while let Some(chunk) = stream.next().await {
     let bytes = chunk.map_err(|e| e.to_string())?;
@@ -317,6 +347,28 @@ where
           continue;
         }
         if let Ok(val) = serde_json::from_str::<Value>(d) {
+          if let Some(u) = val.get("usage") {
+            let p = u
+              .get("prompt_tokens")
+              .or_else(|| u.get("input_tokens"))
+              .and_then(|v| v.as_u64())
+              .unwrap_or(0);
+            let c = u
+              .get("completion_tokens")
+              .or_else(|| u.get("output_tokens"))
+              .and_then(|v| v.as_u64())
+              .unwrap_or(0);
+            let t = u
+              .get("total_tokens")
+              .and_then(|v| v.as_u64())
+              .unwrap_or(p + c);
+            if t > 0 || p > 0 || c > 0 {
+              exact_in = p;
+              exact_out = c;
+              exact_tot = t.max(p + c);
+              saw_exact = true;
+            }
+          }
           if let Some(delta) = val
             .pointer("/choices/0/delta/content")
             .and_then(|v| v.as_str())
@@ -331,7 +383,24 @@ where
   if full.trim().is_empty() {
     return Err("API 未返回有效文本内容".into());
   }
-  Ok(full)
+  let usage = if saw_exact {
+    crate::usage::ExternalApiUsage {
+      input_tokens: exact_in,
+      output_tokens: exact_out,
+      total_tokens: exact_tot,
+      exact: true,
+    }
+  } else {
+    let ei = crate::usage::estimate_tokens(&format!("{system_prompt}\n{user_prompt}"));
+    let eo = crate::usage::estimate_tokens(&full);
+    crate::usage::ExternalApiUsage {
+      input_tokens: ei,
+      output_tokens: eo,
+      total_tokens: ei + eo,
+      exact: false,
+    }
+  };
+  Ok((full, usage))
 }
 
 pub async fn execute_local_cli_turn<F>(

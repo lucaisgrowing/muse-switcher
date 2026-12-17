@@ -2,7 +2,7 @@ export type MemberKind = "muse" | "api" | "cli";
 export type AuthState = "unknown" | "authenticated" | "logged_out";
 export type ThemeMode = "system" | "light" | "dark";
 export type LanguageMode = "auto" | "zh-CN" | "en-US";
-export type AppSection = "accounts" | "groups" | "skills_plugins" | "muse_code" | "sync" | "settings";
+export type AppSection = "accounts" | "groups" | "skills_plugins" | "muse_code" | "usage" | "sync" | "settings";
 
 export interface ScheduledTaskItem {
   id: string;
@@ -133,6 +133,18 @@ export interface MuseCodeProviderRecord {
   updatedAtMs: number;
 }
 
+export interface MuseCodeProxyStatus {
+  enabled: boolean;
+  running: boolean;
+  port: number;
+  baseUrl: string;
+  activeProviderId: string | null;
+  activeProviderName: string | null;
+  activeModel: string | null;
+  requestsHandled: number;
+  lastError: string | null;
+}
+
 export interface MuseCodeStatus {
   cliInstalled: boolean;
   cliPath: string | null;
@@ -144,6 +156,44 @@ export interface MuseCodeStatus {
   currentBaseUrl: string | null;
   currentAuth: string | null;
   currentModel: string | null;
+  usingProxy?: boolean;
+  proxy?: MuseCodeProxyStatus;
+}
+
+export type ByokUsageSource = "muse_code" | "group_chat";
+
+export interface MuseAccountDayUsage {
+  accountId: string;
+  alias: string;
+  turns: number;
+  estimatedInputTokens: number;
+  estimatedOutputTokens: number;
+  quotaDeltaPercent: number;
+  lastSeenUsedPercent: number | null;
+}
+
+export interface ByokModelDayUsage {
+  source: ByokUsageSource;
+  providerId: string;
+  providerName: string;
+  model: string;
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  exactRequests: number;
+}
+
+export interface UsageDayBucket {
+  date: string; // YYYY-MM-DD
+  museAccounts: Record<string, MuseAccountDayUsage>;
+  byokModels: Record<string, ByokModelDayUsage>;
+}
+
+export interface UsageLedger {
+  version: number;
+  updatedAtMs: number;
+  days: UsageDayBucket[];
 }
 
 export interface MuseCodeTestResult {
@@ -425,6 +475,8 @@ export interface MuseStoreFile {
   externalAgents: ExternalAgentRecord[];
   museCodeProviders?: MuseCodeProviderRecord[];
   activeMuseCodeProviderId?: string | null;
+  museCodeProxyEnabled?: boolean;
+  museCodeProxyPort?: number;
   skills: SkillRecord[];
   plugins: PluginRecord[];
   siteAdapterOverrides: SiteAdapterConfig[];
@@ -446,6 +498,7 @@ export interface ManagerSnapshot {
   externalAgents: ExternalAgentRecord[];
   museCodeProviders?: MuseCodeProviderRecord[];
   museCodeStatus?: MuseCodeStatus;
+  usageLedger?: UsageLedger;
   skills: SkillRecord[];
   plugins: PluginRecord[];
   quickPrompts?: QuickPromptRecord[];

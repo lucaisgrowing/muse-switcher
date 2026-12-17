@@ -3,10 +3,12 @@ mod group_engine;
 mod manager;
 mod models;
 mod muse_code;
+mod muse_code_proxy;
 mod muse_scripts;
 mod proxy_relay;
 mod relay;
 mod updater;
+mod usage;
 
 use manager::AppManager;
 use serde_json::Value;

@@ -652,6 +652,28 @@ pub struct MuseCodeProviderRecord {
   pub updated_at_ms: i64,
 }
 
+fn default_true_bool() -> bool {
+  true
+}
+
+fn default_muse_code_proxy_port() -> u16 {
+  18421
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MuseCodeProxyStatus {
+  pub enabled: bool,
+  pub running: bool,
+  pub port: u16,
+  pub base_url: String,
+  pub active_provider_id: Option<String>,
+  pub active_provider_name: Option<String>,
+  pub active_model: Option<String>,
+  pub requests_handled: u64,
+  pub last_error: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MuseCodeStatus {
@@ -665,6 +687,80 @@ pub struct MuseCodeStatus {
   pub current_base_url: Option<String>,
   pub current_auth: Option<String>,
   pub current_model: Option<String>,
+  #[serde(default)]
+  pub using_proxy: bool,
+  #[serde(default)]
+  pub proxy: Option<MuseCodeProxyStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MuseAccountDayUsage {
+  pub account_id: String,
+  #[serde(default)]
+  pub alias: String,
+  #[serde(default)]
+  pub turns: u64,
+  #[serde(default)]
+  pub estimated_input_tokens: u64,
+  #[serde(default)]
+  pub estimated_output_tokens: u64,
+  #[serde(default)]
+  pub quota_delta_percent: i64,
+  #[serde(default)]
+  pub last_seen_used_percent: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ByokModelDayUsage {
+  pub source: String,
+  pub provider_id: String,
+  #[serde(default)]
+  pub provider_name: String,
+  #[serde(default)]
+  pub model: String,
+  #[serde(default)]
+  pub requests: u64,
+  #[serde(default)]
+  pub input_tokens: u64,
+  #[serde(default)]
+  pub output_tokens: u64,
+  #[serde(default)]
+  pub total_tokens: u64,
+  #[serde(default)]
+  pub exact_requests: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageDayBucket {
+  pub date: String,
+  #[serde(default)]
+  pub muse_accounts: HashMap<String, MuseAccountDayUsage>,
+  #[serde(default)]
+  pub byok_models: HashMap<String, ByokModelDayUsage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageLedger {
+  #[serde(default = "default_backup_version")]
+  pub version: i32,
+  #[serde(default = "now_ms")]
+  pub updated_at_ms: i64,
+  #[serde(default)]
+  pub days: Vec<UsageDayBucket>,
+}
+
+impl Default for UsageLedger {
+  fn default() -> Self {
+    Self {
+      version: 1,
+      updated_at_ms: now_ms(),
+      days: Vec::new(),
+    }
+  }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -693,6 +789,10 @@ pub struct MuseStoreFile {
   pub muse_code_providers: Vec<MuseCodeProviderRecord>,
   #[serde(default)]
   pub active_muse_code_provider_id: Option<String>,
+  #[serde(default = "default_true_bool")]
+  pub muse_code_proxy_enabled: bool,
+  #[serde(default = "default_muse_code_proxy_port")]
+  pub muse_code_proxy_port: u16,
   #[serde(default)]
   pub skills: Vec<SkillRecord>,
   #[serde(default)]
@@ -726,6 +826,7 @@ pub struct ManagerSnapshot {
   pub external_agents: Vec<ExternalAgentRecord>,
   pub muse_code_providers: Vec<MuseCodeProviderRecord>,
   pub muse_code_status: Option<MuseCodeStatus>,
+  pub usage_ledger: Option<UsageLedger>,
   pub skills: Vec<SkillRecord>,
   pub plugins: Vec<PluginRecord>,
   pub quick_prompts: Vec<QuickPromptRecord>,

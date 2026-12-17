@@ -88,6 +88,8 @@ struct InnerState {
 
 pub struct AppManager {
   inner: Mutex<InnerState>,
+  usage_tracker: Arc<crate::usage::UsageTracker>,
+  muse_code_proxy: Arc<crate::muse_code_proxy::MuseCodeProxyServer>,
 }
 
 impl AppManager {
@@ -99,6 +101,10 @@ impl AppManager {
     let _ = fs::create_dir_all(&skills_dir);
     let store_path = base.join("muse-switcher-store.json");
     let store = load_store(&store_path);
+    let usage_tracker = Arc::new(crate::usage::UsageTracker::new(&base));
+    let muse_code_proxy = Arc::new(crate::muse_code_proxy::MuseCodeProxyServer::new(
+      Arc::clone(&usage_tracker),
+    ));
     let active_account_id = store
       .last_active_account_id
       .clone()
@@ -107,6 +113,8 @@ impl AppManager {
     let active_group_id = store.group_chats.first().map(|g| g.id.clone());
 
     Self {
+      usage_tracker,
+      muse_code_proxy,
       inner: Mutex::new(InnerState {
         user_data_dir: base,
         store_path,
@@ -148,7 +156,10 @@ impl AppManager {
     self.inner.lock().await.store.settings.minimize_to_tray
   }
 
-  fn make_snapshot_locked(st: &InnerState) -> ManagerSnapshot {
+  fn make_snapshot_locked(
+    &self,
+    st: &InnerState,
+  ) -> ManagerSnapshot {
     let adapters = merge_site_adapters(&st.store.site_adapter_overrides);
     let ov_json = if st.store.site_adapter_overrides.is_empty() {
       String::new()
@@ -191,7 +202,9 @@ impl AppManager {
       muse_code_status: Some(muse_code::read_status(
         &st.store.muse_code_providers,
         st.store.active_muse_code_provider_id.as_deref(),
+        Some(self.muse_code_proxy.status()),
       )),
+      usage_ledger: Some(self.usage_tracker.snapshot()),
       skills: st.store.skills.clone(),
       plugins: st.store.plugins.clone(),
       quick_prompts: st.store.quick_prompts.clone(),
@@ -224,7 +237,7 @@ impl AppManager {
   async fn emit_snapshot(&self, app: &AppHandle) -> ManagerSnapshot {
     let snap = {
       let st = self.inner.lock().await;
-      Self::make_snapshot_locked(&st)
+      self.make_snapshot_locked(&st)
     };
     Self::emit_snapshot_value(app, &snap);
     snap
@@ -234,7 +247,7 @@ impl AppManager {
     let snap = {
       let st = self.inner.lock().await;
       save_store_atomic(&st.store, &st.store_path);
-      Self::make_snapshot_locked(&st)
+      self.make_snapshot_locked(&st)
     };
     Self::emit_snapshot_value(app, &snap);
     snap
@@ -1000,6 +1013,10 @@ impl AppManager {
       if let Some(qd_val) = obj.get("quotaDetail").filter(|v| !v.is_null()) {
         if let Ok(qd) = serde_json::from_value::<QuotaDetail>(qd_val.clone()) {
           if st.store.accounts[idx].quota_detail.as_ref() != Some(&qd) {
+            if let Some(used_pct) = qd.plan_used_percent {
+              let alias = st.store.accounts[idx].alias.clone();
+              self.usage_tracker.record_muse_quota(account_id, &alias, used_pct as i64);
+            }
             st.store.accounts[idx].quota_text = obj
               .get("quotaText")
               .and_then(|v| v.as_str())
@@ -1048,6 +1065,35 @@ impl AppManager {
     }
   }
 
+  pub async fn configure_muse_code_proxy(self: &Arc<Self>, app: &AppHandle) {
+    let (enabled, port, active_rec) = {
+      let st = self.inner.lock().await;
+      let rec = st
+        .store
+        .active_muse_code_provider_id
+        .as_deref()
+        .and_then(|aid| st.store.muse_code_providers.iter().find(|p| p.id == aid))
+        .cloned();
+      (st.store.muse_code_proxy_enabled, st.store.muse_code_proxy_port, rec)
+    };
+    let mgr_cb = Arc::clone(self);
+    let app_cb = app.clone();
+    let on_update: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+      let m = Arc::clone(&mgr_cb);
+      let a = app_cb.clone();
+      tauri::async_runtime::spawn(async move {
+        let snap = {
+          let st = m.inner.lock().await;
+          m.make_snapshot_locked(&st)
+        };
+        Self::emit_snapshot_value(&a, &snap);
+      });
+    });
+    self
+      .muse_code_proxy
+      .configure(enabled, port, active_rec, Some(on_update));
+  }
+
   pub async fn run_startup_tasks(self: &Arc<Self>, app: &AppHandle) {
     let (active, relay_cfg) = {
       let st = self.inner.lock().await;
@@ -1059,6 +1105,7 @@ impl AppManager {
     if relay_cfg.enabled {
       crate::relay::apply_relay_config(Arc::clone(self), app.clone(), relay_cfg);
     }
+    self.configure_muse_code_proxy(app).await;
 
     // 5s live probe loop (foreground + lightweight background needs_auth check)
     let mgr_probe = Arc::clone(self);
@@ -1112,7 +1159,7 @@ impl AppManager {
     let ver = {
       let mut st = self.inner.lock().await;
       if st.update_state.status == "downloading" || st.update_state.status == "installing" {
-        return Self::make_snapshot_locked(&st);
+        return self.make_snapshot_locked(&st);
       }
       st.update_state.status = "checking".into();
       st.update_state.message = Some("正在检查 GitHub 最新版本…".into());
@@ -1150,7 +1197,7 @@ impl AppManager {
     match method {
       "getSnapshot" => {
         let st = self.inner.lock().await;
-        Ok(serde_json::to_value(Self::make_snapshot_locked(&st)).unwrap_or(Value::Null))
+        Ok(serde_json::to_value(self.make_snapshot_locked(&st)).unwrap_or(Value::Null))
       }
 
       "setSection" => {
@@ -2001,6 +2048,14 @@ impl AppManager {
         let res = Self::eval_json(&wv, &js)
           .await
           .unwrap_or_else(|| json!({ "ok": false, "error": "注入失败" }));
+        if auto_sub && !text.trim().is_empty() {
+          let st = self.inner.lock().await;
+          if let Some(aid) = &st.active_account_id {
+            if let Some(acc) = st.store.accounts.iter().find(|a| &a.id == aid) {
+              self.usage_tracker.record_muse_turn(&acc.id, &acc.alias, text, "");
+            }
+          }
+        }
         Ok(res)
       }
 
@@ -2031,6 +2086,12 @@ impl AppManager {
         let res = Self::eval_json(&wv, &js)
           .await
           .unwrap_or_else(|| json!({ "ok": false, "error": "注入失败" }));
+        if auto_sub && !text.trim().is_empty() {
+          let st = self.inner.lock().await;
+          if let Some(acc) = st.store.accounts.iter().find(|a| a.id == target_id) {
+            self.usage_tracker.record_muse_turn(&acc.id, &acc.alias, text, "");
+          }
+        }
         Ok(res)
       }
 
@@ -2323,6 +2384,7 @@ impl AppManager {
         let status = muse_code::read_status(
           &st.store.muse_code_providers,
           st.store.active_muse_code_provider_id.as_deref(),
+          Some(self.muse_code_proxy.status()),
         );
         Ok(serde_json::to_value(status).unwrap())
       }
@@ -2416,7 +2478,13 @@ impl AppManager {
             st.store.muse_code_providers.push(rec.clone());
           }
           if st.store.active_muse_code_provider_id.as_deref() == Some(id.as_str()) {
-            let _ = muse_code::apply_provider(Some(&rec));
+            self.muse_code_proxy.set_active_provider(Some(rec.clone()));
+            let p_url = if st.store.muse_code_proxy_enabled {
+              Some(self.muse_code_proxy.status().base_url)
+            } else {
+              None
+            };
+            let _ = muse_code::apply_provider(Some(&rec), p_url.as_deref());
           }
         }
         Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
@@ -2433,7 +2501,8 @@ impl AppManager {
           }
           if st.store.active_muse_code_provider_id.as_deref() == Some(id) {
             st.store.active_muse_code_provider_id = Some("official".to_string());
-            let _ = muse_code::apply_provider(None);
+            self.muse_code_proxy.set_active_provider(None);
+            let _ = muse_code::apply_provider(None, None);
           }
         }
         Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
@@ -2441,12 +2510,14 @@ impl AppManager {
 
       "applyMuseCodeProvider" => {
         let id = arg0.as_str().unwrap_or("official").trim().to_string();
-        {
+        let need_proxy_reconfig = {
           let mut st = self.inner.lock().await;
           if id.is_empty() || id == "official" {
-            muse_code::apply_provider(None)?;
+            muse_code::apply_provider(None, None)?;
             st.store.active_muse_code_provider_id = Some("official".to_string());
+            self.muse_code_proxy.set_active_provider(None);
             st.notice = Some("已切回 Muse Code 官方默认模式".to_string());
+            false
           } else {
             let rec = st
               .store
@@ -2455,10 +2526,70 @@ impl AppManager {
               .find(|p| p.id == id)
               .cloned()
               .ok_or("供应商不存在")?;
-            muse_code::apply_provider(Some(&rec))?;
+            self.muse_code_proxy.set_active_provider(Some(rec.clone()));
+            if st.store.muse_code_proxy_enabled {
+              let p_url = self.muse_code_proxy.status().base_url;
+              muse_code::apply_provider(Some(&rec), Some(&p_url))?;
+              st.notice = Some(format!("Muse Code 已通过本机回环热切到 {}（Key 不落盘 + 精确用量统计）", rec.name));
+            } else {
+              muse_code::apply_provider(Some(&rec), None)?;
+              st.notice = Some(format!("Muse Code 已直连切换到 {}", rec.name));
+            }
             st.store.active_muse_code_provider_id = Some(rec.id.clone());
-            st.notice = Some(format!("Muse Code 已切换到 {}", rec.name));
+            st.store.muse_code_proxy_enabled
           }
+        };
+        if need_proxy_reconfig {
+          self.configure_muse_code_proxy(app).await;
+        }
+        Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
+      }
+
+      "setMuseCodeProxyConfig" => {
+        let enabled_opt = arg0.get("enabled").and_then(|v| v.as_bool());
+        let port_opt = arg0.get("port").and_then(|v| v.as_u64()).map(|n| n as u16);
+        {
+          let mut st = self.inner.lock().await;
+          if let Some(en) = enabled_opt {
+            st.store.muse_code_proxy_enabled = en;
+          }
+          if let Some(pt) = port_opt {
+            if pt >= 1024 {
+              st.store.muse_code_proxy_port = pt;
+            }
+          }
+          let enabled_now = st.store.muse_code_proxy_enabled;
+          let port_now = st.store.muse_code_proxy_port;
+          if let Some(active_id) = st.store.active_muse_code_provider_id.clone() {
+            if let Some(rec) = st.store.muse_code_providers.iter().find(|p| p.id == active_id).cloned() {
+              let p_url = if enabled_now {
+                Some(format!("http://127.0.0.1:{}/v1", port_now))
+              } else {
+                None
+              };
+              let _ = muse_code::apply_provider(Some(&rec), p_url.as_deref());
+            }
+          }
+          st.notice = Some(if enabled_now {
+            format!("已开启 Muse Code 本机回环转发（127.0.0.1:{}）", port_now)
+          } else {
+            "已关闭本机回环转发，切回直连配置模式".to_string()
+          });
+        }
+        self.configure_muse_code_proxy(app).await;
+        Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
+      }
+
+      "resetUsageStats" => {
+        let scope = arg0.as_str().unwrap_or("all");
+        self.usage_tracker.reset(scope);
+        {
+          let mut st = self.inner.lock().await;
+          st.notice = Some(match scope {
+            "muse" => "已清空 Muse 账号统计".to_string(),
+            "byok" => "已清空站外 BYOK 统计".to_string(),
+            _ => "已清空全部用量统计".to_string(),
+          });
         }
         Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
       }
@@ -3637,7 +3768,20 @@ impl AppManager {
         return None;
       };
       let res = if ext.kind == "openai_api" {
-        execute_openai_api_turn(&ext, &prompts.system_prompt, &prompts.user_prompt, |_| {}).await
+        match execute_openai_api_turn(&ext, &prompts.system_prompt, &prompts.user_prompt, |_| {}).await {
+          Ok((reply, api_usage)) => {
+            let model_name = ext.model.as_deref().unwrap_or("default");
+            self.usage_tracker.record_byok(
+              "group_chat",
+              &ext.id,
+              &ext.name,
+              model_name,
+              api_usage,
+            );
+            Ok(reply)
+          }
+          Err(e) => Err(e),
+        }
       } else {
         execute_local_cli_turn(&ext, &prompts.combined_web_prompt, |_| {}).await
       };
@@ -3724,6 +3868,12 @@ impl AppManager {
         }
       } else if state == "done" {
         let final_txt = if !txt.is_empty() { txt } else { last_real };
+        self.usage_tracker.record_muse_turn(
+          &member.key.id,
+          &member.alias,
+          &prompts.combined_web_prompt,
+          &final_txt,
+        );
         self.update_msg(app, group_id, msg_id, Some("done"), Some(final_txt.clone()), Some(None), true).await;
         return Some(final_txt);
       } else {

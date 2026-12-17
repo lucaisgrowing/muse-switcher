@@ -1,4 +1,4 @@
-use crate::models::{MuseCodeProviderRecord, MuseCodeStatus, MuseCodeTestResult};
+use crate::models::{MuseCodeProviderRecord, MuseCodeProxyStatus, MuseCodeStatus, MuseCodeTestResult};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 use std::env;
@@ -74,6 +74,7 @@ pub fn read_status_at(
   settings_path: &Path,
   providers: &[MuseCodeProviderRecord],
   saved_active_id: Option<&str>,
+  proxy_status: Option<MuseCodeProxyStatus>,
 ) -> MuseCodeStatus {
   let backup_path = backup_file_path_for(settings_path);
   let cli_path = detect_cli_path();
@@ -117,9 +118,25 @@ pub fn read_status_at(
     }
   }
 
+  let mut using_proxy = false;
   let active_provider_id = if let Some(ref cur_base) = current_base_url {
     let norm_cur = normalize_base_url(cur_base);
-    if let Some(saved) = saved_active_id {
+    if proxy_status
+      .as_ref()
+      .map(|ps| normalize_base_url(&ps.base_url) == norm_cur)
+      .unwrap_or(false)
+    {
+      using_proxy = true;
+      if let Some(saved) = saved_active_id {
+        if providers.iter().any(|p| p.id == saved) {
+          Some(saved.to_string())
+        } else {
+          proxy_status.as_ref().and_then(|ps| ps.active_provider_id.clone())
+        }
+      } else {
+        proxy_status.as_ref().and_then(|ps| ps.active_provider_id.clone())
+      }
+    } else if let Some(saved) = saved_active_id {
       if providers
         .iter()
         .any(|p| p.id == saved && normalize_base_url(&p.base_url) == norm_cur)
@@ -168,20 +185,24 @@ pub fn read_status_at(
     current_base_url,
     current_auth: mask_auth_value(current_auth),
     current_model,
+    using_proxy,
+    proxy: proxy_status,
   }
 }
 
 pub fn read_status(
   providers: &[MuseCodeProviderRecord],
   saved_active_id: Option<&str>,
+  proxy_status: Option<MuseCodeProxyStatus>,
 ) -> MuseCodeStatus {
   let path = settings_file_path();
-  read_status_at(&path, providers, saved_active_id)
+  read_status_at(&path, providers, saved_active_id, proxy_status)
 }
 
 pub fn apply_provider_at(
   settings_path: &Path,
   provider: Option<&MuseCodeProviderRecord>,
+  proxy_base_url: Option<&str>,
 ) -> Result<(), String> {
   let dir = settings_path
     .parent()
@@ -208,19 +229,24 @@ pub fn apply_provider_at(
     if clean_base.is_empty() {
       return Err("Base URL 不能为空".to_string());
     }
-    let auth_val = if p.auth_mode == "none" {
-      "none".to_string()
-    } else {
-      let key = p.api_key.trim();
-      if key.is_empty() {
-        "bearer".to_string()
-      } else {
-        format!("Bearer {}", key)
-      }
-    };
     let mut transport = Map::new();
-    transport.insert("base_url".to_string(), Value::String(clean_base));
-    transport.insert("auth".to_string(), Value::String(auth_val));
+    if let Some(p_base) = proxy_base_url.map(normalize_base_url).filter(|s| !s.is_empty()) {
+      transport.insert("base_url".to_string(), Value::String(p_base));
+      transport.insert("auth".to_string(), Value::String("none".to_string()));
+    } else {
+      let auth_val = if p.auth_mode == "none" {
+        "none".to_string()
+      } else {
+        let key = p.api_key.trim();
+        if key.is_empty() {
+          "bearer".to_string()
+        } else {
+          format!("Bearer {}", key)
+        }
+      };
+      transport.insert("base_url".to_string(), Value::String(clean_base));
+      transport.insert("auth".to_string(), Value::String(auth_val));
+    }
     root.insert("endpoint_transport".to_string(), Value::Object(transport));
 
     let clean_model = p.model.trim();
@@ -245,9 +271,12 @@ pub fn apply_provider_at(
   Ok(())
 }
 
-pub fn apply_provider(provider: Option<&MuseCodeProviderRecord>) -> Result<(), String> {
+pub fn apply_provider(
+  provider: Option<&MuseCodeProviderRecord>,
+  proxy_base_url: Option<&str>,
+) -> Result<(), String> {
   let path = settings_file_path();
-  apply_provider_at(&path, provider)
+  apply_provider_at(&path, provider, proxy_base_url)
 }
 
 pub fn restore_backup_at(settings_path: &Path) -> Result<(), String> {
@@ -418,7 +447,7 @@ mod tests {
       updated_at_ms: 1,
     };
 
-    apply_provider_at(&settings, Some(&provider)).unwrap();
+    apply_provider_at(&settings, Some(&provider), None).unwrap();
     let backup = backup_file_path_for(&settings);
     assert!(backup.is_file());
     assert_eq!(fs::read_to_string(&backup).unwrap(), orig);
@@ -437,13 +466,13 @@ mod tests {
     );
     assert_eq!(written["model"], "google/gemini-2.5-pro");
 
-    let st = read_status_at(&settings, &[provider.clone()], Some("p1"));
+    let st = read_status_at(&settings, &[provider.clone()], Some("p1"), None);
     assert_eq!(st.active_provider_id.as_deref(), Some("p1"));
     assert_eq!(st.current_auth.as_deref(), Some("Bearer ••••3456"));
     assert!(st.has_backup);
 
     // Switch back to official default
-    apply_provider_at(&settings, None).unwrap();
+    apply_provider_at(&settings, None, None).unwrap();
     let official: Value = serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
     assert_eq!(official["schema_version"], 1);
     assert_eq!(official["theme"], "dark");

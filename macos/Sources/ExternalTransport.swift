@@ -101,7 +101,8 @@ func executeOpenAiApiTurn(
   agent: ExternalAgentRecord,
   systemPrompt: String,
   userPrompt: String,
-  onProgress: @escaping @Sendable (String) -> Void
+  onProgress: @escaping @Sendable (String) -> Void,
+  onUsage: (@Sendable (ExternalApiUsage) -> Void)? = nil
 ) async throws -> String {
   let cleanBase = agent.baseUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
   let endpointStr = cleanBase.hasSuffix("/chat/completions") ? cleanBase : "\(cleanBase)/chat/completions"
@@ -113,7 +114,12 @@ func executeOpenAiApiTurn(
   }
   messages.append(["role": "user", "content": userPrompt])
 
-  let bodyObj: [String: Any] = ["model": agent.model, "stream": true, "messages": messages]
+  let bodyObj: [String: Any] = [
+    "model": agent.model,
+    "stream": true,
+    "stream_options": ["include_usage": true],
+    "messages": messages,
+  ]
   var req = URLRequest(url: endpoint)
   req.httpMethod = "POST"
   req.timeoutInterval = 120
@@ -123,9 +129,26 @@ func executeOpenAiApiTurn(
   }
   req.httpBody = try JSONSerialization.data(withJSONObject: bodyObj)
 
-  let (bytes, response) = try await URLSession.shared.bytes(for: req)
-  let httpResp = response as? HTTPURLResponse
-  let status = httpResp?.statusCode ?? 0
+  var (bytes, response) = try await URLSession.shared.bytes(for: req)
+  var httpResp = response as? HTTPURLResponse
+  var status = httpResp?.statusCode ?? 0
+  if status == 400 {
+    var errBuf = ""
+    for try await line in bytes.lines {
+      errBuf += line
+      if errBuf.count > 400 { break }
+    }
+    if errBuf.lowercased().contains("stream_options") {
+      let fallbackObj: [String: Any] = ["model": agent.model, "stream": true, "messages": messages]
+      req.httpBody = try JSONSerialization.data(withJSONObject: fallbackObj)
+      let retry = try await URLSession.shared.bytes(for: req)
+      bytes = retry.0; response = retry.1
+      httpResp = response as? HTTPURLResponse
+      status = httpResp?.statusCode ?? 0
+    } else {
+      throw AppError("HTTP \(status): \(errBuf.prefix(240))")
+    }
+  }
   guard (200...299).contains(status) else {
     var errBuf = ""
     for try await line in bytes.lines {
@@ -145,6 +168,16 @@ func executeOpenAiApiTurn(
        let msg = choices.first?["message"] as? [String: Any],
        let content = msg["content"] as? String {
       let clean = content.trimmingCharacters(in: .whitespacesAndNewlines)
+      if let u = json["usage"] as? [String: Any] {
+        let pTok = (u["prompt_tokens"] as? NSNumber)?.int64Value ?? (u["input_tokens"] as? NSNumber)?.int64Value ?? 0
+        let cTok = (u["completion_tokens"] as? NSNumber)?.int64Value ?? (u["output_tokens"] as? NSNumber)?.int64Value ?? 0
+        let tTok = (u["total_tokens"] as? NSNumber)?.int64Value ?? (pTok + cTok)
+        onUsage?(ExternalApiUsage(inputTokens: pTok, outputTokens: cTok, totalTokens: max(pTok + cTok, tTok), exact: tTok > 0 || pTok > 0 || cTok > 0))
+      } else {
+        let estIn = UsageTracker.estimateTokens(systemPrompt + "\n" + userPrompt)
+        let estOut = UsageTracker.estimateTokens(clean)
+        onUsage?(ExternalApiUsage(inputTokens: estIn, outputTokens: estOut, totalTokens: estIn + estOut, exact: false))
+      }
       onProgress(clean)
       return clean
     }
@@ -153,29 +186,50 @@ func executeOpenAiApiTurn(
 
   var acc = ""
   var lastEmit = Date.distantPast
+  var exactIn: Int64 = 0
+  var exactOut: Int64 = 0
+  var exactTot: Int64 = 0
+  var sawExactUsage = false
   for try await rawLine in bytes.lines {
     let line = rawLine.trimmingCharacters(in: .whitespaces)
     guard line.hasPrefix("data:") else { continue }
     let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
     if payload.isEmpty || payload == "[DONE]" { continue }
     if let data = payload.data(using: .utf8),
-       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-       let choices = json["choices"] as? [[String: Any]],
-       let c0 = choices.first {
-      let piece = ((c0["delta"] as? [String: Any])?["content"] as? String)
-        ?? ((c0["message"] as? [String: Any])?["content"] as? String)
-        ?? (c0["text"] as? String)
-      if let p = piece, !p.isEmpty {
-        acc += p
-        if Date().timeIntervalSince(lastEmit) >= 0.16 {
-          lastEmit = Date()
-          onProgress(acc.trimmingCharacters(in: .whitespacesAndNewlines))
+       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+      if let u = json["usage"] as? [String: Any] {
+        let pTok = (u["prompt_tokens"] as? NSNumber)?.int64Value ?? (u["input_tokens"] as? NSNumber)?.int64Value ?? 0
+        let cTok = (u["completion_tokens"] as? NSNumber)?.int64Value ?? (u["output_tokens"] as? NSNumber)?.int64Value ?? 0
+        let tTok = (u["total_tokens"] as? NSNumber)?.int64Value ?? (pTok + cTok)
+        if tTok > 0 || pTok > 0 || cTok > 0 {
+          exactIn = pTok; exactOut = cTok; exactTot = max(pTok + cTok, tTok)
+          sawExactUsage = true
+        }
+      }
+      if let choices = json["choices"] as? [[String: Any]],
+         let c0 = choices.first {
+        let piece = ((c0["delta"] as? [String: Any])?["content"] as? String)
+          ?? ((c0["message"] as? [String: Any])?["content"] as? String)
+          ?? (c0["text"] as? String)
+        if let p = piece, !p.isEmpty {
+          acc += p
+          if Date().timeIntervalSince(lastEmit) >= 0.16 {
+            lastEmit = Date()
+            onProgress(acc.trimmingCharacters(in: .whitespacesAndNewlines))
+          }
         }
       }
     }
   }
   let finalOut = acc.trimmingCharacters(in: .whitespacesAndNewlines)
   guard !finalOut.isEmpty else { throw AppError("模型 API 未返回有效回复") }
+  if sawExactUsage {
+    onUsage?(ExternalApiUsage(inputTokens: exactIn, outputTokens: exactOut, totalTokens: exactTot, exact: true))
+  } else {
+    let estIn = UsageTracker.estimateTokens(systemPrompt + "\n" + userPrompt)
+    let estOut = UsageTracker.estimateTokens(finalOut)
+    onUsage?(ExternalApiUsage(inputTokens: estIn, outputTokens: estOut, totalTokens: estIn + estOut, exact: false))
+  }
   onProgress(finalOut)
   return finalOut
 }

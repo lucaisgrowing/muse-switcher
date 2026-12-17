@@ -1,6 +1,12 @@
 import qrcode from "qrcode-generator";
 import { formatRemainingExpiry } from "../shared/quota";
 import { BUILTIN_SKILL_PRESETS, SAMPLE_CUSTOM_PLUGIN_MANIFEST } from "../shared/skills-plugins";
+import {
+  aggregateUsageLedger,
+  formatCompactTokens,
+  usageSummaryToCsv,
+  type UsageRange,
+} from "../shared/usage";
 import type {
   AppSection,
   DownloadItemRecord,
@@ -683,6 +689,8 @@ function sectionHasSidebar(sec: AppSection): boolean {
 
 // ------------------------------------------------------------------ Unified Top Bar
 
+let usageRange: UsageRange = "today";
+
 function renderTopBar(): string {
   if (!snapshot) return "";
   if (miniMode) {
@@ -784,6 +792,10 @@ function renderTopBar(): string {
           ${ICO.terminal}
           <span>Muse Code</span>
           ${(snapshot.museCodeProviders?.length ?? 0) > 0 ? `<span class="nav-count">${snapshot.museCodeProviders!.length}</span>` : ""}
+        </button>
+        <button class="nav-pill ${sec === "usage" ? "active" : ""}" data-nav="usage">
+          ${ICO.chart}
+          <span>${bi("用量", "Usage")}</span>
         </button>
       </nav>
 
@@ -2078,6 +2090,45 @@ function renderMuseCodeStage(): string {
           </div>
 
           <div class="card">
+            <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+              <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+                <span class="pill ${st?.proxy?.running ? "ok" : ""}">
+                  ${
+                    st?.proxy?.enabled
+                      ? st.proxy.running
+                        ? `${bi("本机回环热切代理运行中", "Loopback Hot-Switch Proxy Running")} · ${esc(st.proxy.baseUrl)}`
+                        : bi("本机回环代理启动中…", "Loopback Proxy Starting…")
+                      : bi("本机回环代理已关闭（直连模式）", "Loopback Proxy Off (Direct Mode)")
+                  }
+                </span>
+                ${
+                  st?.usingProxy
+                    ? `<span class="pill ok">${bi("Key 不落盘 + 精确用量统计", "No Key on Disk + Exact Usage")}</span>`
+                    : ""
+                }
+                ${
+                  st?.proxy?.requestsHandled
+                    ? `<span class="pill">${bi("已转发", "Forwarded")} ${st.proxy.requestsHandled} ${bi("次", "reqs")}</span>`
+                    : ""
+                }
+              </div>
+              <div class="row" style="gap:6px;flex-wrap:wrap">
+                <button class="btn xs" id="btn-mc-open-usage">${ICO.chart} ${bi("查看用量统计", "Usage Stats")}</button>
+                <button class="btn xs ${st?.proxy?.enabled ? "" : "primary"}" id="btn-mc-toggle-proxy">
+                  ${st?.proxy?.enabled ? bi("切回直连模式", "Switch to Direct") : bi("开启回环热切代理", "Enable Hot-Switch Proxy")}
+                </button>
+              </div>
+            </div>
+            <div class="hint-text" style="margin-top:6px;line-height:1.45">
+              ${bi(
+                "开启后，Muse Code 指向本机 127.0.0.1 回环地址（auth: none），切供应商无需改动终端环境变量、明文 API Key 不写入 settings.json，并自动统计每次调用的精确 Token 用量。",
+                "When enabled, Muse Code routes through 127.0.0.1 (auth: none) so switching providers needs no env changes, plaintext API keys stay out of settings.json, and exact token usage is recorded."
+              )}
+              ${st?.proxy?.lastError ? `<div style="color:var(--danger);margin-top:4px">${esc(st.proxy.lastError)}</div>` : ""}
+            </div>
+          </div>
+
+          <div class="card">
             <div style="font-weight:650;font-size:13px;margin-bottom:8px">${bi("快速套用预设模板", "Quick Preset Templates")}</div>
             <div class="row" style="gap:8px;flex-wrap:wrap">${presetChips}</div>
           </div>
@@ -2085,6 +2136,218 @@ function renderMuseCodeStage(): string {
           <div class="section-grid">
             ${officialCard}
             ${providerCards}
+          </div>
+        </div>
+      </div>
+    </main>
+  `;
+}
+
+function renderUsageStage(): string {
+  if (!snapshot) return `<main class="stage"></main>`;
+  const summary = aggregateUsageLedger(snapshot.usageLedger, usageRange);
+  const accMap = new Map(snapshot.accounts.map((a) => [a.id, a]));
+  const noticeHtml = localToast
+    ? `<div class="notice-bar ${localToast.isError ? "error" : ""}" style="margin:0">${esc(localToast.text)}</div>`
+    : snapshot.notice
+      ? `<div class="notice-bar" style="margin:0">${esc(snapshot.notice)}</div>`
+      : "";
+
+  const ranges: Array<{ id: UsageRange; zh: string; en: string }> = [
+    { id: "today", zh: "今日", en: "Today" },
+    { id: "7d", zh: "近 7 天", en: "7 Days" },
+    { id: "30d", zh: "近 30 天", en: "30 Days" },
+    { id: "all", zh: "全部累计", en: "All Time" },
+  ];
+  const rangeBtns = ranges
+    .map(
+      (r) =>
+        `<button class="btn xs ${usageRange === r.id ? "primary" : ""}" data-usage-range="${r.id}">${bi(r.zh, r.en)}</button>`
+    )
+    .join("");
+
+  const maxDailyTok = Math.max(
+    1,
+    ...summary.dailySeries.map((d) => d.museEstimatedTokens + d.byokTokens)
+  );
+  const seriesBars =
+    summary.dailySeries.length > 0
+      ? summary.dailySeries
+          .slice(-14)
+          .map((d) => {
+            const total = d.museEstimatedTokens + d.byokTokens;
+            const byokH = Math.round((d.byokTokens / maxDailyTok) * 76);
+            const museH = Math.round((d.museEstimatedTokens / maxDailyTok) * 76);
+            const shortDate = d.date.slice(5);
+            return `
+              <div style="display:flex;flex-direction:column;align-items:center;gap:4px;flex:1;min-width:26px" title="${esc(d.date)} · BYOK: ${formatCompactTokens(d.byokTokens)} · Muse ≈ ${formatCompactTokens(d.museEstimatedTokens)}">
+                <div style="height:80px;display:flex;flex-direction:column;justify-content:flex-end;width:100%;max-width:26px;gap:1px">
+                  ${byokH > 0 ? `<div style="height:${Math.max(3, byokH)}px;background:var(--accent);border-radius:3px 3px 0 0"></div>` : ""}
+                  ${museH > 0 ? `<div style="height:${Math.max(3, museH)}px;background:rgba(16,185,129,0.75);border-radius:${byokH > 0 ? "0 0 3px 3px" : "3px"}"></div>` : ""}
+                  ${total === 0 ? `<div style="height:2px;background:var(--border);border-radius:2px"></div>` : ""}
+                </div>
+                <span style="font-size:10px;color:var(--text-muted);font-family:var(--mono)">${esc(shortDate)}</span>
+              </div>
+            `;
+          })
+          .join("")
+      : `<div class="hint-text" style="padding:18px 0;text-align:center">${bi("当前时间范围内暂无用量记录", "No usage recorded in this period yet")}</div>`;
+
+  const museRowsHtml =
+    summary.museRows.length > 0
+      ? summary.museRows
+          .map((row) => {
+            const acc = accMap.get(row.accountId);
+            const curQuota = acc?.quotaDetail?.planValue || acc?.quotaText || "";
+            const usedPct = acc?.quotaDetail?.planUsedPercent ?? null;
+            return `
+              <div class="row" style="justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid var(--border);gap:12px;flex-wrap:wrap">
+                <div style="min-width:160px;flex:1">
+                  <div style="font-weight:650;font-size:13.5px">${esc(acc?.alias || row.alias)}</div>
+                  <div class="hint-text" style="font-size:11.5px;margin-top:2px">
+                    ${curQuota ? `${bi("当前额度：", "Quota: ")}${esc(curQuota)}` : bi("站内账号", "Muse Account")}
+                    ${usedPct !== null ? ` (${usedPct}%)` : ""}
+                  </div>
+                </div>
+                <div class="row" style="gap:16px;align-items:center;flex-wrap:wrap;font-size:12.5px">
+                  <div style="text-align:right">
+                    <div class="hint-text" style="font-size:11px">${bi("额度增量", "Quota Δ")}</div>
+                    <strong style="font-family:var(--mono)">${row.quotaDeltaPercent > 0 ? `+${row.quotaDeltaPercent}%` : "0%"}</strong>
+                  </div>
+                  <div style="text-align:right">
+                    <div class="hint-text" style="font-size:11px">${bi("对话轮次", "Turns")}</div>
+                    <strong style="font-family:var(--mono)">${row.turns}</strong>
+                  </div>
+                  <div style="text-align:right;min-width:120px">
+                    <div class="hint-text" style="font-size:11px">${bi("估算 Token（输入/输出）", "Est. Tokens (In/Out)")}</div>
+                    <strong style="font-family:var(--mono)">≈ ${formatCompactTokens(row.estimatedTotalTokens)}</strong>
+                    <span class="hint-text" style="font-family:var(--mono);font-size:11px"> (${formatCompactTokens(row.estimatedInputTokens)}/${formatCompactTokens(row.estimatedOutputTokens)})</span>
+                  </div>
+                </div>
+              </div>
+            `;
+          })
+          .join("")
+      : `<div class="hint-text" style="padding:14px 0">${bi("暂无 Muse 站内用量记录。在工作台对话、群聊室或额度变化时会自动记录。", "No Muse account usage recorded yet. Chatting, group turns, and quota updates are tracked automatically.")}</div>`;
+
+  const byokRowsHtml =
+    summary.byokRows.length > 0
+      ? summary.byokRows
+          .map((row) => {
+            const accBadge =
+              row.exactRequests === row.requests
+                ? `<span class="pill ok">${bi("精确", "Exact")}</span>`
+                : row.exactRequests > 0
+                  ? `<span class="pill">${bi("混合", "Mixed")}</span>`
+                  : `<span class="pill">${bi("估算", "Est.")}</span>`;
+            const srcBadge =
+              row.source === "muse_code"
+                ? `<span class="pill">Muse Code</span>`
+                : `<span class="pill">${bi("群聊室", "Group Chat")}</span>`;
+            return `
+              <div class="row" style="justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid var(--border);gap:12px;flex-wrap:wrap">
+                <div style="min-width:180px;flex:1">
+                  <div class="row" style="gap:6px;align-items:center;flex-wrap:wrap">
+                    <strong style="font-size:13.5px">${esc(row.providerName)}</strong>
+                    ${srcBadge}
+                    ${accBadge}
+                  </div>
+                  <div class="hint-text" style="font-family:var(--mono);font-size:11.5px;margin-top:2px">${esc(row.model)}</div>
+                </div>
+                <div class="row" style="gap:16px;align-items:center;flex-wrap:wrap;font-size:12.5px">
+                  <div style="text-align:right">
+                    <div class="hint-text" style="font-size:11px">${bi("请求数", "Requests")}</div>
+                    <strong style="font-family:var(--mono)">${row.requests}</strong>
+                  </div>
+                  <div style="text-align:right">
+                    <div class="hint-text" style="font-size:11px">${bi("输入 / 输出", "In / Out")}</div>
+                    <span style="font-family:var(--mono)">${formatCompactTokens(row.inputTokens)} / ${formatCompactTokens(row.outputTokens)}</span>
+                  </div>
+                  <div style="text-align:right;min-width:78px">
+                    <div class="hint-text" style="font-size:11px">${bi("总 Token", "Total")}</div>
+                    <strong style="font-family:var(--mono);color:var(--accent)">${formatCompactTokens(row.totalTokens)}</strong>
+                  </div>
+                </div>
+              </div>
+            `;
+          })
+          .join("")
+      : `<div class="hint-text" style="padding:14px 0">${bi("暂无站外 BYOK 用量记录。开启 Muse Code 本机回环代理或在群聊室调用外部 API 后会自动统计精确 Token。", "No external BYOK usage yet. Enable the Muse Code loopback proxy or use Group Chat API agents to track exact tokens.")}</div>`;
+
+  return `
+    <main class="stage">
+      <div class="stage-body">
+        <div class="centered-canvas">
+          <div class="canvas-header">
+            <div>
+              <h1>${ICO.chart} ${bi("用量统计看板", "Usage & Token Analytics")}</h1>
+              <p class="hint-text" style="margin:4px 0 0">${bi("统一查看 Muse 站内分账号消耗（官方额度增量 + 估算 Token）与站外 BYOK（Muse Code 回环代理 + 群聊室 API 精确 Token）。", "Track per-account Muse usage (official quota delta + estimated tokens) alongside external BYOK token usage (Muse Code loopback proxy + Group Chat APIs).")}</p>
+            </div>
+            <div class="row" style="gap:6px;flex-wrap:wrap">
+              ${rangeBtns}
+              <button class="btn xs" id="btn-usage-copy-csv">${ICO.download} ${bi("复制 CSV", "Copy CSV")}</button>
+              <button class="btn xs" id="btn-usage-copy-json">${ICO.copy} ${bi("复制 JSON", "Copy JSON")}</button>
+              <button class="btn xs danger" id="btn-usage-reset">${bi("清空统计", "Reset")}</button>
+            </div>
+          </div>
+
+          ${noticeHtml}
+
+          <div class="section-grid" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr))">
+            <div class="card">
+              <div class="hint-text">${bi("站外 BYOK 总 Token", "External BYOK Tokens")}</div>
+              <div style="font-size:24px;font-weight:800;font-family:var(--mono);margin:4px 0;color:var(--accent)">${formatCompactTokens(summary.byokTotalTokens)}</div>
+              <div class="hint-text" style="font-size:11.5px">
+                ${bi("输入", "In")} ${formatCompactTokens(summary.byokInputTokens)} · ${bi("输出", "Out")} ${formatCompactTokens(summary.byokOutputTokens)} · ${summary.byokTotalRequests} ${bi("次请求", "reqs")}
+              </div>
+            </div>
+            <div class="card">
+              <div class="hint-text">${bi("Muse 站内估算 Token", "Muse Est. Tokens")}</div>
+              <div style="font-size:24px;font-weight:800;font-family:var(--mono);margin:4px 0">≈ ${formatCompactTokens(summary.museEstimatedTotalTokens)}</div>
+              <div class="hint-text" style="font-size:11.5px">
+                ${bi("输入", "In")} ${formatCompactTokens(summary.museEstimatedInputTokens)} · ${bi("输出", "Out")} ${formatCompactTokens(summary.museEstimatedOutputTokens)}
+              </div>
+            </div>
+            <div class="card">
+              <div class="hint-text">${bi("Muse 站内对话轮次", "Muse Web Turns")}</div>
+              <div style="font-size:24px;font-weight:800;font-family:var(--mono);margin:4px 0">${summary.museTotalTurns}</div>
+              <div class="hint-text" style="font-size:11.5px">${summary.museRows.length} ${bi("个活跃账号", "active accounts")}</div>
+            </div>
+            <div class="card">
+              <div class="hint-text">${bi("Muse 额度消耗增量", "Muse Quota Delta")}</div>
+              <div style="font-size:24px;font-weight:800;font-family:var(--mono);margin:4px 0">+${summary.museTotalQuotaDeltaPercent}%</div>
+              <div class="hint-text" style="font-size:11.5px">${bi("基于官方接口实测统计", "Measured from official quota")}</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px">
+              <div style="font-weight:650;font-size:13.5px">${bi("每日 Token 趋势（最近 14 天）", "Daily Token Trend (Last 14 Days)")}</div>
+              <div class="row" style="gap:12px;font-size:11.5px;color:var(--text-muted)">
+                <span><span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:var(--accent);margin-right:4px"></span>${bi("站外 BYOK", "BYOK")}</span>
+                <span><span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:rgba(16,185,129,0.75);margin-right:4px"></span>${bi("Muse 站内（估算）", "Muse (Est.)")}</span>
+              </div>
+            </div>
+            <div class="row" style="align-items:flex-end;gap:6px">${seriesBars}</div>
+          </div>
+
+          <div class="card">
+            <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:4px">
+              <div style="font-weight:700;font-size:14px">${bi("Muse 站内分账号统计", "Muse Per-Account Usage")}</div>
+              <span class="pill">${summary.museRows.length} ${bi("个账号", "accounts")}</span>
+            </div>
+            <div class="hint-text" style="font-size:11.5px;margin-bottom:6px">
+              ${bi("注：Meta 官方网页端仅返回额度百分比，不公开单次推理 Token；此处额度增量与对话轮次为实测值，Token 数为基于对话文本长度的近似估算。", "Note: Meta web only exposes quota %, not raw inference tokens. Quota delta and turns are exact; Muse token counts are text-based estimates.")}
+            </div>
+            ${museRowsHtml}
+          </div>
+
+          <div class="card">
+            <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:4px">
+              <div style="font-weight:700;font-size:14px">${bi("站外 BYOK 用量（按供应商 / 模型）", "External BYOK Usage (By Provider & Model)")}</div>
+              <span class="pill ok">${summary.byokExactRequests}/${summary.byokTotalRequests} ${bi("精确", "exact")}</span>
+            </div>
+            ${byokRowsHtml}
           </div>
         </div>
       </div>
@@ -3503,6 +3766,7 @@ function render(): void {
   else if (snapshot.activeSection === "groups") stageHtml = renderGroupStage();
   else if (snapshot.activeSection === "skills_plugins") stageHtml = renderSkillsPluginsStage();
   else if (snapshot.activeSection === "muse_code") stageHtml = renderMuseCodeStage();
+  else if (snapshot.activeSection === "usage") stageHtml = renderUsageStage();
   else if (snapshot.activeSection === "sync") stageHtml = renderSyncStage();
   else stageHtml = renderSettingsStage();
 
@@ -5124,6 +5388,13 @@ function bindEvents(): void {
     document.getElementById("btn-mc-restore-bak")?.addEventListener("click", () => {
       void runAction(() => api.restoreMuseCodeBackup());
     });
+    document.getElementById("btn-mc-open-usage")?.addEventListener("click", () => {
+      void runAction(() => api.setSection("usage"));
+    });
+    document.getElementById("btn-mc-toggle-proxy")?.addEventListener("click", () => {
+      const curEnabled = Boolean(snapshot?.museCodeStatus?.proxy?.enabled);
+      void runAction(() => api.setMuseCodeProxyConfig({ enabled: !curEnabled }));
+    });
     document.getElementById("btn-mc-copy-install")?.addEventListener("click", (e) => {
       const cmd = (e.currentTarget as HTMLElement).dataset.installCmd || "";
       if (cmd) {
@@ -5183,6 +5454,32 @@ function bindEvents(): void {
           bi(`已将「${rec.name}」同步到群聊室外部成员`, `Synced "${rec.name}" to Group Chat agents`)
         );
       };
+    });
+  }
+
+  if (snapshot?.activeSection === "usage") {
+    document.querySelectorAll<HTMLElement>("[data-usage-range]").forEach((el) => {
+      el.onclick = () => {
+        usageRange = (el.dataset.usageRange as UsageRange) || "today";
+        render();
+      };
+    });
+    document.getElementById("btn-usage-copy-csv")?.addEventListener("click", () => {
+      const summary = aggregateUsageLedger(snapshot?.usageLedger, usageRange);
+      const csv = usageSummaryToCsv(summary);
+      navigator.clipboard?.writeText(csv).catch(() => {});
+      showToast(bi("已复制当前范围的 CSV 用量报表到剪贴板", "Copied usage CSV report to clipboard"));
+    });
+    document.getElementById("btn-usage-copy-json")?.addEventListener("click", () => {
+      const summary = aggregateUsageLedger(snapshot?.usageLedger, usageRange);
+      navigator.clipboard?.writeText(JSON.stringify(summary, null, 2)).catch(() => {});
+      showToast(bi("已复制当前范围的 JSON 用量数据到剪贴板", "Copied usage JSON to clipboard"));
+    });
+    document.getElementById("btn-usage-reset")?.addEventListener("click", () => {
+      if (!confirm(bi("确认清空全部本地用量统计记录吗？此操作不可撤销。", "Reset all local usage analytics? This cannot be undone."))) {
+        return;
+      }
+      void runAction(() => api.resetUsageStats("all"));
     });
   }
 

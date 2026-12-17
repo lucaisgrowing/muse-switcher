@@ -701,6 +701,18 @@ struct MuseCodeProviderRecord: Codable, Equatable {
   }
 }
 
+struct MuseCodeProxyStatus: Codable, Equatable {
+  var enabled: Bool
+  var running: Bool
+  var port: Int
+  var baseUrl: String
+  var activeProviderId: String?
+  var activeProviderName: String?
+  var activeModel: String?
+  var requestsHandled: Int
+  var lastError: String?
+}
+
 struct MuseCodeStatus: Codable, Equatable {
   var cliInstalled: Bool
   var cliPath: String?
@@ -712,6 +724,46 @@ struct MuseCodeStatus: Codable, Equatable {
   var currentBaseUrl: String?
   var currentAuth: String?
   var currentModel: String?
+  var usingProxy: Bool?
+  var proxy: MuseCodeProxyStatus?
+}
+
+struct MuseAccountDayUsage: Codable, Equatable {
+  var accountId: String
+  var alias: String
+  var turns: Int
+  var estimatedInputTokens: Int64
+  var estimatedOutputTokens: Int64
+  var quotaDeltaPercent: Int
+  var lastSeenUsedPercent: Int?
+}
+
+struct ByokModelDayUsage: Codable, Equatable {
+  var source: String // "muse_code" | "group_chat"
+  var providerId: String
+  var providerName: String
+  var model: String
+  var requests: Int
+  var inputTokens: Int64
+  var outputTokens: Int64
+  var totalTokens: Int64
+  var exactRequests: Int
+}
+
+struct UsageDayBucket: Codable, Equatable {
+  var date: String
+  var museAccounts: [String: MuseAccountDayUsage]
+  var byokModels: [String: ByokModelDayUsage]
+}
+
+struct UsageLedger: Codable, Equatable {
+  var version: Int
+  var updatedAtMs: Int64
+  var days: [UsageDayBucket]
+
+  static func empty() -> UsageLedger {
+    UsageLedger(version: 1, updatedAtMs: nowMs(), days: [])
+  }
 }
 
 struct MuseCodeTestResult: Codable, Equatable {
@@ -730,6 +782,8 @@ struct MuseStoreFile: Codable {
   var externalAgents: [ExternalAgentRecord]
   var museCodeProviders: [MuseCodeProviderRecord]
   var activeMuseCodeProviderId: String?
+  var museCodeProxyEnabled: Bool
+  var museCodeProxyPort: Int
   var skills: [SkillRecord]
   var plugins: [PluginRecord]
   var quickPrompts: [QuickPromptRecord]
@@ -738,7 +792,7 @@ struct MuseStoreFile: Codable {
 
   enum CodingKeys: String, CodingKey {
     case version, accounts, lastActiveAccountId, groupChats, externalAgents
-    case museCodeProviders, activeMuseCodeProviderId
+    case museCodeProviders, activeMuseCodeProviderId, museCodeProxyEnabled, museCodeProxyPort
     case skills, plugins, quickPrompts, siteAdapterOverrides, settings
   }
 
@@ -746,12 +800,14 @@ struct MuseStoreFile: Codable {
     version: Int, accounts: [MuseAccountRecord], lastActiveAccountId: String?,
     groupChats: [GroupChatRecord], externalAgents: [ExternalAgentRecord],
     museCodeProviders: [MuseCodeProviderRecord] = [], activeMuseCodeProviderId: String? = nil,
+    museCodeProxyEnabled: Bool = true, museCodeProxyPort: Int = 18421,
     skills: [SkillRecord], plugins: [PluginRecord], quickPrompts: [QuickPromptRecord] = defaultQuickPrompts(),
     siteAdapterOverrides: [SiteAdapterConfig], settings: AppSettings
   ) {
     self.version = version; self.accounts = accounts; self.lastActiveAccountId = lastActiveAccountId
     self.groupChats = groupChats; self.externalAgents = externalAgents
     self.museCodeProviders = museCodeProviders; self.activeMuseCodeProviderId = activeMuseCodeProviderId
+    self.museCodeProxyEnabled = museCodeProxyEnabled; self.museCodeProxyPort = museCodeProxyPort
     self.skills = skills; self.plugins = plugins; self.quickPrompts = quickPrompts
     self.siteAdapterOverrides = siteAdapterOverrides; self.settings = settings
   }
@@ -765,6 +821,8 @@ struct MuseStoreFile: Codable {
     externalAgents = try c.decodeIfPresent([ExternalAgentRecord].self, forKey: .externalAgents) ?? []
     museCodeProviders = try c.decodeIfPresent([MuseCodeProviderRecord].self, forKey: .museCodeProviders) ?? []
     activeMuseCodeProviderId = try c.decodeIfPresent(String.self, forKey: .activeMuseCodeProviderId)
+    museCodeProxyEnabled = try c.decodeIfPresent(Bool.self, forKey: .museCodeProxyEnabled) ?? true
+    museCodeProxyPort = try c.decodeIfPresent(Int.self, forKey: .museCodeProxyPort) ?? 18421
     skills = try c.decodeIfPresent([SkillRecord].self, forKey: .skills) ?? []
     plugins = try c.decodeIfPresent([PluginRecord].self, forKey: .plugins) ?? []
     quickPrompts = try c.decodeIfPresent([QuickPromptRecord].self, forKey: .quickPrompts) ?? defaultQuickPrompts()
@@ -788,6 +846,7 @@ struct ManagerSnapshot: Codable {
   var externalAgents: [ExternalAgentRecord]
   var museCodeProviders: [MuseCodeProviderRecord]
   var museCodeStatus: MuseCodeStatus?
+  var usageLedger: UsageLedger?
   var skills: [SkillRecord]
   var plugins: [PluginRecord]
   var quickPrompts: [QuickPromptRecord]

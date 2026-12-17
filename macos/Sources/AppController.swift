@@ -464,6 +464,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   private let storeUrl: URL
   private let skillsDir: URL
   private var store: MuseStoreFile
+  private let usageTracker: UsageTracker
+  private let museCodeProxy = MuseCodeProxyServer()
 
   private var activeSection: String = "accounts"
   private var activeAccountId: String?
@@ -523,6 +525,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     self.skillsDir = userDataDir.appendingPathComponent("skills", isDirectory: true)
     try? FileManager.default.createDirectory(at: skillsDir, withIntermediateDirectories: true)
     self.store = StorePersistence.load(from: storeUrl)
+    self.usageTracker = UsageTracker(userDataDir: userDataDir)
     super.init()
 
     if let last = store.lastActiveAccountId, store.accounts.contains(where: { $0.id == last }) {
@@ -540,6 +543,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     setupMainWindow()
     startTimers()
     setupRelayService()
+    setupMuseCodeProxy()
 
     if let accId = activeAccountId {
       Task { @MainActor in
@@ -586,6 +590,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     updateCheckTimer?.invalidate()
     downloadProgressTimer?.invalidate()
     relayService?.stop()
+    museCodeProxy.stop()
     if let mon = mouseDownMonitor {
       NSEvent.removeMonitor(mon)
       mouseDownMonitor = nil
@@ -968,6 +973,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     if liveDownloads.isEmpty {
       downloadProgressTimer?.invalidate()
     relayService?.stop()
+    museCodeProxy.stop()
       downloadProgressTimer = nil
     }
     let finalSize = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
@@ -988,6 +994,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     if liveDownloads.isEmpty {
       downloadProgressTimer?.invalidate()
     relayService?.stop()
+    museCodeProxy.stop()
       downloadProgressTimer = nil
     }
     if let idx = downloadItems.firstIndex(where: { $0.id == id }) {
@@ -1352,8 +1359,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       museCodeProviders: store.museCodeProviders,
       museCodeStatus: MuseCodeManager.readStatus(
         providers: store.museCodeProviders,
-        savedActiveId: store.activeMuseCodeProviderId
+        savedActiveId: store.activeMuseCodeProviderId,
+        proxyStatus: museCodeProxy.status()
       ),
+      usageLedger: usageTracker.snapshot(),
       skills: store.skills,
       plugins: store.plugins,
       quickPrompts: store.quickPrompts,
@@ -1765,6 +1774,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         store.accounts[idx].quotaText = (obj["quotaText"] as? String) ?? qd.planValue
         store.accounts[idx].quotaPercent = obj["quotaPct"] as? Int
         store.accounts[idx].lastSyncedAtMs = nowMs()
+        if let usedPct = qd.planUsedPercent {
+          _ = usageTracker.recordMuseQuota(accountId: accountId, alias: store.accounts[idx].alias, usedPercent: usedPct)
+        }
         changed = true
       }
     } else if let qt = obj["quotaText"] as? String, !qt.isEmpty, qt != "正在同步额度…", store.accounts[idx].quotaDetail == nil {
@@ -1969,6 +1981,24 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     guard prev != nextStatus else { return false }
     accountBotStates[accountId] = nextStatus
     updateTrayTooltip()
+    if prev == "working" && nextStatus == "idle",
+       !activeMemberTurns.contains("muse:\(accountId)"),
+       let alias = store.accounts.first(where: { $0.id == accountId })?.alias,
+       let entry = warmPool[accountId], entry.ready {
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        if let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayReadChatJs)) as? String,
+           let obj = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
+           let msgs = obj["messages"] as? [[String: Any]] {
+          let lastAssistant = (msgs.last(where: { ($0["role"] as? String) == "assistant" })?["content"] as? String) ?? ""
+          let lastUser = (msgs.last(where: { ($0["role"] as? String) == "user" })?["content"] as? String) ?? ""
+          if !lastAssistant.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            self.usageTracker.recordMuseTurn(accountId: accountId, alias: alias, inputText: lastUser, outputText: lastAssistant)
+            self.emitSnapshot()
+          }
+        }
+      }
+    }
     if allowNotify {
       let isBackgroundOrHidden = (accountId != activeAccountId) || !NSApp.isActive || !(window?.isVisible ?? true)
       if isBackgroundOrHidden, let alias = store.accounts.first(where: { $0.id == accountId })?.alias {
@@ -2663,6 +2693,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       if liveDownloads.isEmpty {
         downloadProgressTimer?.invalidate()
     relayService?.stop()
+    museCodeProxy.stop()
         downloadProgressTimer = nil
       }
       return try toJsonObj(makeSnapshot())
@@ -2711,6 +2742,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let autoSub = (args.count > 1 ? args[1] as? Bool : nil) ?? false
       let entry = try await ensureAccountView(id, foreground: true)
       let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildInjectComposerJs(text: text, autoSubmit: autoSub))) as? String ?? "{\"ok\":false,\"error\":\"注入失败\"}"
+      if autoSub, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+         let acc = store.accounts.first(where: { $0.id == id }) {
+        usageTracker.recordMuseTurn(accountId: id, alias: acc.alias, inputText: text, outputText: "")
+      }
       return (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) ?? ["ok": false]
 
     case "injectTextToAccount":
@@ -2723,6 +2758,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let isFg = id == activeAccountId || id == splitSecondaryAccountId
       let entry = try await ensureAccountView(id, foreground: isFg)
       let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildInjectComposerJs(text: text, autoSubmit: autoSub))) as? String ?? "{\"ok\":false,\"error\":\"注入失败\"}"
+      if autoSub, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+         let acc = store.accounts.first(where: { $0.id == id }) {
+        usageTracker.recordMuseTurn(accountId: id, alias: acc.alias, inputText: text, outputText: "")
+      }
       return (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) ?? ["ok": false]
 
     case "readActiveMuseLatestReply":
@@ -2895,7 +2934,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     case "getMuseCodeStatus":
       let status = MuseCodeManager.readStatus(
         providers: store.museCodeProviders,
-        savedActiveId: store.activeMuseCodeProviderId
+        savedActiveId: store.activeMuseCodeProviderId,
+        proxyStatus: museCodeProxy.status()
       )
       return try toJsonObj(status)
 
@@ -2933,7 +2973,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         store.museCodeProviders.append(rec)
       }
       if store.activeMuseCodeProviderId == id {
-        try? MuseCodeManager.applyProvider(rec)
+        museCodeProxy.setActiveProvider(rec)
+        let proxyUrl = store.museCodeProxyEnabled ? museCodeProxy.status().baseUrl : nil
+        try? MuseCodeManager.applyProvider(rec, proxyBaseUrl: proxyUrl)
       }
       return try toJsonObj(persistAndEmit())
 
@@ -2945,6 +2987,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       store.museCodeProviders.remove(at: idx)
       if store.activeMuseCodeProviderId == id {
         store.activeMuseCodeProviderId = "official"
+        museCodeProxy.setActiveProvider(nil)
         try? MuseCodeManager.applyProvider(nil)
       }
       return try toJsonObj(persistAndEmit())
@@ -2954,15 +2997,46 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       if id.isEmpty || id == "official" {
         try MuseCodeManager.applyProvider(nil)
         store.activeMuseCodeProviderId = "official"
+        museCodeProxy.setActiveProvider(nil)
         notice = "已切回 Muse Code 官方默认模式"
       } else {
         guard let rec = store.museCodeProviders.first(where: { $0.id == id }) else {
           throw AppError("供应商不存在")
         }
-        try MuseCodeManager.applyProvider(rec)
+        museCodeProxy.setActiveProvider(rec)
+        if store.museCodeProxyEnabled {
+          museCodeProxy.configure(enabled: true, port: store.museCodeProxyPort, activeProvider: rec)
+          try MuseCodeManager.applyProvider(rec, proxyBaseUrl: museCodeProxy.status().baseUrl)
+          notice = "Muse Code 已通过本机回环热切到 \(rec.name)（Key 不落盘 + 精确用量统计）"
+        } else {
+          try MuseCodeManager.applyProvider(rec, proxyBaseUrl: nil)
+          notice = "Muse Code 已直连切换到 \(rec.name)"
+        }
         store.activeMuseCodeProviderId = rec.id
-        notice = "Muse Code 已切换到 \(rec.name)"
       }
+      return try toJsonObj(persistAndEmit())
+
+    case "setMuseCodeProxyConfig":
+      let p = (args.first as? [String: Any]) ?? [:]
+      let enabled = (p["enabled"] as? Bool) ?? store.museCodeProxyEnabled
+      let port = (p["port"] as? Int) ?? store.museCodeProxyPort
+      store.museCodeProxyEnabled = enabled
+      if (1024...65535).contains(port) { store.museCodeProxyPort = port }
+      let activeRec = store.museCodeProviders.first(where: { $0.id == store.activeMuseCodeProviderId })
+      museCodeProxy.configure(enabled: store.museCodeProxyEnabled, port: store.museCodeProxyPort, activeProvider: activeRec)
+      if let activeRec {
+        let proxyUrl = store.museCodeProxyEnabled ? museCodeProxy.status().baseUrl : nil
+        try? MuseCodeManager.applyProvider(activeRec, proxyBaseUrl: proxyUrl)
+      }
+      notice = store.museCodeProxyEnabled
+        ? "已开启 Muse Code 本机回环转发（127.0.0.1:\(store.museCodeProxyPort)）"
+        : "已关闭本机回环转发，切回直连配置模式"
+      return try toJsonObj(persistAndEmit())
+
+    case "resetUsageStats":
+      let scope = (args.first as? String) ?? "all"
+      usageTracker.reset(scope: scope)
+      notice = scope == "muse" ? "已清空 Muse 账号统计" : scope == "byok" ? "已清空站外 BYOK 统计" : "已清空全部用量统计"
       return try toJsonObj(persistAndEmit())
 
     case "testMuseCodeProvider":
@@ -3672,9 +3746,22 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         }
         let reply: String
         if ext.kind == "openai_api" {
-          reply = try await executeOpenAiApiTurn(agent: ext, systemPrompt: prompts.systemPrompt, userPrompt: prompts.userPrompt) { [weak self] partial in
+          reply = try await executeOpenAiApiTurn(agent: ext, systemPrompt: prompts.systemPrompt, userPrompt: prompts.userPrompt, onProgress: { [weak self] partial in
             Task { @MainActor in self?.updateMsg(groupId: groupId, msgId: msgId, status: "streaming", content: partial) }
-          }
+          }, onUsage: { [weak self] usage in
+            guard let self else { return }
+            self.usageTracker.recordByok(
+              source: "group_chat",
+              providerId: ext.id,
+              providerName: ext.name,
+              model: ext.model,
+              inputTokens: usage.inputTokens,
+              outputTokens: usage.outputTokens,
+              totalTokens: usage.totalTokens,
+              exact: usage.exact
+            )
+            Task { @MainActor in self.emitSnapshot() }
+          })
         } else {
           reply = try await executeLocalCliTurn(agent: ext, fullPrompt: prompts.combinedWebPrompt) { [weak self] partial in
             Task { @MainActor in self?.updateMsg(groupId: groupId, msgId: msgId, status: "streaming", content: partial) }
@@ -3761,6 +3848,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
             }
           } else if state == "done" {
             let finalReply = !txt.isEmpty ? txt : lastRealText
+            usageTracker.recordMuseTurn(accountId: member.key.id, alias: member.alias, inputText: prompts.combinedWebPrompt, outputText: finalReply)
             updateMsg(groupId: groupId, msgId: msgId, status: "done", content: finalReply, error: .some(nil), persist: true)
             return finalReply
           } else {
@@ -3857,6 +3945,36 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       return devDir
     }
     return cwd.appendingPathComponent("docs/mobile", isDirectory: true)
+  }
+
+  private func setupMuseCodeProxy() {
+    museCodeProxy.onUsageRecorded = { [weak self] provider, model, usage in
+      guard let self else { return }
+      self.usageTracker.recordByok(
+        source: "muse_code",
+        providerId: provider.id,
+        providerName: provider.name,
+        model: model,
+        inputTokens: usage.inputTokens,
+        outputTokens: usage.outputTokens,
+        totalTokens: usage.totalTokens,
+        exact: usage.exact
+      )
+      Task { @MainActor in
+        self.emitSnapshot()
+      }
+    }
+    museCodeProxy.onStatusChanged = { [weak self] in
+      Task { @MainActor in
+        self?.emitSnapshot()
+      }
+    }
+    let activeRec = store.museCodeProviders.first(where: { $0.id == store.activeMuseCodeProviderId })
+    museCodeProxy.configure(
+      enabled: store.museCodeProxyEnabled,
+      port: store.museCodeProxyPort,
+      activeProvider: activeRec
+    )
   }
 
   private func setupRelayService() {
