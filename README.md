@@ -1,120 +1,127 @@
-# Muse Switcher — Native macOS & Windows Multi-Account Client for Meta Muse (`muse.ai`)
+<div align="center">
 
-<p align="left">
-  <strong>English</strong> | <a href="./README.zh-CN.md">简体中文</a> ·
+# Muse Switcher
+
+**Ultra-Light Native macOS & Windows Workstation for Meta Muse ([muse.ai](https://muse.ai)) & Muse Code**
+
+macOS 14+ Native (~4 MB · Swift 6 + WebKit) · Windows 10/11 Native (~4.5 MB · Rust + Tauri v2) · Zero Electron
+
+<p>
+  <a href="https://github.com/lucaisgrowing/muse-switcher/releases/latest"><img src="https://img.shields.io/github/v/release/lucaisgrowing/muse-switcher?style=flat-square&color=0058d6&label=Release" alt="Latest Release" /></a>
+  <a href="https://github.com/lucaisgrowing/muse-switcher/stargazers"><img src="https://img.shields.io/github/stars/lucaisgrowing/muse-switcher?style=flat-square&color=f59e0b" alt="GitHub Stars" /></a>
+  <a href="https://github.com/lucaisgrowing/muse-switcher/releases"><img src="https://img.shields.io/github/downloads/lucaisgrowing/muse-switcher/total?style=flat-square&color=10b981&label=Downloads" alt="Downloads" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-64748b?style=flat-square" alt="MIT License" /></a>
+</p>
+
+<p>
+  <strong>English</strong> ·
+  <a href="./README.zh-CN.md">简体中文</a> ·
   <a href="https://lucaisgrowing.github.io/muse-switcher/">Website</a> ·
   <a href="https://lucaisgrowing.github.io/muse-switcher/guide.html">Docs</a> ·
-  <a href="https://github.com/lucaisgrowing/muse-switcher/releases/latest">Download (macOS .dmg / Windows .exe)</a> ·
-  <a href="https://t.me/+-8ryRmNiBM9hODNh">Telegram Group</a> ·
-  <a href="https://lucaisgrowing.github.io/muse-switcher/llms.txt">llms.txt</a>
+  <a href="https://github.com/lucaisgrowing/muse-switcher/releases/latest">Download</a> ·
+  <a href="https://lucaisgrowing.github.io/muse-switcher/sponsor.html">Sponsor &amp; Media Kit</a>
 </p>
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/showcase-en-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/showcase-en.png" />
-    <img src="./docs/assets/showcase-en.png" alt="Muse Switcher — macOS & Windows multi-account desktop client paired with iPhone Muse Relay" width="100%" />
-  </picture>
-</p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/showcase-en-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="./docs/assets/showcase-en.png" />
+  <img src="./docs/assets/showcase-en.png" alt="Muse Switcher — macOS & Windows multi-account desktop client paired with iPhone Muse Relay" width="100%" />
+</picture>
 
-**Muse Switcher** (`muse-switcher`) is an ultra-light (**~3.4 MB on macOS / ~4 MB Windows installer**, zero Electron / Chromium bloat) native desktop client for **Meta Muse ([muse.ai](https://muse.ai))** built around two flagship workflows:
-1. **Native Desktop Multi-Account Workstation**: OS-level isolated containers on **macOS 14+ (Swift 6 + AppKit + WebKit)** and **Windows 10/11 (Rust + Tauri v2 + Edge WebView2)** with per-account proxies, live quota tracking, one-click cross-account handoff, multi-account group chats, `SKILL.md` workflows, and cross-platform encrypted `.musebackup` / WebDAV sync.
-2. **Mobile Companion (`Muse Relay`)**: Pair your iPhone or Android in 3 seconds via offline QR code to carry every desktop Muse account in your pocket — sync real `muse.ai` chat history, switch accounts one-handed via an iOS-style bottom sheet, connect directly over LAN/Tailscale or remotely over 4G/5G using your own free **AES-256-GCM end-to-end encrypted** Cloudflare Worker relay, complete with a built-in 3-step self-check and deployment troubleshooter.
+</div>
 
 ---
 
-## Flagship Feature: Mobile Companion (`Muse Relay`)
+## Feature Overview
 
-Stop logging in and out on mobile Safari. Control every isolated Muse account running on your desktop from one clean, full-screen mobile app:
-
-- **Full-Screen PWA & Persistent Home Screen Pairing**: Enable **Muse Relay** from the desktop toolbar and scan the offline QR code. Add it to your iOS/Android Home Screen to launch full-screen without browser chrome — pairing stays preserved across launches.
-- **Live Desktop Chat History Sync**: Open any account to pull its real `muse.ai` conversation history (including images & earlier turns) directly from desktop, automatically waking background accounts when needed.
-- **One-Thumb Native Bottom-Sheet Switcher**: Tap the circular account avatar next to the composer (or the top header) to slide up a full-width native-style sheet with live base/extra quota bars, instant switching, **⚡ Best Quota**, and **↪ Continue** context handoff.
-- **Dual Connection Modes (LAN Direct + 4G/5G E2EE Relay)**:
-
-| Mode | Best For | Setup | Privacy & Isolation |
-| --- | --- | --- | --- |
-| **LAN / Tailscale Direct** | Home / office Wi-Fi or Tailscale | Zero config — scan offline QR | Local direct connection + random Bearer token |
-| **4G/5G Self-Hosted E2EE Relay** | Commuting & remote mobile access | 1-min deploy via [`relay-worker/`](./relay-worker/README.md) (100k free Cloudflare Worker requests/day) | Per-desktop random room ID + 256-bit `AES-256-GCM` E2EE; relay sees only ciphertext, stores zero chats, 1-click key rotation |
-
-- **Built-in 3-Step Self-Check & Deployment Troubleshooter**:
-  - Saving a relay URL runs a live 3-step check (**Format → HTTP `/health` → real WSS handshake + latency**) so you know immediately whether your relay works.
-  - Hit a CLI error while deploying? Paste the terminal output directly into the desktop troubleshooter to identify the exact issue and copy a 1-click fix command.
-- **Remote Group Chats & Tool Approvals**: Steer multi-account group chats from your phone and approve pending Muse tool-execution prompts in one tap.
+| Area | Highlights |
+| :--- | :--- |
+| **OS-Level Account Isolation** | Dedicated per-account UUID containers (`WKWebsiteDataStore` on macOS / `WebView2 Profile` on Windows), instant `⌘1–9` / `Ctrl+1–9` switching, idle hibernation |
+| **Per-Account Auth Proxies** | Dedicated HTTP / SOCKS5 proxies & custom timezones; built-in Windows loopback auth relay for authenticated `user:pass` proxies with masked UI display |
+| **Muse Code Hot-Switch Proxy** | Safe `~/.config/muse/settings.json` manager with 7 built-in presets + local loopback proxy (no plaintext API keys on disk, zero terminal restarts) |
+| **Usage & Token Analytics** | Per-account Muse quota deltas / turns / estimated tokens + exact external BYOK token tracking, 14-day trend chart & CSV / JSON export |
+| **Mobile Companion (`Muse Relay`)** | Full-screen PWA synced via QR code: live desktop chat history, one-thumb switcher, direct LAN/Tailscale or 4G/5G `AES-256-GCM` E2EE relay |
+| **Group Chat, Skills & Sync** | Multi-account + external API/CLI group chats, `SKILL.md` library & plugins, cross-platform `.musebackup` / WebDAV encrypted sync |
 
 ---
 
-## Desktop Capabilities
+## Key Capabilities
 
-### 1. OS-Level Multi-Account Isolation & Instant Switching
-- **True Container Isolation**: Each Muse account gets its own UUID-backed macOS `WKWebsiteDataStore(forIdentifier:)`, completely isolating cookies, `localStorage`, and `IndexedDB`.
-- **Smart Warm-Pool Switching**: Configurable same-IP warm-account cap (default 2 most-recently-used accounts; independent proxies unaffected) + background quiet mode for fast `⌘1–9` / `⌘[` / `⌘]` switching while minimizing same-IP concurrency.
-- **Per-Account Proxy & Timezone**: Native macOS 14+ `WKWebsiteDataStore.proxyConfigurations` supporting HTTP CONNECT & SOCKS5 proxies with built-in latency testing, plus per-account custom IANA timezones.
-- **Cookie Import / Export, Tags & Pinning**: Paste JSON, Netscape `cookies.txt`, or HTTP `Cookie:` headers directly into an isolated container; organize accounts with custom tags, tag filters, and pinning.
+### 1. Multi-Account Isolation, Authenticated Proxies & Handoff
+- **True Container Isolation**: Cookies, `localStorage`, and `IndexedDB` stay strictly separated per account; supports JSON / Netscape `cookies.txt` / HTTP `Cookie:` import, tags, and pinning.
+- **Per-Account Proxies (incl. Windows Loopback Auth Relay)**: Supports `http://`, `socks5://`, and authenticated `socks5://user:pass@host:port` proxies with built-in latency testing and masked credentials.
+- **Live Quota Sync & Context Handoff**: Tracks base plan usage, reset dates, and extra quota. Jump to **⚡ Best Quota** in one click, or click **↪ Continue** to carry recent conversation context into a fresh account.
 
-### 2. Muse Power Workflow Tools (`v1.3.0`)
-- **Live Quota Sync & One-Click Best-Quota Handoff**: Automatically tracks base plan usage, reset dates, and top-up extra quota. Switch to the freshest account in one click, or click **Continue** to extract recent conversation context and pre-fill the next account's composer.
-- **Quick Navigation & Spaces**: Built-in Back / Forward / Home / **Muse Spaces** / Copy Page Link toolbar.
-- **Customizable Quick Prompt Bar**: 1-click prompt capsules below the toolbar (click to fill, `Shift+click` to send immediately) plus `/slash` skill completion.
-- **Native macOS Task Notifications**: Get macOS notifications when a background or minimized Muse finishes a reply or awaits tool-approval confirmation; click the notification to jump directly to that account.
+### 2. Muse Code Provider Switcher & Loopback Proxy (`v1.8.0`)
+- **Safe Config Management**: Edits `~/.config/muse/settings.json` safely with automatic `.muse-switcher.bak` backup, preserving existing keys like `mcp_servers` and offering 1-click restore to Meta defaults.
+- **7 Built-in Presets**: **Local Magpie** (`http://127.0.0.1:3425/v1`, `auth: none`), **OpenRouter**, **Gemini (OpenAI-Compat)**, **OpenAI / GPT**, **Claude (Compat Gateway)**, **DeepSeek**, and **Custom Relay / Local**.
+- **Local Loopback Hot-Switch Proxy (`127.0.0.1:18421/v1`)**: Keeps plaintext API keys off disk, switches active providers live without re-exporting `META_API_KEY`, streams responses with zero added buffering, and records exact token usage.
 
-### 3. Multi-Account Group Chat Orchestration
-- Bring multiple isolated Muse accounts, **OpenAI-compatible APIs** (OpenAI, DeepSeek, Ollama), and **local CLIs** (Claude Code, Codex CLI) into a single group chat.
-- Supports **Parallel**, **Review Pipeline** (draft → cross-review → synthesis), and **A2A Relay** (1–3 hops) modes with `@Muse` quota-aware auto-routing, failure cooldowns, and shared context pinning.
+### 3. Usage & Token Analytics Dashboard (`v1.8.0`)
+- Filter by **Today / 7 Days / 30 Days / All Time** with a 14-day trend chart and 1-click **CSV / JSON** export.
+- **Per-Account Muse Usage**: Logs measured official quota `%` deltas (`+X%`), conversation turns, and text-based estimated tokens (`≈`).
+- **External BYOK Usage**: Aggregates requests and input / output / total tokens per provider & model across both **Muse Code** and **Group Chat** APIs.
 
-### 4. `SKILL.md` Library, Plugins & Encrypted Sync
-- **SKILL.md & Declarative Plugins**: Import/export standard YAML-frontmatter `SKILL.md` files, scan local skill directories, enable safe single-use tool auto-approval, export Muse chats to Markdown, inject custom CSS, or install JSON plugins with webhooks.
-- **End-to-End Encrypted Backup & WebDAV Sync**: Local `.musebackup` export/import (PBKDF2-SHA256 + `AES-256-GCM`) and WebDAV sync (Jianguoyun, Nextcloud, AList/OpenList, NAS), plus legacy Chrome extension migration and built-in GitHub Releases auto-updater.
+### 4. Mobile Companion (`Muse Relay`)
+Pair your iPhone or Android in 3 seconds via offline QR code and add it to your Home Screen for a full-screen native-like experience:
+
+| Mode | Best For | Setup & Security |
+| :--- | :--- | :--- |
+| **LAN / Tailscale Direct** | Home / office Wi-Fi or Tailscale | Zero config — scan offline QR · Local direct + random Bearer token |
+| **4G/5G E2EE Relay** | Commuting & remote mobile access | 1-min free self-hosted [`relay-worker/`](./relay-worker/README.md) · 256-bit `AES-256-GCM` E2EE, zero server storage |
+
+- Syncs real desktop `muse.ai` chat history and images, includes a one-thumb bottom-sheet account switcher, remote group chat & tool approvals, plus a 3-step live relay health check and deployment error troubleshooter.
+
+### 5. Multi-Account Group Chat, `SKILL.md` & Encrypted Sync
+- **Group Chat Orchestration**: Combine isolated Muse accounts, OpenAI-compatible APIs (1-click sync from Muse Code providers), and local CLIs (Claude Code / Codex CLI) in Parallel, Review Pipeline, or A2A Relay modes.
+- **`SKILL.md` & Plugin Center**: Import/export standard `SKILL.md` files, `/slash` completion, safe auto-approval, Markdown export, and custom plugins.
+- **Cross-Platform Encrypted Sync**: Lossless macOS ↔ Windows sync via local `.musebackup` (`PBKDF2-SHA256` + `AES-256-GCM`) or any WebDAV server.
 
 ---
 
-## Download or Build (macOS 14+ & Windows 10/11)
+## Download & Build
 
-Download the latest installers from **[GitHub Releases](https://github.com/lucaisgrowing/muse-switcher/releases/latest)**:
-- **macOS (Apple Silicon)**: `Muse-Switcher-*-macOS-arm64.dmg`
-- **Windows (x64)**: `Muse-Switcher-*-Windows-x64-setup.exe` (uses built-in Edge WebView2)
+Download installers from **[GitHub Releases](https://github.com/lucaisgrowing/muse-switcher/releases/latest)**:
 
-> **Windows first-launch tip**: Because this open-source build is not yet signed with a commercial EV certificate, Windows SmartScreen may appear on first run — click **"More info" → "Run anyway"** to proceed.
+- **macOS 14+ (Apple Silicon)**: `Muse-Switcher-*-macOS-arm64.dmg`
+  > If macOS Gatekeeper flags the unsigned open-source app on first launch, run `xattr -cr "/Applications/Muse Switcher.app"` in Terminal.
+- **Windows 10 / 11 (x64)**: `Muse-Switcher-*-Windows-x64-setup.exe`
+  > If Windows SmartScreen appears on first run, click **"More info" → "Run anyway"**.
 
-Or build from source:
+<details>
+<summary>Build from source & run tests</summary>
 
 ```bash
-# macOS (requires macOS 14+, Swift 6, Node.js 20+)
+# macOS (macOS 14+, Swift 6, Node.js 20+)
 npm install
-npm run build:app   # Outputs dist/Muse Switcher.app (~3 MB)
+npm run build:app   # Outputs dist/Muse Switcher.app
 npm start           # Build and launch
 
-# Windows (requires Rust stable, Node.js 20+)
+# Windows (Rust stable, Node.js 20+)
 npm install
-npm run build:win   # Outputs windows/src-tauri/target/release/bundle/nsis/*-setup.exe (~3.8 MB)
-```
+npm run build:win   # Outputs NSIS setup installer
 
-### Verification & Tests
-
-```bash
+# Typecheck & unit tests
 npm run typecheck
 npm test
 ```
 
+</details>
+
 ---
 
-## Community
+## Community & Sponsorship
 
-Join the official Muse Switcher community for release announcements, Muse Code / Relay tips, and troubleshooting:
-
-- **Telegram Group**: [Join Muse Switcher Official Group](https://t.me/+-8ryRmNiBM9hODNh) (Release announcements auto-posted by `@MuseSwitcherBot`)
-- **Bug Reports & Feature Requests**: [GitHub Issues](https://github.com/lucaisgrowing/muse-switcher/issues)
+- **Documentation**: [lucaisgrowing.github.io/muse-switcher/guide.html](https://lucaisgrowing.github.io/muse-switcher/guide.html)
+- **Telegram Group**: [Join Muse Switcher Official Group](https://t.me/+-8ryRmNiBM9hODNh) (`@MuseSwitcherBot` release alerts)
 - **Sponsor, Ecosystem & Media Kit**: [Live Metrics & Partnership Options](https://lucaisgrowing.github.io/muse-switcher/sponsor.html)
+- **Issues & Feature Requests**: [GitHub Issues](https://github.com/lucaisgrowing/muse-switcher/issues)
 
 ---
 
-## License
+## License & Star History
 
-MIT
-
----
-
-## Star History
+MIT License.
 
 <a href="https://star-history.com/#lucaisgrowing/muse-switcher&Date">
  <picture>
