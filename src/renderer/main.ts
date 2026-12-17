@@ -1025,26 +1025,30 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
 
 const GITHUB_REPO_URL = "https://github.com/lucaisgrowing/muse-switcher";
 const GITHUB_ISSUE_URL = "https://github.com/lucaisgrowing/muse-switcher/issues/new";
-const GITHUB_COMMUNITY_URL_ZH = "https://github.com/lucaisgrowing/muse-switcher/blob/main/README.zh-CN.md#community";
-const GITHUB_COMMUNITY_URL_EN = "https://github.com/lucaisgrowing/muse-switcher#community";
+const WEBSITE_URL_ZH = "https://lucaisgrowing.github.io/muse-switcher/zh.html";
+const WEBSITE_URL_EN = "https://lucaisgrowing.github.io/muse-switcher/";
+const COMMUNITY_URL_ZH = "https://lucaisgrowing.github.io/muse-switcher/zh.html#community";
+const COMMUNITY_URL_EN = "https://github.com/lucaisgrowing/muse-switcher#community";
 
 function renderSidebarCommunityBanner(): string {
-  const communityUrl = resolveLang(languagePref) === "en-US" ? GITHUB_COMMUNITY_URL_EN : GITHUB_COMMUNITY_URL_ZH;
+  const isEn = resolveLang(languagePref) === "en-US";
+  const siteUrl = isEn ? WEBSITE_URL_EN : WEBSITE_URL_ZH;
+  const communityUrl = isEn ? COMMUNITY_URL_EN : COMMUNITY_URL_ZH;
   return `
     <div class="gh-dock">
-      <button class="gh-dock-btn star" data-open-url="${GITHUB_REPO_URL}" title="${bi("喜欢请在 GitHub 点个 Star", "Star on GitHub")}">
-        <span class="gh-dock-ico">${ICO.github}</span>
-        <span>Star</span>
+      <button class="gh-dock-btn issue" data-open-url="${siteUrl}" title="${bi("访问 Muse Switcher 官网与生态推荐", "Visit Official Website")}">
+        <span class="gh-dock-ico">${ICO.globe}</span>
+        <span>${bi("官网", "Site")}</span>
       </button>
       <span class="gh-dock-sep"></span>
-      <button class="gh-dock-btn issue" data-open-url="${communityUrl}" title="${bi("加入官方交流群（Telegram）", "Join Official Community Group")}">
+      <button class="gh-dock-btn issue" data-open-url="${communityUrl}" title="${bi("加入官方交流群（微信 / Telegram）", "Join Official Community Group")}">
         <span class="gh-dock-ico">${ICO.accounts}</span>
         <span>${bi("交流群", "Group")}</span>
       </button>
       <span class="gh-dock-sep"></span>
-      <button class="gh-dock-btn issue" data-open-url="${GITHUB_ISSUE_URL}" title="${bi("需要更多功能？请提 Issue", "Report Bug / Feature Request")}">
-        <span class="gh-dock-ico">${ICO.messageCircle}</span>
-        <span>${bi("Issue", "Issue")}</span>
+      <button class="gh-dock-btn star" data-open-url="${GITHUB_REPO_URL}" title="${bi("喜欢请在 GitHub 点个 Star", "Star on GitHub")}">
+        <span class="gh-dock-ico">${ICO.github}</span>
+        <span>Star</span>
       </button>
     </div>
   `;
