@@ -118,9 +118,61 @@
     .mk-cta-box p { margin: 0 auto 20px; max-width: 560px; color: var(--text-sub); font-size: 14px; line-height: 1.65; }
     .mk-btn-row { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
 
+    .mk-growth {
+      display: grid;
+      grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+      gap: 20px;
+      align-items: stretch;
+      margin-bottom: 12px;
+    }
+    .mk-chart-card, .mk-early-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 22px 24px;
+      box-shadow: var(--shadow-sm);
+      display: flex;
+      flex-direction: column;
+    }
+    .mk-chart-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .mk-chart-head h3 { margin: 0; font-size: 16px; font-weight: 760; letter-spacing: -0.015em; }
+    .mk-chart-head a { font-size: 12.5px; font-weight: 600; color: var(--primary); white-space: nowrap; }
+    .mk-chart-box {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 12px;
+      overflow: hidden;
+      background: color-mix(in srgb, var(--bg) 45%, var(--surface));
+      border: 1px solid var(--border);
+      padding: 10px;
+    }
+    .mk-chart-box img { display: block; width: 100%; height: auto; border-radius: 6px; }
+    .mk-early-card {
+      border-color: var(--primary-border);
+      background:
+        radial-gradient(ellipse 80% 55% at 50% 0%, var(--primary-soft), transparent 72%),
+        var(--surface);
+      gap: 12px;
+    }
+    .mk-early-card h3 { margin: 2px 0 0; font-size: 18px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.3; }
+    .mk-early-card > p { margin: 0; font-size: 13.5px; color: var(--text-sub); line-height: 1.65; }
+    .mk-early-points { list-style: none; margin: 2px 0 6px; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+    .mk-early-points li { font-size: 13px; color: var(--text-sub); line-height: 1.55; padding-left: 16px; position: relative; }
+    .mk-early-points li::before { content: ""; position: absolute; left: 0; top: 7px; width: 6px; height: 6px; border-radius: 50%; background: var(--primary); }
+    .mk-early-points strong { color: var(--text); font-weight: 700; }
+    .mk-early-card .btn { margin-top: auto; width: 100%; }
+
     @media (max-width: 900px) {
       .mk-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .mk-cards { grid-template-columns: 1fr; }
+      .mk-cards, .mk-growth { grid-template-columns: 1fr; }
     }
     @media (max-width: 520px) {
       .mk-wrap { padding: 32px 16px 56px; }
@@ -183,6 +235,34 @@
         <div class="s">Google Search · X · GitHub · Meta</div>
       </div>
     </div>
+
+    <section class="mk-growth" aria-label="Star growth trajectory and early partner advantage">
+      <div class="mk-chart-card">
+        <div class="mk-chart-head">
+          <h3>Organic GitHub Star Trajectory</h3>
+          <a href="https://star-history.com/#lucaisgrowing/muse-switcher&Date" target="_blank" rel="noopener">Live Chart ↗</a>
+        </div>
+        <a class="mk-chart-box" href="https://star-history.com/#lucaisgrowing/muse-switcher&Date" target="_blank" rel="noopener">
+          <picture>
+            <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=lucaisgrowing/muse-switcher&type=Date&theme=dark" />
+            <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=lucaisgrowing/muse-switcher&type=Date" />
+            <img src="https://api.star-history.com/svg?repos=lucaisgrowing/muse-switcher&type=Date" alt="Muse Switcher Live GitHub Star History Chart" loading="lazy" />
+          </picture>
+        </a>
+      </div>
+
+      <div class="mk-early-card">
+        <span class="mk-pill">Early-Stage Window · High ROI</span>
+        <h3>Lock In High-Intent AI Placement Early</h3>
+        <p>Muse Switcher is in rapid organic growth, reaching high-intent AI power users across macOS and Windows.</p>
+        <ul class="mk-early-points">
+          <li><strong>100% Organic Momentum</strong>: Driven by Google Search, X, and GitHub discovery with real active installs.</li>
+          <li><strong>Low Early-Stage Entry</strong>: Start with performance-based CPS/CPA affiliates or lean early sponsorships to claim built-in <code>Muse Code</code> preset &amp; website slots.</li>
+          <li><strong>Compounding Upside</strong>: Standard sponsorship rates scale with user volume — founding partners lock in priority placement early.</li>
+        </ul>
+        <a class="btn primary" href="#cooperation">Explore Early Partner Options →</a>
+      </div>
+    </section>
 
     <section class="mk-sec" id="ecosystem">
       <div class="mk-sec-head">

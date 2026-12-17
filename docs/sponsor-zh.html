@@ -118,9 +118,61 @@
     .mk-cta-box p { margin: 0 auto 20px; max-width: 560px; color: var(--text-sub); font-size: 14px; line-height: 1.65; }
     .mk-btn-row { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
 
+    .mk-growth {
+      display: grid;
+      grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+      gap: 20px;
+      align-items: stretch;
+      margin-bottom: 12px;
+    }
+    .mk-chart-card, .mk-early-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 22px 24px;
+      box-shadow: var(--shadow-sm);
+      display: flex;
+      flex-direction: column;
+    }
+    .mk-chart-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .mk-chart-head h3 { margin: 0; font-size: 16px; font-weight: 760; letter-spacing: -0.015em; }
+    .mk-chart-head a { font-size: 12.5px; font-weight: 600; color: var(--primary); white-space: nowrap; }
+    .mk-chart-box {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 12px;
+      overflow: hidden;
+      background: color-mix(in srgb, var(--bg) 45%, var(--surface));
+      border: 1px solid var(--border);
+      padding: 10px;
+    }
+    .mk-chart-box img { display: block; width: 100%; height: auto; border-radius: 6px; }
+    .mk-early-card {
+      border-color: var(--primary-border);
+      background:
+        radial-gradient(ellipse 80% 55% at 50% 0%, var(--primary-soft), transparent 72%),
+        var(--surface);
+      gap: 12px;
+    }
+    .mk-early-card h3 { margin: 2px 0 0; font-size: 18px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.3; }
+    .mk-early-card > p { margin: 0; font-size: 13.5px; color: var(--text-sub); line-height: 1.65; }
+    .mk-early-points { list-style: none; margin: 2px 0 6px; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+    .mk-early-points li { font-size: 13px; color: var(--text-sub); line-height: 1.55; padding-left: 16px; position: relative; }
+    .mk-early-points li::before { content: ""; position: absolute; left: 0; top: 7px; width: 6px; height: 6px; border-radius: 50%; background: var(--primary); }
+    .mk-early-points strong { color: var(--text); font-weight: 700; }
+    .mk-early-card .btn { margin-top: auto; width: 100%; }
+
     @media (max-width: 900px) {
       .mk-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .mk-cards { grid-template-columns: 1fr; }
+      .mk-cards, .mk-growth { grid-template-columns: 1fr; }
     }
     @media (max-width: 520px) {
       .mk-wrap { padding: 32px 16px 56px; }
@@ -183,6 +235,34 @@
         <div class="s">Google 搜索 · X · GitHub · Meta</div>
       </div>
     </div>
+
+    <section class="mk-growth" aria-label="Star 增长趋势与早期合作红利">
+      <div class="mk-chart-card">
+        <div class="mk-chart-head">
+          <h3>GitHub Star 自然增长趋势</h3>
+          <a href="https://star-history.com/#lucaisgrowing/muse-switcher&Date" target="_blank" rel="noopener">查看实时曲线 ↗</a>
+        </div>
+        <a class="mk-chart-box" href="https://star-history.com/#lucaisgrowing/muse-switcher&Date" target="_blank" rel="noopener">
+          <picture>
+            <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=lucaisgrowing/muse-switcher&type=Date&theme=dark" />
+            <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=lucaisgrowing/muse-switcher&type=Date" />
+            <img src="https://api.star-history.com/svg?repos=lucaisgrowing/muse-switcher&type=Date" alt="Muse Switcher GitHub Star 实时增长趋势图" loading="lazy" />
+          </picture>
+        </a>
+      </div>
+
+      <div class="mk-early-card">
+        <span class="mk-pill">早期窗口期 · 高性价比占位</span>
+        <h3>趁早期低门槛，锁定高意向 AI 用户入口</h3>
+        <p>项目目前处于快速自然爬坡期，用户全是高客单、强付费意愿的 AI 工具与多账号重度用户。</p>
+        <ul class="mk-early-points">
+          <li><strong>100% 自然增长</strong>：依靠 Google 搜索、X 与 GitHub 口碑扩散，零水分真实安装与日活。</li>
+          <li><strong>早期轻量合作门槛</strong>：支持按转化分成（CPS/CPA）或小预算早期赞助，即可进入客户端 <code>Muse Code</code> 内置预设与官网推荐位。</li>
+          <li><strong>先发复利红利</strong>：随用户规模与 Star 持续起量，后续标准合作报价将同步上调，早期共创伙伴享有优先锁位权。</li>
+        </ul>
+        <a class="btn primary" href="#cooperation">查看早期合作方式 →</a>
+      </div>
+    </section>
 
     <section class="mk-sec" id="ecosystem">
       <div class="mk-sec-head">
