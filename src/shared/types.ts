@@ -114,6 +114,7 @@ export type MuseCodePresetKind =
   | "openrouter"
   | "gemini"
   | "openai"
+  | "claude"
   | "deepseek"
   | "custom";
 

@@ -662,7 +662,7 @@ struct WebDavPushResult: Codable {
 struct MuseCodeProviderRecord: Codable, Equatable {
   var id: String
   var name: String
-  var preset: String // "official" | "magpie" | "openrouter" | "gemini" | "openai" | "deepseek" | "custom"
+  var preset: String // "official" | "magpie" | "openrouter" | "gemini" | "openai" | "claude" | "deepseek" | "custom"
   var baseUrl: String
   var apiKey: String
   var model: String

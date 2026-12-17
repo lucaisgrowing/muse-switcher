@@ -1858,6 +1858,17 @@ const MUSE_CODE_PRESETS: Array<{
     hintEn: "Direct OpenAI API endpoint",
   },
   {
+    preset: "claude",
+    labelZh: "Claude (兼容网关)",
+    labelEn: "Claude (Compat Gateway)",
+    defaultName: "Claude (OpenRouter)",
+    baseUrl: "https://openrouter.ai/api/v1",
+    authMode: "bearer",
+    defaultModel: "anthropic/claude-sonnet-4",
+    hintZh: "Muse Code 仅支持 OpenAI 兼容协议：请填写 OpenRouter、本地 Magpie 或支持协议转换的中转站地址（不可直连 api.anthropic.com）",
+    hintEn: "Muse Code requires OpenAI-compatible endpoints: use OpenRouter, local Magpie, or a compatible relay (direct api.anthropic.com is unsupported)",
+  },
+  {
     preset: "deepseek",
     labelZh: "DeepSeek",
     labelEn: "DeepSeek",
@@ -3372,6 +3383,12 @@ function renderModal(): string {
             <div class="field">
               <label>${bi("预设模板", "Preset Template")}</label>
               <div class="row" style="gap:6px;flex-wrap:wrap">${presetButtons}</div>
+              ${(() => {
+                const curPreset = MUSE_CODE_PRESETS.find((x) => x.preset === m.preset);
+                return curPreset
+                  ? `<div class="hint-text" style="margin-top:6px;line-height:1.45">${esc(bi(curPreset.hintZh, curPreset.hintEn))}</div>`
+                  : "";
+              })()}
             </div>
             <div class="field">
               <label>${bi("供应商名称", "Provider Name")}</label>
