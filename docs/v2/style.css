@@ -125,6 +125,29 @@ img {
   color: var(--ink);
 }
 
+.nav-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 99px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface, #fff);
+  color: var(--ink-soft);
+  transition: border-color 160ms var(--ease-out), color 160ms var(--ease-out), transform 160ms var(--ease-out);
+}
+
+.nav-icon-btn:hover {
+  border-color: var(--accent, #0052ff);
+  color: var(--accent, #0052ff);
+  transform: translateY(-1px);
+}
+
+.nav-icon-btn svg {
+  display: block;
+}
+
 .nav-lang {
   color: var(--ink);
   font-weight: 600;
@@ -1113,7 +1136,7 @@ th.col-muse, td.col-muse {
     width: calc(100% - 32px);
   }
 
-  .nav-links a:not(.nav-lang):not(.nav-gh) {
+  .nav-links a:not(.nav-lang):not(.nav-gh):not(.nav-icon-btn) {
     display: none;
   }
 
