@@ -4,6 +4,7 @@
   <strong>English</strong> | <a href="./README.zh-CN.md">简体中文</a> ·
   <a href="https://lucaisgrowing.github.io/muse-switcher/">Website</a> ·
   <a href="https://github.com/lucaisgrowing/muse-switcher/releases/latest">Download (macOS .dmg / Windows .exe)</a> ·
+  <a href="https://t.me/+-8ryRmNiBM9hODNh">Telegram Group</a> ·
   <a href="https://lucaisgrowing.github.io/muse-switcher/llms.txt">llms.txt</a>
 </p>
 
@@ -93,6 +94,15 @@ npm run build:win   # Outputs windows/src-tauri/target/release/bundle/nsis/*-set
 npm run typecheck
 npm test
 ```
+
+---
+
+## Community
+
+Join the official Muse Switcher community for release announcements, Muse Code / Relay tips, and troubleshooting:
+
+- **Telegram Group**: [Join Muse Switcher Official Group](https://t.me/+-8ryRmNiBM9hODNh) (Release announcements auto-posted by `@MuseSwitcherBot`)
+- **Bug Reports & Feature Requests**: [GitHub Issues](https://github.com/lucaisgrowing/muse-switcher/issues)
 
 ---
 

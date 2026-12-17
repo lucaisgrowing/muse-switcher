@@ -1025,18 +1025,26 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
 
 const GITHUB_REPO_URL = "https://github.com/lucaisgrowing/muse-switcher";
 const GITHUB_ISSUE_URL = "https://github.com/lucaisgrowing/muse-switcher/issues/new";
+const GITHUB_COMMUNITY_URL_ZH = "https://github.com/lucaisgrowing/muse-switcher/blob/main/README.zh-CN.md#community";
+const GITHUB_COMMUNITY_URL_EN = "https://github.com/lucaisgrowing/muse-switcher#community";
 
 function renderSidebarCommunityBanner(): string {
+  const communityUrl = resolveLang(languagePref) === "en-US" ? GITHUB_COMMUNITY_URL_EN : GITHUB_COMMUNITY_URL_ZH;
   return `
     <div class="gh-dock">
-      <button class="gh-dock-btn star" data-open-url="${GITHUB_REPO_URL}" title="喜欢请在 GitHub 点个 Star">
+      <button class="gh-dock-btn star" data-open-url="${GITHUB_REPO_URL}" title="${bi("喜欢请在 GitHub 点个 Star", "Star on GitHub")}">
         <span class="gh-dock-ico">${ICO.github}</span>
         <span>Star</span>
       </button>
       <span class="gh-dock-sep"></span>
-      <button class="gh-dock-btn issue" data-open-url="${GITHUB_ISSUE_URL}" title="需要更多功能？请提 Issue">
+      <button class="gh-dock-btn issue" data-open-url="${communityUrl}" title="${bi("加入官方交流群（Telegram）", "Join Official Community Group")}">
+        <span class="gh-dock-ico">${ICO.accounts}</span>
+        <span>${bi("交流群", "Group")}</span>
+      </button>
+      <span class="gh-dock-sep"></span>
+      <button class="gh-dock-btn issue" data-open-url="${GITHUB_ISSUE_URL}" title="${bi("需要更多功能？请提 Issue", "Report Bug / Feature Request")}">
         <span class="gh-dock-ico">${ICO.messageCircle}</span>
-        <span>提 Issue</span>
+        <span>${bi("Issue", "Issue")}</span>
       </button>
     </div>
   `;

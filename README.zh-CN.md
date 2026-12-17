@@ -4,6 +4,7 @@
   <a href="./README.md">English</a> | <strong>简体中文</strong> ·
   <a href="https://lucaisgrowing.github.io/muse-switcher/zh.html">项目主页</a> ·
   <a href="https://github.com/lucaisgrowing/muse-switcher/releases/latest">下载安装包 (macOS .dmg / Windows .exe)</a> ·
+  <a href="https://t.me/+-8ryRmNiBM9hODNh">Telegram 官方交流群</a> ·
   <a href="https://lucaisgrowing.github.io/muse-switcher/llms.txt">llms.txt</a>
 </p>
 
@@ -91,6 +92,16 @@ npm run build:win   # 生成 windows/src-tauri/target/release/bundle/nsis/*-setu
 npm run typecheck
 npm test
 ```
+
+---
+
+<a id="community"></a>
+## 官方交流群与社区
+
+欢迎加入官方社区获取新版本第一时间播报、代理/跨端备份排障、Skill 与 Muse Code 玩法交流：
+
+- **Telegram 官方群**：[点击加入 Muse Switcher 官方交流群](https://t.me/+-8ryRmNiBM9hODNh)（`@MuseSwitcherBot` 自动播报新版本并提供 `/download` `/faq` 快捷指令）
+- **问题反馈与功能建议**：[GitHub Issues](https://github.com/lucaisgrowing/muse-switcher/issues)
 
 ---
 
