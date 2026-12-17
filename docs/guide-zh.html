@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>使用文档与排障指南 — Muse Switcher</title>
+  <meta name="description" content="Muse Switcher 官方使用文档：macOS/Windows 安装避坑、多账号独立代理、跨端加密备份、手机互联 Muse Relay、Muse Code 供应商热切与用量统计教程。" />
+  <link rel="icon" type="image/png" href="favicon.png" />
+  <link rel="stylesheet" href="style.css" />
+  <style>
+    .doc-shell { max-width: 1120px; margin: 0 auto; padding: 36px 20px 88px; display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 36px; align-items: start; }
+    .doc-toc { position: sticky; top: 82px; background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 16px; box-shadow: var(--shadow-sm); }
+    .doc-toc-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-sub); margin-bottom: 10px; }
+    .doc-toc a { display: block; padding: 7px 10px; border-radius: 9px; font-size: 13.5px; color: var(--text-sub); font-weight: 550; text-decoration: none; transition: background .14s ease, color .14s ease; }
+    .doc-toc a:hover { background: rgba(13,110,253,.08); color: var(--primary); }
+    .doc-main { min-width: 0; }
+    .doc-hero { margin-bottom: 30px; padding-bottom: 22px; border-bottom: 1px solid var(--border); }
+    .doc-hero h1 { font-size: clamp(26px, 3.6vw, 36px); margin: 0 0 10px; letter-spacing: -0.02em; }
+    .doc-hero p { margin: 0; color: var(--text-sub); font-size: 15px; line-height: 1.65; }
+    .doc-sec { scroll-margin-top: 86px; background: var(--surface); border: 1px solid var(--border); border-radius: 18px; padding: 26px 28px; margin-bottom: 22px; box-shadow: var(--shadow-sm); }
+    .doc-sec h2 { margin: 0 0 12px; font-size: 20px; letter-spacing: -0.01em; }
+    .doc-sec h3 { margin: 18px 0 8px; font-size: 15.5px; }
+    .doc-sec p, .doc-sec li { font-size: 14.5px; color: var(--text-sub); line-height: 1.72; }
+    .doc-sec ul, .doc-sec ol { margin: 8px 0 12px; padding-left: 20px; }
+    .doc-code { background: #0f172a; color: #e2e8f0; border-radius: 12px; padding: 13px 16px; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 13px; overflow-x: auto; line-height: 1.6; margin: 10px 0 14px; }
+    .doc-note { background: rgba(13,110,253,.07); border-left: 3px solid var(--primary); border-radius: 10px; padding: 12px 15px; font-size: 13.5px; color: var(--text); margin: 12px 0; line-height: 1.6; }
+    .doc-table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 13.5px; }
+    .doc-table th, .doc-table td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--border); color: var(--text-sub); }
+    .doc-table th { color: var(--text); font-weight: 650; background: rgba(15,23,42,.025); }
+    @media (max-width: 860px) {
+      .doc-shell { grid-template-columns: 1fr; gap: 20px; padding-top: 24px; }
+      .doc-toc { position: static; display: flex; flex-wrap: wrap; gap: 6px; padding: 12px; }
+      .doc-toc-title { width: 100%; margin-bottom: 2px; }
+      .doc-toc a { padding: 5px 10px; font-size: 12.5px; background: rgba(15,23,42,.04); }
+      .doc-sec { padding: 20px 18px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap nav-inner">
+      <a class="brand" href="zh.html">
+        <svg width="28" height="28" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <rect x="16" y="8" width="40" height="40" rx="10" transform="rotate(6 36 28)" fill="#1d7bff"/>
+          <rect x="8" y="13" width="44" height="44" rx="11" fill="#fffefc" stroke="#cbd5e1" stroke-width="1.5"/>
+          <path d="M16 37 C18.5 32.5,21 27.5,22.5 27.5 C24 27.5,20.5 41.5,21.5 43.5 C23 40.5,28.5 29.5,30.5 29.5 C32 29.5,29 42,30 43.5 C31.5 40.5,36 32,37.5 32 C39 32,36 41.5,37 43 C38 44,41 40.5,43 37.5" stroke="#0058d6" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span>Muse Switcher</span>
+      </a>
+      <nav class="nav-links" aria-label="主导航">
+        <a href="zh.html">首页</a>
+        <a href="guide-zh.html" style="color:var(--primary)">文档</a>
+        <a href="zh.html#community">交流群</a>
+        <a href="sponsor-zh.html">赞助与合作</a>
+        <a class="nav-icon-btn" href="https://t.me/+-8ryRmNiBM9hODNh" target="_blank" rel="noopener" title="Telegram 官方群" aria-label="Telegram"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M21.944 4.107a1.5 1.5 0 0 0-1.622-.224L2.98 11.17a1.35 1.35 0 0 0 .08 2.52l4.18 1.38 1.62 5.06a1.15 1.15 0 0 0 1.88.5l2.44-2.18 4.44 3.26a1.45 1.45 0 0 0 2.28-.86l2.62-15.16a1.5 1.5 0 0 0-.596-1.583ZM9.62 14.37l8.24-6.02-6.56 7.36-.34 3.16-1.34-4.5Z"/></svg></a>
+        <a class="nav-icon-btn" href="https://github.com/lucaisgrowing/muse-switcher" target="_blank" rel="noopener" title="GitHub" aria-label="GitHub"><svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56v-2c-3.2.7-3.87-1.54-3.87-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.78 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.58.24 2.75.12 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.26 5.67.42.36.79 1.07.79 2.16v3.2c0 .31.21.67.8.56A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg></a>
+        <a class="lang-pill" href="guide.html">English</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="doc-shell">
+    <aside class="doc-toc" aria-label="文档目录">
+      <div class="doc-toc-title">文档目录</div>
+      <a href="#install">1. 安装与首次启动避坑</a>
+      <a href="#proxy">2. 多账号隔离与独立代理</a>
+      <a href="#sync">3. 跨端加密备份与同步</a>
+      <a href="#relay">4. 手机互联 (Muse Relay)</a>
+      <a href="#muse-code">5. Muse Code 热切代理</a>
+      <a href="#usage">6. 全景用量统计看板</a>
+      <a href="#groups-skills">7. 群聊、Skill 与插件</a>
+    </aside>
+
+    <main class="doc-main">
+      <div class="doc-hero">
+        <h1>Muse Switcher 使用文档</h1>
+        <p>面向 macOS 14+ 与 Windows 10/11 原生客户端的完整配置手册与常见问题排障指引。如需人工答疑，欢迎加入 <a href="zh.html#community">官方微信 / Telegram 交流群</a>。</p>
+      </div>
+
+      <section class="doc-sec" id="install">
+        <h2>1. 安装与首次启动避坑</h2>
+        <p>前往 <a href="https://github.com/lucaisgrowing/muse-switcher/releases/latest" target="_blank" rel="noopener">GitHub Releases</a>（或中文首页国内网盘镜像）下载对应系统的最新版安装包。</p>
+
+        <h3>macOS（Apple Silicon · macOS 14+）</h3>
+        <p>将 <code>Muse Switcher.app</code> 拖入「应用程序」文件夹。因为个人开源项目未购买商业 Apple Developer 公证，首次打开如提示「已损坏，无法打开」，打开终端执行一行命令解除隔离属性即可：</p>
+        <pre class="doc-code">xattr -cr "/Applications/Muse Switcher.app"</pre>
+
+        <h3>Windows（Windows 10 / 11 x64）</h3>
+        <p>直接双击 <code>Muse-Switcher-x.x.x-Windows-x64-setup.exe</code> 安装。首次运行若弹出 Windows SmartScreen 蓝色提示框，点击<strong>「更多信息」→「仍要运行」</strong>即可正常安装。所有安装包均由 GitHub Actions 官方流水线自动编译并附带 SHA-256 校验值。</p>
+      </section>
+
+      <section class="doc-sec" id="proxy">
+        <h2>2. 多账号隔离与独立代理</h2>
+        <ul>
+          <li><strong>OS 级独立容器</strong>：macOS 每个账号使用独立 <code>WKWebsiteDataStore</code>，Windows 每个账号使用独立 WebView2 UserDataDir，Cookie、IndexedDB 与登录态完全隔离。</li>
+          <li><strong>独立代理支持（含带账密 SOCKS5 / HTTP）</strong>：在账号「配置」里填写代理地址，支持：
+            <pre class="doc-code">http://127.0.0.1:7890
+socks5://127.0.0.1:1080
+socks5://username:password@proxy.example.com:8001</pre>
+          </li>
+          <li><strong>Windows 认证代理回环中继（v1.8.0+）</strong>：针对 Chromium / WebView2 原生不支持带用户名密码的 SOCKS5 代理问题，Windows 端已内置本地回环认证中继，填入住宅代理账密即可直接生效，界面顶部也会自动隐藏代理密码防截图泄露。</li>
+          <li><strong>智能额度路由与续聊</strong>：顶栏点击「最充裕号」一键切到剩余额度最多的账号；当前账号耗尽时点「续聊」，自动提取最近对话上下文带入新账号继续对话。</li>
+        </ul>
+      </section>
+
+      <section class="doc-sec" id="sync">
+        <h2>3. 跨端加密备份与 WebDAV 同步</h2>
+        <p>macOS 与 Windows 之间的账号、Cookie、代理配置、群聊记录、Skill/插件及 Muse Code 供应商配置完全双向互通。</p>
+        <ol>
+          <li>在右上角打开「加密备份与云同步」，输入自定义口令（至少 4 位），点击<strong>「导出加密备份」</strong>生成 <code>.musebackup</code> 文件；</li>
+          <li>备份全程在本地通过 <code>PBKDF2-SHA256</code> + <code>AES-256-GCM</code> 端到端加密，口令绝不上传；</li>
+          <li>在另一台电脑（Mac 或 Win）输入同一口令<strong>「导入并增量合并」</strong>，不会覆盖原有账号；</li>
+          <li>也可配置坚果云、Nextcloud、AList / OpenList 或自家 NAS 的 WebDAV 地址实现一键云端同步。</li>
+        </ol>
+      </section>
+
+      <section class="doc-sec" id="relay">
+        <h2>4. 手机互联（Muse Relay）</h2>
+        <p>无需单独安装安卓/iOS APK，直接通过浏览器扫码并「添加到主屏幕」，即可像原生 App 一样远程切换电脑端全部 Muse 账号、查看真实对话历史、操控群聊与点选工具审批。</p>
+        <table class="doc-table">
+          <thead>
+            <tr><th>连接模式</th><th>适用场景</th><th>配置方式</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><strong>局域网 / Tailscale 直连</strong></td><td>在家或办公室同一 Wi-Fi / Tailscale 内网</td><td>点击右上角手机图标开启服务，手机直接扫码即可</td></tr>
+            <tr><td><strong>4G/5G 端到端加密中继</strong></td><td>出门在外跨网络远程使用</td><td>1 分钟部署免费个人 Cloudflare Worker（见仓库 <code>relay-worker/</code>），256 位 AES-256-GCM 端到端加密</td></tr>
+          </tbody>
+        </table>
+        <div class="doc-note">部署 Cloudflare Worker 时如遇到终端报错，可直接把报错信息粘贴进桌面端 Relay 弹窗内置的「一键排障助手」，自动定位原因并给出修复命令。</div>
+      </section>
+
+      <section class="doc-sec" id="muse-code">
+        <h2>5. Muse Code 供应商热切与本机回环代理（v1.8.0+）</h2>
+        <p>顶栏新增 <strong>「Muse Code」</strong> 主标签页，安全管理本机 <code>~/.config/muse/settings.json</code>（首次修改自动生成 <code>.muse-switcher.bak</code> 备份，保留原有 <code>mcp_servers</code> 等配置，随时一键恢复 Meta 官方默认）。</p>
+        <h3>内置 7 大开箱预设</h3>
+        <ul>
+          <li><strong>本地 Magpie</strong>（<code>http://127.0.0.1:3425/v1</code>，<code>auth: none</code>）</li>
+          <li><strong>OpenRouter</strong>、<strong>Gemini (OpenAI 兼容端点)</strong>、<strong>OpenAI / GPT</strong>、<strong>DeepSeek</strong></li>
+          <li><strong>Claude (兼容网关)</strong>：因 Muse Code 仅支持 OpenAI 兼容协议，默认通过 OpenRouter / Magpie 或兼容中转使用 Claude（不可直连 <code>api.anthropic.com</code>）</li>
+          <li><strong>自定义中转 / 本地网关</strong>（Ollama、CLIProxyAPI 等）</li>
+        </ul>
+        <h3>本机回环热切代理（推荐开启）</h3>
+        <p>开启「本机回环热切代理（<code>127.0.0.1:18421/v1</code>）」后：</p>
+        <ul>
+          <li>明文 API Key <strong>不落盘</strong>写入 <code>settings.json</code>；</li>
+          <li>在客户端点一下切换供应商立即生效，<strong>无需重设终端 <code>META_API_KEY</code> 环境变量</strong>；</li>
+          <li>自动透传流式响应并精准采集每次调用的输入/输出 Token 用量。</li>
+        </ul>
+      </section>
+
+      <section class="doc-sec" id="usage">
+        <h2>6. 全景用量统计看板（v1.8.0+）</h2>
+        <p>顶栏点击 <strong>「用量」</strong> 即可按今日 / 近 7 天 / 近 30 天 / 全部累计查看双轨数据，并支持一键复制 CSV / JSON 报表：</p>
+        <ul>
+          <li><strong>Muse 站内分账号统计</strong>：实测记录每个账号的官方额度百分比增量（<code>+X%</code>）与对话轮次，同时基于中英文权重换算 <code>≈ 估算 Token</code>（注：Meta 网页端仅返回额度百分比，不公开原始推理 Token）。</li>
+          <li><strong>站外 BYOK 用量统计</strong>：按供应商与模型精确汇总 <strong>Muse Code 回环代理</strong> 与 <strong>群聊室外部 API</strong> 的请求数及输入/输出/总 Token。</li>
+        </ul>
+      </section>
+
+      <section class="doc-sec" id="groups-skills">
+        <h2>7. 多账号群聊、Skill 与插件系统</h2>
+        <ul>
+          <li><strong>多账号群聊室</strong>：将多个 Muse 账号与 OpenAI 兼容 API（可从 Muse Code 供应商一键同步）或本地 CLI 拉进同一个群聊，支持 <code>@成员</code> 指定发言、协作接力与共享知识上下文。</li>
+          <li><strong>Skill（<code>SKILL.md</code>）</strong>：支持导入/导出标准 <code>SKILL.md</code> 文件，一键将常用指令模板注入到当前 Muse 对话框或绑定到群聊。</li>
+          <li><strong>内置插件</strong>：包含自动审批（支持「优先允许一次」或「优先总是允许」，严格拦截删除/支付/登出等高危操作）、视觉+听觉待确认提示、对话导出 Markdown 与自定义 CSS/Webhook 插件。</li>
+        </ul>
+      </section>
+    </main>
+  </div>
+
+  <footer>
+    <div class="wrap foot-inner">
+      <span>Muse Switcher · MIT 开源协议 · 官方使用文档</span>
+      <span>
+        <a href="zh.html">返回首页</a> ·
+        <a href="zh.html#community">官方交流群</a> ·
+        <a href="sponsor-zh.html">赞助与商务合作</a> ·
+        <a href="guide.html">English Docs</a>
+      </span>
+    </div>
+  </footer>
+
+  <!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "7cae2c7281cc42acb8471baa6d31c8e0"}'></script><!-- End Cloudflare Web Analytics -->
+</body>
+</html>

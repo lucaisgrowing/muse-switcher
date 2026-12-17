@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Documentation &amp; Setup Guide — Muse Switcher</title>
+  <meta name="description" content="Official Muse Switcher documentation: macOS/Windows install tips, per-account authenticated proxies, encrypted sync, Muse Relay mobile pairing, Muse Code loopback proxy, and usage analytics." />
+  <link rel="icon" type="image/png" href="favicon.png" />
+  <link rel="stylesheet" href="style.css" />
+  <style>
+    .doc-shell { max-width: 1120px; margin: 0 auto; padding: 36px 20px 88px; display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 36px; align-items: start; }
+    .doc-toc { position: sticky; top: 82px; background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 16px; box-shadow: var(--shadow-sm); }
+    .doc-toc-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-sub); margin-bottom: 10px; }
+    .doc-toc a { display: block; padding: 7px 10px; border-radius: 9px; font-size: 13.5px; color: var(--text-sub); font-weight: 550; text-decoration: none; transition: background .14s ease, color .14s ease; }
+    .doc-toc a:hover { background: rgba(13,110,253,.08); color: var(--primary); }
+    .doc-main { min-width: 0; }
+    .doc-hero { margin-bottom: 30px; padding-bottom: 22px; border-bottom: 1px solid var(--border); }
+    .doc-hero h1 { font-size: clamp(26px, 3.6vw, 36px); margin: 0 0 10px; letter-spacing: -0.02em; }
+    .doc-hero p { margin: 0; color: var(--text-sub); font-size: 15px; line-height: 1.65; }
+    .doc-sec { scroll-margin-top: 86px; background: var(--surface); border: 1px solid var(--border); border-radius: 18px; padding: 26px 28px; margin-bottom: 22px; box-shadow: var(--shadow-sm); }
+    .doc-sec h2 { margin: 0 0 12px; font-size: 20px; letter-spacing: -0.01em; }
+    .doc-sec h3 { margin: 18px 0 8px; font-size: 15.5px; }
+    .doc-sec p, .doc-sec li { font-size: 14.5px; color: var(--text-sub); line-height: 1.72; }
+    .doc-sec ul, .doc-sec ol { margin: 8px 0 12px; padding-left: 20px; }
+    .doc-code { background: #0f172a; color: #e2e8f0; border-radius: 12px; padding: 13px 16px; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 13px; overflow-x: auto; line-height: 1.6; margin: 10px 0 14px; }
+    .doc-note { background: rgba(13,110,253,.07); border-left: 3px solid var(--primary); border-radius: 10px; padding: 12px 15px; font-size: 13.5px; color: var(--text); margin: 12px 0; line-height: 1.6; }
+    .doc-table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 13.5px; }
+    .doc-table th, .doc-table td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--border); color: var(--text-sub); }
+    .doc-table th { color: var(--text); font-weight: 650; background: rgba(15,23,42,.025); }
+    @media (max-width: 860px) {
+      .doc-shell { grid-template-columns: 1fr; gap: 20px; padding-top: 24px; }
+      .doc-toc { position: static; display: flex; flex-wrap: wrap; gap: 6px; padding: 12px; }
+      .doc-toc-title { width: 100%; margin-bottom: 2px; }
+      .doc-toc a { padding: 5px 10px; font-size: 12.5px; background: rgba(15,23,42,.04); }
+      .doc-sec { padding: 20px 18px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap nav-inner">
+      <a class="brand" href="index.html">
+        <svg width="28" height="28" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <rect x="16" y="8" width="40" height="40" rx="10" transform="rotate(6 36 28)" fill="#1d7bff"/>
+          <rect x="8" y="13" width="44" height="44" rx="11" fill="#fffefc" stroke="#cbd5e1" stroke-width="1.5"/>
+          <path d="M16 37 C18.5 32.5,21 27.5,22.5 27.5 C24 27.5,20.5 41.5,21.5 43.5 C23 40.5,28.5 29.5,30.5 29.5 C32 29.5,29 42,30 43.5 C31.5 40.5,36 32,37.5 32 C39 32,36 41.5,37 43 C38 44,41 40.5,43 37.5" stroke="#0058d6" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span>Muse Switcher</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="index.html">Home</a>
+        <a href="guide.html" style="color:var(--primary)">Docs</a>
+        <a href="sponsor.html">Sponsor</a>
+        <a class="nav-icon-btn" href="https://t.me/+-8ryRmNiBM9hODNh" target="_blank" rel="noopener" title="Telegram Group" aria-label="Telegram"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M21.944 4.107a1.5 1.5 0 0 0-1.622-.224L2.98 11.17a1.35 1.35 0 0 0 .08 2.52l4.18 1.38 1.62 5.06a1.15 1.15 0 0 0 1.88.5l2.44-2.18 4.44 3.26a1.45 1.45 0 0 0 2.28-.86l2.62-15.16a1.5 1.5 0 0 0-.596-1.583ZM9.62 14.37l8.24-6.02-6.56 7.36-.34 3.16-1.34-4.5Z"/></svg></a>
+        <a class="nav-icon-btn" href="https://github.com/lucaisgrowing/muse-switcher" target="_blank" rel="noopener" title="GitHub" aria-label="GitHub"><svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56v-2c-3.2.7-3.87-1.54-3.87-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.78 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.58.24 2.75.12 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.26 5.67.42.36.79 1.07.79 2.16v3.2c0 .31.21.67.8.56A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg></a>
+        <a class="lang-pill" href="guide-zh.html">简体中文</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="doc-shell">
+    <aside class="doc-toc" aria-label="Table of Contents">
+      <div class="doc-toc-title">Contents</div>
+      <a href="#install">1. Install &amp; First Launch</a>
+      <a href="#proxy">2. Containers &amp; Proxies</a>
+      <a href="#sync">3. Encrypted Backup &amp; Sync</a>
+      <a href="#relay">4. Mobile Companion (Relay)</a>
+      <a href="#muse-code">5. Muse Code Hot-Switch Proxy</a>
+      <a href="#usage">6. Usage &amp; Token Analytics</a>
+      <a href="#groups-skills">7. Group Chat, Skills &amp; Plugins</a>
+    </aside>
+
+    <main class="doc-main">
+      <div class="doc-hero">
+        <h1>Muse Switcher Documentation</h1>
+        <p>Setup guide and troubleshooting handbook for macOS 14+ and Windows 10/11 native clients. Join our <a href="https://t.me/+-8ryRmNiBM9hODNh" target="_blank" rel="noopener">Official Telegram Group</a> for community support.</p>
+      </div>
+
+      <section class="doc-sec" id="install">
+        <h2>1. Install &amp; First Launch</h2>
+        <p>Download the latest installer from <a href="https://github.com/lucaisgrowing/muse-switcher/releases/latest" target="_blank" rel="noopener">GitHub Releases</a>.</p>
+
+        <h3>macOS (Apple Silicon · macOS 14+)</h3>
+        <p>Drag <code>Muse Switcher.app</code> into <code>/Applications</code>. Because this open-source app is not Apple-notarized, if macOS reports the app is damaged on first launch, clear the quarantine attribute in Terminal:</p>
+        <pre class="doc-code">xattr -cr "/Applications/Muse Switcher.app"</pre>
+
+        <h3>Windows (Windows 10 / 11 x64)</h3>
+        <p>Run <code>Muse-Switcher-x.x.x-Windows-x64-setup.exe</code>. If SmartScreen shows a warning for an unsigned open-source installer, click <strong>More info → Run anyway</strong>. Every Windows installer is built publicly via GitHub Actions with verifiable SHA-256 checksums.</p>
+      </section>
+
+      <section class="doc-sec" id="proxy">
+        <h2>2. Account Isolation &amp; Per-Account Proxies</h2>
+        <ul>
+          <li><strong>OS-Level Containers</strong>: Each account runs in an isolated <code>WKWebsiteDataStore</code> (macOS) or WebView2 user data directory (Windows).</li>
+          <li><strong>Authenticated Proxies (SOCKS5 / HTTP)</strong>: Configure per-account proxies in account settings:
+            <pre class="doc-code">http://127.0.0.1:7890
+socks5://127.0.0.1:1080
+socks5://username:password@proxy.example.com:8001</pre>
+          </li>
+          <li><strong>Windows Loopback Auth Relay (v1.8.0+)</strong>: Since Chromium/WebView2 cannot authenticate SOCKS5 proxies natively, Windows automatically spawns a local loopback auth relay per authenticated proxy and masks credentials in the UI.</li>
+          <li><strong>Best Quota &amp; Context Handoff</strong>: Jump to the account with the highest remaining quota in one click, or use <em>Continue</em> to carry conversation context to a fresh account.</li>
+        </ul>
+      </section>
+
+      <section class="doc-sec" id="sync">
+        <h2>3. Encrypted Backup &amp; WebDAV Sync</h2>
+        <p>Accounts, cookies, proxies, group chats, skills/plugins, and Muse Code providers sync losslessly between macOS and Windows.</p>
+        <ol>
+          <li>Open <strong>Sync &amp; Backup</strong>, enter a passphrase (4+ characters), and export an encrypted <code>.musebackup</code> archive;</li>
+          <li>Encryption happens strictly locally using <code>PBKDF2-SHA256</code> + <code>AES-256-GCM</code>;</li>
+          <li>Import on another Mac or Windows PC for incremental merge without overwriting local accounts;</li>
+          <li>Optionally configure any standard WebDAV server (Nextcloud, NAS, etc.) for 1-click cloud sync.</li>
+        </ol>
+      </section>
+
+      <section class="doc-sec" id="relay">
+        <h2>4. Mobile Companion (Muse Relay)</h2>
+        <p>Control every desktop Muse account from your iPhone or Android browser via a full-screen PWA (Add to Home Screen) — no separate APK required.</p>
+        <table class="doc-table">
+          <thead>
+            <tr><th>Mode</th><th>Best For</th><th>Setup</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><strong>LAN / Tailscale Direct</strong></td><td>Home / office Wi-Fi or Tailscale</td><td>Click the phone icon in the desktop topbar and scan the offline QR code</td></tr>
+            <tr><td><strong>4G/5G E2EE Relay</strong></td><td>Remote access anywhere</td><td>Deploy your own free Cloudflare Worker from <code>relay-worker/</code> (256-bit AES-256-GCM E2EE)</td></tr>
+          </tbody>
+        </table>
+        <div class="doc-note">Built-in 3-step self-check and CLI error troubleshooter verify your Cloudflare Worker URL and diagnose deployment errors automatically.</div>
+      </section>
+
+      <section class="doc-sec" id="muse-code">
+        <h2>5. Muse Code Provider Switcher &amp; Loopback Proxy (v1.8.0+)</h2>
+        <p>Manage <code>~/.config/muse/settings.json</code> safely from the <strong>Muse Code</strong> topbar tab. Existing keys such as <code>mcp_servers</code> are preserved and an automatic <code>.muse-switcher.bak</code> backup is created before first edit.</p>
+        <h3>Built-in Presets</h3>
+        <ul>
+          <li><strong>Local Magpie</strong> (<code>http://127.0.0.1:3425/v1</code>, <code>auth: none</code>)</li>
+          <li><strong>OpenRouter</strong>, <strong>Gemini (OpenAI-Compat)</strong>, <strong>OpenAI / GPT</strong>, <strong>DeepSeek</strong></li>
+          <li><strong>Claude (Compat Gateway)</strong>: Muse Code requires OpenAI-compatible endpoints, so Claude routes via OpenRouter, local Magpie, or a compatible relay (direct <code>api.anthropic.com</code> is unsupported)</li>
+          <li><strong>Custom Relay / Local</strong> (Ollama, CLIProxyAPI, etc.)</li>
+        </ul>
+        <h3>Loopback Hot-Switch Proxy</h3>
+        <p>With the loopback proxy enabled (<code>http://127.0.0.1:18421/v1</code>):</p>
+        <ul>
+          <li>Plaintext API keys are <strong>never written</strong> to <code>settings.json</code>;</li>
+          <li>Switch providers live without restarting terminals or exporting <code>META_API_KEY</code>;</li>
+          <li>Streams responses with zero added buffering while capturing exact token usage.</li>
+        </ul>
+      </section>
+
+      <section class="doc-sec" id="usage">
+        <h2>6. Usage &amp; Token Analytics (v1.8.0+)</h2>
+        <p>Open the <strong>Usage</strong> tab to filter by Today / 7 Days / 30 Days / All Time and copy CSV or JSON reports:</p>
+        <ul>
+          <li><strong>Muse Per-Account Usage</strong>: Tracks measured official quota % deltas (<code>+X%</code>), conversation turns, and text-based estimated tokens (<code>≈</code>, as Meta web does not expose raw inference token counts).</li>
+          <li><strong>External BYOK Usage</strong>: Aggregates exact (or fallback-estimated) input/output/total tokens per provider &amp; model across both <strong>Muse Code</strong> and <strong>Group Chat</strong> APIs.</li>
+        </ul>
+      </section>
+
+      <section class="doc-sec" id="groups-skills">
+        <h2>7. Group Chat, Skills &amp; Plugins</h2>
+        <ul>
+          <li><strong>Multi-Account Group Chat</strong>: Combine multiple Muse accounts, OpenAI-compatible APIs (1-click sync from Muse Code providers), and local CLI tools in one collaborative room with <code>@mentions</code> and shared context.</li>
+          <li><strong>Skills (<code>SKILL.md</code>)</strong>: Import, manage, and inject reusable Markdown skill prompts into any Muse tab or group chat.</li>
+          <li><strong>Built-in Plugins</strong>: Auto-approval (prefer "Allow once" or "Always allow", always blocking destructive/payment/logout prompts), audio+visual attention alerts, Markdown conversation export, and custom CSS/Webhook plugins.</li>
+        </ul>
+      </section>
+    </main>
+  </div>
+
+  <footer>
+    <div class="wrap foot-inner">
+      <span>Muse Switcher · MIT License · Official Documentation</span>
+      <span>
+        <a href="index.html">Home</a> ·
+        <a href="https://t.me/+-8ryRmNiBM9hODNh" target="_blank" rel="noopener">Telegram Group</a> ·
+        <a href="sponsor.html">Sponsor &amp; Media Kit</a> ·
+        <a href="guide-zh.html">中文文档</a>
+      </span>
+    </div>
+  </footer>
+
+  <!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "7cae2c7281cc42acb8471baa6d31c8e0"}'></script><!-- End Cloudflare Web Analytics -->
+</body>
+</html>

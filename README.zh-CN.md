@@ -3,6 +3,7 @@
 <p align="left">
   <a href="./README.md">English</a> | <strong>简体中文</strong> ·
   <a href="https://lucaisgrowing.github.io/muse-switcher/zh.html">项目主页</a> ·
+  <a href="https://lucaisgrowing.github.io/muse-switcher/guide-zh.html">使用文档</a> ·
   <a href="https://github.com/lucaisgrowing/muse-switcher/releases/latest">下载安装包 (macOS .dmg / Windows .exe)</a> ·
   <a href="https://t.me/+-8ryRmNiBM9hODNh">Telegram 官方交流群</a> ·
   <a href="https://lucaisgrowing.github.io/muse-switcher/llms.txt">llms.txt</a>
