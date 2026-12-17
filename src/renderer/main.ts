@@ -509,6 +509,15 @@ function maybeAutoPromptUpdate(snap: ManagerSnapshot | null): void {
   void openModal({ kind: "update" });
 }
 
+function maskProxyUrl(raw: string): string {
+  try {
+    const u = new URL(raw);
+    return `${u.protocol}//${u.hostname}${u.port ? ":" + u.port : ""}`;
+  } catch {
+    return "独立代理";
+  }
+}
+
 function esc(s: unknown): string {
   return String(s ?? "")
     .replace(/&/g, "&amp;")
@@ -965,7 +974,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
 
       <div class="acc-meta-row">
         ${acc.authState !== "logged_out" ? `<span class="badge ${expiry.tone}">${esc(expiry.text)}</span>` : `<span class="badge danger">未登录</span>`}
-        ${acc.proxyUrl ? `<span class="badge muted" title="${esc(acc.proxyUrl)}">独立代理</span>` : ""}
+        ${acc.proxyUrl ? `<span class="badge muted" title="${esc(maskProxyUrl(acc.proxyUrl))}">独立代理</span>` : ""}
         ${botState === "working" ? `<span class="badge">工作中</span>` : botState === "needs_auth" ? `<span class="badge warn">待授权</span>` : isWarm ? `<span class="badge ok">在线</span>` : ""}
         ${isSyncing ? `<span class="badge muted">同步中</span>` : ""}
         ${(acc.tags || []).map((t) => `<span class="acc-tag-pill">${esc(t)}</span>`).join("")}
@@ -1288,7 +1297,7 @@ function renderAccountsStage(): string {
           ${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" draggable="false" />` : esc(initial)}
         </div>
         <span class="subbar-title">${esc(acc.alias)}</span>
-        ${acc.proxyUrl ? `<span class="badge muted">${esc(acc.proxyUrl)}</span>` : ""}
+        ${acc.proxyUrl ? `<span class="badge muted">${esc(maskProxyUrl(acc.proxyUrl))}</span>` : ""}
         <div class="spacer"></div>
         ${
           hasMultipleAccounts

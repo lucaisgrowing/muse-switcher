@@ -21,6 +21,7 @@ use crate::models::{
   WebDavConfig,
 };
 use crate::muse_scripts;
+use crate::proxy_relay::{parse_authenticated_upstream, ProxyRelay};
 use crate::updater::{download_and_launch_windows_installer, fetch_latest_github_release};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -80,6 +81,7 @@ struct InnerState {
   downloads: Vec<DownloadItemRecord>,
   pending_dl_by_url: HashMap<String, VecDeque<(String, PathBuf)>>,
   relay_state: RelayState,
+  proxy_relays: HashMap<String, ProxyRelay>,
 }
 
 pub struct AppManager {
@@ -135,6 +137,7 @@ impl AppManager {
         downloads: Vec::new(),
         pending_dl_by_url: HashMap::new(),
         relay_state: RelayState::idle(17420),
+        proxy_relays: HashMap::new(),
       }),
     }
   }
@@ -580,8 +583,49 @@ impl AppManager {
       builder = builder.initialization_script(&muse_scripts::timezone_override_js(tz));
     }
     if let Some(px) = acc.proxy_url.as_deref().filter(|s| !s.trim().is_empty()) {
-      if let Ok(parsed_px) = Url::parse(px) {
-        builder = builder.proxy_url(parsed_px);
+      // Authenticated SOCKS5/HTTP proxies cannot be used by WebView2
+      // directly; route them through a loopback no-auth relay that
+      // performs upstream authentication (see proxy_relay.rs).
+      let effective = match parse_authenticated_upstream(px) {
+        Some(upstream) => {
+          let key = px.trim().to_string();
+          // Reuse the account's relay port across proxy changes:
+          // swapping the upstream in place keeps the WebView2 proxy
+          // URL identical, so the saved change applies on webview
+          // recreate without restarting the app.
+          let existing = {
+            let mut st = self.inner.lock().await;
+            match st.proxy_relays.get_mut(&acc.id) {
+              Some(relay) => {
+                if relay.key != key {
+                  relay.swap_upstream(upstream.clone(), key.clone());
+                }
+                Some(relay.port)
+              }
+              None => None,
+            }
+          };
+          match existing {
+            Some(port) => Some(format!("socks5://127.0.0.1:{port}")),
+            None => match ProxyRelay::start(upstream, key).await {
+              Ok(relay) => {
+                let port = relay.port;
+                let mut st = self.inner.lock().await;
+                if let Some(old) = st.proxy_relays.insert(acc.id.clone(), relay) {
+                  old.stop();
+                }
+                Some(format!("socks5://127.0.0.1:{port}"))
+              }
+              Err(_) => None,
+            },
+          }
+        }
+        None => Some(px.trim().to_string()),
+      };
+      if let Some(eff) = effective {
+        if let Ok(parsed_px) = Url::parse(&eff) {
+          builder = builder.proxy_url(parsed_px);
+        }
       }
     }
 
@@ -1493,6 +1537,9 @@ impl AppManager {
           }
           st.account_errors.remove(&id);
           st.account_bot_states.remove(&id);
+          if let Some(relay) = st.proxy_relays.remove(&id) {
+            relay.stop();
+          }
           st.notice = Some("已删除账号及其隔离数据目录".into());
           st.user_data_dir.join("profiles").join(&id)
         };
