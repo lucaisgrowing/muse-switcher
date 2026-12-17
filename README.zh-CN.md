@@ -100,8 +100,13 @@ npm test
 
 欢迎加入官方社区获取新版本第一时间播报、代理/跨端备份排障、Skill 与 Muse Code 玩法交流：
 
-- **Telegram 官方群**：[点击加入 Muse Switcher 官方交流群](https://t.me/+-8ryRmNiBM9hODNh)（`@MuseSwitcherBot` 自动播报新版本并提供 `/download` `/faq` 快捷指令）
+- **Telegram 官方群（永久入口）**：[点击加入 Muse Switcher 官方交流群](https://t.me/+-8ryRmNiBM9hODNh)（`@MuseSwitcherBot` 自动播报新版本并提供 `/download` `/faq` 快捷指令）
+- **微信交流群（国内用户推荐）**：微信扫描下方二维码直接进群（如遇二维码过期，可先加 Telegram 群或在 Issues 留言更新）
 - **问题反馈与功能建议**：[GitHub Issues](https://github.com/lucaisgrowing/muse-switcher/issues)
+
+<p align="left">
+  <img src="./docs/assets/wechat-group-qr.png" alt="MuseSwitcher 微信交流群二维码" width="210" />
+</p>
 
 ---
 
