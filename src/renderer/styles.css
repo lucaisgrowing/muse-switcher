@@ -1425,21 +1425,6 @@ html, body, #app {
   color: var(--danger);
 }
 
-.compact-hover-ops {
-  display: none;
-  align-items: center;
-  gap: 1px;
-  flex-shrink: 0;
-}
-
-.acc-card.compact:hover .compact-hover-ops {
-  display: flex;
-}
-
-.acc-card.compact:hover .kbd {
-  display: none;
-}
-
 .acc-main {
   flex: 1;
   min-width: 0;

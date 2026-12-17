@@ -975,12 +975,6 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
             }
             ${tagPills}
           </div>
-          <div class="compact-hover-ops" data-stop-prop="1">
-            <button class="icon-op ${splitSecondaryAccountId === acc.id ? "active" : ""}" data-split-open="${esc(acc.id)}" title="${bi("在右侧分屏打开", "Open in Split View")}">${ICO.columns}</button>
-            <button class="icon-op ${acc.pinned ? "active" : ""}" data-pin-account="${esc(acc.id)}" title="${acc.pinned ? "取消置顶" : "置顶账号"}">${ICO.pin}</button>
-            <button class="icon-op" data-edit-account="${esc(acc.id)}" title="配置账号">${ICO.sliders}</button>
-            <button class="icon-op danger" data-delete-account="${esc(acc.id)}" title="删除账号">${ICO.trash}</button>
-          </div>
         </div>
       </div>
     `;
