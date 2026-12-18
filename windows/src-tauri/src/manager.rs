@@ -3373,7 +3373,7 @@ impl AppManager {
     cands.first().map(|(a, _)| a.id.clone())
   }
 
-  async fn build_backup_payload(&self, app: &AppHandle) -> BackupPayload {
+  async fn build_backup_payload(self: &Arc<Self>, app: &AppHandle) -> BackupPayload {
     let accounts = {
       let st = self.inner.lock().await;
       st.store.accounts.clone()
@@ -3407,7 +3407,7 @@ impl AppManager {
     }
   }
 
-  async fn merge_backup_payload(&self, app: &AppHandle, payload: BackupPayload) -> SyncImportSummary {
+  async fn merge_backup_payload(self: &Arc<Self>, app: &AppHandle, payload: BackupPayload) -> SyncImportSummary {
     let mut s = SyncImportSummary {
       added_accounts: 0,
       updated_accounts: 0,
