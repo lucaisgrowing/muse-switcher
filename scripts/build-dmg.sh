@@ -87,3 +87,9 @@ MOUNT_DIR=""
 rm -f "$OUT_DMG"
 hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -o "$OUT_DMG" >/dev/null
 echo "Built branded DMG: $OUT_DMG ($(du -sh "$OUT_DMG" | awk '{print $1}'))"
+
+# Also build macOS .zip bundle required by in-app auto-updater
+OUT_ZIP="$(dirname "$OUT_DMG")/Muse-Switcher-${VER}-macOS-${ARCH}.zip"
+rm -f "$OUT_ZIP"
+ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "$OUT_ZIP"
+echo "Built updater ZIP: $OUT_ZIP ($(du -sh "$OUT_ZIP" | awk '{print $1}'))"
