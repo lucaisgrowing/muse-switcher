@@ -3625,6 +3625,15 @@ code {
   align-items: center;
   gap: 6px;
 }
+.btn.danger-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--danger);
+}
+.btn.danger-ghost:hover {
+  background: var(--danger-soft);
+  border-color: rgba(220, 38, 38, 0.28);
+}
 .rv-tags {
   display: inline-flex;
   gap: 4px;

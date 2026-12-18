@@ -1795,10 +1795,10 @@ function renderGroupStage(): string {
             const bodyHtml =
               msg.role === "assistant"
                 ? msg.content
-                  ? `<div class="msg-body rich">${renderGroupRichMarkdown(msg.content, darkNow)}</div>`
+                  ? `<div class="msg-body rich" data-no-i18n="1">${renderGroupRichMarkdown(msg.content, darkNow)}</div>`
                   : `<div class="msg-body">${esc(msg.status === "streaming" ? bi("正在等待回复…", "Waiting for reply…") : msg.status === "stopped" ? bi("已手动停止生成", "Generation stopped") : "")}</div>`
                 : msg.content
-                  ? `<div class="msg-body">${esc(msg.content)}</div>`
+                  ? `<div class="msg-body" data-no-i18n="1">${esc(msg.content)}</div>`
                   : "";
             return `
               <div class="msg-card ${msg.role}">
@@ -2994,7 +2994,7 @@ function renderSyncStage(): string {
                 </label>
                 <span class="hint-text">${bi("每日触发时间：", "Run daily after:")}</span>
                 <select id="rv-daily-hour" class="input" style="width:110px">${hourOpts}</select>
-                ${rv.lastDailyBackupDate ? `<span class="badge muted">${bi(`已备 ${rv.lastDailyBackupDate}`, `Done ${rv.lastDailyBackupDate}`)}</span>` : ""}
+                ${rv.lastDailyBackupDate ? `<span class="badge muted">${bi(`已备 ${esc(rv.lastDailyBackupDate)}`, `Done ${esc(rv.lastDailyBackupDate)}`)}</span>` : ""}
               </div>
 
               ${
@@ -3011,7 +3011,7 @@ function renderSyncStage(): string {
                           <button class="btn sm" id="btn-rv-backup-one">${ICO.upload} ${bi("仅备份此号", "Backup This")}</button>
                         </div>
                       </div>
-                      <textarea id="rv-soul-text" class="input rv-textarea" rows="5" placeholder="${bi("# Soul\\n- 擅长领域：全栈审计 / 架构设计\\n- 输出风格：先给结论再给步骤\\n- 长期偏好：...", "# Soul\\n- Role & strengths\\n- Preferred tone & constraints")}">${esc(activeSoulText)}</textarea>
+                      <textarea id="rv-soul-text" class="input rv-textarea" rows="5" data-no-i18n="1" placeholder="${bi("# Soul&#10;- 擅长领域：全栈审计 / 架构设计&#10;- 输出风格：先给结论再给步骤&#10;- 长期偏好：...", "# Soul&#10;- Role &amp; strengths&#10;- Preferred tone &amp; constraints")}">${esc(activeSoulText)}</textarea>
                     </div>
                   `
               }
@@ -3059,9 +3059,9 @@ function renderSyncStage(): string {
                           return `
                             <div class="rv-row">
                               <div class="rv-row-main">
-                                <strong>${esc(readerName)}</strong>
+                                <strong data-no-i18n="1">${esc(readerName)}</strong>
                                 <span class="rv-arrow">←</span>
-                                <span>${esc(sourceName)}</span>
+                                <span data-no-i18n="1">${esc(sourceName)}</span>
                                 <span class="rv-tags">${tags.map((tg) => `<span class="badge muted">${tg}</span>`).join("")}</span>
                               </div>
                               <div class="rv-row-ops">
@@ -3144,7 +3144,7 @@ function renderSyncStage(): string {
                               <div class="rv-row">
                                 <div class="rv-row-main">
                                   <span class="rv-step-num">#${idx + 1}</span>
-                                  <strong>${esc(acc.alias)}</strong>
+                                  <strong data-no-i18n="1">${esc(acc.alias)}</strong>
                                   <span class="badge ${badgeCls}">${badgeTxt}</span>
                                 </div>
                                 <div class="rv-row-ops">
@@ -3186,7 +3186,7 @@ function renderSyncStage(): string {
                     : (rvStatus?.pendingTasks || [])
                         .map(
                           (task) => `
-                            <div class="rv-pending-item">
+                            <div class="rv-pending-item" data-no-i18n="1">
                               <div><strong>${esc(task.title)}</strong> <span class="badge muted">${esc(task.sourceAccountAlias)}</span></div>
                               <div class="hint-text">${esc(task.preview || task.fileName)}</div>
                             </div>
@@ -5206,6 +5206,10 @@ function bindEvents(): void {
   document.querySelectorAll<HTMLElement>("[data-nav]").forEach((el) => {
     el.onclick = () => {
       const sec = el.dataset.nav as AppSection;
+      if (sec !== "sync") {
+        relayVaultDraftDirty = false;
+        relayVaultDraft = null;
+      }
       void runAction(() => api.setSection(sec));
     };
   });
@@ -6392,61 +6396,91 @@ function bindEvents(): void {
     btn.addEventListener("click", () => {
       const next = btn.dataset.syncSubtab as "backup" | "relay_vault";
       if (next && next !== syncSubTab) {
+        if (next === "backup") {
+          relayVaultDraftDirty = false;
+          relayVaultDraft = null;
+        }
         syncSubTab = next;
         render();
       }
     });
   });
 
-  const syncVaultDraftFromDom = (): RelayVaultConfig => {
+  const syncVaultDraftFromDom = (forPersist = false): RelayVaultConfig => {
     const cur = getEffectiveRelayVaultConfig();
     const enabledEl = document.getElementById("rv-enabled") as HTMLInputElement | null;
     if (enabledEl) cur.enabled = enabledEl.checked;
     const localEl = document.getElementById("rv-local-path") as HTMLInputElement | null;
-    if (localEl) cur.localFolderPath = localEl.value.trim();
+    if (localEl) cur.localFolderPath = forPersist ? localEl.value.trim() : localEl.value;
     const wdEl = document.getElementById("rv-webdav-subdir") as HTMLInputElement | null;
-    if (wdEl) cur.webdavSubdir = wdEl.value.trim() || "Muse-Relay-Vault";
+    if (wdEl) cur.webdavSubdir = forPersist ? (wdEl.value.trim() || "Muse-Relay-Vault") : wdEl.value;
     const gdNameEl = document.getElementById("rv-gd-name") as HTMLInputElement | null;
-    if (gdNameEl) cur.googleDriveFolderName = gdNameEl.value.trim() || "Muse-Relay-Vault";
+    if (gdNameEl) cur.googleDriveFolderName = forPersist ? (gdNameEl.value.trim() || "Muse-Relay-Vault") : gdNameEl.value;
     const gdIdEl = document.getElementById("rv-gd-id") as HTMLInputElement | null;
-    if (gdIdEl) cur.googleDriveFolderId = gdIdEl.value.trim();
+    if (gdIdEl) cur.googleDriveFolderId = forPersist ? gdIdEl.value.trim() : gdIdEl.value;
     const gdTokEl = document.getElementById("rv-gd-token") as HTMLInputElement | null;
-    if (gdTokEl) cur.googleDriveAccessToken = gdTokEl.value.trim();
+    if (gdTokEl) cur.googleDriveAccessToken = forPersist ? gdTokEl.value.trim() : gdTokEl.value;
     const dailyEnEl = document.getElementById("rv-daily-enabled") as HTMLInputElement | null;
     if (dailyEnEl) cur.dailyBackupEnabled = dailyEnEl.checked;
     const dailyHourEl = document.getElementById("rv-daily-hour") as HTMLSelectElement | null;
-    if (dailyHourEl) cur.dailyBackupHour = Number(dailyHourEl.value) || 0;
+    if (dailyHourEl) {
+      const n = Number(dailyHourEl.value);
+      cur.dailyBackupHour = Number.isFinite(n) ? Math.max(0, Math.min(23, Math.trunc(n))) : 23;
+    }
     const autoRelEl = document.getElementById("rv-auto-relay") as HTMLInputElement | null;
     if (autoRelEl) cur.autoRelayEnabled = autoRelEl.checked;
     const thrEl = document.getElementById("rv-threshold") as HTMLSelectElement | null;
-    if (thrEl) cur.relayThresholdRemainingPct = Number(thrEl.value) || 0;
+    if (thrEl) {
+      const n = Number(thrEl.value);
+      cur.relayThresholdRemainingPct = Number.isFinite(n) ? Math.max(0, Math.min(50, Math.trunc(n))) : 5;
+    }
     const scanEl = document.getElementById("rv-scan-interval") as HTMLSelectElement | null;
-    if (scanEl) cur.emergencyScanIntervalMins = Number(scanEl.value) || 60;
+    if (scanEl) {
+      const n = Number(scanEl.value);
+      cur.emergencyScanIntervalMins = Number.isFinite(n) ? Math.max(5, Math.min(240, Math.trunc(n))) : 60;
+    }
     const soulEl = document.getElementById("rv-soul-text") as HTMLTextAreaElement | null;
     if (soulEl && relayVaultSoulAccountId) {
       const idx = cur.accountProfiles.findIndex((p) => p.accountId === relayVaultSoulAccountId);
       if (idx >= 0) cur.accountProfiles[idx].soulMd = soulEl.value;
       else cur.accountProfiles.push({ accountId: relayVaultSoulAccountId, soulMd: soulEl.value, lastBackupAtMs: null });
     }
+    if (forPersist && snapshot?.settings.relayVault) {
+      const srv = snapshot.settings.relayVault;
+      cur.lastDailyBackupDate = srv.lastDailyBackupDate || "";
+      const srvTs = new Map((srv.accountProfiles || []).map((p) => [p.accountId, p.lastBackupAtMs]));
+      for (const p of cur.accountProfiles) {
+        const sTs = srvTs.get(p.accountId);
+        if (typeof sTs === "number") {
+          p.lastBackupAtMs = Math.max(sTs, p.lastBackupAtMs || 0);
+        }
+      }
+    }
     relayVaultDraft = cur;
     relayVaultDraftDirty = true;
     return cur;
   };
 
-  const persistVaultDraft = async (msg?: string) => {
-    const cfg = syncVaultDraftFromDom();
-    await runAction(async () => {
+  const persistVaultDraft = async (cfgToSave?: RelayVaultConfig, msg?: string) => {
+    const cfg = cfgToSave ?? syncVaultDraftFromDom(true);
+    const res = await runAction(async () => {
       snapshot = await api.saveRelayVaultConfig(cfg);
       relayVaultDraftDirty = false;
       relayVaultDraft = null;
       if (msg) showToast(msg);
       render();
+      return true;
     });
+    if (!res) {
+      relayVaultDraftDirty = false;
+      relayVaultDraft = null;
+      render();
+    }
   };
 
   document.querySelectorAll<HTMLElement>("[data-rv-mode]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const cur = syncVaultDraftFromDom();
+      const cur = syncVaultDraftFromDom(false);
       const mode = btn.dataset.rvMode as RelayVaultStorageMode;
       if (mode) {
         cur.storageMode = mode;
@@ -6465,12 +6499,12 @@ function bindEvents(): void {
 
   ["rv-local-path", "rv-webdav-subdir", "rv-gd-name", "rv-gd-id", "rv-gd-token", "rv-soul-text"].forEach((id) => {
     document.getElementById(id)?.addEventListener("input", () => {
-      syncVaultDraftFromDom();
+      syncVaultDraftFromDom(false);
     });
   });
 
   document.getElementById("rv-soul-account")?.addEventListener("change", (e) => {
-    syncVaultDraftFromDom();
+    syncVaultDraftFromDom(false);
     relayVaultSoulAccountId = (e.target as HTMLSelectElement).value;
     render();
   });
@@ -6479,26 +6513,20 @@ function bindEvents(): void {
     void runAction(async () => {
       const res = await api.pickRelayVaultFolder();
       if (res.path) {
-        const cur = syncVaultDraftFromDom();
+        const cur = syncVaultDraftFromDom(true);
         cur.localFolderPath = res.path;
-        relayVaultDraft = cur;
-        relayVaultDraftDirty = true;
-        snapshot = await api.saveRelayVaultConfig(cur);
-        relayVaultDraftDirty = false;
-        relayVaultDraft = null;
-        showToast("已设置共享目录：" + res.path);
-        render();
+        await persistVaultDraft(cur, bi(`已设置共享目录：${res.path}`, `Vault folder set: ${res.path}`));
       }
     });
   });
 
   document.getElementById("btn-rv-save")?.addEventListener("click", () => {
-    void persistVaultDraft("已保存共享记忆库配置");
+    void persistVaultDraft(undefined, bi("已保存共享记忆库配置", "Shared Vault settings saved"));
   });
 
   document.getElementById("btn-rv-backup-all")?.addEventListener("click", () => {
     void runAction(async () => {
-      const cfg = syncVaultDraftFromDom();
+      const cfg = syncVaultDraftFromDom(true);
       snapshot = await api.saveRelayVaultConfig(cfg);
       relayVaultDraftDirty = false;
       relayVaultDraft = null;
@@ -6511,7 +6539,7 @@ function bindEvents(): void {
 
   document.getElementById("btn-rv-backup-one")?.addEventListener("click", () => {
     void runAction(async () => {
-      const cfg = syncVaultDraftFromDom();
+      const cfg = syncVaultDraftFromDom(true);
       snapshot = await api.saveRelayVaultConfig(cfg);
       relayVaultDraftDirty = false;
       relayVaultDraft = null;
@@ -6532,30 +6560,57 @@ function bindEvents(): void {
     const readerId = (document.getElementById("rv-peer-reader") as HTMLSelectElement | null)?.value || relayVaultPeerReaderId;
     const sourceId = (document.getElementById("rv-peer-source") as HTMLSelectElement | null)?.value || relayVaultPeerSourceId;
     if (!readerId || !sourceId || readerId === sourceId) {
-      showToast("接收账号与来源账号不能相同", true);
+      showToast(bi("接收账号与来源账号不能相同", "Reader and source accounts must differ"), true);
       return;
     }
-    const cur = syncVaultDraftFromDom();
-    const newRule: RelayVaultPeerRule = {
-      id: `peer-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-      readerAccountId: readerId,
-      sourceAccountId: sourceId,
-      includeSoul: (document.getElementById("rv-chk-soul") as HTMLInputElement | null)?.checked ?? true,
-      includeSkills: (document.getElementById("rv-chk-skills") as HTMLInputElement | null)?.checked ?? true,
-      includeAgents: (document.getElementById("rv-chk-agents") as HTMLInputElement | null)?.checked ?? true,
-      includeTasks: (document.getElementById("rv-chk-tasks") as HTMLInputElement | null)?.checked ?? true,
-    };
-    cur.peerRules.push(newRule);
-    void persistVaultDraft("已添加账号互读共享规则");
+    const includeSoul = (document.getElementById("rv-chk-soul") as HTMLInputElement | null)?.checked ?? true;
+    const includeSkills = (document.getElementById("rv-chk-skills") as HTMLInputElement | null)?.checked ?? true;
+    const includeAgents = (document.getElementById("rv-chk-agents") as HTMLInputElement | null)?.checked ?? true;
+    const includeTasks = (document.getElementById("rv-chk-tasks") as HTMLInputElement | null)?.checked ?? true;
+    if (!includeSoul && !includeSkills && !includeAgents && !includeTasks) {
+      showToast(bi("请至少勾选一项要共享的内容（soul / skills / agents / tasks）", "Select at least one item to share"), true);
+      return;
+    }
+    const cur = syncVaultDraftFromDom(true);
+    const existingIdx = cur.peerRules.findIndex(
+      (r) => r.readerAccountId === readerId && r.sourceAccountId === sourceId
+    );
+    const nextRules = cur.peerRules.map((r) => ({ ...r }));
+    if (existingIdx >= 0) {
+      nextRules[existingIdx] = {
+        ...nextRules[existingIdx],
+        includeSoul,
+        includeSkills,
+        includeAgents,
+        includeTasks,
+      };
+    } else {
+      const newRule: RelayVaultPeerRule = {
+        id: `peer-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        readerAccountId: readerId,
+        sourceAccountId: sourceId,
+        includeSoul,
+        includeSkills,
+        includeAgents,
+        includeTasks,
+      };
+      nextRules.push(newRule);
+    }
+    void persistVaultDraft(
+      { ...cur, peerRules: nextRules },
+      existingIdx >= 0
+        ? bi("已更新该组账号互读规则", "Updated peer sharing rule")
+        : bi("已添加账号互读共享规则", "Added peer sharing rule")
+    );
   });
 
   document.querySelectorAll<HTMLElement>("[data-rv-peer-del]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const id = btn.dataset.rvPeerDel;
       if (!id) return;
-      const cur = syncVaultDraftFromDom();
-      cur.peerRules = cur.peerRules.filter((r) => r.id !== id);
-      void persistVaultDraft("已删除互读规则");
+      const cur = syncVaultDraftFromDom(true);
+      const nextRules = cur.peerRules.filter((r) => r.id !== id);
+      void persistVaultDraft({ ...cur, peerRules: nextRules }, bi("已删除互读规则", "Removed peer rule"));
     });
   });
 
@@ -6566,7 +6621,7 @@ function bindEvents(): void {
       if (!id) return;
       void runAction(async () => {
         if (relayVaultDraftDirty) {
-          snapshot = await api.saveRelayVaultConfig(syncVaultDraftFromDom());
+          snapshot = await api.saveRelayVaultConfig(syncVaultDraftFromDom(true));
           relayVaultDraftDirty = false;
           relayVaultDraft = null;
         }
@@ -6582,10 +6637,10 @@ function bindEvents(): void {
     const sel = document.getElementById("rv-chain-add-select") as HTMLSelectElement | null;
     const accId = sel?.value;
     if (!accId) return;
-    const cur = syncVaultDraftFromDom();
+    const cur = syncVaultDraftFromDom(true);
     if (!cur.relayChainAccountIds.includes(accId)) {
-      cur.relayChainAccountIds.push(accId);
-      void persistVaultDraft("已加入接力链");
+      const nextChain = [...cur.relayChainAccountIds, accId];
+      void persistVaultDraft({ ...cur, relayChainAccountIds: nextChain }, bi("已加入接力链", "Added to relay chain"));
     }
   });
 
@@ -6594,14 +6649,13 @@ function bindEvents(): void {
       const accId = btn.dataset.rvChainMove;
       const dir = Number(btn.dataset.dir || 0);
       if (!accId || !dir) return;
-      const cur = syncVaultDraftFromDom();
+      const cur = syncVaultDraftFromDom(true);
       const idx = cur.relayChainAccountIds.indexOf(accId);
       const nextIdx = idx + dir;
       if (idx < 0 || nextIdx < 0 || nextIdx >= cur.relayChainAccountIds.length) return;
       const copy = [...cur.relayChainAccountIds];
       [copy[idx], copy[nextIdx]] = [copy[nextIdx], copy[idx]];
-      cur.relayChainAccountIds = copy;
-      void persistVaultDraft();
+      void persistVaultDraft({ ...cur, relayChainAccountIds: copy });
     });
   });
 
@@ -6609,9 +6663,9 @@ function bindEvents(): void {
     btn.addEventListener("click", () => {
       const accId = btn.dataset.rvChainRm;
       if (!accId) return;
-      const cur = syncVaultDraftFromDom();
-      cur.relayChainAccountIds = cur.relayChainAccountIds.filter((id) => id !== accId);
-      void persistVaultDraft("已移出接力链");
+      const cur = syncVaultDraftFromDom(true);
+      const nextChain = cur.relayChainAccountIds.filter((id) => id !== accId);
+      void persistVaultDraft({ ...cur, relayChainAccountIds: nextChain }, bi("已移出接力链", "Removed from relay chain"));
     });
   });
 
@@ -6624,7 +6678,7 @@ function bindEvents(): void {
     if (!srcId) return;
     void runAction(async () => {
       if (relayVaultDraftDirty) {
-        snapshot = await api.saveRelayVaultConfig(syncVaultDraftFromDom());
+        snapshot = await api.saveRelayVaultConfig(syncVaultDraftFromDom(true));
         relayVaultDraftDirty = false;
         relayVaultDraft = null;
       }
@@ -6638,7 +6692,7 @@ function bindEvents(): void {
   document.getElementById("btn-rv-scan-now")?.addEventListener("click", () => {
     void runAction(async () => {
       if (relayVaultDraftDirty) {
-        snapshot = await api.saveRelayVaultConfig(syncVaultDraftFromDom());
+        snapshot = await api.saveRelayVaultConfig(syncVaultDraftFromDom(true));
         relayVaultDraftDirty = false;
         relayVaultDraft = null;
       }
@@ -6921,12 +6975,22 @@ function bindEvents(): void {
       if (proxyInputEl) proxyInputEl.value = val;
       m.proxyUrl = val;
     });
+    proxyInputEl?.addEventListener("input", () => {
+      if (proxySelectEl) {
+        const matched = Array.from(proxySelectEl.options).some((o) => o.value === proxyInputEl.value);
+        proxySelectEl.value = matched ? proxyInputEl.value : "__custom__";
+      }
+    });
     proxyInputEl?.addEventListener("blur", () => {
       const normalized = normalizeProxyInput(proxyInputEl.value);
       if (normalized !== proxyInputEl.value) {
         proxyInputEl.value = normalized;
       }
       m.proxyUrl = normalized;
+      if (proxySelectEl) {
+        const matched = Array.from(proxySelectEl.options).some((o) => o.value === normalized);
+        proxySelectEl.value = matched ? normalized : "__custom__";
+      }
     });
 
     const tzSelectEl = document.getElementById("m-acc-tz-select") as HTMLSelectElement | null;
@@ -7596,13 +7660,24 @@ function setupNativeWindowInteractions(): void {
   document.addEventListener("compositionstart", () => {
     isImeComposing = true;
   });
-  document.addEventListener("compositionend", () => {
+  const flushImePendingRender = () => {
+    if (!isImeComposing && !pendingRenderAfterIme) return;
     isImeComposing = false;
     if (pendingRenderAfterIme) {
       pendingRenderAfterIme = false;
-      render();
+      window.setTimeout(() => render(), 0);
+    }
+  };
+  document.addEventListener("compositionend", () => {
+    // Defer render by one macrotask so WKWebView's post-compositionend `input` event updates drafts first.
+    isImeComposing = false;
+    if (pendingRenderAfterIme) {
+      pendingRenderAfterIme = false;
+      window.setTimeout(() => render(), 0);
     }
   });
+  document.addEventListener("focusout", flushImePendingRender);
+  window.addEventListener("blur", flushImePendingRender);
 
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && modal && !appLocked) {

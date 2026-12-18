@@ -532,6 +532,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   private var downloadProgressTimer: Timer?
   private var relayVaultStatus: RelayVaultStatus = RelayVaultStatus.empty()
   private var relayVaultCooldowns: [String: Int64] = [:]
+  private var relayVaultLatchedAccounts: Set<String> = []
+  private var dispatchedEmergencyFiles: [String] = []
   private var relayVaultInFlight: Bool = false
   private var relayVaultLastScanMs: Int64 = 0
   private var downloadItems: [DownloadItemRecord] = []
@@ -2511,6 +2513,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         store.groupChats[i].memberRoles.removeAll { $0.member == key }
         store.groupChats[i].threadBindings.removeAll { $0.member == key }
       }
+      store.settings.relayVault.relayChainAccountIds.removeAll { $0 == id }
+      store.settings.relayVault.peerRules.removeAll { $0.readerAccountId == id || $0.sourceAccountId == id }
+      store.settings.relayVault.accountProfiles.removeAll { $0.accountId == id }
+      relayVaultCooldowns.removeValue(forKey: id)
+      relayVaultLatchedAccounts.remove(id)
       if splitSecondaryAccountId == id {
         splitSecondaryAccountId = nil
       }
@@ -2822,7 +2829,22 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     case "saveRelayVaultConfig":
       guard let raw = args.first else { throw AppError("缺少共享接力库配置") }
       let data = try JSONSerialization.data(withJSONObject: raw)
-      let decoded = try JSONDecoder().decode(RelayVaultConfig.self, from: data)
+      var decoded = try JSONDecoder().decode(RelayVaultConfig.self, from: data)
+      let prev = store.settings.relayVault
+      let prevTargetKey = relayVaultStorageKey(prev)
+      let nextTargetKey = relayVaultStorageKey(decoded)
+      decoded.lastDailyBackupDate = (prevTargetKey == nextTargetKey) ? prev.lastDailyBackupDate : ""
+      let prevBackupMap = Dictionary(uniqueKeysWithValues: prev.accountProfiles.compactMap { p -> (String, Int64)? in
+        guard let ts = p.lastBackupAtMs else { return nil }
+        return (p.accountId, ts)
+      })
+      for i in decoded.accountProfiles.indices {
+        let aid = decoded.accountProfiles[i].accountId
+        if let prevTs = prevBackupMap[aid] {
+          let curTs = decoded.accountProfiles[i].lastBackupAtMs ?? 0
+          decoded.accountProfiles[i].lastBackupAtMs = max(prevTs, curTs)
+        }
+      }
       store.settings.relayVault = decoded
       notice = decoded.enabled ? "已保存共享记忆库与自动接力配置" : "已保存共享记忆库配置（当前未启用自动任务）"
       return try toJsonObj(persistAndEmit())
@@ -2835,12 +2857,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       panel.allowsMultipleSelection = false
       panel.prompt = "选择共享目录"
       if panel.runModal() == .OK, let url = panel.url {
-        _ = try RelayVaultService.resolveSafeLocalVaultRoot(url.path)
+        _ = try RelayVaultService.resolveSafeLocalVaultRoot(url.path, createIfMissing: false)
         return ["path": url.path]
       }
       return ["path": NSNull()]
 
     case "backupRelayVaultNow":
+      guard !relayVaultInFlight else { throw AppError("共享接力库正忙，请稍后再试") }
+      relayVaultInFlight = true
+      defer { relayVaultInFlight = false }
       let targetAccId = ((args.first as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       let res = try await runRelayVaultBackup(onlyAccountId: targetAccId.isEmpty ? nil : targetAccId)
       return [
@@ -2880,13 +2905,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       activeAccountId = reader.id
       store.lastActiveAccountId = reader.id
       activeSection = "accounts"
-      let entry = try await ensureAccountView(reader.id, foreground: true)
+      _ = try await ensureAccountView(reader.id, foreground: true)
       layoutWebViews()
-      let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildInjectComposerJs(text: prompt, autoSubmit: autoSub))) as? String ?? "{}"
-      let ok = ((try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any])?["ok"] as? Bool) ?? false
+      let ok = await injectTextWithWait(accountId: reader.id, foreground: true, text: prompt, autoSubmit: autoSub, maxWaitMs: 12_000)
       let msg = ok
         ? "已将「\(source.alias)」共享记忆注入「\(reader.alias)」\(autoSub ? "并自动发送" : "输入框")"
-        : "已切换到「\(reader.alias)」，但未能定位输入框，请等待页面加载完成后重试"
+        : "已切换到「\(reader.alias)」，但等待页面就绪超时，请确认已登录后重试"
       relayVaultStatus.lastMessage = msg
       notice = msg
       return [
@@ -2896,6 +2920,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       ]
 
     case "triggerEmergencyRelay":
+      guard !relayVaultInFlight else { throw AppError("共享接力库正忙，请稍后再试") }
+      relayVaultInFlight = true
+      defer { relayVaultInFlight = false }
       let sourceId = ((args.first as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       let explicitTarget = (args.count > 1 ? (args[1] as? String) : nil)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
       let reason = (args.count > 2 ? (args[2] as? String) : nil)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "手动触发任务接力"
@@ -2913,6 +2940,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       ]
 
     case "scanEmergencyHandoffNow":
+      guard !relayVaultInFlight else { throw AppError("共享接力库正忙，请稍后再试") }
+      relayVaultInFlight = true
+      defer { relayVaultInFlight = false }
       let autoDispatch = (args.first as? Bool) ?? true
       let res = try await runEmergencyScan(autoDispatch: autoDispatch)
       return [
@@ -5666,6 +5696,49 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
   // MARK: - Multi-Account Shared Relay Vault & Auto-Handoff
 
+  private func relayVaultStorageKey(_ cfg: RelayVaultConfig) -> String {
+    switch cfg.storageMode {
+    case "webdav": return "webdav:\(store.settings.webdav.url):\(cfg.webdavSubdir)"
+    case "google_drive": return "gdrive:\(cfg.googleDriveFolderId):\(cfg.googleDriveFolderName)"
+    default: return "local:\(cfg.localFolderPath)"
+    }
+  }
+
+  private func markEmergencyDispatched(_ fileName: String) {
+    if !dispatchedEmergencyFiles.contains(fileName) {
+      dispatchedEmergencyFiles.append(fileName)
+      if dispatchedEmergencyFiles.count > 200 {
+        dispatchedEmergencyFiles.removeFirst(dispatchedEmergencyFiles.count - 200)
+      }
+    }
+  }
+
+  private func injectTextWithWait(
+    accountId: String,
+    foreground: Bool,
+    text: String,
+    autoSubmit: Bool,
+    maxWaitMs: Int64 = 12_000
+  ) async -> Bool {
+    guard let entry = try? await ensureAccountView(accountId, foreground: foreground) else {
+      return false
+    }
+    let deadline = nowMs() + maxWaitMs
+    let injectJs = MuseScripts.buildInjectComposerJs(text: text, autoSubmit: autoSubmit)
+    while nowMs() <= deadline {
+      if store.accounts.first(where: { $0.id == accountId })?.authState == "logged_out" {
+        return false
+      }
+      if entry.ready {
+        let raw = (try? await entry.webView.evaluateJavaScript(injectJs)) as? String ?? "{}"
+        let ok = ((try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any])?["ok"] as? Bool) ?? false
+        if ok { return true }
+      }
+      try? await Task.sleep(nanoseconds: 400_000_000)
+    }
+    return false
+  }
+
   private func extractConversationSummaryForAccount(_ accountId: String) async -> String {
     guard let entry = warmPool[accountId] else { return "" }
     var raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayReadChatJs)) as? String ?? "{}"
@@ -5737,6 +5810,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         recentConversationMd: conv
       )
       lastTarget = try await RelayVaultService.writeAccountDocuments(docs, cfg: cfg, webdav: store.settings.webdav)
+    }
+    for acc in targets {
       upsertProfileBackupTimestamp(acc.id, ts: ts)
     }
     relayVaultStatus.lastBackupAtMs = ts
@@ -5755,9 +5830,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       throw AppError("未找到源账号")
     }
     let cfg = store.settings.relayVault
-    let chain = cfg.relayChainAccountIds.isEmpty ? store.accounts.map(\.id) : cfg.relayChainAccountIds
+    let validChain = cfg.relayChainAccountIds.filter { cid in store.accounts.contains(where: { $0.id == cid }) }
+    let chain = validChain.isEmpty ? store.accounts.map(\.id) : validChain
     let nextAcc: MuseAccountRecord? = {
-      if let tid = explicitTargetId, let found = store.accounts.first(where: { $0.id == tid && $0.id != source.id }) {
+      if let tid = explicitTargetId,
+         let found = store.accounts.first(where: { $0.id == tid && $0.id != source.id && $0.authState != "logged_out" }) {
         return found
       }
       return RelayVaultService.pickNextRelayAccount(
@@ -5797,14 +5874,19 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     activeAccountId = target.id
     store.lastActiveAccountId = target.id
     activeSection = "accounts"
-    let entry = try await ensureAccountView(target.id, foreground: true)
+    _ = try? await ensureAccountView(target.id, foreground: true)
     layoutWebViews()
-    let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildInjectComposerJs(text: md, autoSubmit: true))) as? String ?? "{}"
-    let ok = ((try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any])?["ok"] as? Bool) ?? false
+    let ok = await injectTextWithWait(accountId: target.id, foreground: true, text: md, autoSubmit: true, maxWaitMs: 12_000)
     if ok {
-      try? await RelayVaultService.archiveEmergencyTask(fileName: fileName, markdown: md, cfg: cfg, webdav: store.settings.webdav)
+      markEmergencyDispatched(fileName)
+      var archiveWarning = ""
+      do {
+        try await RelayVaultService.archiveEmergencyTask(fileName: fileName, markdown: md, cfg: cfg, webdav: store.settings.webdav)
+      } catch {
+        archiveWarning = "（归档至 done/ 稍后重试：\(error.localizedDescription)）"
+      }
       relayVaultStatus.lastRelayAtMs = ts
-      let msg = "已将「\(source.alias)」任务自动接力给「\(target.alias)」并归档至 done/"
+      let msg = "已将「\(source.alias)」任务自动接力给「\(target.alias)」\(archiveWarning.isEmpty ? "并归档至 done/" : archiveWarning)"
       relayVaultStatus.lastMessage = msg
       notice = msg
       return (true, target.alias, fileName, msg)
@@ -5818,20 +5900,28 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
   private func runEmergencyScan(autoDispatch: Bool) async throws -> (pendingCount: Int, dispatchedCount: Int, message: String) {
     let cfg = store.settings.relayVault
-    let tasks = try await RelayVaultService.listPendingEmergencyTasks(cfg: cfg, webdav: store.settings.webdav)
     let ts = nowMs()
-    relayVaultStatus.lastScanAtMs = ts
     relayVaultLastScanMs = ts
+    let tasks = try await RelayVaultService.listPendingEmergencyTasks(cfg: cfg, webdav: store.settings.webdav)
+    relayVaultStatus.lastScanAtMs = ts
 
     var remaining: [RelayVaultEmergencyTask] = []
     var dispatchedCount = 0
-    let chain = cfg.relayChainAccountIds.isEmpty ? store.accounts.map(\.id) : cfg.relayChainAccountIds
+    let validChain = cfg.relayChainAccountIds.filter { cid in store.accounts.contains(where: { $0.id == cid }) }
+    let chain = validChain.isEmpty ? store.accounts.map(\.id) : validChain
 
     for item in tasks {
+      if dispatchedEmergencyFiles.contains(item.meta.fileName) {
+        if (try? await RelayVaultService.archiveEmergencyTask(fileName: item.meta.fileName, markdown: item.rawMarkdown, cfg: cfg, webdav: store.settings.webdav)) == nil {
+          remaining.append(item.meta)
+        }
+        continue
+      }
       guard autoDispatch else {
         remaining.append(item.meta)
         continue
       }
+      let excludeSet: Set<String> = item.meta.sourceAccountId.isEmpty ? [] : [item.meta.sourceAccountId]
       let target: MuseAccountRecord? = {
         if let tid = item.meta.targetAccountId,
            let explicit = store.accounts.first(where: { $0.id == tid && $0.authState != "logged_out" }) {
@@ -5839,6 +5929,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
             return RelayVaultService.pickNextRelayAccount(
               chainIds: chain,
               sourceAccountId: explicit.id,
+              excludingIds: excludeSet,
               accounts: store.accounts,
               thresholdRemainingPct: cfg.relayThresholdRemainingPct
             )
@@ -5848,6 +5939,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         return RelayVaultService.pickNextRelayAccount(
           chainIds: chain,
           sourceAccountId: item.meta.sourceAccountId.isEmpty ? nil : item.meta.sourceAccountId,
+          excludingIds: excludeSet,
           accounts: store.accounts,
           thresholdRemainingPct: cfg.relayThresholdRemainingPct
         )
@@ -5856,19 +5948,18 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         remaining.append(item.meta)
         continue
       }
-      do {
-        let isFg = dest.id == activeAccountId
-        let entry = try await ensureAccountView(dest.id, foreground: isFg)
-        let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildInjectComposerJs(text: item.rawMarkdown, autoSubmit: true))) as? String ?? "{}"
-        let ok = ((try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any])?["ok"] as? Bool) ?? false
-        if ok {
-          try? await RelayVaultService.archiveEmergencyTask(fileName: item.meta.fileName, markdown: item.rawMarkdown, cfg: cfg, webdav: store.settings.webdav)
-          dispatchedCount += 1
-          relayVaultStatus.lastRelayAtMs = nowMs()
-        } else {
+      let isFg = dest.id == activeAccountId
+      let ok = await injectTextWithWait(accountId: dest.id, foreground: isFg, text: item.rawMarkdown, autoSubmit: true, maxWaitMs: 12_000)
+      if ok {
+        markEmergencyDispatched(item.meta.fileName)
+        do {
+          try await RelayVaultService.archiveEmergencyTask(fileName: item.meta.fileName, markdown: item.rawMarkdown, cfg: cfg, webdav: store.settings.webdav)
+        } catch {
           remaining.append(item.meta)
         }
-      } catch {
+        dispatchedCount += 1
+        relayVaultStatus.lastRelayAtMs = nowMs()
+      } else {
         remaining.append(item.meta)
       }
     }
@@ -5890,7 +5981,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
   private func maybeAutoRelayForAccount(_ acc: MuseAccountRecord) async {
     let cfg = store.settings.relayVault
+    if let rem = RelayVaultService.remainingQuotaPercent(acc), rem > cfg.relayThresholdRemainingPct + 5 {
+      relayVaultLatchedAccounts.remove(acc.id)
+    }
     guard cfg.enabled, cfg.autoRelayEnabled, !relayVaultInFlight else { return }
+    guard !relayVaultLatchedAccounts.contains(acc.id) else { return }
     let now = nowMs()
     guard RelayVaultService.shouldTriggerAutoRelay(
       account: acc,
@@ -5900,6 +5995,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       now: now
     ) else { return }
     relayVaultCooldowns[acc.id] = now
+    relayVaultLatchedAccounts.insert(acc.id)
     relayVaultInFlight = true
     defer { relayVaultInFlight = false }
     let rem = RelayVaultService.remainingQuotaPercent(acc) ?? 0
@@ -5921,9 +6017,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     if cfg.dailyBackupEnabled {
       let today = RelayVaultService.localDateString()
       let hour = Calendar.current.component(.hour, from: Date())
+      let beforeKey = relayVaultStorageKey(cfg)
       if cfg.lastDailyBackupDate != today && hour >= cfg.dailyBackupHour {
         if (try? await runRelayVaultBackup(onlyAccountId: nil)) != nil {
-          store.settings.relayVault.lastDailyBackupDate = today
+          if relayVaultStorageKey(store.settings.relayVault) == beforeKey {
+            store.settings.relayVault.lastDailyBackupDate = today
+          }
           _ = persistAndEmit()
         }
       }
@@ -5933,6 +6032,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     let intervalMs = Int64(max(5, cfg.emergencyScanIntervalMins)) * 60 * 1000
     let now = nowMs()
     if cfg.autoRelayEnabled && (now - relayVaultLastScanMs >= intervalMs) {
+      relayVaultLastScanMs = now
       _ = try? await runEmergencyScan(autoDispatch: true)
       _ = persistAndEmit()
     }

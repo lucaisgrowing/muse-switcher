@@ -198,7 +198,7 @@ pub async fn test_relay_endpoint(raw_url: &str) -> Value {
   };
   let t0 = std::time::Instant::now();
   let health_url = format!("{http_base}/health");
-  let mut supports_header_auth = true;
+  let supports_header_auth;
   match client.get(&health_url).send().await {
     Ok(resp) => {
       let ms = t0.elapsed().as_millis() as u64;

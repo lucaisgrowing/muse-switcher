@@ -183,29 +183,45 @@ assert(macApp.includes("groupRunGen") && winMgr.includes("group_cancel_flags"), 
 // 10. v1.9.1 Shared Relay Vault & Auto-Handoff security invariants
 const macVault = read("macos/Sources/RelayVaultService.swift");
 assert(
-  macVault.includes("resolveSafeLocalVaultRoot") && macVault.includes("isSafeVaultFileName") && macVault.includes("resolvingSymlinksInPath"),
-  "macOS RelayVaultService: canonical local path containment & filename guard present"
+  macVault.includes("resolveSafeLocalVaultRoot") &&
+    macVault.includes("isSafeVaultFileName") &&
+    macVault.includes("O_NOFOLLOW") &&
+    macVault.includes("resolvingSymlinksInPath"),
+  "macOS RelayVaultService: O_NOFOLLOW symlink-safe IO, canonical containment & filename guard present"
 );
 assert(
-  macVault.includes("https://www.googleapis.com/drive/v3/files") && macVault.includes("NoRedirectRelayVaultDelegate") && macVault.includes("redactToken"),
-  "macOS RelayVaultService: Google Drive host pinned, redirects disabled, and tokens redacted"
+  macVault.includes("https://www.googleapis.com/drive/v3/files") &&
+    macVault.includes("NoRedirectRelayVaultDelegate") &&
+    macVault.includes("isValidDriveId") &&
+    macVault.includes("redactToken"),
+  "macOS RelayVaultService: Google Drive host pinned, ID validated, redirects disabled & tokens redacted"
 );
 assert(
-  macVault.includes("autoRelayCooldownMs") && macApp.includes("relayVaultInFlight"),
-  "macOS RelayVault: anti-loop cooldown and in-flight reentrancy guard present"
+  macVault.includes("autoRelayCooldownMs") &&
+    macApp.includes("relayVaultInFlight") &&
+    macApp.includes("relayVaultLatchedAccounts"),
+  "macOS RelayVault: anti-loop cooldown, hysteresis latch & in-flight reentrancy guard present"
 );
 const winVault = read("windows/src-tauri/src/relay_vault.rs");
 assert(
-  winVault.includes("resolve_safe_local_vault_root") && winVault.includes("is_safe_vault_file_name") && winVault.includes("canonicalize"),
-  "Windows relay_vault.rs: canonical local path containment & filename guard present"
+  winVault.includes("resolve_safe_local_vault_root") &&
+    winVault.includes("is_safe_vault_file_name") &&
+    winVault.includes("Prefix::Disk") &&
+    winVault.includes("is_symlink_path"),
+  "Windows relay_vault.rs: disk-only UNC block, symlink rejection & filename guard present"
 );
 assert(
-  winVault.includes("https://www.googleapis.com/drive/v3/files") && winVault.includes("Policy::none()") && winVault.includes("redact_token"),
-  "Windows relay_vault.rs: Google Drive host pinned, redirects disabled, and tokens redacted"
+  winVault.includes("https://www.googleapis.com/drive/v3/files") &&
+    winVault.includes("Policy::none()") &&
+    winVault.includes("is_valid_drive_id") &&
+    winVault.includes("to_ascii_lowercase"),
+  "Windows relay_vault.rs: Google Drive pinned, ID validated, redirects disabled & UTF-8-safe XML parser present"
 );
 assert(
-  winVault.includes("AUTO_RELAY_COOLDOWN_MS") && winMgr.includes("relay_vault_in_flight"),
-  "Windows relay_vault: anti-loop cooldown and in-flight reentrancy guard present"
+  winVault.includes("AUTO_RELAY_COOLDOWN_MS") &&
+    winMgr.includes("relay_vault_sem") &&
+    winMgr.includes("relay_vault_latched_accounts"),
+  "Windows relay_vault: anti-loop cooldown, hysteresis latch & RAII semaphore guard present"
 );
 
 console.log(`[audit:gate] ${checks.length} passed, ${errors.length} failed.`);

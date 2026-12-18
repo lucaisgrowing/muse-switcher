@@ -610,6 +610,33 @@ impl Default for RelayVaultConfig {
   }
 }
 
+impl RelayVaultConfig {
+  pub fn normalize(&mut self) {
+    if !matches!(self.storage_mode.as_str(), "local_folder" | "webdav" | "google_drive") {
+      self.storage_mode = "local_folder".into();
+    }
+    self.local_folder_path = self.local_folder_path.trim().to_string();
+    self.webdav_subdir = self.webdav_subdir.trim().to_string();
+    if self.webdav_subdir.is_empty() {
+      self.webdav_subdir = default_vault_subdir();
+    }
+    self.google_drive_folder_name = self.google_drive_folder_name.trim().to_string();
+    if self.google_drive_folder_name.is_empty() {
+      self.google_drive_folder_name = default_vault_subdir();
+    }
+    self.google_drive_access_token = self.google_drive_access_token.trim().to_string();
+    self.google_drive_folder_id = self.google_drive_folder_id.trim().to_string();
+    self.daily_backup_hour = self.daily_backup_hour.clamp(0, 23);
+    self.relay_threshold_remaining_pct = self.relay_threshold_remaining_pct.clamp(0, 50);
+    self.emergency_scan_interval_mins = self.emergency_scan_interval_mins.clamp(5, 240);
+    for rule in &mut self.peer_rules {
+      if rule.id.trim().is_empty() {
+        rule.id = uuid::Uuid::new_v4().to_string();
+      }
+    }
+  }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RelayVaultEmergencyTask {
@@ -1457,6 +1484,7 @@ pub fn load_store(path: &Path) -> MuseStoreFile {
   if let Some(pl) = parsed.plugins.iter_mut().find(|p| p.id == "builtin-auto-approve") {
     pl.enabled = parsed.settings.auto_approve;
   }
+  parsed.settings.relay_vault.normalize();
   parsed
 }
 

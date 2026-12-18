@@ -53,15 +53,24 @@ export function sanitizeVaultSlug(alias: string, accountId: string): string {
   return ascii ? `${ascii}-${idSuffix}` : `muse-${idSuffix}`;
 }
 
+const RESERVED_WIN_DEVICE_STEMS = new Set([
+  "con", "prn", "aux", "nul",
+  "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
+  "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+]);
+
 /**
- * Validates a relative emergency task filename so path traversal is impossible.
+ * Validates a relative emergency task filename so path traversal and Win32 device names are impossible.
  */
 export function isSafeVaultFileName(name: string): boolean {
   if (!name || name.length > 120) return false;
   if (name.includes("..") || name.includes("/") || name.includes("\\") || name.includes("\0")) {
     return false;
   }
-  return /^[a-zA-Z0-9._-]+\.md$/.test(name);
+  if (!/^[a-zA-Z0-9._-]+\.md$/.test(name)) return false;
+  const stem = name.slice(0, -3).toLowerCase();
+  const baseStem = stem.split(".")[0] || stem;
+  return !RESERVED_WIN_DEVICE_STEMS.has(baseStem);
 }
 
 /**
@@ -73,7 +82,7 @@ export function sanitizeVaultSubdir(raw: string): string {
     .replace(/\\/g, "/")
     .split("/")
     .map((seg) => seg.trim())
-    .filter((seg) => seg && seg !== "." && seg !== ".." && /^[a-zA-Z0-9._\-\u4e00-\u9fff]+$/.test(seg))
+    .filter((seg) => seg && seg !== "." && seg !== ".." && /^[a-zA-Z0-9._\-\s\u4e00-\u9fff]+$/.test(seg))
     .slice(0, 3)
     .join("/");
   return cleaned || "Muse-Relay-Vault";
@@ -90,9 +99,18 @@ export interface AccountVaultDocuments {
 export function getAccountRemainingPercent(account: MuseAccountRecord): number | null {
   const detail = account.quotaDetail;
   if (detail) {
-    if (detail.planValue && detail.planValue.includes("无限")) return 100;
+    const pv = (detail.planValue || "").toLowerCase();
+    if (detail.planValue?.includes("无限") || pv.includes("unlimited") || pv.includes("∞")) {
+      return 100;
+    }
     if (typeof detail.planUsedPercent === "number") {
-      return Math.max(0, Math.min(100, 100 - detail.planUsedPercent));
+      if (detail.planUsedPercent < 100) {
+        return Math.max(0, Math.min(100, 100 - detail.planUsedPercent));
+      }
+      if (typeof detail.extraUsedPercent === "number" && detail.extraUsedPercent < 100) {
+        return Math.max(0, Math.min(100, 100 - detail.extraUsedPercent));
+      }
+      return 0;
     }
   }
   if (typeof account.quotaPercent === "number") {

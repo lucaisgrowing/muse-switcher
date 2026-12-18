@@ -2261,8 +2261,8 @@ pub fn build_inject_composer_js(text: &str, auto_submit: bool) -> String {
         return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
       }
     })();"####
-    .replace("__TEXT__", &t_json)
     .replace("__AUTO_SUBMIT__", if auto_submit { "true" } else { "false" })
+    .replace("__TEXT__", &t_json)
 }
 
 pub const RELAY_SCROLL_EARLIER_JS: &str = r####"(() => {

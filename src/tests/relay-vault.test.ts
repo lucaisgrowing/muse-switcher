@@ -61,7 +61,10 @@ test("sanitizeVaultSlug, isSafeVaultFileName, and sanitizeVaultSubdir block path
   assert.equal(isSafeVaultFileName("../evil.md"), false);
   assert.equal(isSafeVaultFileName("sub/file.md"), false);
   assert.equal(isSafeVaultFileName("file.txt"), false);
-  assert.equal(sanitizeVaultSubdir("../Muse-Vault/../../etc"), "Muse-Vault/etc");
+  assert.equal(isSafeVaultFileName("CON.md"), false);
+  assert.equal(isSafeVaultFileName("nul.backup.md"), false);
+  assert.equal(isSafeVaultFileName("COM1.md"), false);
+  assert.equal(sanitizeVaultSubdir("../My Vault/../../etc"), "My Vault/etc");
   assert.equal(sanitizeVaultSubdir("   "), "Muse-Relay-Vault");
 });
 
