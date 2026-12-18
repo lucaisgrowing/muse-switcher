@@ -439,6 +439,7 @@ html, body, #app {
 .sidebar-body {
   flex: 1;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 4px 11px 12px;
   display: flex;
   flex-direction: column;
@@ -1169,8 +1170,6 @@ html, body, #app {
 }
 
 .compact-expiry {
-  flex-shrink: 0;
-  white-space: nowrap;
   font-size: 10px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -1480,8 +1479,6 @@ html, body, #app {
 }
 
 .kbd {
-  flex-shrink: 0;
-  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   padding: 1px 5px;
@@ -1493,6 +1490,7 @@ html, body, #app {
   border: 1px solid var(--border);
   color: var(--text-muted);
   margin-left: auto;
+  white-space: nowrap;
   flex-shrink: 0;
 }
 
