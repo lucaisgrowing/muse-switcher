@@ -744,7 +744,7 @@ function renderTopBar(): string {
           : `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.refresh} ${bi("盘点当前账号", "Audit Active Account")}</button>`;
   } else if (sec === "muse_code") {
     primaryCta = `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.plus} ${bi("新增供应商", "Add Provider")}</button>`;
-  } else if (sec === "sync" || sec === "settings") {
+  } else if (sec === "sync" || sec === "settings" || sec === "usage") {
     primaryCta = `<button class="btn sm" id="btn-back-workspace" data-no-drag="1">${t("backWorkspace", languagePref)}</button>`;
   }
 
@@ -2162,7 +2162,15 @@ function renderMuseCodeStage(): string {
             </div>
             <div class="section-grid">
               ${officialCard}
-              ${providerCards}
+              ${
+                providers.length > 0
+                  ? providerCards
+                  : `<button class="mc-empty-add-card" data-mc-preset="openrouter">
+                      ${ICO.plus}
+                      <strong>${bi("添加你的第一个第三方供应商", "Add Your First Custom Provider")}</strong>
+                      <span>${bi("支持 OpenRouter、Gemini、OpenAI、Claude 兼容网关、DeepSeek 或本地 Magpie", "Connect OpenRouter, Gemini, OpenAI, Claude gateways, DeepSeek, or local Magpie")}</span>
+                    </button>`
+              }
             </div>
           </div>
 
@@ -2319,8 +2327,11 @@ function renderUsageStage(): string {
               <h1>${ICO.chart} ${bi("用量统计看板", "Usage & Token Analytics")}</h1>
               <p class="hint-text" style="margin:4px 0 0">${bi("统一查看 Muse 站内分账号消耗（官方额度增量 + 估算 Token）与站外 BYOK（Muse Code 回环代理 + 群聊室 API 精确 Token）。", "Track per-account Muse usage (official quota delta + estimated tokens) alongside external BYOK token usage (Muse Code loopback proxy + Group Chat APIs).")}</p>
             </div>
-            <div class="row" style="gap:6px;flex-wrap:wrap;flex-shrink:0">
-              ${rangeBtns}
+          </div>
+
+          <div class="usage-toolbar">
+            <div class="usage-range-seg">${rangeBtns}</div>
+            <div class="row" style="gap:6px;flex-wrap:wrap">
               <button class="btn xs" id="btn-usage-copy-csv">${ICO.download} ${bi("复制 CSV", "Copy CSV")}</button>
               <button class="btn xs" id="btn-usage-copy-json">${ICO.copy} ${bi("复制 JSON", "Copy JSON")}</button>
               <button class="btn xs danger" id="btn-usage-reset">${bi("清空统计", "Reset")}</button>
