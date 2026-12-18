@@ -1149,11 +1149,7 @@ impl AppManager {
         st.store.accounts.iter().find(|a| a.id == account_id).cloned()
       };
       if let Some(acc) = acc_opt {
-        let m = Arc::clone(self);
-        let a = app.clone();
-        tauri::async_runtime::spawn(async move {
-          m.maybe_auto_relay_for_account(&a, acc).await;
-        });
+        tauri::async_runtime::spawn(self.maybe_auto_relay_for_account(app.clone(), acc));
       }
     }
   }
@@ -6681,56 +6677,63 @@ impl AppManager {
     Ok((rem_len, dispatched_count, msg))
   }
 
-  async fn maybe_auto_relay_for_account(self: &Arc<Self>, app: &AppHandle, acc: MuseAccountRecord) {
-    let now = now_ms();
-    let threshold = {
-      let mut st = self.inner.lock().await;
-      let thr = st.store.settings.relay_vault.relay_threshold_remaining_pct;
-      if let Some(rem) = relay_vault::remaining_quota_percent(&acc) {
-        if rem > thr + 5 {
-          st.relay_vault_latched_accounts.remove(&acc.id);
+  fn maybe_auto_relay_for_account(
+    self: &Arc<Self>,
+    app: AppHandle,
+    acc: MuseAccountRecord,
+  ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>> {
+    let this = Arc::clone(self);
+    Box::pin(async move {
+      let now = now_ms();
+      let threshold = {
+        let mut st = this.inner.lock().await;
+        let thr = st.store.settings.relay_vault.relay_threshold_remaining_pct;
+        if let Some(rem) = relay_vault::remaining_quota_percent(&acc) {
+          if rem > thr + 5 {
+            st.relay_vault_latched_accounts.remove(&acc.id);
+          }
         }
+        thr
+      };
+      let Ok(_permit) = this.relay_vault_sem.clone().try_acquire_owned() else {
+        return;
+      };
+      let should_run = {
+        let mut st = this.inner.lock().await;
+        let cfg = &st.store.settings.relay_vault;
+        if !cfg.enabled
+          || !cfg.auto_relay_enabled
+          || st.relay_vault_latched_accounts.contains(&acc.id)
+        {
+          false
+        } else if relay_vault::should_trigger_auto_relay(
+          &acc,
+          &cfg.relay_chain_account_ids,
+          cfg.relay_threshold_remaining_pct,
+          st.relay_vault_cooldowns.get(&acc.id).copied(),
+          now,
+        ) {
+          st.relay_vault_cooldowns.insert(acc.id.clone(), now);
+          st.relay_vault_latched_accounts.insert(acc.id.clone());
+          true
+        } else {
+          false
+        }
+      };
+      if !should_run {
+        return;
       }
-      thr
-    };
-    let Ok(_permit) = self.relay_vault_sem.clone().try_acquire_owned() else {
-      return;
-    };
-    let should_run = {
-      let mut st = self.inner.lock().await;
-      let cfg = &st.store.settings.relay_vault;
-      if !cfg.enabled
-        || !cfg.auto_relay_enabled
-        || st.relay_vault_latched_accounts.contains(&acc.id)
+      let rem = relay_vault::remaining_quota_percent(&acc).unwrap_or(0);
+      let reason = format!("自动限额监测：剩余额度 {rem}% ≤ 阈值 {threshold}%");
+      if this
+        .run_emergency_handoff(&app, &acc.id, None, &reason)
+        .await
+        .is_err()
       {
-        false
-      } else if relay_vault::should_trigger_auto_relay(
-        &acc,
-        &cfg.relay_chain_account_ids,
-        cfg.relay_threshold_remaining_pct,
-        st.relay_vault_cooldowns.get(&acc.id).copied(),
-        now,
-      ) {
-        st.relay_vault_cooldowns.insert(acc.id.clone(), now);
-        st.relay_vault_latched_accounts.insert(acc.id.clone());
-        true
-      } else {
-        false
+        this.inner.lock().await.relay_vault_latched_accounts.remove(&acc.id);
       }
-    };
-    if !should_run {
-      return;
-    }
-    let rem = relay_vault::remaining_quota_percent(&acc).unwrap_or(0);
-    let reason = format!("自动限额监测：剩余额度 {rem}% ≤ 阈值 {threshold}%");
-    if self
-      .run_emergency_handoff(app, &acc.id, None, &reason)
-      .await
-      .is_err()
-    {
-      self.inner.lock().await.relay_vault_latched_accounts.remove(&acc.id);
-    }
-    let _ = self.persist_and_emit(app).await;
+      let _ = this.persist_and_emit(&app).await;
+    })
   }
 
   async fn tick_relay_vault_automation(self: &Arc<Self>, app: &AppHandle) {
