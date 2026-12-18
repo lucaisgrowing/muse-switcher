@@ -1,5 +1,10 @@
 import qrcode from "qrcode-generator";
 import {
+  COMMON_TIMEZONE_PRESETS,
+  LOCAL_PROXY_PRESETS,
+  normalizeProxyInput,
+} from "../shared/account-network";
+import {
   GROUP_SCENARIO_TEMPLATES,
   applyGroupTemplateToMembers,
   type GroupScenarioTemplate,
@@ -177,6 +182,10 @@ let lockError = "";
 let lastAccentAvatarKey = "";
 let lastRenderedShellHtml = "";
 let lastRenderedShellLang = "";
+let lastRenderedGroupFeedHtml = "";
+let lastRenderedGroupShellNoFeed = "";
+let isImeComposing = false;
+let pendingRenderAfterIme = false;
 
 function applyDynamicAvatarAccent(): void {
   const root = document.documentElement;
@@ -1408,11 +1417,13 @@ function renderSidebar(): string {
             .map((g) => {
               const active = snapshot!.activeGroupId === g.id;
               const modeLabel =
-                g.workflowMode === "review"
-                  ? "评审流"
-                  : g.workflowMode === "a2a_relay"
-                    ? "A2A接力"
-                    : "并行";
+                g.workflowMode === "commander"
+                  ? bi("指挥官", "Commander")
+                  : g.workflowMode === "review"
+                    ? bi("评审流", "Review")
+                    : g.workflowMode === "a2a_relay"
+                      ? bi("A2A接力", "A2A")
+                      : bi("并行", "Parallel");
               return `
                 <div class="acc-card ${active ? "active" : ""}" data-select-group="${esc(g.id)}">
                   <div class="acc-name-row">
@@ -1819,7 +1830,7 @@ function renderGroupStage(): string {
           }
           ${
             g.messages.length > 0
-              ? `<button class="btn sm" id="btn-group-share-img">${ICO.share} ${bi("分享长图", "Share PNG")}</button>`
+              ? `<button class="btn sm" id="btn-group-share-img" title="${bi(`一键生成高清分享长图 (${modKeyLabel()}⇧S)`, `Export shareable long image (${modKeyLabel()}Shift+S)`)}">${ICO.share} ${bi("分享长图", "Share PNG")}</button>`
               : ""
           }
           <button class="btn sm" id="btn-group-knowledge">${ICO.book} ${bi("知识与技能", "Knowledge")} (${g.sharedSkills.filter((s) => s.enabled).length})</button>
@@ -1865,7 +1876,7 @@ function renderGroupStage(): string {
           </button>
         </div>
 
-        <div class="chat-feed" id="chat-feed">${messagesHtml}</div>
+        <div class="chat-feed" id="chat-feed" data-group-id="${esc(g.id)}"><!--MUSE_CHAT_FEED_START-->${messagesHtml}<!--MUSE_CHAT_FEED_END--></div>
 
         <div class="chat-composer" id="group-composer-drop">
           <div class="chip-row">
@@ -3465,16 +3476,73 @@ function renderModal(): string {
               <input id="m-acc-tags" class="input" placeholder="例如：主力, 调研, 免费备用" value="${esc(modal.tags)}" />
             </div>
             <div class="field">
-              <label>独立代理（选填，支持 HTTP / SOCKS5，如 http://127.0.0.1:7890）</label>
+              <label>${bi("独立代理 / 本地 VPN 节点（选填，支持 HTTP / SOCKS5 或粘贴 ip:port:user:pass）", "Per-Account Proxy / Local VPN (optional; supports HTTP / SOCKS5 or ip:port:user:pass)")}</label>
+              ${(() => {
+                const isEn = resolveLang(languagePref) === "en-US";
+                const reused: string[] = [];
+                const seen = new Set<string>(LOCAL_PROXY_PRESETS.map((p) => p.url));
+                for (const acc of snapshot.accounts) {
+                  const p = (acc.proxyUrl || "").trim();
+                  if (p && !seen.has(p)) {
+                    seen.add(p);
+                    reused.push(p);
+                  }
+                }
+                const curPx = (modal.proxyUrl || "").trim();
+                const inPresets =
+                  curPx === "" ||
+                  LOCAL_PROXY_PRESETS.some((p) => p.url === curPx) ||
+                  reused.includes(curPx);
+                const selectedVal = inPresets ? curPx : "__custom__";
+                return `
+                  <select id="m-acc-proxy-select" class="input" style="margin-bottom:6px">
+                    <option value="" ${selectedVal === "" ? "selected" : ""}>${bi("跟随系统代理 / VPN（默认）", "Follow System Proxy / VPN (Default)")}</option>
+                    ${
+                      reused.length > 0
+                        ? `<optgroup label="${bi("复用已有账号代理", "Reuse Existing Account Proxy")}">
+                             ${reused
+                               .map(
+                                 (p) =>
+                                   `<option value="${esc(p)}" ${selectedVal === p ? "selected" : ""}>${esc(maskProxyUrl(p))}</option>`
+                               )
+                               .join("")}
+                           </optgroup>`
+                        : ""
+                    }
+                    <optgroup label="${bi("常用本地代理 / VPN 端口", "Common Local VPN / Proxy Ports")}">
+                      ${LOCAL_PROXY_PRESETS.map(
+                        (p) =>
+                          `<option value="${esc(p.url)}" ${selectedVal === p.url ? "selected" : ""}>${esc(isEn ? p.labelEn : p.labelZh)}</option>`
+                      ).join("")}
+                    </optgroup>
+                    <option value="__custom__" ${selectedVal === "__custom__" ? "selected" : ""}>${bi("自定义代理地址…", "Custom Proxy URL…")}</option>
+                  </select>
+                `;
+              })()}
               <div class="field-row">
-                <input id="m-acc-proxy" class="input" placeholder="留空则跟随系统代理" value="${esc(modal.proxyUrl)}" />
-                <button class="btn sm" id="btn-test-proxy">测试连接</button>
+                <input id="m-acc-proxy" class="input" placeholder="${bi("留空跟随系统，或填 socks5://user:pass@host:port / host:port:user:pass", "Leave blank for system, or paste socks5://user:pass@host:port / host:port:user:pass")}" value="${esc(modal.proxyUrl)}" />
+                <button class="btn sm" id="btn-test-proxy">${bi("测试连接", "Test")}</button>
               </div>
               ${modal.proxyTestMsg ? `<div class="hint-text">${esc(modal.proxyTestMsg)}</div>` : ""}
             </div>
             <div class="field">
-              <label>自定义时区（选填，如 America/Los_Angeles、Asia/Shanghai）</label>
-              <input id="m-acc-tz" class="input" placeholder="留空跟随系统时区" value="${esc(modal.timezone)}" />
+              <label>${bi("锁定时区（选填，建议与代理/VPN 所在地区一致）", "Lock Time Zone (optional, match your VPN/proxy region)")}</label>
+              ${(() => {
+                const isEn = resolveLang(languagePref) === "en-US";
+                const curTz = (modal.timezone || "").trim();
+                const inTzPresets = COMMON_TIMEZONE_PRESETS.some((z) => z.value === curTz);
+                const selectedTz = inTzPresets ? curTz : "__custom__";
+                return `
+                  <select id="m-acc-tz-select" class="input" style="margin-bottom:${selectedTz === "__custom__" ? "6px" : "0"}">
+                    ${COMMON_TIMEZONE_PRESETS.map(
+                      (z) =>
+                        `<option value="${esc(z.value)}" ${selectedTz === z.value ? "selected" : ""}>${esc(isEn ? z.labelEn : z.labelZh)}</option>`
+                    ).join("")}
+                    <option value="__custom__" ${selectedTz === "__custom__" ? "selected" : ""}>${bi("自定义 IANA 时区…", "Custom IANA Time Zone…")}</option>
+                  </select>
+                  <input id="m-acc-tz" class="input" style="display:${selectedTz === "__custom__" ? "block" : "none"}" placeholder="${bi("输入 IANA 时区，如 America/Los_Angeles", "Enter IANA time zone, e.g. America/Los_Angeles")}" value="${esc(modal.timezone)}" />
+                `;
+              })()}
             </div>
             <div class="field">
               <label>导入 Cookie（可选，支持 JSON 数组 / Netscape cookies.txt / HTTP Cookie 请求头）</label>
@@ -4415,8 +4483,81 @@ function render(): void {
   if (nextHtml === lastRenderedShellHtml && resolvedLang === lastRenderedShellLang) {
     return;
   }
+
+  // Fast-path: surgical #chat-feed-only update during group chat streaming so #group-input
+  // NEVER loses focus or cancels Chinese IME composition.
+  const FEED_START_MARK = "<!--MUSE_CHAT_FEED_START-->";
+  const FEED_END_MARK = "<!--MUSE_CHAT_FEED_END-->";
+  const feedStartIdx = nextHtml.indexOf(FEED_START_MARK);
+  const feedEndIdx = feedStartIdx >= 0 ? nextHtml.indexOf(FEED_END_MARK, feedStartIdx) : -1;
+  const hasFeedMarkers = feedStartIdx >= 0 && feedEndIdx > feedStartIdx && !modal;
+  const nextFeedHtml = hasFeedMarkers
+    ? nextHtml.slice(feedStartIdx + FEED_START_MARK.length, feedEndIdx)
+    : "";
+  const nextShellNoFeed = hasFeedMarkers
+    ? nextHtml.slice(0, feedStartIdx) + "<!--MUSE_CHAT_FEED-->" + nextHtml.slice(feedEndIdx + FEED_END_MARK.length)
+    : "";
+
+  const patchExistingFeedOnly = (): boolean => {
+    const existingFeed = document.getElementById("chat-feed");
+    if (!hasFeedMarkers || !existingFeed) return false;
+    const activeGid = snapshot?.activeGroupId || "";
+    if (existingFeed.dataset.groupId !== activeGid) return false;
+    if (nextFeedHtml !== lastRenderedGroupFeedHtml) {
+      const wasNearBottom =
+        existingFeed.scrollHeight - existingFeed.scrollTop - existingFeed.clientHeight < 96;
+      const prevFeedTop = existingFeed.scrollTop;
+      existingFeed.innerHTML = nextFeedHtml;
+      if (resolvedLang === "en-US") {
+        applyEnglishDomPass(existingFeed);
+      }
+      bindGroupFeedEvents();
+      if (wasNearBottom) existingFeed.scrollTop = existingFeed.scrollHeight;
+      else existingFeed.scrollTop = prevFeedTop;
+      lastRenderedGroupFeedHtml = nextFeedHtml;
+    }
+    return true;
+  };
+
+  if (
+    hasFeedMarkers &&
+    nextShellNoFeed === lastRenderedGroupShellNoFeed &&
+    resolvedLang === lastRenderedShellLang &&
+    patchExistingFeedOnly()
+  ) {
+    lastRenderedShellHtml = nextHtml;
+    return;
+  }
+
+  // Never tear down the DOM while the user is actively composing CJK/IME text in any input/textarea
+  const curActiveEl = document.activeElement as HTMLInputElement | HTMLTextAreaElement | null;
+  const isEditingInput = Boolean(
+    curActiveEl &&
+      (curActiveEl.tagName === "TEXTAREA" || curActiveEl.tagName === "INPUT") &&
+      root.contains(curActiveEl)
+  );
+  if (isImeComposing && isEditingInput) {
+    if (hasFeedMarkers) patchExistingFeedOnly();
+    pendingRenderAfterIme = true;
+    return;
+  }
+
+  // Preserve active input/textarea focus + cursor selection + smart feed scroll across full shell re-renders
+  const focusId = isEditingInput && curActiveEl?.id ? curActiveEl.id : null;
+  const focusSelStart =
+    focusId && typeof curActiveEl?.selectionStart === "number" ? curActiveEl.selectionStart : null;
+  const focusSelEnd =
+    focusId && typeof curActiveEl?.selectionEnd === "number" ? curActiveEl.selectionEnd : null;
+  const prevFeedEl = document.getElementById("chat-feed");
+  const prevFeedGroupId = prevFeedEl?.dataset.groupId || "";
+  const prevFeedScroll = prevFeedEl?.scrollTop ?? 0;
+  const prevFeedWasNearBottom =
+    !prevFeedEl || prevFeedEl.scrollHeight - prevFeedEl.scrollTop - prevFeedEl.clientHeight < 96;
+
   lastRenderedShellHtml = nextHtml;
   lastRenderedShellLang = resolvedLang;
+  lastRenderedGroupFeedHtml = hasFeedMarkers ? nextFeedHtml : "";
+  lastRenderedGroupShellNoFeed = hasFeedMarkers ? nextShellNoFeed : "";
   root.innerHTML = nextHtml;
   modalNeedsAnim = false;
   if (resolvedLang === "en-US") {
@@ -4432,7 +4573,28 @@ function render(): void {
   const nextModal = document.querySelector(".modal-body");
   if (nextModal && prevModalScroll > 0) nextModal.scrollTop = prevModalScroll;
   const feed = document.getElementById("chat-feed");
-  if (feed) feed.scrollTop = feed.scrollHeight;
+  if (feed) {
+    if (prevFeedGroupId && feed.dataset.groupId === prevFeedGroupId && !prevFeedWasNearBottom) {
+      feed.scrollTop = prevFeedScroll;
+    } else {
+      feed.scrollTop = feed.scrollHeight;
+    }
+  }
+
+  if (focusId) {
+    const restored = document.getElementById(focusId) as HTMLInputElement | HTMLTextAreaElement | null;
+    if (restored && !restored.disabled) {
+      restored.focus({ preventScroll: true });
+      if (focusSelStart !== null && focusSelEnd !== null) {
+        try {
+          const maxLen = restored.value.length;
+          restored.setSelectionRange(Math.min(focusSelStart, maxLen), Math.min(focusSelEnd, maxLen));
+        } catch {
+          // ignore input types that don't support setSelectionRange
+        }
+      }
+    }
+  }
 }
 
 // ------------------------------------------------------------------ Event Binding
@@ -4543,6 +4705,114 @@ function openNewSkillModal(): Promise<void> {
     category: "自定义",
     scope: "global",
     content: "",
+  });
+}
+
+function bindGroupFeedEvents(): void {
+  document.querySelectorAll<HTMLElement>("[data-apply-live-tpl]").forEach((el) => {
+    el.onclick = () => {
+      const g = getActiveGroup();
+      const tpl = GROUP_SCENARIO_TEMPLATES.find((t) => t.id === el.dataset.applyLiveTpl);
+      if (!g || !tpl) return;
+      void runAction(async () => {
+        await api.updateGroupWorkflow(g.id, tpl.workflowMode, 2);
+        await api.updateGroupKnowledge({
+          groupId: g.id,
+          sharedContext: tpl.sharedContext,
+          sharedSkills: g.sharedSkills,
+          memberRoles: applyGroupTemplateToMembers(tpl, g.members),
+        });
+        showToast(bi(`已套用「${tpl.nameZh}」场景模板`, `Applied "${tpl.nameEn}" template`));
+      });
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-quote-msg]").forEach((el) => {
+    el.onclick = () => {
+      const g = getActiveGroup();
+      const msg = g?.messages.find((m) => m.id === el.dataset.quoteMsg);
+      if (!g || !msg) return;
+      const snippet = msg.content.replace(/\s+/g, " ").trim().slice(0, 180);
+      groupQuoteByGroup.set(g.id, {
+        messageId: msg.id,
+        senderName: msg.senderName,
+        snippet,
+      });
+      if (msg.sender && !selectedGroupTargets.some((t) => memberId(t) === memberId(msg.sender!))) {
+        selectedGroupTargets = [msg.sender];
+        selectedAutoChannels = [];
+      }
+      lastRenderedShellHtml = "";
+      render();
+      (document.getElementById("group-input") as HTMLTextAreaElement | null)?.focus();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-preview-img-msg]").forEach((el) => {
+    el.onclick = () => {
+      const g = getActiveGroup();
+      const msg = g?.messages.find((m) => m.id === el.dataset.previewImgMsg);
+      const idx = Number(el.dataset.previewImgIdx || 0);
+      const att = msg?.attachments?.[idx];
+      if (!att) return;
+      void openModal({
+        kind: "image_preview",
+        src: att.dataUrl,
+        name: att.name || "image.png",
+      });
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-mermaid-toggle]").forEach((btn) => {
+    btn.onclick = () => {
+      const card = btn.closest(".gm-mermaid-card");
+      if (!card) return;
+      const svgBox = card.querySelector<HTMLElement>(".gm-mermaid-svg");
+      const srcBox = card.querySelector<HTMLElement>(".gm-mermaid-src");
+      if (!svgBox || !srcBox) return;
+      const showingSrc = srcBox.style.display !== "none";
+      srcBox.style.display = showingSrc ? "none" : "block";
+      svgBox.style.display = showingSrc ? "block" : "none";
+      btn.textContent = showingSrc ? bi("源码", "Source") : bi("图表", "Diagram");
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-mermaid-copy], [data-copy-code]").forEach((btn) => {
+    btn.onclick = () => {
+      const b64 = btn.dataset.mermaidCopy || btn.dataset.copyCode || "";
+      const decoded = decodeUtf8Base64(b64);
+      if (!decoded) return;
+      void navigator.clipboard
+        ?.writeText(decoded)
+        .then(() => showToast(bi("已复制代码到剪贴板", "Code copied to clipboard")))
+        .catch(() => showToast(bi("复制失败", "Copy failed"), true));
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-open-ext-url]").forEach((a) => {
+    a.onclick = (e) => {
+      e.preventDefault();
+      const u = a.dataset.openExtUrl;
+      if (u && /^https?:\/\//i.test(u)) void api.openExternalUrl(u);
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-pin-msg]").forEach((el) => {
+    el.onclick = () => {
+      const g = getActiveGroup();
+      const msg = g?.messages.find((m) => m.id === el.dataset.pinMsg);
+      if (!g || !msg) return;
+      void runAction(() =>
+        api.appendGroupSharedContext(g.id, `[${msg.senderName}] ${msg.content.slice(0, 600)}`)
+      );
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-retry-msg]").forEach((el) => {
+    el.onclick = () => {
+      const g = getActiveGroup();
+      if (g) void runAction(() => api.retryGroupMessage(g.id, el.dataset.retryMsg!));
+    };
   });
 }
 
@@ -5436,93 +5706,7 @@ function bindEvents(): void {
     })();
   });
 
-  document.querySelectorAll<HTMLElement>("[data-quote-msg]").forEach((el) => {
-    el.onclick = () => {
-      const g = getActiveGroup();
-      const msg = g?.messages.find((m) => m.id === el.dataset.quoteMsg);
-      if (!g || !msg) return;
-      const snippet = msg.content.replace(/\s+/g, " ").trim().slice(0, 180);
-      groupQuoteByGroup.set(g.id, {
-        messageId: msg.id,
-        senderName: msg.senderName,
-        snippet,
-      });
-      if (msg.sender && !selectedGroupTargets.some((t) => memberId(t) === memberId(msg.sender!))) {
-        selectedGroupTargets = [msg.sender];
-        selectedAutoChannels = [];
-      }
-      lastRenderedShellHtml = "";
-      render();
-      (document.getElementById("group-input") as HTMLTextAreaElement | null)?.focus();
-    };
-  });
-
-  document.querySelectorAll<HTMLElement>("[data-preview-img-msg]").forEach((el) => {
-    el.onclick = () => {
-      const g = getActiveGroup();
-      const msg = g?.messages.find((m) => m.id === el.dataset.previewImgMsg);
-      const idx = Number(el.dataset.previewImgIdx || 0);
-      const att = msg?.attachments?.[idx];
-      if (!att) return;
-      void openModal({
-        kind: "image_preview",
-        src: att.dataUrl,
-        name: att.name || "image.png",
-      });
-    };
-  });
-
-  document.querySelectorAll<HTMLElement>("[data-mermaid-toggle]").forEach((btn) => {
-    btn.onclick = () => {
-      const card = btn.closest(".gm-mermaid-card");
-      if (!card) return;
-      const svgBox = card.querySelector<HTMLElement>(".gm-mermaid-svg");
-      const srcBox = card.querySelector<HTMLElement>(".gm-mermaid-src");
-      if (!svgBox || !srcBox) return;
-      const showingSrc = srcBox.style.display !== "none";
-      srcBox.style.display = showingSrc ? "none" : "block";
-      svgBox.style.display = showingSrc ? "block" : "none";
-      btn.textContent = showingSrc ? bi("源码", "Source") : bi("图表", "Diagram");
-    };
-  });
-
-  document.querySelectorAll<HTMLElement>("[data-mermaid-copy], [data-copy-code]").forEach((btn) => {
-    btn.onclick = () => {
-      const b64 = btn.dataset.mermaidCopy || btn.dataset.copyCode || "";
-      const decoded = decodeUtf8Base64(b64);
-      if (!decoded) return;
-      void navigator.clipboard
-        ?.writeText(decoded)
-        .then(() => showToast(bi("已复制代码到剪贴板", "Code copied to clipboard")))
-        .catch(() => showToast(bi("复制失败", "Copy failed"), true));
-    };
-  });
-
-  document.querySelectorAll<HTMLElement>("[data-open-ext-url]").forEach((a) => {
-    a.onclick = (e) => {
-      e.preventDefault();
-      const u = a.dataset.openExtUrl;
-      if (u && /^https?:\/\//i.test(u)) void api.openExternalUrl(u);
-    };
-  });
-
-  document.querySelectorAll<HTMLElement>("[data-pin-msg]").forEach((el) => {
-    el.onclick = () => {
-      const g = getActiveGroup();
-      const msg = g?.messages.find((m) => m.id === el.dataset.pinMsg);
-      if (!g || !msg) return;
-      void runAction(() =>
-        api.appendGroupSharedContext(g.id, `[${msg.senderName}] ${msg.content.slice(0, 600)}`)
-      );
-    };
-  });
-
-  document.querySelectorAll<HTMLElement>("[data-retry-msg]").forEach((el) => {
-    el.onclick = () => {
-      const g = getActiveGroup();
-      if (g) void runAction(() => api.retryGroupMessage(g.id, el.dataset.retryMsg!));
-    };
-  });
+  bindGroupFeedEvents();
 
   document.querySelectorAll<HTMLElement>("[data-sp-tab]").forEach((el) => {
     el.onclick = () => {
@@ -6067,16 +6251,60 @@ function bindEvents(): void {
 
   if (modal?.kind === "account") {
     const m = modal;
-    document.getElementById("btn-test-proxy")?.addEventListener("click", () => {
-      const proxy = (document.getElementById("m-acc-proxy") as HTMLInputElement)?.value || "";
+    const syncAccountModalDraft = () => {
       m.alias = (document.getElementById("m-acc-alias") as HTMLInputElement)?.value || "";
       m.email = (document.getElementById("m-acc-email") as HTMLInputElement)?.value || m.email || "";
       m.note = (document.getElementById("m-acc-note") as HTMLInputElement)?.value || "";
       m.tags = (document.getElementById("m-acc-tags") as HTMLInputElement)?.value || "";
-      m.proxyUrl = proxy;
-      m.timezone = (document.getElementById("m-acc-tz") as HTMLInputElement)?.value || "";
+      const rawPx = (document.getElementById("m-acc-proxy") as HTMLInputElement)?.value || "";
+      m.proxyUrl = normalizeProxyInput(rawPx);
+      m.timezone = ((document.getElementById("m-acc-tz") as HTMLInputElement)?.value || "").trim();
       m.cookieText = (document.getElementById("m-acc-cookie") as HTMLTextAreaElement)?.value || "";
-      m.proxyTestMsg = "正在测速…";
+    };
+
+    const proxyInputEl = document.getElementById("m-acc-proxy") as HTMLInputElement | null;
+    const proxySelectEl = document.getElementById("m-acc-proxy-select") as HTMLSelectElement | null;
+    proxySelectEl?.addEventListener("change", () => {
+      const val = proxySelectEl.value;
+      if (val === "__custom__") {
+        proxyInputEl?.focus();
+        return;
+      }
+      if (proxyInputEl) proxyInputEl.value = val;
+      m.proxyUrl = val;
+    });
+    proxyInputEl?.addEventListener("blur", () => {
+      const normalized = normalizeProxyInput(proxyInputEl.value);
+      if (normalized !== proxyInputEl.value) {
+        proxyInputEl.value = normalized;
+      }
+      m.proxyUrl = normalized;
+    });
+
+    const tzSelectEl = document.getElementById("m-acc-tz-select") as HTMLSelectElement | null;
+    const tzInputEl = document.getElementById("m-acc-tz") as HTMLInputElement | null;
+    tzSelectEl?.addEventListener("change", () => {
+      const val = tzSelectEl.value;
+      if (val === "__custom__") {
+        if (tzInputEl) {
+          tzInputEl.style.display = "block";
+          tzSelectEl.style.marginBottom = "6px";
+          tzInputEl.focus();
+        }
+        return;
+      }
+      if (tzInputEl) {
+        tzInputEl.value = val;
+        tzInputEl.style.display = "none";
+        tzSelectEl.style.marginBottom = "0";
+      }
+      m.timezone = val;
+    });
+
+    document.getElementById("btn-test-proxy")?.addEventListener("click", () => {
+      syncAccountModalDraft();
+      const proxy = m.proxyUrl;
+      m.proxyTestMsg = bi("正在测速…", "Testing…");
       render();
       void runAction(async () => {
         const res = await api.testProxy(proxy);
@@ -6096,8 +6324,15 @@ function bindEvents(): void {
         .split(/[,，、;；]+/)
         .map((t) => t.trim())
         .filter(Boolean);
-      const proxyUrl = (document.getElementById("m-acc-proxy") as HTMLInputElement)?.value || "";
-      const timezone = (document.getElementById("m-acc-tz") as HTMLInputElement)?.value || "";
+      const proxyUrl = normalizeProxyInput(
+        (document.getElementById("m-acc-proxy") as HTMLInputElement)?.value || ""
+      );
+      const tzSelVal = (document.getElementById("m-acc-tz-select") as HTMLSelectElement | null)?.value;
+      const tzRaw =
+        tzSelVal !== undefined && tzSelVal !== "__custom__"
+          ? tzSelVal
+          : ((document.getElementById("m-acc-tz") as HTMLInputElement)?.value || "").trim();
+      const timezone = tzRaw;
       const cookieText = (document.getElementById("m-acc-cookie") as HTMLTextAreaElement)?.value || "";
       void runAction(async () => {
         if (m.editingId) {
@@ -6710,6 +6945,17 @@ function setupNativeWindowInteractions(): void {
     void api.toggleWindowZoom();
   });
 
+  document.addEventListener("compositionstart", () => {
+    isImeComposing = true;
+  });
+  document.addEventListener("compositionend", () => {
+    isImeComposing = false;
+    if (pendingRenderAfterIme) {
+      pendingRenderAfterIme = false;
+      render();
+    }
+  });
+
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && modal && !appLocked) {
       e.preventDefault();
@@ -6722,6 +6968,11 @@ function setupNativeWindowInteractions(): void {
     const mod = e.metaKey || e.ctrlKey;
     if (!mod || e.altKey || appLocked) return;
     const k = e.key.toLowerCase();
+    if (k === "s" && e.shiftKey && snapshot?.activeSection === "groups" && !modal) {
+      e.preventDefault();
+      document.getElementById("btn-group-share-img")?.click();
+      return;
+    }
     if (k === "k") {
       e.preventDefault();
       if (modal?.kind === "command_palette") void openModal(null);
