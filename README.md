@@ -4,7 +4,7 @@
 
 **Ultra-Light Native macOS & Windows Workstation for Meta Muse ([muse.ai](https://muse.ai)) & Muse Code**
 
-macOS 14+ Native (~4 MB · Swift 6 + WebKit) · Windows 10/11 Native (~4.5 MB · Rust + Tauri v2) · Zero Electron
+macOS 14+ Native (~4 MB · Swift 6 + WebKit) · Windows 10/11 Native (~4.5 MB · Rust + Tauri v2) · Android Native (~5 MB · Kotlin + Compose) · Zero Electron
 
 <p>
   <a href="https://github.com/lucaisgrowing/muse-switcher/releases/latest"><img src="https://img.shields.io/github/v/release/lucaisgrowing/muse-switcher?style=flat-square&color=0058d6&label=Release" alt="Latest Release" /></a>
@@ -43,6 +43,8 @@ macOS 14+ Native (~4 MB · Swift 6 + WebKit) · Windows 10/11 Native (~4.5 MB ·
 | **Muse Code Hot-Switch Proxy** | Safe `~/.config/muse/settings.json` manager with 7 built-in presets + local loopback proxy (no plaintext API keys on disk, zero terminal restarts) |
 | **Usage & Token Analytics** | Per-account Muse quota deltas / turns / estimated tokens + exact external BYOK token tracking, 14-day trend chart & CSV / JSON export |
 | **Mobile Companion (`Muse Relay`)** | Full-screen PWA synced via QR code: live desktop chat history, one-thumb switcher, direct LAN/Tailscale or 4G/5G `AES-256-GCM` E2EE relay |
+| **Shared Vault & Auto-Relay (`v1.9.1`)** | Daily per-account workspace backup (`tasks` / `agents` / `skills` / `soul.md`) to Google Drive / iCloud / OneDrive or WebDAV, cross-account read rules, and emergency quota handoff relay chain |
+| **Native Android App (`v1.9.1`)** | Kotlin + Jetpack Compose multi-profile WebView container switcher with `.musebackup` & WebDAV cross-device sync and auto-approval |
 | **Multi-Account Group Chat (`v1.9.0`)** | Commander dispatch + 4 scenario templates, image upload & Mermaid SVG diagrams, 1-click 2x shareable long-image PNG, multi-round auto-discussion, stop & quote-reply |
 | **Skills, Plugins & Sync** | `SKILL.md` library, safe auto-approval (incl. full tool/network permissions), cross-platform `.musebackup` / WebDAV encrypted sync |
 
@@ -91,6 +93,8 @@ Download installers from **[GitHub Releases](https://github.com/lucaisgrowing/mu
   > If macOS Gatekeeper flags the unsigned open-source app on first launch, run `xattr -cr "/Applications/Muse Switcher.app"` in Terminal.
 - **Windows 10 / 11 (x64)**: `Muse-Switcher-*-Windows-x64-setup.exe`
   > If Windows SmartScreen appears on first run, click **"More info" → "Run anyway"**.
+- **Android 8.0+ (APK)**: `Muse-Switcher-*-Android.apk`
+  > Native multi-account client using Android WebView Multi-Profile isolation (Chromium 119+ recommended) with `.musebackup` & WebDAV sync.
 
 <details>
 <summary>Build from source & run tests</summary>

@@ -4,7 +4,7 @@
 
 **专为 Meta Muse（[muse.ai](https://muse.ai)）与 Muse Code 打造的超轻量原生桌面工作台**
 
-macOS 14+ 原生（~4 MB · Swift 6 + WebKit） · Windows 10/11 原生（~4.5 MB · Rust + Tauri v2） · 零 Electron
+macOS 14+ 原生（~4 MB · Swift 6 + WebKit） · Windows 10/11 原生（~4.5 MB · Rust + Tauri v2） · Android 原生（~5 MB · Kotlin + Compose） · 零 Electron
 
 <p>
   <a href="https://github.com/lucaisgrowing/muse-switcher/releases/latest"><img src="https://img.shields.io/github/v/release/lucaisgrowing/muse-switcher?style=flat-square&color=0058d6&label=Release" alt="Latest Release" /></a>
@@ -43,6 +43,8 @@ macOS 14+ 原生（~4 MB · Swift 6 + WebKit） · Windows 10/11 原生（~4.5 M
 | **Muse Code 供应商热切** | 安全管理 `~/.config/muse/settings.json`，内置 7 大预设 + 本机回环热切代理（API Key 不落盘、免改终端环境变量） |
 | **全景用量统计看板** | Muse 站内分账号额度增量 / 轮次 / 估算 Token + 站外 BYOK 精确 Token 统计，支持 14 天趋势图与 CSV / JSON 导出 |
 | **手机互联（Muse Relay）** | 扫码全屏 PWA 操控电脑端全部账号，同步真实聊天记录、单手抽屉切号，支持局域网直连与 4G/5G `AES-256-GCM` 端到端加密中继 |
+| **多账号共享库与限额接力（`v1.9.1`）** | 每日按号备份任务/Agent/Skills/`soul.md` 至 Google Drive / iCloud / OneDrive 或 WebDAV，支持指定账号互读与限额自动紧急接力链 |
+| **原生安卓客户端（`v1.9.1`）** | Kotlin + Jetpack Compose 原生多 Profile WebView 隔离切换，支持 `.musebackup` / WebDAV 跨端互通与工具权限自动审批 |
 | **多账号群聊室（`v1.9.0`）** | 指挥官派活模式 + 4 套场景模板、发图与 Mermaid 流程图渲染、一键高清分享长图（自动脱敏）、2–5 轮自主讨论、随时停止与引用追问 |
 | **Skill、插件与加密同步** | `SKILL.md` 技能库、可配置工具权限自动审批、`.musebackup` / WebDAV 跨端加密同步 |
 
@@ -91,6 +93,8 @@ macOS 14+ 原生（~4 MB · Swift 6 + WebKit） · Windows 10/11 原生（~4.5 M
   > 首次打开如提示「已损坏」，在终端执行 `xattr -cr "/Applications/Muse Switcher.app"` 即可。
 - **Windows 10 / 11（x64）**：`Muse-Switcher-*-Windows-x64-setup.exe`
   > 首次运行如弹出 SmartScreen 提示，点击 **「更多信息 → 仍要运行」** 即可安装。
+- **Android 8.0+（APK）**：`Muse-Switcher-*-Android.apk`
+  > 基于 Android WebView 原生多 Profile 隔离（建议 Android System WebView 119+），支持与 Mac / Windows 通过 `.musebackup` 或 WebDAV 互通账号。
 
 <details>
 <summary>从源码本地构建与运行测试</summary>
