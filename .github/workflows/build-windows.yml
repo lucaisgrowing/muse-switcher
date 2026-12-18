@@ -91,7 +91,7 @@ jobs:
           path: dist-windows/*
           if-no-files-found: error
 
-      - name: Upload to GitHub Release (if release exists)
+      - name: Upload to GitHub Release (if release exists, including draft)
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -106,17 +106,22 @@ jobs:
             Write-Host "No release tag specified; skipping release upload."
             exit 0
           }
-          gh release view $tag *> $null
-          if ($LASTEXITCODE -ne 0) {
-            Write-Host "Release $tag does not exist yet; skipping release upload (download from workflow artifacts instead)."
+          $relId = (gh api "repos/${{ github.repository }}/releases?per_page=100" --jq ".[] | select(.tag_name == `"$tag`") | .id" | Select-Object -First 1)
+          if (-not $relId) {
+            Write-Host "Release $tag does not exist yet (not even as draft); skipping release upload."
             exit 0
           }
           $exe = Get-ChildItem -Path "dist-windows" -Filter "*.exe" | Select-Object -First 1
-          $sha = "$($exe.FullName).sha256"
-          if (Test-Path $sha) {
-            gh release upload $tag $exe.FullName $sha --clobber
-            Write-Host "Uploaded $($exe.Name) + .sha256 to GitHub Release $tag"
-          } else {
-            gh release upload $tag $exe.FullName --clobber
-            Write-Host "Uploaded $($exe.Name) to GitHub Release $tag"
+          $files = @($exe)
+          $shaPath = "$($exe.FullName).sha256"
+          if (Test-Path $shaPath) { $files += (Get-Item $shaPath) }
+          foreach ($f in $files) {
+            $oldId = (gh api "repos/${{ github.repository }}/releases/$relId/assets" --jq ".[] | select(.name == `"$($f.Name)`") | .id" | Select-Object -First 1)
+            if ($oldId) {
+              gh api -X DELETE "repos/${{ github.repository }}/releases/assets/$oldId" > $null
+            }
+            $encName = [System.Uri]::EscapeDataString($f.Name)
+            gh api -X POST -H "Content-Type: application/octet-stream" "https://uploads.github.com/repos/${{ github.repository }}/releases/$relId/assets?name=$encName" --input $f.FullName > $null
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Write-Host "Uploaded $($f.Name) to GitHub Release $tag (id=$relId)"
           }

@@ -17,6 +17,10 @@ import {
   toggleOrderedMember,
 } from "../shared/group-ui-helpers";
 import { formatRemainingExpiry } from "../shared/quota";
+import {
+  createDefaultRelayVaultConfig,
+  getAccountRemainingPercent,
+} from "../shared/relay-vault";
 import { BUILTIN_SKILL_PRESETS, SAMPLE_CUSTOM_PLUGIN_MANIFEST } from "../shared/skills-plugins";
 import {
   aggregateUsageLedger,
@@ -42,6 +46,9 @@ import type {
   MuseCodePresetKind,
   MuseCodeProviderRecord,
   MuseCodeTestResult,
+  RelayVaultConfig,
+  RelayVaultPeerRule,
+  RelayVaultStorageMode,
   ScheduledTaskItem,
   SharedCapabilityItem,
   SkillScope,
@@ -77,6 +84,13 @@ let sidebarCollapsed = false;
 let accountSearch = "";
 let selectedAccountTag = "";
 let skillsTab: "skills" | "plugins" | "sync_hub" = "skills";
+let syncSubTab: "backup" | "relay_vault" = "backup";
+let relayVaultSoulAccountId = "";
+let relayVaultDraft: RelayVaultConfig | null = null;
+let relayVaultDraftDirty = false;
+let relayVaultPeerReaderId = "";
+let relayVaultPeerSourceId = "";
+let relayVaultManualSourceId = "";
 let skillSearch = "";
 let languagePref: LanguageMode = loadLanguagePref();
 const CAP_STORAGE_KEY = "muse_shared_capabilities_v1";
@@ -1781,10 +1795,10 @@ function renderGroupStage(): string {
             const bodyHtml =
               msg.role === "assistant"
                 ? msg.content
-                  ? `<div class="msg-body rich">${renderGroupRichMarkdown(msg.content, darkNow)}</div>`
+                  ? `<div class="msg-body rich" data-no-i18n="1">${renderGroupRichMarkdown(msg.content, darkNow)}</div>`
                   : `<div class="msg-body">${esc(msg.status === "streaming" ? bi("正在等待回复…", "Waiting for reply…") : msg.status === "stopped" ? bi("已手动停止生成", "Generation stopped") : "")}</div>`
                 : msg.content
-                  ? `<div class="msg-body">${esc(msg.content)}</div>`
+                  ? `<div class="msg-body" data-no-i18n="1">${esc(msg.content)}</div>`
                   : "";
             return `
               <div class="msg-card ${msg.role}">
@@ -2812,10 +2826,381 @@ function renderUsageStage(): string {
   `;
 }
 
+function getEffectiveRelayVaultConfig(): RelayVaultConfig {
+  const fromSnap = snapshot?.settings.relayVault;
+  const base = fromSnap
+    ? {
+        ...createDefaultRelayVaultConfig(),
+        ...fromSnap,
+        relayChainAccountIds: [...(fromSnap.relayChainAccountIds || [])],
+        peerRules: (fromSnap.peerRules || []).map((r) => ({ ...r })),
+        accountProfiles: (fromSnap.accountProfiles || []).map((p) => ({ ...p })),
+      }
+    : createDefaultRelayVaultConfig();
+  if (relayVaultDraft && relayVaultDraftDirty) return relayVaultDraft;
+  relayVaultDraft = base;
+  return base;
+}
+
 function renderSyncStage(): string {
   if (!snapshot) return `<main class="stage"></main>`;
   const wd = snapshot.settings.webdav;
   const noticeHtml = renderSubViewNotice();
+  const rv = getEffectiveRelayVaultConfig();
+  const rvStatus = snapshot.relayVaultStatus;
+  const accounts = snapshot.accounts;
+
+  const tabsHtml = `
+    <div class="sync-subtabs" role="tablist">
+      <button class="sync-subtab ${syncSubTab === "backup" ? "active" : ""}" data-sync-subtab="backup" role="tab">
+        ${ICO.lock} ${bi("加密备份与云同步", "Encrypted Backup & WebDAV")}
+      </button>
+      <button class="sync-subtab ${syncSubTab === "relay_vault" ? "active" : ""}" data-sync-subtab="relay_vault" role="tab">
+        ${ICO.sync} ${bi("共享记忆库与自动接力", "Shared Vault & Auto-Relay")}
+        ${rv.enabled ? `<span class="badge ok">${bi("运行中", "Active")}</span>` : ""}
+      </button>
+    </div>
+  `;
+
+  if (syncSubTab === "relay_vault") {
+    if (!relayVaultSoulAccountId || !accounts.some((a) => a.id === relayVaultSoulAccountId)) {
+      relayVaultSoulAccountId = snapshot.activeAccountId || accounts[0]?.id || "";
+    }
+    if (!relayVaultPeerReaderId || !accounts.some((a) => a.id === relayVaultPeerReaderId)) {
+      relayVaultPeerReaderId = accounts[1]?.id || accounts[0]?.id || "";
+    }
+    if (!relayVaultPeerSourceId || !accounts.some((a) => a.id === relayVaultPeerSourceId)) {
+      relayVaultPeerSourceId = accounts[0]?.id || "";
+    }
+    if (!relayVaultManualSourceId || !accounts.some((a) => a.id === relayVaultManualSourceId)) {
+      relayVaultManualSourceId = snapshot.activeAccountId || accounts[0]?.id || "";
+    }
+
+    const activeSoulProf = rv.accountProfiles.find((p) => p.accountId === relayVaultSoulAccountId);
+    const activeSoulText = activeSoulProf?.soulMd || "";
+    const accById = new Map(accounts.map((a) => [a.id, a]));
+    const chainAccounts = rv.relayChainAccountIds
+      .map((id) => accById.get(id))
+      .filter((a): a is MuseAccountRecord => Boolean(a));
+    const availableForChain = accounts.filter((a) => !rv.relayChainAccountIds.includes(a.id));
+    const hourOpts = Array.from({ length: 24 }, (_, h) => {
+      const label = `${String(h).padStart(2, "0")}:00`;
+      return `<option value="${h}" ${rv.dailyBackupHour === h ? "selected" : ""}>${label}</option>`;
+    }).join("");
+    const fmtTs = (ms: number | null | undefined) =>
+      ms ? new Date(ms).toLocaleString() : bi("尚未执行", "Never");
+
+    return `
+      <main class="stage">
+        <div class="stage-body">
+          <div class="centered-canvas">
+            <div class="canvas-header">
+              <div>
+                <h1>${bi("多号共享记忆库 & 限额自动接力链", "Multi-Account Shared Vault & Auto-Relay")}</h1>
+                <p>${bi("把多账号接入同一个网盘或 WebDAV：每日备份 soul.md / skills / agents / tasks，支持指定账号互读与限额自动接棒。", "Connect accounts to one shared drive or WebDAV: daily backups of soul.md/skills/agents/tasks, peer reading, and automatic quota-limit handoff.")}</p>
+              </div>
+            </div>
+            ${tabsHtml}
+            ${noticeHtml}
+
+            <div class="panel-card">
+              <div class="panel-card-head">
+                <div>
+                  <div class="panel-card-title">${ICO.folder} ${bi("1. 共享存储位置（Google Drive / WebDAV 任选）", "1. Shared Storage Backend")}</div>
+                  <div class="panel-card-desc">${bi("每个账号自动写入 profiles/<账号>/（含 soul.md、skills.md、agents.md、tasks.md），限额应急任务写入 emergency-handoff/pending/。", "Each account writes to profiles/<account>/{soul,skills,agents,tasks}.md; emergency handoffs use emergency-handoff/pending/.")}</div>
+                </div>
+                <label class="rv-inline-toggle">
+                  <span>${bi("启用自动备份与接力", "Enable Automation")}</span>
+                  <input type="checkbox" class="switch" id="rv-enabled" ${rv.enabled ? "checked" : ""} />
+                </label>
+              </div>
+
+              <div class="rv-mode-grid">
+                <button class="rv-mode-btn ${rv.storageMode === "local_folder" ? "active" : ""}" data-rv-mode="local_folder">
+                  <strong>${bi("本地同步目录（推荐）", "Local Sync Folder")}</strong>
+                  <small>${bi("直接指向 Google Drive / iCloud / OneDrive 桌面同步文件夹，零 Token 过期", "Point directly to Google Drive / iCloud / OneDrive desktop folder")}</small>
+                </button>
+                <button class="rv-mode-btn ${rv.storageMode === "webdav" ? "active" : ""}" data-rv-mode="webdav">
+                  <strong>${bi("WebDAV 私有网盘", "Private WebDAV")}</strong>
+                  <small>${bi("复用「加密备份」页的 WebDAV 地址与密码，更重隐私可控", "Reuses your WebDAV server for maximum self-hosted privacy")}</small>
+                </button>
+                <button class="rv-mode-btn ${rv.storageMode === "google_drive" ? "active" : ""}" data-rv-mode="google_drive">
+                  <strong>${bi("Google Drive API 直连", "Google Drive Direct API")}</strong>
+                  <small>${bi("无需桌面客户端，直接通过 Google Drive v3 API 读写共享目录", "Direct read/write via official Google Drive v3 API")}</small>
+                </button>
+              </div>
+
+              ${
+                rv.storageMode === "local_folder"
+                  ? `
+                    <div class="field">
+                      <label>${bi("共享同步目录路径", "Local Sync Folder Path")}</label>
+                      <div class="field-row">
+                        <input id="rv-local-path" class="input" style="flex:1" placeholder="${bi("例如 ~/Google Drive/My Drive/Muse-Relay-Vault", "e.g. ~/Google Drive/My Drive/Muse-Relay-Vault")}" value="${esc(rv.localFolderPath)}" />
+                        <button class="btn" id="btn-rv-pick-folder">${ICO.folder} ${bi("选择文件夹…", "Browse…")}</button>
+                      </div>
+                    </div>
+                  `
+                  : rv.storageMode === "webdav"
+                    ? `
+                      <div class="field">
+                        <label>${bi("WebDAV 子目录名", "WebDAV Subfolder")}</label>
+                        <input id="rv-webdav-subdir" class="input" placeholder="Muse-Relay-Vault" value="${esc(rv.webdavSubdir)}" />
+                        <div class="hint-text" style="margin-top:4px">${
+                          wd.url
+                            ? bi(`当前复用 WebDAV：${esc(wd.url)}`, `Using WebDAV: ${esc(wd.url)}`)
+                            : bi("尚未配置 WebDAV 地址，请先切到左侧「加密备份与云同步」填写 WebDAV 连接信息。", "No WebDAV URL configured yet — set it in the Encrypted Backup tab first.")
+                        }</div>
+                      </div>
+                    `
+                    : `
+                      <div class="field-row">
+                        <div class="field" style="flex:1">
+                          <label>${bi("Google Drive 根目录名", "Drive Root Folder Name")}</label>
+                          <input id="rv-gd-name" class="input" value="${esc(rv.googleDriveFolderName)}" placeholder="Muse-Relay-Vault" />
+                        </div>
+                        <div class="field" style="flex:1">
+                          <label>${bi("指定 Folder ID（可选）", "Explicit Folder ID (Optional)")}</label>
+                          <input id="rv-gd-id" class="input" value="${esc(rv.googleDriveFolderId)}" placeholder="${bi("留空则自动查找或创建", "Leave empty to auto-create")}" />
+                        </div>
+                      </div>
+                      <div class="field">
+                        <label>${bi("Google Drive OAuth Access Token", "Google Drive OAuth Access Token")}</label>
+                        <input id="rv-gd-token" class="input" type="password" value="${esc(rv.googleDriveAccessToken)}" placeholder="ya29.a0..." />
+                        <div class="hint-text" style="margin-top:4px">${bi("Token 仅存本地并仅请求 www.googleapis.com；若不希望手动续期 Token，推荐改用「本地同步目录」直接选择 Google Drive 桌面盘。", "Stored locally and pinned strictly to www.googleapis.com. For zero token expiry, use Local Sync Folder with Google Drive Desktop.")}</div>
+                      </div>
+                    `
+              }
+
+              <div class="field-row" style="justify-content:space-between;align-items:center">
+                <span class="hint-text">${bi(`上次备份：${fmtTs(rvStatus?.lastBackupAtMs)} · 上次扫描：${fmtTs(rvStatus?.lastScanAtMs)}`, `Last backup: ${fmtTs(rvStatus?.lastBackupAtMs)} · Last scan: ${fmtTs(rvStatus?.lastScanAtMs)}`)}</span>
+                <button class="btn primary" id="btn-rv-save">${ICO.shield} ${bi("保存共享库配置", "Save Vault Settings")}</button>
+              </div>
+            </div>
+
+            <div class="panel-card">
+              <div class="panel-card-head">
+                <div>
+                  <div class="panel-card-title">${ICO.fileText} ${bi("2. 每日全号备份 & 各账号 soul.md 人设档案", "2. Daily Backup & Account soul.md")}</div>
+                  <div class="panel-card-desc">${bi("按账号单独维护 soul.md 人设/记忆原则，并自动打包当前会话进度、启用技能与外部 Agent 清单。", "Maintain a dedicated soul.md per account and automatically bundle tasks, enabled skills, and agents.")}</div>
+                </div>
+                <button class="btn primary sm" id="btn-rv-backup-all" ${accounts.length === 0 ? "disabled" : ""}>${ICO.upload} ${bi("立即备份全部账号", "Backup All Now")}</button>
+              </div>
+
+              <div class="field-row" style="align-items:center">
+                <label class="rv-inline-toggle" style="margin-right:12px">
+                  <input type="checkbox" class="switch" id="rv-daily-enabled" ${rv.dailyBackupEnabled ? "checked" : ""} />
+                  <span>${bi("每日自动定时备份", "Daily Auto Backup")}</span>
+                </label>
+                <span class="hint-text">${bi("每日触发时间：", "Run daily after:")}</span>
+                <select id="rv-daily-hour" class="input" style="width:110px">${hourOpts}</select>
+                ${rv.lastDailyBackupDate ? `<span class="badge muted">${bi(`已备 ${esc(rv.lastDailyBackupDate)}`, `Done ${esc(rv.lastDailyBackupDate)}`)}</span>` : ""}
+              </div>
+
+              ${
+                accounts.length === 0
+                  ? `<div class="hint-text">${bi("请先在工作台添加至少一个 Muse 账号。", "Add at least one Muse account first.")}</div>`
+                  : `
+                    <div class="field" style="margin-top:6px">
+                      <div class="field-row" style="justify-content:space-between;align-items:center;margin-bottom:4px">
+                        <label style="margin:0">${bi("编辑账号的 soul.md", "Edit Account soul.md")}</label>
+                        <div class="field-row">
+                          <select id="rv-soul-account" class="input" style="width:190px">
+                            ${accounts.map((a) => `<option value="${esc(a.id)}" ${a.id === relayVaultSoulAccountId ? "selected" : ""}>${esc(a.alias)}</option>`).join("")}
+                          </select>
+                          <button class="btn sm" id="btn-rv-backup-one">${ICO.upload} ${bi("仅备份此号", "Backup This")}</button>
+                        </div>
+                      </div>
+                      <textarea id="rv-soul-text" class="input rv-textarea" rows="5" data-no-i18n="1" placeholder="${bi("# Soul&#10;- 擅长领域：全栈审计 / 架构设计&#10;- 输出风格：先给结论再给步骤&#10;- 长期偏好：...", "# Soul&#10;- Role &amp; strengths&#10;- Preferred tone &amp; constraints")}">${esc(activeSoulText)}</textarea>
+                    </div>
+                  `
+              }
+            </div>
+
+            <div class="panel-card">
+              <div class="panel-card-title">${ICO.link} ${bi("3. 指定账号互相读取共享档案", "3. Cross-Account Peer Sharing Rules")}</div>
+              <div class="panel-card-desc">${bi("配置「账号 A 读取账号 B 的共享备份」，随时一键将 B 的 soul.md / skills / agents / tasks 注入到 A 的当前会话继续协作。", "Configure Account A to read Account B's vault backup and inject it into A's composer with one click.")}</div>
+
+              ${
+                accounts.length < 2
+                  ? `<div class="hint-text">${bi("添加至少 2 个 Muse 账号后即可配置互读规则。", "Add at least 2 Muse accounts to create peer sharing rules.")}</div>`
+                  : `
+                    <div class="rv-peer-adder">
+                      <select id="rv-peer-reader" class="input">
+                        ${accounts.map((a) => `<option value="${esc(a.id)}" ${a.id === relayVaultPeerReaderId ? "selected" : ""}>${bi("接收号：", "Reader: ")}${esc(a.alias)}</option>`).join("")}
+                      </select>
+                      <span class="rv-arrow">←</span>
+                      <select id="rv-peer-source" class="input">
+                        ${accounts.map((a) => `<option value="${esc(a.id)}" ${a.id === relayVaultPeerSourceId ? "selected" : ""}>${bi("读取：", "From: ")}${esc(a.alias)}</option>`).join("")}
+                      </select>
+                      <label class="rv-chk"><input type="checkbox" id="rv-chk-soul" checked /> soul</label>
+                      <label class="rv-chk"><input type="checkbox" id="rv-chk-skills" checked /> skills</label>
+                      <label class="rv-chk"><input type="checkbox" id="rv-chk-agents" checked /> agents</label>
+                      <label class="rv-chk"><input type="checkbox" id="rv-chk-tasks" checked /> tasks</label>
+                      <button class="btn sm primary" id="btn-rv-add-peer">${ICO.plus} ${bi("添加规则", "Add Rule")}</button>
+                    </div>
+                  `
+              }
+
+              <div class="rv-list">
+                ${
+                  rv.peerRules.length === 0
+                    ? `<div class="hint-text">${bi("暂无互读规则。添加后支持一键读取并注入协作上下文。", "No peer rules yet.")}</div>`
+                    : rv.peerRules
+                        .map((rule) => {
+                          const readerName = accById.get(rule.readerAccountId)?.alias || rule.readerAccountId;
+                          const sourceName = accById.get(rule.sourceAccountId)?.alias || rule.sourceAccountId;
+                          const tags = [
+                            rule.includeSoul ? "soul.md" : "",
+                            rule.includeSkills ? "skills" : "",
+                            rule.includeAgents ? "agents" : "",
+                            rule.includeTasks ? "tasks" : "",
+                          ].filter(Boolean);
+                          return `
+                            <div class="rv-row">
+                              <div class="rv-row-main">
+                                <strong data-no-i18n="1">${esc(readerName)}</strong>
+                                <span class="rv-arrow">←</span>
+                                <span data-no-i18n="1">${esc(sourceName)}</span>
+                                <span class="rv-tags">${tags.map((tg) => `<span class="badge muted">${tg}</span>`).join("")}</span>
+                              </div>
+                              <div class="rv-row-ops">
+                                <button class="btn xs" data-rv-peer-inject="${esc(rule.id)}" data-auto="0">${bi("读取到输入框", "Load Draft")}</button>
+                                <button class="btn xs primary" data-rv-peer-inject="${esc(rule.id)}" data-auto="1">${ICO.send} ${bi("读取并发送", "Inject & Send")}</button>
+                                <button class="btn xs danger-ghost" data-rv-peer-del="${esc(rule.id)}">${ICO.trash}</button>
+                              </div>
+                            </div>
+                          `;
+                        })
+                        .join("")
+                }
+              </div>
+            </div>
+
+            <div class="panel-card">
+              <div class="panel-card-head">
+                <div>
+                  <div class="panel-card-title">${ICO.zap} ${bi("4. 限额应急自动接力链（多号串联接棒）", "4. Quota-Limit Emergency Relay Chain")}</div>
+                  <div class="panel-card-desc">${bi("当接力链中某账号剩余额度触达阈值时，自动打包 soul.md + 技能 + 当前进度写入 emergency-handoff/pending/，并立刻唤醒下一棒健康账号接力；后台按设定周期扫描紧急目录，自动认领来自其他设备的应急任务。", "When an account hits the quota threshold, automatically saves a handoff packet to emergency-handoff/pending/ and wakes the next healthy account in order.")}</div>
+                </div>
+                <label class="rv-inline-toggle">
+                  <span>${bi("开启自动接力", "Auto-Relay")}</span>
+                  <input type="checkbox" class="switch" id="rv-auto-relay" ${rv.autoRelayEnabled ? "checked" : ""} />
+                </label>
+              </div>
+
+              <div class="field-row">
+                <div class="field" style="flex:1">
+                  <label>${bi("自动触发阈值（剩余额度 ≤）", "Trigger Threshold (Remaining ≤)")}</label>
+                  <select id="rv-threshold" class="input">
+                    ${[0, 5, 10, 15, 20].map((v) => `<option value="${v}" ${rv.relayThresholdRemainingPct === v ? "selected" : ""}>${v}%</option>`).join("")}
+                  </select>
+                </div>
+                <div class="field" style="flex:1">
+                  <label>${bi("扫描 emergency-handoff 周期", "Emergency Folder Scan Interval")}</label>
+                  <select id="rv-scan-interval" class="input">
+                    ${[15, 30, 60, 120].map((v) => `<option value="${v}" ${rv.emergencyScanIntervalMins === v ? "selected" : ""}>${bi(`每 ${v} 分钟`, `Every ${v} min`)}</option>`).join("")}
+                  </select>
+                </div>
+              </div>
+
+              <div class="rv-chain-box">
+                <div class="rv-chain-head">
+                  <strong>${bi("接力链顺序（从第 1 棒依次向后接力，末尾自动循环）", "Relay Chain Order (1 → 2 → 3 → …)")}</strong>
+                  ${
+                    availableForChain.length > 0
+                      ? `
+                        <div class="field-row">
+                          <select id="rv-chain-add-select" class="input" style="width:180px">
+                            ${availableForChain.map((a) => `<option value="${esc(a.id)}">${esc(a.alias)}</option>`).join("")}
+                          </select>
+                          <button class="btn sm" id="btn-rv-chain-add">${ICO.plus} ${bi("加入链条", "Add to Chain")}</button>
+                        </div>
+                      `
+                      : ""
+                  }
+                </div>
+                ${
+                  chainAccounts.length === 0
+                    ? `<div class="hint-text">${bi("尚未添加接力链账号；留空时手动接力将按账号列表顺序挑选健康账号。", "No accounts in chain yet.")}</div>`
+                    : `
+                      <div class="rv-list">
+                        ${chainAccounts
+                          .map((acc, idx) => {
+                            const rem = getAccountRemainingPercent(acc);
+                            const badgeCls =
+                              acc.authState === "logged_out"
+                                ? "danger"
+                                : rem !== null && rem <= rv.relayThresholdRemainingPct
+                                  ? "warn"
+                                  : "ok";
+                            const badgeTxt =
+                              acc.authState === "logged_out"
+                                ? bi("未登录", "Logged Out")
+                                : rem !== null
+                                  ? bi(`剩余 ${rem}%`, `${rem}% left`)
+                                  : bi("待同步", "Pending");
+                            return `
+                              <div class="rv-row">
+                                <div class="rv-row-main">
+                                  <span class="rv-step-num">#${idx + 1}</span>
+                                  <strong data-no-i18n="1">${esc(acc.alias)}</strong>
+                                  <span class="badge ${badgeCls}">${badgeTxt}</span>
+                                </div>
+                                <div class="rv-row-ops">
+                                  <button class="btn xs" data-rv-chain-move="${esc(acc.id)}" data-dir="-1" ${idx === 0 ? "disabled" : ""}>↑</button>
+                                  <button class="btn xs" data-rv-chain-move="${esc(acc.id)}" data-dir="1" ${idx === chainAccounts.length - 1 ? "disabled" : ""}>↓</button>
+                                  <button class="btn xs danger-ghost" data-rv-chain-rm="${esc(acc.id)}">${ICO.trash}</button>
+                                </div>
+                              </div>
+                            `;
+                          })
+                          .join("")}
+                      </div>
+                    `
+                }
+              </div>
+
+              <div class="field-row" style="margin-top:8px;flex-wrap:wrap;gap:8px">
+                ${
+                  accounts.length >= 2
+                    ? `
+                      <select id="rv-manual-source" class="input" style="width:180px">
+                        ${accounts.map((a) => `<option value="${esc(a.id)}" ${a.id === relayVaultManualSourceId ? "selected" : ""}>${bi("从：", "From: ")}${esc(a.alias)}</option>`).join("")}
+                      </select>
+                      <button class="btn primary" id="btn-rv-trigger-handoff">${ICO.zap} ${bi("立即接力给下一棒", "Handoff Now")}</button>
+                    `
+                    : ""
+                }
+                <button class="btn" id="btn-rv-scan-now">${ICO.refresh} ${bi("立即扫描紧急目录并认领", "Scan Emergency Folder")}</button>
+              </div>
+
+              <div class="rv-pending-box">
+                <div class="rv-pending-head">
+                  <span>${bi("紧急待认领队列", "Pending Emergency Handoffs")} (<code>emergency-handoff/pending/</code>)</span>
+                  <span class="badge ${(rvStatus?.pendingEmergencyCount || 0) > 0 ? "warn" : "muted"}">${rvStatus?.pendingEmergencyCount || 0}</span>
+                </div>
+                ${
+                  (rvStatus?.pendingTasks || []).length === 0
+                    ? `<div class="hint-text">${esc(rvStatus?.lastMessage || bi("当前无待认领任务。若其他设备向该目录投递 .md 任务包，将在下次扫描时自动唤醒可用账号接手。", "No pending handoff tasks."))}</div>`
+                    : (rvStatus?.pendingTasks || [])
+                        .map(
+                          (task) => `
+                            <div class="rv-pending-item" data-no-i18n="1">
+                              <div><strong>${esc(task.title)}</strong> <span class="badge muted">${esc(task.sourceAccountAlias)}</span></div>
+                              <div class="hint-text">${esc(task.preview || task.fileName)}</div>
+                            </div>
+                          `
+                        )
+                        .join("")
+                }
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>
+    `;
+  }
 
   return `
     <main class="stage">
@@ -2827,6 +3212,7 @@ function renderSyncStage(): string {
               <p>所有账号 Cookie、代理配置、群聊记录与 Skill/插件均采用本地 AES-256-GCM 端到端加密。</p>
             </div>
           </div>
+          ${tabsHtml}
           ${noticeHtml}
 
           <div class="panel-card">
@@ -4820,6 +5206,10 @@ function bindEvents(): void {
   document.querySelectorAll<HTMLElement>("[data-nav]").forEach((el) => {
     el.onclick = () => {
       const sec = el.dataset.nav as AppSection;
+      if (sec !== "sync") {
+        relayVaultDraftDirty = false;
+        relayVaultDraft = null;
+      }
       void runAction(() => api.setSection(sec));
     };
   });
@@ -6001,6 +6391,320 @@ function bindEvents(): void {
     void runAction(() => api.importLegacyChromeExport());
   });
 
+  // Sync sub-tab switcher & Relay Vault handlers
+  document.querySelectorAll<HTMLElement>("[data-sync-subtab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const next = btn.dataset.syncSubtab as "backup" | "relay_vault";
+      if (next && next !== syncSubTab) {
+        if (next === "backup") {
+          relayVaultDraftDirty = false;
+          relayVaultDraft = null;
+        }
+        syncSubTab = next;
+        render();
+      }
+    });
+  });
+
+  const syncVaultDraftFromDom = (forPersist = false): RelayVaultConfig => {
+    const cur = getEffectiveRelayVaultConfig();
+    const enabledEl = document.getElementById("rv-enabled") as HTMLInputElement | null;
+    if (enabledEl) cur.enabled = enabledEl.checked;
+    const localEl = document.getElementById("rv-local-path") as HTMLInputElement | null;
+    if (localEl) cur.localFolderPath = forPersist ? localEl.value.trim() : localEl.value;
+    const wdEl = document.getElementById("rv-webdav-subdir") as HTMLInputElement | null;
+    if (wdEl) cur.webdavSubdir = forPersist ? (wdEl.value.trim() || "Muse-Relay-Vault") : wdEl.value;
+    const gdNameEl = document.getElementById("rv-gd-name") as HTMLInputElement | null;
+    if (gdNameEl) cur.googleDriveFolderName = forPersist ? (gdNameEl.value.trim() || "Muse-Relay-Vault") : gdNameEl.value;
+    const gdIdEl = document.getElementById("rv-gd-id") as HTMLInputElement | null;
+    if (gdIdEl) cur.googleDriveFolderId = forPersist ? gdIdEl.value.trim() : gdIdEl.value;
+    const gdTokEl = document.getElementById("rv-gd-token") as HTMLInputElement | null;
+    if (gdTokEl) cur.googleDriveAccessToken = forPersist ? gdTokEl.value.trim() : gdTokEl.value;
+    const dailyEnEl = document.getElementById("rv-daily-enabled") as HTMLInputElement | null;
+    if (dailyEnEl) cur.dailyBackupEnabled = dailyEnEl.checked;
+    const dailyHourEl = document.getElementById("rv-daily-hour") as HTMLSelectElement | null;
+    if (dailyHourEl) {
+      const n = Number(dailyHourEl.value);
+      cur.dailyBackupHour = Number.isFinite(n) ? Math.max(0, Math.min(23, Math.trunc(n))) : 23;
+    }
+    const autoRelEl = document.getElementById("rv-auto-relay") as HTMLInputElement | null;
+    if (autoRelEl) cur.autoRelayEnabled = autoRelEl.checked;
+    const thrEl = document.getElementById("rv-threshold") as HTMLSelectElement | null;
+    if (thrEl) {
+      const n = Number(thrEl.value);
+      cur.relayThresholdRemainingPct = Number.isFinite(n) ? Math.max(0, Math.min(50, Math.trunc(n))) : 5;
+    }
+    const scanEl = document.getElementById("rv-scan-interval") as HTMLSelectElement | null;
+    if (scanEl) {
+      const n = Number(scanEl.value);
+      cur.emergencyScanIntervalMins = Number.isFinite(n) ? Math.max(5, Math.min(240, Math.trunc(n))) : 60;
+    }
+    const soulEl = document.getElementById("rv-soul-text") as HTMLTextAreaElement | null;
+    if (soulEl && relayVaultSoulAccountId) {
+      const idx = cur.accountProfiles.findIndex((p) => p.accountId === relayVaultSoulAccountId);
+      if (idx >= 0) cur.accountProfiles[idx].soulMd = soulEl.value;
+      else cur.accountProfiles.push({ accountId: relayVaultSoulAccountId, soulMd: soulEl.value, lastBackupAtMs: null });
+    }
+    if (forPersist && snapshot?.settings.relayVault) {
+      const srv = snapshot.settings.relayVault;
+      cur.lastDailyBackupDate = srv.lastDailyBackupDate || "";
+      const srvTs = new Map((srv.accountProfiles || []).map((p) => [p.accountId, p.lastBackupAtMs]));
+      for (const p of cur.accountProfiles) {
+        const sTs = srvTs.get(p.accountId);
+        if (typeof sTs === "number") {
+          p.lastBackupAtMs = Math.max(sTs, p.lastBackupAtMs || 0);
+        }
+      }
+    }
+    relayVaultDraft = cur;
+    relayVaultDraftDirty = true;
+    return cur;
+  };
+
+  const persistVaultDraft = async (cfgToSave?: RelayVaultConfig, msg?: string) => {
+    const cfg = cfgToSave ?? syncVaultDraftFromDom(true);
+    const res = await runAction(async () => {
+      snapshot = await api.saveRelayVaultConfig(cfg);
+      relayVaultDraftDirty = false;
+      relayVaultDraft = null;
+      if (msg) showToast(msg);
+      render();
+      return true;
+    });
+    // Only discard on failure if this was a discrete structural mutation (e.g. chain/rule click),
+    // preserving unsaved text edits (soul.md / paths / tokens) so the user can fix and retry.
+    if (!res && cfgToSave) {
+      relayVaultDraftDirty = false;
+      relayVaultDraft = null;
+      render();
+    }
+  };
+
+  document.querySelectorAll<HTMLElement>("[data-rv-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const cur = syncVaultDraftFromDom(false);
+      const mode = btn.dataset.rvMode as RelayVaultStorageMode;
+      if (mode) {
+        cur.storageMode = mode;
+        relayVaultDraft = cur;
+        relayVaultDraftDirty = true;
+        render();
+      }
+    });
+  });
+
+  ["rv-enabled", "rv-daily-enabled", "rv-daily-hour", "rv-auto-relay", "rv-threshold", "rv-scan-interval"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("change", () => {
+      void persistVaultDraft();
+    });
+  });
+
+  ["rv-local-path", "rv-webdav-subdir", "rv-gd-name", "rv-gd-id", "rv-gd-token", "rv-soul-text"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("input", () => {
+      syncVaultDraftFromDom(false);
+    });
+  });
+
+  document.getElementById("rv-soul-account")?.addEventListener("change", (e) => {
+    syncVaultDraftFromDom(false);
+    relayVaultSoulAccountId = (e.target as HTMLSelectElement).value;
+    render();
+  });
+
+  document.getElementById("btn-rv-pick-folder")?.addEventListener("click", () => {
+    void runAction(async () => {
+      const res = await api.pickRelayVaultFolder();
+      if (res.path) {
+        const cur = syncVaultDraftFromDom(true);
+        cur.localFolderPath = res.path;
+        await persistVaultDraft(cur, bi(`已设置共享目录：${res.path}`, `Vault folder set: ${res.path}`));
+      }
+    });
+  });
+
+  document.getElementById("btn-rv-save")?.addEventListener("click", () => {
+    void persistVaultDraft(undefined, bi("已保存共享记忆库配置", "Shared Vault settings saved"));
+  });
+
+  document.getElementById("btn-rv-backup-all")?.addEventListener("click", () => {
+    void runAction(async () => {
+      const cfg = syncVaultDraftFromDom(true);
+      snapshot = await api.saveRelayVaultConfig(cfg);
+      relayVaultDraftDirty = false;
+      relayVaultDraft = null;
+      const res = await api.backupRelayVaultNow(null);
+      snapshot = res.snapshot;
+      showToast(res.message);
+      render();
+    });
+  });
+
+  document.getElementById("btn-rv-backup-one")?.addEventListener("click", () => {
+    void runAction(async () => {
+      const cfg = syncVaultDraftFromDom(true);
+      snapshot = await api.saveRelayVaultConfig(cfg);
+      relayVaultDraftDirty = false;
+      relayVaultDraft = null;
+      const res = await api.backupRelayVaultNow(relayVaultSoulAccountId);
+      snapshot = res.snapshot;
+      showToast(res.message);
+      render();
+    });
+  });
+
+  document.getElementById("rv-peer-reader")?.addEventListener("change", (e) => {
+    relayVaultPeerReaderId = (e.target as HTMLSelectElement).value;
+  });
+  document.getElementById("rv-peer-source")?.addEventListener("change", (e) => {
+    relayVaultPeerSourceId = (e.target as HTMLSelectElement).value;
+  });
+  document.getElementById("btn-rv-add-peer")?.addEventListener("click", () => {
+    const readerId = (document.getElementById("rv-peer-reader") as HTMLSelectElement | null)?.value || relayVaultPeerReaderId;
+    const sourceId = (document.getElementById("rv-peer-source") as HTMLSelectElement | null)?.value || relayVaultPeerSourceId;
+    if (!readerId || !sourceId || readerId === sourceId) {
+      showToast(bi("接收账号与来源账号不能相同", "Reader and source accounts must differ"), true);
+      return;
+    }
+    const includeSoul = (document.getElementById("rv-chk-soul") as HTMLInputElement | null)?.checked ?? true;
+    const includeSkills = (document.getElementById("rv-chk-skills") as HTMLInputElement | null)?.checked ?? true;
+    const includeAgents = (document.getElementById("rv-chk-agents") as HTMLInputElement | null)?.checked ?? true;
+    const includeTasks = (document.getElementById("rv-chk-tasks") as HTMLInputElement | null)?.checked ?? true;
+    if (!includeSoul && !includeSkills && !includeAgents && !includeTasks) {
+      showToast(bi("请至少勾选一项要共享的内容（soul / skills / agents / tasks）", "Select at least one item to share"), true);
+      return;
+    }
+    const cur = syncVaultDraftFromDom(true);
+    const existingIdx = cur.peerRules.findIndex(
+      (r) => r.readerAccountId === readerId && r.sourceAccountId === sourceId
+    );
+    const nextRules = cur.peerRules.map((r) => ({ ...r }));
+    if (existingIdx >= 0) {
+      nextRules[existingIdx] = {
+        ...nextRules[existingIdx],
+        includeSoul,
+        includeSkills,
+        includeAgents,
+        includeTasks,
+      };
+    } else {
+      const newRule: RelayVaultPeerRule = {
+        id: `peer-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        readerAccountId: readerId,
+        sourceAccountId: sourceId,
+        includeSoul,
+        includeSkills,
+        includeAgents,
+        includeTasks,
+      };
+      nextRules.push(newRule);
+    }
+    void persistVaultDraft(
+      { ...cur, peerRules: nextRules },
+      existingIdx >= 0
+        ? bi("已更新该组账号互读规则", "Updated peer sharing rule")
+        : bi("已添加账号互读共享规则", "Added peer sharing rule")
+    );
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-rv-peer-del]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.rvPeerDel;
+      if (!id) return;
+      const cur = syncVaultDraftFromDom(true);
+      const nextRules = cur.peerRules.filter((r) => r.id !== id);
+      void persistVaultDraft({ ...cur, peerRules: nextRules }, bi("已删除互读规则", "Removed peer rule"));
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-rv-peer-inject]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.rvPeerInject;
+      const autoSub = btn.dataset.auto === "1";
+      if (!id) return;
+      void runAction(async () => {
+        if (relayVaultDraftDirty) {
+          snapshot = await api.saveRelayVaultConfig(syncVaultDraftFromDom(true));
+          relayVaultDraftDirty = false;
+          relayVaultDraft = null;
+        }
+        const res = await api.readPeerVaultAndInject(id, autoSub);
+        snapshot = res.snapshot;
+        showToast(res.message, !res.injected);
+        render();
+      });
+    });
+  });
+
+  document.getElementById("btn-rv-chain-add")?.addEventListener("click", () => {
+    const sel = document.getElementById("rv-chain-add-select") as HTMLSelectElement | null;
+    const accId = sel?.value;
+    if (!accId) return;
+    const cur = syncVaultDraftFromDom(true);
+    if (!cur.relayChainAccountIds.includes(accId)) {
+      const nextChain = [...cur.relayChainAccountIds, accId];
+      void persistVaultDraft({ ...cur, relayChainAccountIds: nextChain }, bi("已加入接力链", "Added to relay chain"));
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-rv-chain-move]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const accId = btn.dataset.rvChainMove;
+      const dir = Number(btn.dataset.dir || 0);
+      if (!accId || !dir) return;
+      const cur = syncVaultDraftFromDom(true);
+      const idx = cur.relayChainAccountIds.indexOf(accId);
+      const nextIdx = idx + dir;
+      if (idx < 0 || nextIdx < 0 || nextIdx >= cur.relayChainAccountIds.length) return;
+      const copy = [...cur.relayChainAccountIds];
+      [copy[idx], copy[nextIdx]] = [copy[nextIdx], copy[idx]];
+      void persistVaultDraft({ ...cur, relayChainAccountIds: copy });
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-rv-chain-rm]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const accId = btn.dataset.rvChainRm;
+      if (!accId) return;
+      const cur = syncVaultDraftFromDom(true);
+      const nextChain = cur.relayChainAccountIds.filter((id) => id !== accId);
+      void persistVaultDraft({ ...cur, relayChainAccountIds: nextChain }, bi("已移出接力链", "Removed from relay chain"));
+    });
+  });
+
+  document.getElementById("rv-manual-source")?.addEventListener("change", (e) => {
+    relayVaultManualSourceId = (e.target as HTMLSelectElement).value;
+  });
+
+  document.getElementById("btn-rv-trigger-handoff")?.addEventListener("click", () => {
+    const srcId = (document.getElementById("rv-manual-source") as HTMLSelectElement | null)?.value || relayVaultManualSourceId;
+    if (!srcId) return;
+    void runAction(async () => {
+      if (relayVaultDraftDirty) {
+        snapshot = await api.saveRelayVaultConfig(syncVaultDraftFromDom(true));
+        relayVaultDraftDirty = false;
+        relayVaultDraft = null;
+      }
+      const res = await api.triggerEmergencyRelay(srcId, null, "手动触发任务接力");
+      snapshot = res.snapshot;
+      showToast(res.message, !res.dispatched);
+      render();
+    });
+  });
+
+  document.getElementById("btn-rv-scan-now")?.addEventListener("click", () => {
+    void runAction(async () => {
+      if (relayVaultDraftDirty) {
+        snapshot = await api.saveRelayVaultConfig(syncVaultDraftFromDom(true));
+        relayVaultDraftDirty = false;
+        relayVaultDraft = null;
+      }
+      const res = await api.scanEmergencyHandoffNow(true);
+      snapshot = res.snapshot;
+      showToast(res.message);
+      render();
+    });
+  });
+
   document.getElementById("set-auto-updates")?.addEventListener("change", (e) => {
     void runAction(() => api.updateSettings({ autoCheckUpdates: (e.target as HTMLInputElement).checked }));
   });
@@ -6273,12 +6977,22 @@ function bindEvents(): void {
       if (proxyInputEl) proxyInputEl.value = val;
       m.proxyUrl = val;
     });
+    proxyInputEl?.addEventListener("input", () => {
+      if (proxySelectEl) {
+        const matched = Array.from(proxySelectEl.options).some((o) => o.value === proxyInputEl.value);
+        proxySelectEl.value = matched ? proxyInputEl.value : "__custom__";
+      }
+    });
     proxyInputEl?.addEventListener("blur", () => {
       const normalized = normalizeProxyInput(proxyInputEl.value);
       if (normalized !== proxyInputEl.value) {
         proxyInputEl.value = normalized;
       }
       m.proxyUrl = normalized;
+      if (proxySelectEl) {
+        const matched = Array.from(proxySelectEl.options).some((o) => o.value === normalized);
+        proxySelectEl.value = matched ? normalized : "__custom__";
+      }
     });
 
     const tzSelectEl = document.getElementById("m-acc-tz-select") as HTMLSelectElement | null;
@@ -6948,13 +7662,24 @@ function setupNativeWindowInteractions(): void {
   document.addEventListener("compositionstart", () => {
     isImeComposing = true;
   });
-  document.addEventListener("compositionend", () => {
+  const flushImePendingRender = () => {
+    if (!isImeComposing && !pendingRenderAfterIme) return;
     isImeComposing = false;
     if (pendingRenderAfterIme) {
       pendingRenderAfterIme = false;
-      render();
+      window.setTimeout(() => render(), 0);
+    }
+  };
+  document.addEventListener("compositionend", () => {
+    // Defer render by one macrotask so WKWebView's post-compositionend `input` event updates drafts first.
+    isImeComposing = false;
+    if (pendingRenderAfterIme) {
+      pendingRenderAfterIme = false;
+      window.setTimeout(() => render(), 0);
     }
   });
+  document.addEventListener("focusout", flushImePendingRender);
+  window.addEventListener("blur", flushImePendingRender);
 
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && modal && !appLocked) {

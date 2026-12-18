@@ -506,6 +506,166 @@ impl RelayState {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RelayVaultPeerRule {
+  #[serde(default)]
+  pub id: String,
+  #[serde(default)]
+  pub reader_account_id: String,
+  #[serde(default)]
+  pub source_account_id: String,
+  #[serde(default = "default_true")]
+  pub include_soul: bool,
+  #[serde(default = "default_true")]
+  pub include_skills: bool,
+  #[serde(default = "default_true")]
+  pub include_agents: bool,
+  #[serde(default = "default_true")]
+  pub include_tasks: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayVaultAccountProfile {
+  #[serde(default)]
+  pub account_id: String,
+  #[serde(default)]
+  pub soul_md: String,
+  #[serde(default)]
+  pub last_backup_at_ms: Option<i64>,
+}
+
+fn default_vault_storage_mode() -> String {
+  "local_folder".to_string()
+}
+fn default_vault_subdir() -> String {
+  "Muse-Relay-Vault".to_string()
+}
+fn default_daily_backup_hour() -> i32 {
+  23
+}
+fn default_relay_threshold_pct() -> i32 {
+  5
+}
+fn default_emergency_scan_mins() -> i32 {
+  60
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayVaultConfig {
+  #[serde(default)]
+  pub enabled: bool,
+  #[serde(default = "default_vault_storage_mode")]
+  pub storage_mode: String,
+  #[serde(default)]
+  pub local_folder_path: String,
+  #[serde(default = "default_vault_subdir")]
+  pub webdav_subdir: String,
+  #[serde(default = "default_vault_subdir")]
+  pub google_drive_folder_name: String,
+  #[serde(default)]
+  pub google_drive_access_token: String,
+  #[serde(default)]
+  pub google_drive_folder_id: String,
+  #[serde(default = "default_true")]
+  pub daily_backup_enabled: bool,
+  #[serde(default = "default_daily_backup_hour")]
+  pub daily_backup_hour: i32,
+  #[serde(default)]
+  pub last_daily_backup_date: String,
+  #[serde(default)]
+  pub auto_relay_enabled: bool,
+  #[serde(default)]
+  pub relay_chain_account_ids: Vec<String>,
+  #[serde(default = "default_relay_threshold_pct")]
+  pub relay_threshold_remaining_pct: i32,
+  #[serde(default = "default_emergency_scan_mins")]
+  pub emergency_scan_interval_mins: i32,
+  #[serde(default)]
+  pub peer_rules: Vec<RelayVaultPeerRule>,
+  #[serde(default)]
+  pub account_profiles: Vec<RelayVaultAccountProfile>,
+}
+
+impl Default for RelayVaultConfig {
+  fn default() -> Self {
+    Self {
+      enabled: false,
+      storage_mode: default_vault_storage_mode(),
+      local_folder_path: String::new(),
+      webdav_subdir: default_vault_subdir(),
+      google_drive_folder_name: default_vault_subdir(),
+      google_drive_access_token: String::new(),
+      google_drive_folder_id: String::new(),
+      daily_backup_enabled: true,
+      daily_backup_hour: default_daily_backup_hour(),
+      last_daily_backup_date: String::new(),
+      auto_relay_enabled: false,
+      relay_chain_account_ids: Vec::new(),
+      relay_threshold_remaining_pct: default_relay_threshold_pct(),
+      emergency_scan_interval_mins: default_emergency_scan_mins(),
+      peer_rules: Vec::new(),
+      account_profiles: Vec::new(),
+    }
+  }
+}
+
+impl RelayVaultConfig {
+  pub fn normalize(&mut self) {
+    if !matches!(self.storage_mode.as_str(), "local_folder" | "webdav" | "google_drive") {
+      self.storage_mode = "local_folder".into();
+    }
+    self.local_folder_path = self.local_folder_path.trim().to_string();
+    self.webdav_subdir = self.webdav_subdir.trim().to_string();
+    if self.webdav_subdir.is_empty() {
+      self.webdav_subdir = default_vault_subdir();
+    }
+    self.google_drive_folder_name = self.google_drive_folder_name.trim().to_string();
+    if self.google_drive_folder_name.is_empty() {
+      self.google_drive_folder_name = default_vault_subdir();
+    }
+    self.google_drive_access_token = self.google_drive_access_token.trim().to_string();
+    self.google_drive_folder_id = self.google_drive_folder_id.trim().to_string();
+    self.daily_backup_hour = self.daily_backup_hour.clamp(0, 23);
+    self.relay_threshold_remaining_pct = self.relay_threshold_remaining_pct.clamp(0, 50);
+    self.emergency_scan_interval_mins = self.emergency_scan_interval_mins.clamp(5, 240);
+    for rule in &mut self.peer_rules {
+      if rule.id.trim().is_empty() {
+        rule.id = uuid::Uuid::new_v4().to_string();
+      }
+    }
+  }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayVaultEmergencyTask {
+  pub id: String,
+  pub file_name: String,
+  pub source_account_id: String,
+  pub source_account_alias: String,
+  pub target_account_id: Option<String>,
+  pub title: String,
+  pub created_at_ms: i64,
+  pub status: String,
+  pub preview: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayVaultStatus {
+  pub last_backup_at_ms: Option<i64>,
+  pub last_scan_at_ms: Option<i64>,
+  pub last_relay_at_ms: Option<i64>,
+  pub last_message: Option<String>,
+  #[serde(default)]
+  pub pending_emergency_count: usize,
+  #[serde(default)]
+  pub pending_tasks: Vec<RelayVaultEmergencyTask>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppSettings {
   #[serde(default = "default_system")]
   pub theme: String,
@@ -533,6 +693,8 @@ pub struct AppSettings {
   pub auto_check_updates: bool,
   #[serde(default)]
   pub relay: RelayConfig,
+  #[serde(default)]
+  pub relay_vault: RelayVaultConfig,
 }
 
 fn default_system() -> String {
@@ -564,6 +726,7 @@ impl Default for AppSettings {
       webdav: WebDavConfig::default(),
       auto_check_updates: true,
       relay: RelayConfig::default(),
+      relay_vault: RelayVaultConfig::default(),
     }
   }
 }
@@ -870,6 +1033,7 @@ pub struct ManagerSnapshot {
   pub update_state: UpdateState,
   pub downloads: Vec<DownloadItemRecord>,
   pub relay_state: RelayState,
+  pub relay_vault_status: Option<RelayVaultStatus>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1320,6 +1484,7 @@ pub fn load_store(path: &Path) -> MuseStoreFile {
   if let Some(pl) = parsed.plugins.iter_mut().find(|p| p.id == "builtin-auto-approve") {
     pl.enabled = parsed.settings.auto_approve;
   }
+  parsed.settings.relay_vault.normalize();
   parsed
 }
 

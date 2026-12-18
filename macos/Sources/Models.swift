@@ -554,6 +554,174 @@ struct RelayState: Codable, Equatable {
   }
 }
 
+struct RelayVaultPeerRule: Codable, Equatable {
+  var id: String
+  var readerAccountId: String
+  var sourceAccountId: String
+  var includeSoul: Bool
+  var includeSkills: Bool
+  var includeAgents: Bool
+  var includeTasks: Bool
+
+  init(
+    id: String = UUID().uuidString,
+    readerAccountId: String,
+    sourceAccountId: String,
+    includeSoul: Bool = true,
+    includeSkills: Bool = true,
+    includeAgents: Bool = true,
+    includeTasks: Bool = true
+  ) {
+    self.id = id
+    self.readerAccountId = readerAccountId
+    self.sourceAccountId = sourceAccountId
+    self.includeSoul = includeSoul
+    self.includeSkills = includeSkills
+    self.includeAgents = includeAgents
+    self.includeTasks = includeTasks
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+    readerAccountId = try c.decodeIfPresent(String.self, forKey: .readerAccountId) ?? ""
+    sourceAccountId = try c.decodeIfPresent(String.self, forKey: .sourceAccountId) ?? ""
+    includeSoul = try c.decodeIfPresent(Bool.self, forKey: .includeSoul) ?? true
+    includeSkills = try c.decodeIfPresent(Bool.self, forKey: .includeSkills) ?? true
+    includeAgents = try c.decodeIfPresent(Bool.self, forKey: .includeAgents) ?? true
+    includeTasks = try c.decodeIfPresent(Bool.self, forKey: .includeTasks) ?? true
+  }
+}
+
+struct RelayVaultAccountProfile: Codable, Equatable {
+  var accountId: String
+  var soulMd: String
+  var lastBackupAtMs: Int64?
+
+  init(accountId: String, soulMd: String = "", lastBackupAtMs: Int64? = nil) {
+    self.accountId = accountId
+    self.soulMd = soulMd
+    self.lastBackupAtMs = lastBackupAtMs
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    accountId = try c.decodeIfPresent(String.self, forKey: .accountId) ?? ""
+    soulMd = try c.decodeIfPresent(String.self, forKey: .soulMd) ?? ""
+    lastBackupAtMs = try c.decodeIfPresent(Int64.self, forKey: .lastBackupAtMs)
+  }
+}
+
+struct RelayVaultConfig: Codable, Equatable {
+  var enabled: Bool
+  var storageMode: String // "local_folder" | "webdav" | "google_drive"
+  var localFolderPath: String
+  var webdavSubdir: String
+  var googleDriveFolderName: String
+  var googleDriveAccessToken: String
+  var googleDriveFolderId: String
+  var dailyBackupEnabled: Bool
+  var dailyBackupHour: Int
+  var lastDailyBackupDate: String
+  var autoRelayEnabled: Bool
+  var relayChainAccountIds: [String]
+  var relayThresholdRemainingPct: Int
+  var emergencyScanIntervalMins: Int
+  var peerRules: [RelayVaultPeerRule]
+  var accountProfiles: [RelayVaultAccountProfile]
+
+  init(
+    enabled: Bool = false,
+    storageMode: String = "local_folder",
+    localFolderPath: String = "",
+    webdavSubdir: String = "Muse-Relay-Vault",
+    googleDriveFolderName: String = "Muse-Relay-Vault",
+    googleDriveAccessToken: String = "",
+    googleDriveFolderId: String = "",
+    dailyBackupEnabled: Bool = true,
+    dailyBackupHour: Int = 23,
+    lastDailyBackupDate: String = "",
+    autoRelayEnabled: Bool = false,
+    relayChainAccountIds: [String] = [],
+    relayThresholdRemainingPct: Int = 5,
+    emergencyScanIntervalMins: Int = 60,
+    peerRules: [RelayVaultPeerRule] = [],
+    accountProfiles: [RelayVaultAccountProfile] = []
+  ) {
+    self.enabled = enabled
+    self.storageMode = storageMode
+    self.localFolderPath = localFolderPath
+    self.webdavSubdir = webdavSubdir
+    self.googleDriveFolderName = googleDriveFolderName
+    self.googleDriveAccessToken = googleDriveAccessToken
+    self.googleDriveFolderId = googleDriveFolderId
+    self.dailyBackupEnabled = dailyBackupEnabled
+    self.dailyBackupHour = dailyBackupHour
+    self.lastDailyBackupDate = lastDailyBackupDate
+    self.autoRelayEnabled = autoRelayEnabled
+    self.relayChainAccountIds = relayChainAccountIds
+    self.relayThresholdRemainingPct = relayThresholdRemainingPct
+    self.emergencyScanIntervalMins = emergencyScanIntervalMins
+    self.peerRules = peerRules
+    self.accountProfiles = accountProfiles
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+    let mode = try c.decodeIfPresent(String.self, forKey: .storageMode) ?? "local_folder"
+    storageMode = ["local_folder", "webdav", "google_drive"].contains(mode) ? mode : "local_folder"
+    localFolderPath = (try c.decodeIfPresent(String.self, forKey: .localFolderPath) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let wd = (try c.decodeIfPresent(String.self, forKey: .webdavSubdir) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    webdavSubdir = wd.isEmpty ? "Muse-Relay-Vault" : wd
+    let gdName = (try c.decodeIfPresent(String.self, forKey: .googleDriveFolderName) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    googleDriveFolderName = gdName.isEmpty ? "Muse-Relay-Vault" : gdName
+    googleDriveAccessToken = (try c.decodeIfPresent(String.self, forKey: .googleDriveAccessToken) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    googleDriveFolderId = (try c.decodeIfPresent(String.self, forKey: .googleDriveFolderId) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    dailyBackupEnabled = try c.decodeIfPresent(Bool.self, forKey: .dailyBackupEnabled) ?? true
+    dailyBackupHour = max(0, min(23, try c.decodeIfPresent(Int.self, forKey: .dailyBackupHour) ?? 23))
+    lastDailyBackupDate = try c.decodeIfPresent(String.self, forKey: .lastDailyBackupDate) ?? ""
+    autoRelayEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoRelayEnabled) ?? false
+    relayChainAccountIds = try c.decodeIfPresent([String].self, forKey: .relayChainAccountIds) ?? []
+    relayThresholdRemainingPct = max(0, min(50, try c.decodeIfPresent(Int.self, forKey: .relayThresholdRemainingPct) ?? 5))
+    emergencyScanIntervalMins = max(5, min(240, try c.decodeIfPresent(Int.self, forKey: .emergencyScanIntervalMins) ?? 60))
+    peerRules = try c.decodeIfPresent([RelayVaultPeerRule].self, forKey: .peerRules) ?? []
+    accountProfiles = try c.decodeIfPresent([RelayVaultAccountProfile].self, forKey: .accountProfiles) ?? []
+  }
+}
+
+struct RelayVaultEmergencyTask: Codable, Equatable {
+  var id: String
+  var fileName: String
+  var sourceAccountId: String
+  var sourceAccountAlias: String
+  var targetAccountId: String?
+  var title: String
+  var createdAtMs: Int64
+  var status: String // "pending" | "done"
+  var preview: String
+}
+
+struct RelayVaultStatus: Codable, Equatable {
+  var lastBackupAtMs: Int64?
+  var lastScanAtMs: Int64?
+  var lastRelayAtMs: Int64?
+  var lastMessage: String?
+  var pendingEmergencyCount: Int
+  var pendingTasks: [RelayVaultEmergencyTask]
+
+  static func empty() -> RelayVaultStatus {
+    RelayVaultStatus(
+      lastBackupAtMs: nil,
+      lastScanAtMs: nil,
+      lastRelayAtMs: nil,
+      lastMessage: nil,
+      pendingEmergencyCount: 0,
+      pendingTasks: []
+    )
+  }
+}
+
 struct AppSettings: Codable, Equatable {
   var theme: String // "system" | "light" | "dark"
   var minimizeToTray: Bool
@@ -568,11 +736,12 @@ struct AppSettings: Codable, Equatable {
   var webdav: WebDavConfig
   var autoCheckUpdates: Bool = true
   var relay: RelayConfig = RelayConfig()
+  var relayVault: RelayVaultConfig = RelayVaultConfig()
 
   enum CodingKeys: String, CodingKey {
     case theme, minimizeToTray, globalShortcut, autoApprove, isolateSameProxyKeepAlive
     case sameProxyWarmLimit, pauseBackgroundConnections, desktopNotifications
-    case silentSyncIntervalMins, skillsWatchDir, webdav, autoCheckUpdates, relay
+    case silentSyncIntervalMins, skillsWatchDir, webdav, autoCheckUpdates, relay, relayVault
   }
 
   init(
@@ -588,7 +757,8 @@ struct AppSettings: Codable, Equatable {
     skillsWatchDir: String,
     webdav: WebDavConfig,
     autoCheckUpdates: Bool = true,
-    relay: RelayConfig = RelayConfig()
+    relay: RelayConfig = RelayConfig(),
+    relayVault: RelayVaultConfig = RelayVaultConfig()
   ) {
     self.theme = theme
     self.minimizeToTray = minimizeToTray
@@ -603,6 +773,7 @@ struct AppSettings: Codable, Equatable {
     self.webdav = webdav
     self.autoCheckUpdates = autoCheckUpdates
     self.relay = relay
+    self.relayVault = relayVault
   }
 
   init(from decoder: Decoder) throws {
@@ -621,6 +792,7 @@ struct AppSettings: Codable, Equatable {
     webdav = try c.decodeIfPresent(WebDavConfig.self, forKey: .webdav) ?? WebDavConfig(url: "", username: "", password: "", filename: "muse-switcher-sync.musebackup")
     autoCheckUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? true
     relay = try c.decodeIfPresent(RelayConfig.self, forKey: .relay) ?? RelayConfig()
+    relayVault = try c.decodeIfPresent(RelayVaultConfig.self, forKey: .relayVault) ?? RelayVaultConfig()
   }
 }
 
@@ -912,6 +1084,7 @@ struct ManagerSnapshot: Codable {
   var updateState: UpdateState
   var downloads: [DownloadItemRecord]
   var relayState: RelayState
+  var relayVaultStatus: RelayVaultStatus?
 }
 
 func defaultQuickPrompts() -> [QuickPromptRecord] {

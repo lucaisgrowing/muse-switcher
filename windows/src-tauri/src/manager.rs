@@ -19,12 +19,14 @@ use crate::models::{
   GroupChatAttachment, GroupChatMessage, GroupChatRecord, GroupMemberRole, GroupQuoteRef,
   GroupSharedSkill, ManagerSnapshot, MemberKey, MuseAccountRecord, MuseCodeProviderRecord,
   MuseStoreFile, PluginSlashCommand, QuickPromptRecord, QuotaDetail, RelayState,
+  RelayVaultAccountProfile, RelayVaultConfig, RelayVaultEmergencyTask, RelayVaultStatus,
   SiteAdapterConfig, SiteAdaptersSnapshot, SkillRecord, SyncImportSummary, UpdateState,
   WebDavConfig,
 };
 use crate::muse_code;
 use crate::muse_scripts;
 use crate::proxy_relay::{parse_authenticated_upstream, ProxyRelay};
+use crate::relay_vault;
 use crate::updater::{download_and_launch_windows_installer, fetch_latest_github_release};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -88,11 +90,17 @@ struct InnerState {
   downloads: Vec<DownloadItemRecord>,
   pending_dl_by_url: HashMap<String, VecDeque<(String, PathBuf)>>,
   relay_state: RelayState,
+  relay_vault_status: RelayVaultStatus,
+  relay_vault_cooldowns: HashMap<String, i64>,
+  relay_vault_latched_accounts: HashSet<String>,
+  dispatched_emergency_files: VecDeque<String>,
+  relay_vault_last_scan_ms: i64,
   proxy_relays: HashMap<String, ProxyRelay>,
 }
 
 pub struct AppManager {
   inner: Mutex<InnerState>,
+  relay_vault_sem: Arc<tokio::sync::Semaphore>,
   usage_tracker: Arc<crate::usage::UsageTracker>,
   muse_code_proxy: Arc<crate::muse_code_proxy::MuseCodeProxyServer>,
   minimize_to_tray_flag: AtomicBool,
@@ -188,6 +196,7 @@ impl AppManager {
 
     let minimize_to_tray_flag = AtomicBool::new(store.settings.minimize_to_tray);
     Self {
+      relay_vault_sem: Arc::new(tokio::sync::Semaphore::new(1)),
       usage_tracker,
       muse_code_proxy,
       minimize_to_tray_flag,
@@ -225,6 +234,11 @@ impl AppManager {
         downloads: Vec::new(),
         pending_dl_by_url: HashMap::new(),
         relay_state: RelayState::idle(17420),
+        relay_vault_status: RelayVaultStatus::default(),
+        relay_vault_cooldowns: HashMap::new(),
+        relay_vault_latched_accounts: HashSet::new(),
+        dispatched_emergency_files: VecDeque::new(),
+        relay_vault_last_scan_ms: 0,
         proxy_relays: HashMap::new(),
       }),
     }
@@ -300,6 +314,7 @@ impl AppManager {
       update_state: st.update_state.clone(),
       downloads: st.downloads.clone(),
       relay_state: st.relay_state.clone(),
+      relay_vault_status: Some(st.relay_vault_status.clone()),
     }
   }
 
@@ -1007,7 +1022,7 @@ impl AppManager {
     }
   }
 
-  pub async fn probe_account_view(&self, app: &AppHandle, account_id: &str) {
+  pub async fn probe_account_view(self: &Arc<Self>, app: &AppHandle, account_id: &str) {
     let label = {
       let st = self.inner.lock().await;
       match st.warm_pool.get(account_id) {
@@ -1023,6 +1038,7 @@ impl AppManager {
     };
 
     let mut changed = false;
+    let mut quota_changed = false;
     {
       let mut st = self.inner.lock().await;
       let Some(idx) = st.store.accounts.iter().position(|a| a.id == account_id) else {
@@ -1119,12 +1135,22 @@ impl AppManager {
             st.store.accounts[idx].quota_detail = Some(qd);
             st.store.accounts[idx].last_synced_at_ms = Some(now_ms());
             changed = true;
+            quota_changed = true;
           }
         }
       }
     }
     if changed {
       self.persist_and_emit(app).await;
+    }
+    if quota_changed {
+      let acc_opt = {
+        let st = self.inner.lock().await;
+        st.store.accounts.iter().find(|a| a.id == account_id).cloned()
+      };
+      if let Some(acc) = acc_opt {
+        tauri::async_runtime::spawn(self.maybe_auto_relay_for_account(app.clone(), acc));
+      }
     }
   }
 
@@ -1243,6 +1269,17 @@ impl AppManager {
           let _ = mgr_upd.perform_update_check(&app_upd, true).await;
         }
         tokio::time::sleep(Duration::from_secs(1800)).await;
+      }
+    });
+
+    // 60s Relay Vault automation loop (daily backup + periodic emergency handoff scan)
+    let mgr_vault = Arc::clone(self);
+    let app_vault = app.clone();
+    tauri::async_runtime::spawn(async move {
+      tokio::time::sleep(Duration::from_secs(20)).await;
+      loop {
+        mgr_vault.tick_relay_vault_automation(&app_vault).await;
+        tokio::time::sleep(Duration::from_secs(60)).await;
       }
     });
   }
@@ -1693,6 +1730,19 @@ impl AppManager {
           for g in &mut st.store.group_chats {
             g.members.retain(|m| !(m.kind == "muse" && m.id == id));
           }
+          st.store.settings.relay_vault.relay_chain_account_ids.retain(|cid| cid != &id);
+          st.store
+            .settings
+            .relay_vault
+            .peer_rules
+            .retain(|r| r.reader_account_id != id && r.source_account_id != id);
+          st.store
+            .settings
+            .relay_vault
+            .account_profiles
+            .retain(|p| p.account_id != id);
+          st.relay_vault_cooldowns.remove(&id);
+          st.relay_vault_latched_accounts.remove(&id);
           if st.split_secondary_account_id.as_deref() == Some(id.as_str()) {
             st.split_secondary_account_id = None;
           }
@@ -2148,6 +2198,211 @@ impl AppManager {
         };
         crate::relay::apply_relay_config(Arc::clone(self), app.clone(), cfg);
         Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
+      }
+
+      "saveRelayVaultConfig" => {
+        let mut cfg: RelayVaultConfig =
+          serde_json::from_value(arg0.clone()).map_err(|e| format!("共享接力库配置无效：{e}"))?;
+        cfg.normalize();
+        {
+          let mut st = self.inner.lock().await;
+          let prev = st.store.settings.relay_vault.clone();
+          let prev_key = Self::relay_vault_storage_key(&prev, &st.store.settings.webdav);
+          let next_key = Self::relay_vault_storage_key(&cfg, &st.store.settings.webdav);
+          cfg.last_daily_backup_date = if prev_key == next_key {
+            prev.last_daily_backup_date
+          } else {
+            String::new()
+          };
+          let prev_ts: HashMap<String, i64> = prev
+            .account_profiles
+            .into_iter()
+            .filter_map(|p| p.last_backup_at_ms.map(|ts| (p.account_id, ts)))
+            .collect();
+          for prof in &mut cfg.account_profiles {
+            if let Some(&old_ts) = prev_ts.get(&prof.account_id) {
+              let cur = prof.last_backup_at_ms.unwrap_or(0);
+              prof.last_backup_at_ms = Some(old_ts.max(cur));
+            }
+          }
+          if prev_key != next_key
+            || prev.relay_threshold_remaining_pct != cfg.relay_threshold_remaining_pct
+          {
+            st.relay_vault_latched_accounts.clear();
+          }
+          let enabled = cfg.enabled;
+          st.store.settings.relay_vault = cfg;
+          st.notice = Some(if enabled {
+            "已保存共享记忆库与自动接力配置".into()
+          } else {
+            "已保存共享记忆库配置（当前未启用自动任务）".into()
+          });
+        }
+        Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
+      }
+
+      "pickRelayVaultFolder" => {
+        let picked = tokio::task::spawn_blocking(|| {
+          rfd::FileDialog::new()
+            .set_title("选择共享记忆库同步目录")
+            .pick_folder()
+            .map(|p| p.to_string_lossy().to_string())
+        })
+        .await
+        .map_err(|e| format!("打开文件夹选择器失败：{e}"))?;
+        if let Some(ref dir) = picked {
+          let _ = relay_vault::resolve_safe_local_vault_root(dir, false)?;
+        }
+        Ok(json!({ "path": picked }))
+      }
+
+      "backupRelayVaultNow" => {
+        let _permit = self
+          .relay_vault_sem
+          .clone()
+          .try_acquire_owned()
+          .map_err(|_| "共享接力库正忙，请稍后再试".to_string())?;
+        let only_id = arg0.as_str().map(str::trim).filter(|s| !s.is_empty());
+        let (count, target_label, msg) = self.run_relay_vault_backup(app, only_id).await?;
+        let snap = self.persist_and_emit(app).await;
+        Ok(json!({
+          "snapshot": snap,
+          "backedUpCount": count,
+          "targetLabel": target_label,
+          "message": msg,
+        }))
+      }
+
+      "readPeerVaultAndInject" => {
+        let rule_id = arg0.as_str().unwrap_or("").trim().to_string();
+        let auto_sub = arg1.as_bool().unwrap_or(false);
+        let (cfg, webdav, rule, reader, source) = {
+          let st = self.inner.lock().await;
+          let rule = st
+            .store
+            .settings
+            .relay_vault
+            .peer_rules
+            .iter()
+            .find(|r| r.id == rule_id)
+            .cloned()
+            .ok_or_else(|| "未找到对应的账号互读规则".to_string())?;
+          let reader = st
+            .store
+            .accounts
+            .iter()
+            .find(|a| a.id == rule.reader_account_id)
+            .cloned()
+            .ok_or_else(|| "互读规则中的接收账号已不存在".to_string())?;
+          let source = st
+            .store
+            .accounts
+            .iter()
+            .find(|a| a.id == rule.source_account_id)
+            .cloned()
+            .ok_or_else(|| "互读规则中的来源账号已不存在".to_string())?;
+          (
+            st.store.settings.relay_vault.clone(),
+            st.store.settings.webdav.clone(),
+            rule,
+            reader,
+            source,
+          )
+        };
+        let slug = relay_vault::sanitize_vault_slug(&source.alias, &source.id);
+        let (soul, skills, agents, tasks) =
+          relay_vault::read_account_documents(&slug, &cfg, &webdav).await?;
+        if soul.is_none() && skills.is_none() && agents.is_none() && tasks.is_none() {
+          return Err(format!(
+            "共享库中尚未找到「{}」的备份档案，请先执行一次立即备份",
+            source.alias
+          ));
+        }
+        let prompt = relay_vault::build_peer_share_prompt(
+          &source.alias,
+          &rule,
+          soul.as_deref(),
+          skills.as_deref(),
+          agents.as_deref(),
+          tasks.as_deref(),
+        );
+        {
+          let mut st = self.inner.lock().await;
+          st.active_account_id = Some(reader.id.clone());
+          st.store.last_active_account_id = Some(reader.id.clone());
+          st.active_section = "accounts".into();
+        }
+        let _ = self.ensure_account_view(app, &reader.id, true).await;
+        self.recompute_bounds(app).await;
+        let ok = self
+          .inject_text_with_wait(app, &reader.id, true, &prompt, auto_sub, 12_000)
+          .await;
+        let msg = if ok {
+          format!(
+            "已将「{}」共享记忆注入「{}」{}",
+            source.alias,
+            reader.alias,
+            if auto_sub { "并自动发送" } else { "输入框" }
+          )
+        } else {
+          format!("已切换到「{}」，但等待页面就绪超时，请确认已登录后重试", reader.alias)
+        };
+        {
+          let mut st = self.inner.lock().await;
+          st.relay_vault_status.last_message = Some(msg.clone());
+          st.notice = Some(msg.clone());
+        }
+        let snap = self.persist_and_emit(app).await;
+        Ok(json!({
+          "snapshot": snap,
+          "injected": ok,
+          "message": msg,
+        }))
+      }
+
+      "triggerEmergencyRelay" => {
+        let _permit = self
+          .relay_vault_sem
+          .clone()
+          .try_acquire_owned()
+          .map_err(|_| "共享接力库正忙，请稍后再试".to_string())?;
+        let source_id = arg0.as_str().unwrap_or("").trim().to_string();
+        let explicit_target = arg1.as_str().map(str::trim).filter(|s| !s.is_empty());
+        let reason = arg2
+          .as_str()
+          .map(str::trim)
+          .filter(|s| !s.is_empty())
+          .unwrap_or("手动触发任务接力");
+        let (dispatched, target_alias, file_name, msg) = self
+          .run_emergency_handoff(app, &source_id, explicit_target, reason)
+          .await?;
+        let snap = self.persist_and_emit(app).await;
+        Ok(json!({
+          "snapshot": snap,
+          "dispatched": dispatched,
+          "targetAlias": target_alias,
+          "fileName": file_name,
+          "message": msg,
+        }))
+      }
+
+      "scanEmergencyHandoffNow" => {
+        let _permit = self
+          .relay_vault_sem
+          .clone()
+          .try_acquire_owned()
+          .map_err(|_| "共享接力库正忙，请稍后再试".to_string())?;
+        let auto_dispatch = arg0.as_bool().unwrap_or(true);
+        let (pending_count, dispatched_count, msg) = self.run_emergency_scan(app, auto_dispatch).await?;
+        let status = self.inner.lock().await.relay_vault_status.clone();
+        let snap = self.persist_and_emit(app).await;
+        Ok(json!({
+          "snapshot": snap,
+          "pendingCount": pending_count,
+          "dispatchedCount": dispatched_count,
+          "status": status,
+          "message": msg,
+        }))
       }
 
       "injectTextToActiveMuse" => {
@@ -5893,6 +6148,637 @@ impl AppManager {
       }
 
       _ => Err(format!("未知 Relay 指令：{method}")),
+    }
+  }
+
+  // MARK: - Multi-Account Shared Relay Vault & Auto-Handoff
+
+  fn relay_vault_storage_key(cfg: &RelayVaultConfig, webdav: &WebDavConfig) -> String {
+    match cfg.storage_mode.as_str() {
+      "webdav" => format!("webdav:{}:{}", webdav.url, cfg.webdav_subdir),
+      "google_drive" => format!("gdrive:{}:{}", cfg.google_drive_folder_id, cfg.google_drive_folder_name),
+      _ => format!("local:{}", cfg.local_folder_path),
+    }
+  }
+
+  async fn mark_emergency_dispatched(&self, file_name: &str) {
+    let mut st = self.inner.lock().await;
+    if !st.dispatched_emergency_files.iter().any(|f| f == file_name) {
+      st.dispatched_emergency_files.push_back(file_name.to_string());
+      while st.dispatched_emergency_files.len() > 200 {
+        st.dispatched_emergency_files.pop_front();
+      }
+    }
+  }
+
+  async fn inject_text_with_wait(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    account_id: &str,
+    foreground: bool,
+    text: &str,
+    auto_submit: bool,
+    max_wait_ms: i64,
+  ) -> bool {
+    let _ = self.ensure_account_view(app, account_id, foreground).await;
+    let deadline = now_ms() + max_wait_ms;
+    while now_ms() <= deadline {
+      let (logged_out, ready) = {
+        let st = self.inner.lock().await;
+        let lo = st
+          .store
+          .accounts
+          .iter()
+          .find(|a| a.id == account_id)
+          .map(|a| a.auth_state == "logged_out")
+          .unwrap_or(false);
+        let r = st.warm_pool.get(account_id).map(|e| e.ready).unwrap_or(false);
+        (lo, r)
+      };
+      if logged_out {
+        return false;
+      }
+      if ready && self.inject_text_to_account_internal(app, account_id, text, auto_submit).await {
+        return true;
+      }
+      tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+    false
+  }
+
+  async fn inject_text_to_account_internal(
+    &self,
+    app: &AppHandle,
+    account_id: &str,
+    text: &str,
+    auto_submit: bool,
+  ) -> bool {
+    let label_opt = {
+      let st = self.inner.lock().await;
+      st.warm_pool.get(account_id).map(|e| e.webview_label.clone())
+    };
+    let Some(label) = label_opt else {
+      return false;
+    };
+    let Some(wv) = app.get_webview(&label) else {
+      return false;
+    };
+    let js = muse_scripts::build_inject_composer_js(text, auto_submit);
+    Self::eval_json(&wv, &js)
+      .await
+      .and_then(|v| v.get("ok").and_then(|b| b.as_bool()))
+      .unwrap_or(false)
+  }
+
+  async fn extract_conversation_summary_for_account(&self, app: &AppHandle, account_id: &str) -> String {
+    let label_opt = {
+      let st = self.inner.lock().await;
+      st.warm_pool.get(account_id).map(|e| e.webview_label.clone())
+    };
+    let Some(label) = label_opt else {
+      return String::new();
+    };
+    let Some(wv) = app.get_webview(&label) else {
+      return String::new();
+    };
+    let mut obj = Self::eval_json(&wv, muse_scripts::RELAY_READ_CHAT_JS)
+      .await
+      .unwrap_or(Value::Null);
+    let mut msgs = obj
+      .get("messages")
+      .and_then(|v| v.as_array())
+      .cloned()
+      .unwrap_or_default();
+    if msgs.is_empty() {
+      obj = Self::eval_json(&wv, muse_scripts::EXPORT_CONVERSATION_JS)
+        .await
+        .unwrap_or(Value::Null);
+      msgs = obj
+        .get("messages")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    }
+    if msgs.is_empty() {
+      return String::new();
+    }
+    let start = msgs.len().saturating_sub(12);
+    let mut lines = Vec::new();
+    if let Some(title) = obj.get("title").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+      lines.push(format!("## {title}"));
+    }
+    if let Some(url) = obj.get("url").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+      lines.push(format!("> URL: {url}"));
+    }
+    lines.push(String::new());
+    for m in &msgs[start..] {
+      let role = m
+        .get("role")
+        .and_then(|v| v.as_str())
+        .unwrap_or("msg")
+        .to_uppercase();
+      let content = m
+        .get("content")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+      if content.is_empty() {
+        continue;
+      }
+      let short: String = content.chars().take(1200).collect();
+      lines.push(format!("**{role}**: {short}"));
+      lines.push(String::new());
+    }
+    lines.join("\n")
+  }
+
+  async fn run_relay_vault_backup(
+    &self,
+    app: &AppHandle,
+    only_account_id: Option<&str>,
+  ) -> Result<(usize, String, String), String> {
+    let (cfg, webdav, accounts, skills, agents, quick_prompts) = {
+      let st = self.inner.lock().await;
+      let accs: Vec<MuseAccountRecord> = match only_account_id {
+        Some(oid) => {
+          let found: Vec<_> = st.store.accounts.iter().filter(|a| a.id == oid).cloned().collect();
+          if found.is_empty() {
+            return Err("未找到指定账号".into());
+          }
+          found
+        }
+        None => st.store.accounts.clone(),
+      };
+      (
+        st.store.settings.relay_vault.clone(),
+        st.store.settings.webdav.clone(),
+        accs,
+        st.store.skills.clone(),
+        st.store.external_agents.clone(),
+        st.store.quick_prompts.clone(),
+      )
+    };
+    if accounts.is_empty() {
+      return Err("当前还没有可备份的 Muse 账号".into());
+    }
+    let ts = now_ms();
+    let mut last_target = String::new();
+    for acc in &accounts {
+      let soul = cfg
+        .account_profiles
+        .iter()
+        .find(|p| p.account_id == acc.id)
+        .map(|p| p.soul_md.as_str())
+        .unwrap_or("");
+      let conv = self.extract_conversation_summary_for_account(app, &acc.id).await;
+      let docs = relay_vault::build_account_vault_documents(
+        acc,
+        soul,
+        &skills,
+        &agents,
+        &quick_prompts,
+        &conv,
+      );
+      last_target = relay_vault::write_account_documents(&docs, &cfg, &webdav).await?;
+    }
+    let msg = format!(
+      "已将 {} 个账号的记忆与任务档案备份至共享库（{}）",
+      accounts.len(),
+      last_target
+    );
+    {
+      let mut st = self.inner.lock().await;
+      for acc in &accounts {
+        if let Some(prof) = st
+          .store
+          .settings
+          .relay_vault
+          .account_profiles
+          .iter_mut()
+          .find(|p| p.account_id == acc.id)
+        {
+          prof.last_backup_at_ms = Some(ts);
+        } else {
+          st.store
+            .settings
+            .relay_vault
+            .account_profiles
+            .push(RelayVaultAccountProfile {
+              account_id: acc.id.clone(),
+              soul_md: String::new(),
+              last_backup_at_ms: Some(ts),
+            });
+        }
+      }
+      st.relay_vault_status.last_backup_at_ms = Some(ts);
+      st.relay_vault_status.last_message = Some(msg.clone());
+      st.notice = Some(msg.clone());
+    }
+    Ok((accounts.len(), last_target, msg))
+  }
+
+  async fn run_emergency_handoff(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    source_account_id: &str,
+    explicit_target_id: Option<&str>,
+    reason: &str,
+  ) -> Result<(bool, Option<String>, Option<String>, String), String> {
+    let (cfg, webdav, source, next_acc, soul_md, skills_summary) = {
+      let st = self.inner.lock().await;
+      let source = st
+        .store
+        .accounts
+        .iter()
+        .find(|a| a.id == source_account_id)
+        .cloned()
+        .ok_or_else(|| "未找到源账号".to_string())?;
+      let cfg = st.store.settings.relay_vault.clone();
+      let valid_chain: Vec<String> = cfg
+        .relay_chain_account_ids
+        .iter()
+        .filter(|cid| st.store.accounts.iter().any(|a| &a.id == *cid))
+        .cloned()
+        .collect();
+      let chain: Vec<String> = if valid_chain.is_empty() {
+        st.store.accounts.iter().map(|a| a.id.clone()).collect()
+      } else {
+        valid_chain
+      };
+      let next_acc = explicit_target_id
+        .and_then(|tid| {
+          st.store
+            .accounts
+            .iter()
+            .find(|a| a.id == tid && a.id != source.id && a.auth_state != "logged_out")
+            .cloned()
+        })
+        .or_else(|| {
+          relay_vault::pick_next_relay_account(
+            &chain,
+            Some(&source.id),
+            &[],
+            &st.store.accounts,
+            cfg.relay_threshold_remaining_pct,
+          )
+          .cloned()
+        });
+      let soul = cfg
+        .account_profiles
+        .iter()
+        .find(|p| p.account_id == source.id)
+        .map(|p| p.soul_md.clone())
+        .unwrap_or_default();
+      let skills_sum = st
+        .store
+        .skills
+        .iter()
+        .filter(|s| s.enabled)
+        .take(12)
+        .map(|s| format!("- {}: {}", s.name, s.description))
+        .collect::<Vec<_>>()
+        .join("\n");
+      (cfg, st.store.settings.webdav.clone(), source, next_acc, soul, skills_sum)
+    };
+
+    let conv = self
+      .extract_conversation_summary_for_account(app, &source.id)
+      .await;
+    let ts = now_ms();
+    let short_id: String = uuid::Uuid::new_v4().simple().to_string().chars().take(8).collect();
+    let slug = relay_vault::sanitize_vault_slug(&source.alias, &source.id);
+    let file_name = format!("handoff-{ts}-{slug}-{short_id}.md");
+    let md = relay_vault::build_emergency_handoff_markdown(
+      &short_id,
+      &source.id,
+      &source.alias,
+      next_acc.as_ref().map(|a| a.id.as_str()),
+      reason,
+      &soul_md,
+      &skills_summary,
+      &conv,
+      ts,
+    );
+    relay_vault::write_emergency_task(&file_name, &md, &cfg, &webdav).await?;
+
+    let Some(target) = next_acc else {
+      let msg = format!(
+        "已将「{}」的任务接力包写入 emergency-handoff/pending/{file_name}，暂未找到可用健康接棒账号，待后续扫描自动认领",
+        source.alias
+      );
+      let mut st = self.inner.lock().await;
+      st.relay_vault_status.last_message = Some(msg.clone());
+      st.notice = Some(msg.clone());
+      return Ok((false, None, Some(file_name), msg));
+    };
+
+    {
+      let mut st = self.inner.lock().await;
+      st.active_account_id = Some(target.id.clone());
+      st.store.last_active_account_id = Some(target.id.clone());
+      st.active_section = "accounts".into();
+    }
+    let _ = self.ensure_account_view(app, &target.id, true).await;
+    self.recompute_bounds(app).await;
+    let ok = self
+      .inject_text_with_wait(app, &target.id, true, &md, true, 12_000)
+      .await;
+    if ok {
+      self.mark_emergency_dispatched(&file_name).await;
+      let archive_warn = match relay_vault::archive_emergency_task(&file_name, &md, &cfg, &webdav).await {
+        Ok(()) => String::new(),
+        Err(e) => format!("（归档至 done/ 稍后重试：{e}）"),
+      };
+      let msg = format!(
+        "已将「{}」任务自动接力给「{}」{}",
+        source.alias,
+        target.alias,
+        if archive_warn.is_empty() { "并归档至 done/" } else { &archive_warn }
+      );
+      let mut st = self.inner.lock().await;
+      st.relay_vault_status.last_relay_at_ms = Some(ts);
+      st.relay_vault_status.last_message = Some(msg.clone());
+      st.notice = Some(msg.clone());
+      Ok((true, Some(target.alias), Some(file_name), msg))
+    } else {
+      let msg = format!(
+        "已写入紧急接力包 {file_name} 并切到「{}」，页面尚未就绪，下次扫描将继续认领",
+        target.alias
+      );
+      let mut st = self.inner.lock().await;
+      st.relay_vault_status.last_message = Some(msg.clone());
+      st.notice = Some(msg.clone());
+      Ok((false, Some(target.alias), Some(file_name), msg))
+    }
+  }
+
+  async fn run_emergency_scan(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    auto_dispatch: bool,
+  ) -> Result<(usize, usize, String), String> {
+    let ts = now_ms();
+    let (cfg, webdav, accounts, dispatched_snapshot) = {
+      let mut st = self.inner.lock().await;
+      st.relay_vault_last_scan_ms = ts;
+      (
+        st.store.settings.relay_vault.clone(),
+        st.store.settings.webdav.clone(),
+        st.store.accounts.clone(),
+        st.dispatched_emergency_files.iter().cloned().collect::<HashSet<_>>(),
+      )
+    };
+    let tasks = relay_vault::list_pending_emergency_tasks(&cfg, &webdav).await?;
+    let valid_chain: Vec<String> = cfg
+      .relay_chain_account_ids
+      .iter()
+      .filter(|cid| accounts.iter().any(|a| &a.id == *cid))
+      .cloned()
+      .collect();
+    let chain: Vec<String> = if valid_chain.is_empty() {
+      accounts.iter().map(|a| a.id.clone()).collect()
+    } else {
+      valid_chain
+    };
+
+    let mut remaining: Vec<RelayVaultEmergencyTask> = Vec::new();
+    let mut dispatched_count = 0usize;
+
+    for item in tasks {
+      if dispatched_snapshot.contains(&item.meta.file_name) {
+        if relay_vault::archive_emergency_task(
+          &item.meta.file_name,
+          &item.raw_markdown,
+          &cfg,
+          &webdav,
+        )
+        .await
+        .is_err()
+        {
+          remaining.push(item.meta);
+        }
+        continue;
+      }
+      if !auto_dispatch {
+        remaining.push(item.meta);
+        continue;
+      }
+      let exclude_vec: Vec<&str> = if item.meta.source_account_id.is_empty() {
+        vec![]
+      } else {
+        vec![item.meta.source_account_id.as_str()]
+      };
+      let target: Option<MuseAccountRecord> = if let Some(ref tid) = item.meta.target_account_id {
+        if let Some(explicit) = accounts
+          .iter()
+          .find(|a| &a.id == tid && a.auth_state != "logged_out")
+        {
+          if relay_vault::remaining_quota_percent(explicit)
+            .map(|r| r <= cfg.relay_threshold_remaining_pct)
+            .unwrap_or(false)
+          {
+            relay_vault::pick_next_relay_account(
+              &chain,
+              Some(&explicit.id),
+              &exclude_vec,
+              &accounts,
+              cfg.relay_threshold_remaining_pct,
+            )
+            .cloned()
+          } else {
+            Some(explicit.clone())
+          }
+        } else {
+          relay_vault::pick_next_relay_account(
+            &chain,
+            if item.meta.source_account_id.is_empty() {
+              None
+            } else {
+              Some(item.meta.source_account_id.as_str())
+            },
+            &exclude_vec,
+            &accounts,
+            cfg.relay_threshold_remaining_pct,
+          )
+          .cloned()
+        }
+      } else {
+        relay_vault::pick_next_relay_account(
+          &chain,
+          if item.meta.source_account_id.is_empty() {
+            None
+          } else {
+            Some(item.meta.source_account_id.as_str())
+          },
+          &exclude_vec,
+          &accounts,
+          cfg.relay_threshold_remaining_pct,
+        )
+        .cloned()
+      };
+
+      let Some(dest) = target else {
+        remaining.push(item.meta);
+        continue;
+      };
+      // Switch target to foreground on Windows so WebView2 renders composer cleanly (width >= 80)
+      {
+        let mut st = self.inner.lock().await;
+        st.active_account_id = Some(dest.id.clone());
+        st.store.last_active_account_id = Some(dest.id.clone());
+        st.active_section = "accounts".into();
+      }
+      let _ = self.ensure_account_view(app, &dest.id, true).await;
+      self.recompute_bounds(app).await;
+      let ok = self
+        .inject_text_with_wait(app, &dest.id, true, &item.raw_markdown, true, 12_000)
+        .await;
+      if ok {
+        self.mark_emergency_dispatched(&item.meta.file_name).await;
+        if relay_vault::archive_emergency_task(
+          &item.meta.file_name,
+          &item.raw_markdown,
+          &cfg,
+          &webdav,
+        )
+        .await
+        .is_err()
+        {
+          remaining.push(item.meta);
+        }
+        dispatched_count += 1;
+      } else {
+        remaining.push(item.meta);
+      }
+    }
+
+    let msg = if dispatched_count > 0 {
+      format!(
+        "扫描紧急文件夹完成：已自动认领并接力 {dispatched_count} 个任务，剩余 {} 个待处理",
+        remaining.len()
+      )
+    } else if remaining.is_empty() {
+      "扫描紧急文件夹完成：当前无待接力任务".into()
+    } else {
+      format!("发现 {} 个待接力任务", remaining.len())
+    };
+    let rem_len = remaining.len();
+    {
+      let mut st = self.inner.lock().await;
+      st.relay_vault_status.last_scan_at_ms = Some(ts);
+      if dispatched_count > 0 {
+        st.relay_vault_status.last_relay_at_ms = Some(now_ms());
+      }
+      st.relay_vault_status.pending_emergency_count = rem_len;
+      st.relay_vault_status.pending_tasks = remaining;
+      st.relay_vault_status.last_message = Some(msg.clone());
+      st.notice = Some(msg.clone());
+    }
+    Ok((rem_len, dispatched_count, msg))
+  }
+
+  fn maybe_auto_relay_for_account(
+    self: &Arc<Self>,
+    app: AppHandle,
+    acc: MuseAccountRecord,
+  ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>> {
+    let this = Arc::clone(self);
+    Box::pin(async move {
+      let now = now_ms();
+      let threshold = {
+        let mut st = this.inner.lock().await;
+        let thr = st.store.settings.relay_vault.relay_threshold_remaining_pct;
+        if let Some(rem) = relay_vault::remaining_quota_percent(&acc) {
+          if rem > thr + 5 {
+            st.relay_vault_latched_accounts.remove(&acc.id);
+          }
+        }
+        thr
+      };
+      let Ok(_permit) = this.relay_vault_sem.clone().try_acquire_owned() else {
+        return;
+      };
+      let should_run = {
+        let mut st = this.inner.lock().await;
+        let cfg = &st.store.settings.relay_vault;
+        if !cfg.enabled
+          || !cfg.auto_relay_enabled
+          || st.relay_vault_latched_accounts.contains(&acc.id)
+        {
+          false
+        } else if relay_vault::should_trigger_auto_relay(
+          &acc,
+          &cfg.relay_chain_account_ids,
+          cfg.relay_threshold_remaining_pct,
+          st.relay_vault_cooldowns.get(&acc.id).copied(),
+          now,
+        ) {
+          st.relay_vault_cooldowns.insert(acc.id.clone(), now);
+          st.relay_vault_latched_accounts.insert(acc.id.clone());
+          true
+        } else {
+          false
+        }
+      };
+      if !should_run {
+        return;
+      }
+      let rem = relay_vault::remaining_quota_percent(&acc).unwrap_or(0);
+      let reason = format!("自动限额监测：剩余额度 {rem}% ≤ 阈值 {threshold}%");
+      if this
+        .run_emergency_handoff(&app, &acc.id, None, &reason)
+        .await
+        .is_err()
+      {
+        this.inner.lock().await.relay_vault_latched_accounts.remove(&acc.id);
+      }
+      let _ = this.persist_and_emit(&app).await;
+    })
+  }
+
+  async fn tick_relay_vault_automation(self: &Arc<Self>, app: &AppHandle) {
+    let Ok(_permit) = self.relay_vault_sem.clone().try_acquire_owned() else {
+      return;
+    };
+    let (cfg, webdav, last_scan) = {
+      let st = self.inner.lock().await;
+      if !st.store.settings.relay_vault.enabled {
+        return;
+      }
+      (
+        st.store.settings.relay_vault.clone(),
+        st.store.settings.webdav.clone(),
+        st.relay_vault_last_scan_ms,
+      )
+    };
+
+    let mut dirty = false;
+    if cfg.daily_backup_enabled {
+      let (today, hour) = relay_vault::local_date_and_hour_now();
+      let before_key = Self::relay_vault_storage_key(&cfg, &webdav);
+      if cfg.last_daily_backup_date != today && hour >= cfg.daily_backup_hour {
+        if self.run_relay_vault_backup(app, None).await.is_ok() {
+          let mut st = self.inner.lock().await;
+          let after_key = Self::relay_vault_storage_key(
+            &st.store.settings.relay_vault,
+            &st.store.settings.webdav,
+          );
+          if after_key == before_key {
+            st.store.settings.relay_vault.last_daily_backup_date = today;
+          }
+          dirty = true;
+        }
+      }
+    }
+
+    let interval_ms = (cfg.emergency_scan_interval_mins.max(5) as i64) * 60 * 1000;
+    if cfg.auto_relay_enabled && now_ms() - last_scan >= interval_ms {
+      let _ = self.run_emergency_scan(app, true).await;
+      dirty = true;
+    }
+
+    if dirty {
+      let _ = self.persist_and_emit(app).await;
     }
   }
 }

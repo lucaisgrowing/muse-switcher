@@ -3488,3 +3488,212 @@ code {
     grid-template-columns: 1fr;
   }
 }
+
+/* ==================== Relay Vault & Auto-Handoff ==================== */
+.sync-subtabs {
+  display: inline-flex;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--panel-subtle);
+  border: 1px solid var(--border);
+  margin-bottom: 4px;
+  align-self: flex-start;
+}
+.sync-subtab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-sub);
+  font-size: 12.5px;
+  font-weight: 550;
+  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+}
+.sync-subtab:hover {
+  color: var(--text-main);
+}
+.sync-subtab.active {
+  background: var(--card-bg);
+  color: var(--text-main);
+  border-color: var(--border-strong);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+}
+.rv-inline-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--text-main);
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.rv-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.rv-mode-btn {
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: var(--panel-subtle);
+  color: var(--text-main);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+.rv-mode-btn strong {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.rv-mode-btn small {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+.rv-mode-btn.active {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+.rv-textarea {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+  min-height: 92px;
+}
+.rv-peer-adder {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--panel-subtle);
+  border: 1px solid var(--border);
+}
+.rv-peer-adder .input {
+  width: 155px;
+}
+.rv-arrow {
+  color: var(--text-muted);
+  font-weight: 700;
+  font-size: 13px;
+}
+.rv-chk {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-sub);
+  cursor: pointer;
+}
+.rv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 6px;
+}
+.rv-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--panel-subtle);
+  flex-wrap: wrap;
+}
+.rv-row-main {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+.rv-row-ops {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.btn.danger-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--danger);
+}
+.btn.danger-ghost:hover {
+  background: var(--danger-soft);
+  border-color: rgba(220, 38, 38, 0.28);
+}
+.rv-tags {
+  display: inline-flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.rv-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 99px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 11px;
+  font-weight: 700;
+}
+.rv-chain-box {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--card-bg);
+}
+.rv-chain-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+  font-size: 12.5px;
+}
+.rv-pending-box {
+  margin-top: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px dashed var(--border-strong);
+  background: var(--panel-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rv-pending-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-sub);
+}
+.rv-pending-item {
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  font-size: 12px;
+}
+@media (max-width: 820px) {
+  .rv-mode-grid {
+    grid-template-columns: 1fr;
+  }
+}

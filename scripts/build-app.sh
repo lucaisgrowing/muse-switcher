@@ -45,6 +45,7 @@ swiftc -O \
   "$ROOT_DIR/macos/Sources/Updater.swift" \
   "$ROOT_DIR/macos/Sources/NativeHudToast.swift" \
   "$ROOT_DIR/macos/Sources/RelayService.swift" \
+  "$ROOT_DIR/macos/Sources/RelayVaultService.swift" \
   "$ROOT_DIR/macos/Sources/UsageTracker.swift" \
   "$ROOT_DIR/macos/Sources/MuseCodeManager.swift" \
   "$ROOT_DIR/macos/Sources/MuseCodeProxy.swift" \
