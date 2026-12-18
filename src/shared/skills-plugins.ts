@@ -93,6 +93,7 @@ export function createDefaultBuiltinPlugins(nowMs = Date.now()): PluginRecord[] 
       category: "automation",
       config: {
         preferSingleAllow: true,
+        allowAllPermissions: false,
         cooldownMs: 4000,
         extraDangerKeywords: "",
       },

@@ -358,6 +358,8 @@ type ModalState =
       customCss: string;
       extraDanger: string;
       cooldownMs: number;
+      preferAlwaysAllow: boolean;
+      allowAllPermissions: boolean;
       intervalMins: number;
     }
   | {
@@ -3507,6 +3509,24 @@ function renderModal(): string {
               pcModal.pluginId === "builtin-auto-approve"
                 ? `
               <div class="field">
+                <label class="field-row" style="justify-content:space-between;cursor:pointer">
+                  <span>
+                    <strong>${bi("优先点击「总是允许 / 始终允许」", "Prefer 'Always Allow'")}</strong>
+                    <span class="hint-text" style="display:block;font-weight:400">${bi("如弹窗同时出现「允许一次」与「总是允许此站点」，优先点「总是允许」避免反复弹窗", "Click 'Always allow this site' instead of 'Allow once' when available")}</span>
+                  </span>
+                  <input type="checkbox" class="switch" id="m-pc-prefer-always" ${pcModal.preferAlwaysAllow ? "checked" : ""} />
+                </label>
+              </div>
+              <div class="field">
+                <label class="field-row" style="justify-content:space-between;cursor:pointer">
+                  <span>
+                    <strong>${bi("自动允许全部工具与联网权限", "Auto-allow all tool & connection permissions")}</strong>
+                    <span class="hint-text" style="display:block;font-weight:400">${bi("跳过常规关键词过滤（适合直接连接、工具执行等全自动场景；仍保留账号登出/支付/改密底线）", "Skip generic keyword filter for tool/connection prompts (keeps logout/payment/password guard)")}</span>
+                  </span>
+                  <input type="checkbox" class="switch" id="m-pc-allow-all" ${pcModal.allowAllPermissions ? "checked" : ""} />
+                </label>
+              </div>
+              <div class="field">
                 <label>点击冷却时间（毫秒）</label>
                 <input id="m-pc-cooldown" class="input" type="number" value="${pcModal.cooldownMs}" />
               </div>
@@ -4937,6 +4957,8 @@ function bindEvents(): void {
         customCss: pl.customCss || "",
         extraDanger: String(pl.config?.extraDangerKeywords ?? ""),
         cooldownMs: Number(pl.config?.cooldownMs ?? 4000),
+        preferAlwaysAllow: pl.config?.preferSingleAllow === false,
+        allowAllPermissions: pl.config?.allowAllPermissions === true,
         intervalMins: Number(pl.config?.intervalMins ?? snapshot?.settings.silentSyncIntervalMins ?? 15),
       });
     };
@@ -5512,7 +5534,14 @@ function bindEvents(): void {
         if (m.pluginId === "builtin-auto-approve") {
           const cooldownMs = Number((document.getElementById("m-pc-cooldown") as HTMLInputElement).value || 4000);
           const extraDangerKeywords = (document.getElementById("m-pc-danger") as HTMLInputElement).value || "";
-          await api.updatePluginConfig(m.pluginId, { cooldownMs, extraDangerKeywords });
+          const preferAlways = (document.getElementById("m-pc-prefer-always") as HTMLInputElement)?.checked ?? false;
+          const allowAllPermissions = (document.getElementById("m-pc-allow-all") as HTMLInputElement)?.checked ?? false;
+          await api.updatePluginConfig(m.pluginId, {
+            cooldownMs,
+            extraDangerKeywords,
+            preferSingleAllow: !preferAlways,
+            allowAllPermissions,
+          });
         } else if (m.pluginId === "builtin-quota-keepalive") {
           const intervalMins = Number((document.getElementById("m-pc-interval") as HTMLInputElement).value || 15);
           await api.updatePluginConfig(m.pluginId, { intervalMins });
