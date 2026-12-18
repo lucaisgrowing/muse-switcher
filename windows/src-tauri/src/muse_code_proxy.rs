@@ -523,17 +523,28 @@ async fn handle_connection(
     let mut line_buf = String::new();
 
     let mut body_stream = resp.bytes_stream();
+    let mut upstream_stream_err: Option<String> = None;
+    let mut client_write_err = false;
     while let Some(chunk_res) = body_stream.next().await {
-      let Ok(bytes) = chunk_res else { break };
+      let bytes = match chunk_res {
+        Ok(b) => b,
+        Err(e) => {
+          upstream_stream_err = Some(format!("读取上游流式响应中断: {e}"));
+          break;
+        }
+      };
       if !bytes.is_empty() {
         let frame_head = format!("{:x}\r\n", bytes.len());
         if stream.write_all(frame_head.as_bytes()).await.is_err() {
+          client_write_err = true;
           break;
         }
         if stream.write_all(&bytes).await.is_err() {
+          client_write_err = true;
           break;
         }
         if stream.write_all(b"\r\n").await.is_err() {
+          client_write_err = true;
           break;
         }
 
@@ -598,7 +609,16 @@ async fn handle_connection(
         }
       }
     }
-    let _ = stream.write_all(b"0\r\n\r\n").await;
+    // Only emit clean chunked EOF (0\r\n\r\n) if upstream completed cleanly; otherwise close socket to signal truncation
+    if let Some(ref err_msg) = upstream_stream_err {
+      if let Ok(mut g) = state.lock() {
+        g.last_error = Some(err_msg.clone());
+      }
+      return;
+    }
+    if !client_write_err {
+      let _ = stream.write_all(b"0\r\n\r\n").await;
+    }
 
     if (200..=299).contains(&status_code) && is_chat_or_comp {
       let rec_usage = if saw_exact {

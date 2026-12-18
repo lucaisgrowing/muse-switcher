@@ -4666,11 +4666,9 @@ function bindEvents(): void {
       : rawText;
     // Clear draft immediately and record its version so any text typed while sending is never lost or clobbered
     const clearedVersion = setGroupDraft(gid, "");
-    const curInput = document.getElementById("group-input") as HTMLTextAreaElement | null;
-    if (curInput) curInput.value = "";
     groupSendInFlightByGroup.add(gid);
-    const sendBtn = document.getElementById("btn-group-send") as HTMLButtonElement | null;
-    if (sendBtn) sendBtn.disabled = true;
+    // Render through normal pipeline (not raw DOM mutation) so lastRenderedShellHtml always stays in sync
+    render();
     void (async () => {
       try {
         await api.sendGroupMessage({
@@ -4687,6 +4685,7 @@ function bindEvents(): void {
         showToast(err instanceof Error ? err.message : String(err), true);
       } finally {
         groupSendInFlightByGroup.delete(gid);
+        lastRenderedShellHtml = "";
         render();
       }
     })();

@@ -810,6 +810,9 @@ async fn run_remote_ws_loop(mgr: Arc<AppManager>, app: AppHandle, cfg: RelayConf
 
   while RELAY_GEN.load(Ordering::SeqCst) == gen {
     let supports_header = probe_relay_worker_supports_header_auth(&http_base).await;
+    if RELAY_GEN.load(Ordering::SeqCst) != gen {
+      break;
+    }
     let ws_url = if supports_header {
       format!("{base}/ws?room={}&role=host", cfg.room_id)
     } else {
@@ -823,6 +826,9 @@ async fn run_remote_ws_loop(mgr: Arc<AppManager>, app: AppHandle, cfg: RelayConf
       }
       tokio_tungstenite::connect_async(ws_req).await
     }).await;
+    if RELAY_GEN.load(Ordering::SeqCst) != gen {
+      break;
+    }
     match connect_res {
       Ok(Ok((ws_stream, _))) => {
         let legacy_notice = if supports_header {
@@ -984,30 +990,36 @@ async fn run_remote_ws_loop(mgr: Arc<AppManager>, app: AppHandle, cfg: RelayConf
 
         ping_task.abort();
         write_task.abort();
-        mgr
-          .update_relay_state(&app, |st| {
-            st.remote_connected = false;
-            st.connected_peers = 0;
-          })
-          .await;
+        if RELAY_GEN.load(Ordering::SeqCst) == gen {
+          mgr
+            .update_relay_state(&app, |st| {
+              st.remote_connected = false;
+              st.connected_peers = 0;
+            })
+            .await;
+        }
       }
       Ok(Err(e)) => {
-        mgr
-          .update_relay_state(&app, |st| {
-            st.remote_connected = false;
-            st.connected_peers = 0;
-            st.error = Some(format!("公网中继连接失败（{e}），正在重连…"));
-          })
-          .await;
+        if RELAY_GEN.load(Ordering::SeqCst) == gen {
+          mgr
+            .update_relay_state(&app, |st| {
+              st.remote_connected = false;
+              st.connected_peers = 0;
+              st.error = Some(format!("公网中继连接失败（{e}），正在重连…"));
+            })
+            .await;
+        }
       }
       Err(_) => {
-        mgr
-          .update_relay_state(&app, |st| {
-            st.remote_connected = false;
-            st.connected_peers = 0;
-            st.error = Some("公网中继连接超时，正在重连…".into());
-          })
-          .await;
+        if RELAY_GEN.load(Ordering::SeqCst) == gen {
+          mgr
+            .update_relay_state(&app, |st| {
+              st.remote_connected = false;
+              st.connected_peers = 0;
+              st.error = Some("公网中继连接超时，正在重连…".into());
+            })
+            .await;
+        }
       }
     }
     tokio::time::sleep(Duration::from_secs(3)).await;
