@@ -1958,23 +1958,22 @@ footer {
 .ms-ambient-orbs .ms-orb {
   position: absolute;
   border-radius: 999px;
-  filter: blur(84px);
-  opacity: 0.22;
+  opacity: 0.24;
   will-change: transform;
 }
 .ms-ambient-orbs .ms-orb.a {
-  width: 480px;
-  height: 480px;
-  top: -120px;
-  left: -80px;
-  background: radial-gradient(circle, rgba(29, 123, 255, 0.45), transparent 70%);
+  width: 680px;
+  height: 680px;
+  top: -180px;
+  left: -140px;
+  background: radial-gradient(circle, rgba(29, 123, 255, 0.28) 0%, rgba(29, 123, 255, 0.08) 42%, transparent 72%);
 }
 .ms-ambient-orbs .ms-orb.b {
-  width: 440px;
-  height: 440px;
+  width: 620px;
+  height: 620px;
   top: 42vh;
-  right: -120px;
-  background: radial-gradient(circle, rgba(56, 189, 248, 0.34), transparent 70%);
+  right: -160px;
+  background: radial-gradient(circle, rgba(56, 189, 248, 0.22) 0%, rgba(56, 189, 248, 0.06) 44%, transparent 72%);
 }
 @media (prefers-color-scheme: dark) {
   .ms-ambient-orbs .ms-orb { opacity: 0.16; }
@@ -2085,6 +2084,37 @@ header.is-scrolled {
 .ms-spotlight > * {
   position: relative;
   z-index: 2;
+}
+
+/* Global Typography Balance & Clean Line-Break Controls */
+h1, h2, h3,
+.lead,
+.sec-sub,
+.iso-sub,
+.install-note,
+.showcase-caption,
+.bottom-cta p,
+.mk-hero p,
+.mk-sec-head .sub,
+.doc-hero p {
+  text-wrap: balance;
+}
+.bento-card p,
+.community-card p,
+.mk-card p,
+.doc-sec p,
+.faq-list p,
+.sponsors-top p {
+  text-wrap: pretty;
+}
+.nowrap {
+  white-space: nowrap;
+}
+.desk-br {
+  display: inline;
+}
+@media (max-width: 720px) {
+  .desk-br { display: none; }
 }
 
 /* Tactile button micro-interactions */

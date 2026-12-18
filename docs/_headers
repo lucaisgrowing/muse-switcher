@@ -1,0 +1,11 @@
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/style.css
+  Cache-Control: public, max-age=3600, stale-while-revalidate=86400
+
+/motion.js
+  Cache-Control: public, max-age=3600, stale-while-revalidate=86400
+
+/mobile/assets/*
+  Cache-Control: public, max-age=31536000, immutable

@@ -12,7 +12,7 @@
   progressBar.setAttribute("aria-hidden", "true");
   document.body.appendChild(progressBar);
 
-  // 2. Subtle ambient scroll orb layer
+  // 2. Subtle ambient scroll orb layer (zero-blur radial gradients for 60fps compositing)
   const ambientLayer = document.createElement("div");
   ambientLayer.className = "ms-ambient-orbs";
   ambientLayer.setAttribute("aria-hidden", "true");
@@ -25,16 +25,7 @@
   const orbA = ambientLayer.querySelector(".ms-orb.a");
   const orbB = ambientLayer.querySelector(".ms-orb.b");
 
-  // 3. Staggered Hero entrance
-  const heroTargets = document.querySelectorAll(
-    ".hero > .hero-badge, .hero > h1, .hero > .lead, .hero > .cta-row, .hero > .install-note, .hero > .stat-strip, .mk-hero > *, .doc-hero > *"
-  );
-  heroTargets.forEach((el, idx) => {
-    el.classList.add("ms-hero-in");
-    el.style.setProperty("--ms-delay", `${Math.min(idx * 65, 360)}ms`);
-  });
-
-  // 4. Scroll-reveal choreography with sibling stagger
+  // 3. Scroll-reveal choreography with sibling stagger (above-the-fold stays instantly visible at 0ms!)
   const revealSelector = [
     ".sec-head",
     ".iso-board",
