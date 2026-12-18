@@ -416,9 +416,11 @@ export async function renderGroupShareCard(opts: ShareCardOptions): Promise<Shar
   }
 
   if (fit.hasBottomNotice && fit.omittedOverflowCount > 0) {
-    drawNoticeBanner(
-      `受单张长图高度上限（10,000px）限制，后续 ${fit.omittedOverflowCount} 条消息未绘入，可切换「仅最后一轮」完整导出`
-    );
+    const overflowNotice =
+      scope === "all"
+        ? `受单张长图高度上限（10,000px）限制，后续 ${fit.omittedOverflowCount} 条消息未绘入，可尝试切换「仅最后一轮」减少内容`
+        : `受单张长图高度上限（10,000px）限制，本轮后续 ${fit.omittedOverflowCount} 条消息未绘入`;
+    drawNoticeBanner(overflowNotice);
   }
 
   // Footer watermark
