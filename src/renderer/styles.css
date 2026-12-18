@@ -2796,14 +2796,36 @@ code {
 }
 
 /* Muse Code Onboarding, Status Dashboard & Preset Gallery */
-.mc-guide {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-  padding: 12px 14px;
+.mc-intro-box {
   border-radius: 14px;
   background: var(--primary-soft);
   border: 1px solid var(--primary-soft-border);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.mc-intro-what {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding-bottom: 11px;
+  border-bottom: 1px solid var(--primary-soft-border);
+}
+.mc-intro-what p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-sub);
+  line-height: 1.55;
+}
+.mc-intro-what strong {
+  color: var(--text-main);
+  font-weight: 700;
+}
+.mc-guide {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
 }
 .mc-guide-step {
   display: flex;

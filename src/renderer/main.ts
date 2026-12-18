@@ -2046,26 +2046,35 @@ function renderMuseCodeStage(): string {
   const onboardingStrip =
     providers.length === 0
       ? `
-        <div class="mc-guide">
-          <div class="mc-guide-step ${st?.cliInstalled ? "done" : ""}">
-            <span class="mc-step-num">${st?.cliInstalled ? "✓" : "1"}</span>
-            <div>
-              <strong>${bi("安装 Muse Code CLI", "Install Muse Code CLI")}</strong>
-              <span>${st?.cliInstalled ? bi("已检测到本机 CLI，可直接切换模型", "CLI detected and ready") : bi("还没装？点下方「复制安装命令」到终端执行", "Click Copy Install Cmd below and run in terminal")}</span>
-            </div>
+        <div class="mc-intro-box">
+          <div class="mc-intro-what">
+            <span class="pill" style="background:var(--panel-bg);border-color:var(--primary-soft-border);color:var(--primary)">${bi("功能说明", "What is this?")}</span>
+            <p>${bi(
+              "<strong>Muse Code</strong> 是 Meta 官方推出的终端 AI 编程助手（类似 Claude Code / Codex CLI），在命令行里帮你读代码、改文件、跑命令。本页面可让你<strong>绕开单一官方限制</strong>：自由接入 OpenRouter / Gemini / GPT / Claude 兼容网关 / DeepSeek 或本地 Magpie，点击一键热切模型，无需手改配置或重启终端。",
+              "<strong>Muse Code</strong> is Meta's official terminal AI coding CLI (like Claude Code / Codex CLI) for reading code, editing files, and running commands. This page lets you <strong>switch beyond Meta's default model</strong> — connect OpenRouter, Gemini, GPT, Claude gateways, DeepSeek, or local Magpie and hot-switch live with zero manual config edits."
+            )}</p>
           </div>
-          <div class="mc-guide-step">
-            <span class="mc-step-num">2</span>
-            <div>
-              <strong>${bi("选一个预设填入 API Key", "Pick a Preset & Add Key")}</strong>
-              <span>${bi("支持 Gemini / OpenAI / Claude 网关 / DeepSeek / 本地 Magpie", "Works with Gemini, OpenAI, Claude gateways, DeepSeek & Magpie")}</span>
+          <div class="mc-guide">
+            <div class="mc-guide-step ${st?.cliInstalled ? "done" : ""}">
+              <span class="mc-step-num">${st?.cliInstalled ? "✓" : "1"}</span>
+              <div>
+                <strong>${bi("安装 Muse Code CLI", "Install Muse Code CLI")}</strong>
+                <span>${st?.cliInstalled ? bi("已检测到本机 CLI，可直接切换模型", "CLI detected and ready") : bi("还没装？点下方「复制安装命令」到终端执行", "Click Copy Install Cmd below and run in terminal")}</span>
+              </div>
             </div>
-          </div>
-          <div class="mc-guide-step">
-            <span class="mc-step-num">3</span>
-            <div>
-              <strong>${bi("点「立即启用」热切生效", "Click Activate to Hot-Switch")}</strong>
-              <span>${bi("终端里直接跑 muse 立即用新模型，无需重启或改环境变量", "Run muse in terminal immediately — no restarts or env edits")}</span>
+            <div class="mc-guide-step">
+              <span class="mc-step-num">2</span>
+              <div>
+                <strong>${bi("选一个预设填入 API Key", "Pick a Preset & Add Key")}</strong>
+                <span>${bi("支持 Gemini / OpenAI / Claude 网关 / DeepSeek / 本地 Magpie", "Works with Gemini, OpenAI, Claude gateways, DeepSeek & Magpie")}</span>
+              </div>
+            </div>
+            <div class="mc-guide-step">
+              <span class="mc-step-num">3</span>
+              <div>
+                <strong>${bi("点「立即启用」热切生效", "Click Activate to Hot-Switch")}</strong>
+                <span>${bi("终端里直接跑 muse 立即用新模型，无需重启或改环境变量", "Run muse in terminal immediately — no restarts or env edits")}</span>
+              </div>
             </div>
           </div>
         </div>
@@ -2078,8 +2087,8 @@ function renderMuseCodeStage(): string {
         <div class="centered-canvas">
           <div class="canvas-header">
             <div>
-              <h1>${ICO.terminal} Muse Code · ${bi("模型与供应商热切", "Model & Provider Switcher")}</h1>
-              <p class="hint-text" style="margin:4px 0 0">${bi("给终端里的 Muse Code CLI 一键切换模型来源（Meta 官方 / 本地 Magpie / OpenRouter / Gemini / GPT / Claude 网关 / DeepSeek），自动保留 MCP 配置，无需手动改 settings.json。", "Switch models for Muse Code CLI in one click (Meta Official, local Magpie, OpenRouter, Gemini, GPT, Claude gateways, DeepSeek) while keeping MCP settings intact.")}</p>
+              <h1>${ICO.terminal} Muse Code · ${bi("终端编程模型热切", "CLI Model Switcher")}</h1>
+              <p class="hint-text" style="margin:4px 0 0">${bi("为 Meta 官方终端 AI 编程工具（Muse Code CLI）一键切换第三方模型与本地网关，自动保留 MCP 配置，明文 Key 不落盘。", "Switch models and local gateways for Meta's terminal AI coding CLI (Muse Code) in one click while keeping MCP settings safe and API keys off disk.")}</p>
             </div>
             <div class="row" style="gap:8px;flex-shrink:0">
               <button class="btn sm" id="btn-mc-refresh">${ICO.refresh} ${bi("刷新", "Refresh")}</button>
@@ -2325,7 +2334,7 @@ function renderUsageStage(): string {
           <div class="canvas-header">
             <div>
               <h1>${ICO.chart} ${bi("用量统计看板", "Usage & Token Analytics")}</h1>
-              <p class="hint-text" style="margin:4px 0 0">${bi("统一查看 Muse 站内分账号消耗（官方额度增量 + 估算 Token）与站外 BYOK（Muse Code 回环代理 + 群聊室 API 精确 Token）。", "Track per-account Muse usage (official quota delta + estimated tokens) alongside external BYOK token usage (Muse Code loopback proxy + Group Chat APIs).")}</p>
+              <p class="hint-text" style="margin:4px 0 0">${bi("一屏掌握所有 Muse 账号的额度消耗与对话轮次，以及 Muse Code / 群聊室调用第三方 API 的精确 Token 用量。", "Monitor per-account Muse quota & conversation turns alongside exact external API token usage from Muse Code and Group Chat.")}</p>
             </div>
           </div>
 
