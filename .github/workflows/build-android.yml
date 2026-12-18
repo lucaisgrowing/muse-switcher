@@ -1,0 +1,119 @@
+name: Build Android Client
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional existing GitHub Release tag (e.g. v1.9.1) to attach the Android APK to"
+        required: false
+        default: ""
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Resolve version metadata
+        id: ver
+        run: |
+          VER=$(node -p "require('./package.json').version" 2>/dev/null || echo "1.0.0")
+          IFS='.' read -r MAJ MIN PAT <<< "${VER%%-*}"
+          CODE=$(( ${MAJ:-1} * 10000 + ${MIN:-0} * 100 + ${PAT:-0} ))
+          echo "version_name=$VER" >> "$GITHUB_OUTPUT"
+          echo "version_code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "Resolved Android version: $VER (code $CODE)"
+
+      - name: Decode release keystore (if configured)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          fi
+
+      - name: Run Android unit tests
+        working-directory: android
+        run: gradle --no-daemon testDebugUnitTest
+
+      - name: Build Android APK
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: gradle --no-daemon -PappVersionName="${{ steps.ver.outputs.version_name }}" -PappVersionCode="${{ steps.ver.outputs.version_code }}" assembleRelease
+
+      - name: Package standardized APK & SHA-256
+        run: |
+          mkdir -p dist-android
+          APK=$(find android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          if [ -z "$APK" ]; then
+            echo "APK not found!"
+            exit 1
+          fi
+          OUT="dist-android/Muse-Switcher-${{ steps.ver.outputs.version_name }}-Android.apk"
+          cp "$APK" "$OUT"
+          (cd dist-android && sha256sum "$(basename "$OUT")" > "$(basename "$OUT").sha256")
+          ls -lh dist-android/
+          cat "$OUT.sha256"
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: muse-switcher-android-apk
+          path: dist-android/*
+          if-no-files-found: error
+
+      - name: Upload to GitHub Release (if release exists, including draft)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG=""
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+          elif [ -n "${{ inputs.release_tag }}" ]; then
+            TAG="${{ inputs.release_tag }}"
+          fi
+          if [ -z "$TAG" ]; then
+            echo "No release tag specified; skipping release upload."
+            exit 0
+          fi
+          REL_ID=$(gh api "repos/${{ github.repository }}/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -n 1)
+          if [ -z "$REL_ID" ]; then
+            echo "Release $TAG does not exist yet (not even as draft); skipping release upload."
+            exit 0
+          fi
+          echo "Found release $TAG (id=$REL_ID), uploading Android assets..."
+          for FILE in dist-android/*.apk dist-android/*.sha256; do
+            NAME=$(basename "$FILE")
+            ENC_NAME=$(node -e "console.log(encodeURIComponent(process.argv[1]))" "$NAME")
+            OLD_ID=$(gh api "repos/${{ github.repository }}/releases/$REL_ID/assets" --jq ".[] | select(.name == \"$NAME\") | .id" | head -n 1)
+            if [ -n "$OLD_ID" ]; then
+              gh api -X DELETE "repos/${{ github.repository }}/releases/assets/$OLD_ID" >/dev/null || true
+            fi
+            gh api -X POST \
+              -H "Content-Type: application/octet-stream" \
+              "https://uploads.github.com/repos/${{ github.repository }}/releases/$REL_ID/assets?name=$ENC_NAME" \
+              --input "$FILE" >/dev/null
+            echo "Uploaded $NAME to release $TAG"
+          done
