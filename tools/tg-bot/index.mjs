@@ -40,10 +40,10 @@ if (!TOKEN) {
 
 const REPO = "lucaisgrowing/muse-switcher";
 const REPO_URL = `https://github.com/${REPO}`;
-const SITE_URL = "https://lucaisgrowing.github.io/muse-switcher/zh.html";
-const DOCS_URL = "https://lucaisgrowing.github.io/muse-switcher/guide-zh.html";
-const SPONSOR_URL = "https://lucaisgrowing.github.io/muse-switcher/sponsor-zh.html";
-const SPONSOR_EN_URL = "https://lucaisgrowing.github.io/muse-switcher/sponsor.html";
+const SITE_URL = "https://museswitcher.org/zh.html";
+const DOCS_URL = "https://museswitcher.org/guide-zh.html";
+const SPONSOR_URL = "https://museswitcher.org/sponsor-zh.html";
+const SPONSOR_EN_URL = "https://museswitcher.org/sponsor.html";
 const ADMIN_USERNAME = (process.env.TELEGRAM_ADMIN_USERNAME || "autumal").replace(/^@/, "");
 const ADMIN_CHAT_ID = (process.env.TELEGRAM_ADMIN_CHAT_ID || "").trim();
 const API_BASE = `https://api.telegram.org/bot${TOKEN}`;
@@ -141,7 +141,7 @@ const RESPONSES = {
   docs:
     `📚 Muse Switcher 官方使用文档\n\n` +
     `• 中文文档（安装避坑 / 独立代理 / 跨端同步 / Muse Relay / Muse Code）：\n  ${DOCS_URL}\n` +
-    `• English Docs：\n  https://lucaisgrowing.github.io/muse-switcher/guide.html`,
+    `• English Docs：\n  https://museswitcher.org/guide.html`,
 
   sponsor:
     `🤝 Muse Switcher 开放生态与商务合作（Media Kit）\n\n` +

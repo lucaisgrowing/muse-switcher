@@ -58,7 +58,7 @@ fn build_remote_pair_url(cfg: &RelayConfig) -> Option<String> {
     return None;
   }
   let base = if cfg.mobile_base_url.trim().is_empty() {
-    "https://lucaisgrowing.github.io/muse-switcher/mobile/"
+    "https://museswitcher.org/mobile/"
   } else {
     cfg.mobile_base_url.trim()
   };

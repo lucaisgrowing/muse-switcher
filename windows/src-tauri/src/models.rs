@@ -408,7 +408,7 @@ fn default_relay_key() -> String {
   generate_relay_e2ee_key()
 }
 fn default_mobile_base_url() -> String {
-  "https://lucaisgrowing.github.io/muse-switcher/mobile/".to_string()
+  "https://museswitcher.org/mobile/".to_string()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

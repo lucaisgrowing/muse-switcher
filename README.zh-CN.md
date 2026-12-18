@@ -17,11 +17,11 @@ macOS 14+ 原生（~4 MB · Swift 6 + WebKit） · Windows 10/11 原生（~4.5 M
 <p>
   <a href="./README.md">English</a> ·
   <strong>简体中文</strong> ·
-  <a href="https://lucaisgrowing.github.io/muse-switcher/zh.html">项目官网</a> ·
-  <a href="https://lucaisgrowing.github.io/muse-switcher/guide-zh.html">使用文档</a> ·
+  <a href="https://museswitcher.org/zh.html">项目官网</a> ·
+  <a href="https://museswitcher.org/guide-zh.html">使用文档</a> ·
   <a href="https://github.com/lucaisgrowing/muse-switcher/releases/latest">下载最新版</a> ·
   <a href="https://x.com/0xm0reyu">X (@0xm0reyu)</a> ·
-  <a href="https://lucaisgrowing.github.io/muse-switcher/sponsor-zh.html">赞助与合作</a>
+  <a href="https://museswitcher.org/sponsor-zh.html">赞助与合作</a>
 </p>
 
 <picture>
@@ -83,7 +83,7 @@ macOS 14+ 原生（~4 MB · Swift 6 + WebKit） · Windows 10/11 原生（~4.5 M
 
 ## 下载安装与源码构建
 
-前往 **[GitHub Releases](https://github.com/lucaisgrowing/muse-switcher/releases/latest)** 下载最新版（国内下载慢也可前往 [中文官网](https://lucaisgrowing.github.io/muse-switcher/zh.html) 使用网盘镜像）：
+前往 **[GitHub Releases](https://github.com/lucaisgrowing/muse-switcher/releases/latest)** 下载最新版（国内下载慢也可前往 [中文官网](https://museswitcher.org/zh.html) 使用网盘镜像）：
 
 - **macOS 14+（Apple Silicon）**：`Muse-Switcher-*-macOS-arm64.dmg`
   > 首次打开如提示「已损坏」，在终端执行 `xattr -cr "/Applications/Muse Switcher.app"` 即可。
@@ -115,10 +115,10 @@ npm test
 <a id="community"></a>
 ## 官方交流群与生态合作
 
-- **使用文档与排障手册**：[lucaisgrowing.github.io/muse-switcher/guide-zh.html](https://lucaisgrowing.github.io/muse-switcher/guide-zh.html)
+- **使用文档与排障手册**：[museswitcher.org/guide-zh.html](https://museswitcher.org/guide-zh.html)
 - **Telegram 官方群（永久入口）**：[点击加入交流群](https://t.me/+-8ryRmNiBM9hODNh)（`@MuseSwitcherBot` 自动播报新版本）
 - **X (Twitter) 开发者动态**：[@0xm0reyu](https://x.com/0xm0reyu)（版本更新、AI 工作流与生态联合内容）
-- **赞助、推荐生态与商务合作**：[查看实时 Media Kit 与合作方案](https://lucaisgrowing.github.io/muse-switcher/sponsor-zh.html)
+- **赞助、推荐生态与商务合作**：[查看实时 Media Kit 与合作方案](https://museswitcher.org/sponsor-zh.html)
 - **问题反馈与功能建议**：[GitHub Issues](https://github.com/lucaisgrowing/muse-switcher/issues)
 
 <p align="left">

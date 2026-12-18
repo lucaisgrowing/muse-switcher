@@ -19,4 +19,4 @@ Allow: /
 User-agent: Applebot
 Allow: /
 
-Sitemap: https://lucaisgrowing.github.io/muse-switcher/sitemap.xml
+Sitemap: https://museswitcher.org/sitemap.xml

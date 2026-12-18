@@ -1987,7 +1987,7 @@ impl AppManager {
           if let Some(m) = arg0.get("mobileBaseUrl").and_then(|v| v.as_str()) {
             let trimmed = m.trim();
             st.store.settings.relay.mobile_base_url = if trimmed.is_empty() {
-              "https://lucaisgrowing.github.io/muse-switcher/mobile/".into()
+              "https://museswitcher.org/mobile/".into()
             } else {
               trimmed.to_string()
             };

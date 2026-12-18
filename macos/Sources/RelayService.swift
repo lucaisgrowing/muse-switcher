@@ -277,7 +277,7 @@ final class RelayService: @unchecked Sendable {
     let rawRelay = config.relayUrl.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !rawRelay.isEmpty else { return nil }
     let base = config.mobileBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      ? "https://lucaisgrowing.github.io/muse-switcher/mobile/"
+      ? "https://museswitcher.org/mobile/"
       : config.mobileBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
     let normBase = base.hasSuffix("/") ? base : (base + "/")
     let encRelay = rawRelay.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? rawRelay

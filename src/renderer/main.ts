@@ -1025,9 +1025,9 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
 
 const GITHUB_REPO_URL = "https://github.com/lucaisgrowing/muse-switcher";
 const GITHUB_ISSUE_URL = "https://github.com/lucaisgrowing/muse-switcher/issues/new";
-const WEBSITE_URL_ZH = "https://lucaisgrowing.github.io/muse-switcher/zh.html";
-const WEBSITE_URL_EN = "https://lucaisgrowing.github.io/muse-switcher/";
-const COMMUNITY_URL_ZH = "https://lucaisgrowing.github.io/muse-switcher/zh.html#community";
+const WEBSITE_URL_ZH = "https://museswitcher.org/zh.html";
+const WEBSITE_URL_EN = "https://museswitcher.org/";
+const COMMUNITY_URL_ZH = "https://museswitcher.org/zh.html#community";
 const COMMUNITY_URL_EN = "https://github.com/lucaisgrowing/muse-switcher#community";
 
 function renderSidebarCommunityBanner(): string {
@@ -2734,7 +2734,7 @@ function renderModal(): string {
       relayUrl: "",
       roomId: "",
       e2eeKey: "",
-      mobileBaseUrl: "https://lucaisgrowing.github.io/muse-switcher/mobile/",
+      mobileBaseUrl: "https://museswitcher.org/mobile/",
     };
     const st = snapshot.relayState;
     const lanUrls = st?.lanUrls || [];

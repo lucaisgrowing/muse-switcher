@@ -17,11 +17,11 @@ macOS 14+ Native (~4 MB · Swift 6 + WebKit) · Windows 10/11 Native (~4.5 MB ·
 <p>
   <strong>English</strong> ·
   <a href="./README.zh-CN.md">简体中文</a> ·
-  <a href="https://lucaisgrowing.github.io/muse-switcher/">Website</a> ·
-  <a href="https://lucaisgrowing.github.io/muse-switcher/guide.html">Docs</a> ·
+  <a href="https://museswitcher.org/">Website</a> ·
+  <a href="https://museswitcher.org/guide.html">Docs</a> ·
   <a href="https://github.com/lucaisgrowing/muse-switcher/releases/latest">Download</a> ·
   <a href="https://x.com/0xm0reyu">X (@0xm0reyu)</a> ·
-  <a href="https://lucaisgrowing.github.io/muse-switcher/sponsor.html">Sponsor &amp; Media Kit</a>
+  <a href="https://museswitcher.org/sponsor.html">Sponsor &amp; Media Kit</a>
 </p>
 
 <picture>
@@ -114,10 +114,10 @@ npm test
 
 ## Community & Sponsorship
 
-- **Documentation**: [lucaisgrowing.github.io/muse-switcher/guide.html](https://lucaisgrowing.github.io/muse-switcher/guide.html)
+- **Documentation**: [museswitcher.org/guide.html](https://museswitcher.org/guide.html)
 - **Telegram Group**: [Join Muse Switcher Official Group](https://t.me/+-8ryRmNiBM9hODNh) (`@MuseSwitcherBot` release alerts)
 - **X (Twitter) Updates &amp; Demos**: [@0xm0reyu](https://x.com/0xm0reyu)
-- **Sponsor, Ecosystem & Media Kit**: [Live Metrics & Partnership Options](https://lucaisgrowing.github.io/muse-switcher/sponsor.html)
+- **Sponsor, Ecosystem & Media Kit**: [Live Metrics & Partnership Options](https://museswitcher.org/sponsor.html)
 - **Issues & Feature Requests**: [GitHub Issues](https://github.com/lucaisgrowing/muse-switcher/issues)
 
 ---

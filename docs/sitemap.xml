@@ -2,57 +2,57 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
         xmlns:xhtml="http://www.w3.org/1999/xhtml">
   <url>
-    <loc>https://lucaisgrowing.github.io/muse-switcher/</loc>
-    <xhtml:link rel="alternate" hreflang="en" href="https://lucaisgrowing.github.io/muse-switcher/" />
-    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://lucaisgrowing.github.io/muse-switcher/zh.html" />
-    <xhtml:link rel="alternate" hreflang="x-default" href="https://lucaisgrowing.github.io/muse-switcher/" />
+    <loc>https://museswitcher.org/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://museswitcher.org/" />
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://museswitcher.org/zh.html" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://museswitcher.org/" />
     <lastmod>2026-12-17</lastmod>
     <changefreq>weekly</changefreq>
     <priority>1.0</priority>
   </url>
   <url>
-    <loc>https://lucaisgrowing.github.io/muse-switcher/zh.html</loc>
-    <xhtml:link rel="alternate" hreflang="en" href="https://lucaisgrowing.github.io/muse-switcher/" />
-    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://lucaisgrowing.github.io/muse-switcher/zh.html" />
-    <xhtml:link rel="alternate" hreflang="x-default" href="https://lucaisgrowing.github.io/muse-switcher/" />
+    <loc>https://museswitcher.org/zh.html</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://museswitcher.org/" />
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://museswitcher.org/zh.html" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://museswitcher.org/" />
     <lastmod>2026-12-17</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.95</priority>
   </url>
   <url>
-    <loc>https://lucaisgrowing.github.io/muse-switcher/guide.html</loc>
-    <xhtml:link rel="alternate" hreflang="en" href="https://lucaisgrowing.github.io/muse-switcher/guide.html" />
-    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://lucaisgrowing.github.io/muse-switcher/guide-zh.html" />
+    <loc>https://museswitcher.org/guide.html</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://museswitcher.org/guide.html" />
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://museswitcher.org/guide-zh.html" />
     <lastmod>2026-12-17</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.9</priority>
   </url>
   <url>
-    <loc>https://lucaisgrowing.github.io/muse-switcher/guide-zh.html</loc>
-    <xhtml:link rel="alternate" hreflang="en" href="https://lucaisgrowing.github.io/muse-switcher/guide.html" />
-    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://lucaisgrowing.github.io/muse-switcher/guide-zh.html" />
+    <loc>https://museswitcher.org/guide-zh.html</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://museswitcher.org/guide.html" />
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://museswitcher.org/guide-zh.html" />
     <lastmod>2026-12-17</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.9</priority>
   </url>
   <url>
-    <loc>https://lucaisgrowing.github.io/muse-switcher/sponsor.html</loc>
-    <xhtml:link rel="alternate" hreflang="en" href="https://lucaisgrowing.github.io/muse-switcher/sponsor.html" />
-    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://lucaisgrowing.github.io/muse-switcher/sponsor-zh.html" />
+    <loc>https://museswitcher.org/sponsor.html</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://museswitcher.org/sponsor.html" />
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://museswitcher.org/sponsor-zh.html" />
     <lastmod>2026-12-17</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.85</priority>
   </url>
   <url>
-    <loc>https://lucaisgrowing.github.io/muse-switcher/sponsor-zh.html</loc>
-    <xhtml:link rel="alternate" hreflang="en" href="https://lucaisgrowing.github.io/muse-switcher/sponsor.html" />
-    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://lucaisgrowing.github.io/muse-switcher/sponsor-zh.html" />
+    <loc>https://museswitcher.org/sponsor-zh.html</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://museswitcher.org/sponsor.html" />
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://museswitcher.org/sponsor-zh.html" />
     <lastmod>2026-12-17</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.85</priority>
   </url>
   <url>
-    <loc>https://lucaisgrowing.github.io/muse-switcher/llms.txt</loc>
+    <loc>https://museswitcher.org/llms.txt</loc>
     <lastmod>2026-12-17</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.7</priority>
