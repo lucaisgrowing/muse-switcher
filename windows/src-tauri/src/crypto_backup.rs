@@ -503,7 +503,7 @@ pub async fn test_proxy_connection(raw_proxy: &str) -> ProxyTestResult {
     }
     Err(e) => {
       let mut msg = format!("{e}");
-      if let Some(raw_px) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
+      if let Some(raw_px) = norm.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         if let Ok(mut u) = url::Url::parse(raw_px) {
           if !u.username().is_empty() || u.password().is_some() {
             let _ = u.set_password(Some("***"));
@@ -660,6 +660,7 @@ mod tests {
       account_cookies: HashMap::new(),
       group_chats: vec![],
       external_agents: vec![],
+      muse_code_providers: vec![],
       skills: vec![],
       plugins: vec![],
       site_adapter_overrides: vec![],
