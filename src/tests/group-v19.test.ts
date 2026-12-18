@@ -10,9 +10,22 @@ import {
   redactSensitiveText,
 } from "../shared/group-templates";
 import { renderGroupRichMarkdown } from "../renderer/group-markdown";
-import { selectShareMessages } from "../renderer/group-share-card";
+import {
+  MAX_SHARE_CANVAS_HEIGHT,
+  MAX_SHARE_MESSAGES_ALL,
+  selectShareMessages,
+  selectShareMessagesWithMeta,
+} from "../renderer/group-share-card";
 import { renderMermaidToSvg } from "../renderer/mermaid-lite";
-import type { GroupChatRecord } from "../shared/types";
+import {
+  computeShareCardFit,
+  filterValidMembers,
+  isSharePreviewCommitValid,
+  mergeCompressedAttachment,
+  promoteOrderedMember,
+  toggleOrderedMember,
+} from "../shared/group-ui-helpers";
+import type { GroupChatAttachment, GroupChatRecord } from "../shared/types";
 
 test("Commander workflow builds dispatch, execute, and synthesize instructions", () => {
   const peers = [
@@ -186,4 +199,157 @@ test("selectShareMessages scopes to latest round or all messages cleanly", () =>
     selectShareMessages(group, "all").map((m) => m.id),
     ["u1", "a1", "u2", "a2"]
   );
+});
+
+test("selectShareMessagesWithMeta and computeShareCardFit report >24 message and 10,000px truncation explicitly", () => {
+  const manyMsgs = Array.from({ length: 30 }, (_, i) => ({
+    id: `m${i + 1}`,
+    role: (i % 2 === 0 ? "user" : "assistant") as "user" | "assistant",
+    sender: i % 2 === 0 ? null : { kind: "muse" as const, id: "1" },
+    senderName: i % 2 === 0 ? "我" : "M1",
+    content: `Message #${i + 1}`,
+    createdAtMs: i + 1,
+    status: "done" as const,
+    targets: [],
+    error: null,
+  }));
+  const group: GroupChatRecord = {
+    id: "g-many",
+    name: "Long Room",
+    members: [],
+    createdAtMs: 1,
+    sharedContext: "",
+    sharedSkills: [],
+    memberRoles: [],
+    workflowMode: "commander",
+    maxRelayHops: 2,
+    threadBindings: [],
+    messages: manyMsgs,
+  };
+
+  const meta = selectShareMessagesWithMeta(group, "all");
+  assert.equal(meta.totalEligibleCount, 30);
+  assert.equal(meta.messages.length, MAX_SHARE_MESSAGES_ALL);
+  assert.equal(meta.omittedEarlierCount, 6);
+  assert.equal(meta.messages[0].id, "m7");
+  assert.equal(meta.messages[meta.messages.length - 1].id, "m30");
+
+  // Height overflow: 24 cards of 600px each cannot fit in 10,000px
+  const fit = computeShareCardFit(
+    Array.from({ length: 24 }, () => 600),
+    {
+      maxHeight: MAX_SHARE_CANVAS_HEIGHT,
+      pad: 32,
+      headerH: 98,
+      footerH: 56,
+      gap: 14,
+      topNoticeH: 56,
+      bottomNoticeH: 56,
+    }
+  );
+  assert.equal(fit.hasBottomNotice, true);
+  assert.ok(fit.renderedCount < 24 && fit.renderedCount > 0);
+  assert.equal(fit.renderedCount + fit.omittedOverflowCount, 24);
+  assert.ok(fit.totalHeight <= MAX_SHARE_CANVAS_HEIGHT);
+
+  // Small set fits with no bottom truncation notice
+  const smallFit = computeShareCardFit([180, 220, 190], {
+    maxHeight: MAX_SHARE_CANVAS_HEIGHT,
+    pad: 32,
+    headerH: 98,
+    footerH: 56,
+    gap: 14,
+    topNoticeH: 0,
+    bottomNoticeH: 56,
+  });
+  assert.equal(smallFit.hasBottomNotice, false);
+  assert.equal(smallFit.renderedCount, 3);
+  assert.equal(smallFit.omittedOverflowCount, 0);
+});
+
+test("isSharePreviewCommitValid rejects stale out-of-order renders after redaction toggle", () => {
+  const reqOld = { renderSeq: 1, scope: "all" as const, theme: "light" as const, redactEmails: false };
+  const curState = { renderSeq: 2, scope: "all" as const, theme: "light" as const, redactEmails: true };
+  assert.equal(isSharePreviewCommitValid(reqOld, curState), false);
+  assert.equal(isSharePreviewCommitValid(curState, curState), true);
+  assert.equal(
+    isSharePreviewCommitValid({ ...curState, redactEmails: false }, curState),
+    false
+  );
+});
+
+test("mergeCompressedAttachment prevents stale resurrection on send and preserves concurrent adds", () => {
+  const mkAtt = (id: string): GroupChatAttachment => ({
+    id,
+    kind: "image",
+    name: `${id}.png`,
+    mimeType: "image/png",
+    dataUrl: "data:image/png;base64,iVBORw0KGgo=",
+    sizeBytes: 12,
+  });
+
+  // Concurrent add #1 and #2 merge against live state without clobbering
+  const r1 = mergeCompressedAttachment({
+    liveAttachments: [],
+    startEpoch: 0,
+    currentEpoch: 0,
+    incoming: mkAtt("a1"),
+  });
+  assert.equal(r1.status, "added");
+  const r2 = mergeCompressedAttachment({
+    liveAttachments: r1.next,
+    startEpoch: 0,
+    currentEpoch: 0,
+    incoming: mkAtt("a2"),
+  });
+  assert.equal(r2.status, "added");
+  assert.deepEqual(
+    r2.next.map((a) => a.id),
+    ["a1", "a2"]
+  );
+
+  // Send bumped epoch from 0 -> 1: in-flight compression from epoch 0 must be discarded
+  const afterSend = mergeCompressedAttachment({
+    liveAttachments: [],
+    startEpoch: 0,
+    currentEpoch: 1,
+    incoming: mkAtt("a3"),
+  });
+  assert.equal(afterSend.status, "stale");
+  assert.equal(afterSend.next.length, 0);
+
+  // Max 4 images enforced against live state
+  const full = [mkAtt("1"), mkAtt("2"), mkAtt("3"), mkAtt("4")];
+  const over = mergeCompressedAttachment({
+    liveAttachments: full,
+    startEpoch: 1,
+    currentEpoch: 1,
+    incoming: mkAtt("5"),
+  });
+  assert.equal(over.status, "limit");
+  assert.equal(over.next.length, 4);
+});
+
+test("toggleOrderedMember and promoteOrderedMember track user check order for Commander", () => {
+  const mA = { kind: "muse" as const, id: "acc-a" };
+  const mB = { kind: "muse" as const, id: "acc-b" };
+  const mC = { kind: "api" as const, id: "ext-c" };
+
+  // User checks B first, then C, then A -> Commander is B (not DOM order A)
+  let list = toggleOrderedMember([], mB, true);
+  list = toggleOrderedMember(list, mC, true);
+  list = toggleOrderedMember(list, mA, true);
+  assert.deepEqual(list, [mB, mC, mA]);
+
+  // Promote A to #1 Commander
+  list = promoteOrderedMember(list, mA);
+  assert.deepEqual(list, [mA, mB, mC]);
+
+  // Uncheck A -> B becomes #1
+  list = toggleOrderedMember(list, mA, false);
+  assert.deepEqual(list, [mB, mC]);
+
+  // Prune deleted member C while preserving order
+  const valid = filterValidMembers(list, new Set(["muse:acc-b"]));
+  assert.deepEqual(valid, [mB]);
 });

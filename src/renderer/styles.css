@@ -2239,6 +2239,19 @@ button {
 .member-check-item:hover {
   background: var(--sidebar-hover);
 }
+.member-check-item.is-commander {
+  background: var(--primary-soft);
+  border: 1px solid var(--primary-soft-border);
+}
+.member-order-badge {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.member-promote-btn {
+  flex-shrink: 0;
+  padding: 2px 7px;
+  font-size: 11px;
+}
 
 .tabs-row {
   display: flex;
@@ -3396,6 +3409,17 @@ code {
   align-items: center;
   justify-content: center;
 }
+.composer-att-loading {
+  height: 58px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px dashed var(--border-strong);
+  background: var(--panel-subtle);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  display: inline-flex;
+  align-items: center;
+}
 .composer-img-btn {
   height: 36px;
   width: 36px;
@@ -3418,6 +3442,20 @@ code {
   color: var(--text-main);
   cursor: pointer;
   margin-left: auto;
+}
+.share-status-banner {
+  padding: 7px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--panel-subtle);
+  color: var(--text-sub);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.share-status-banner.warn {
+  border-color: rgba(217, 119, 6, 0.42);
+  background: var(--warn-soft);
+  color: var(--warn);
 }
 .share-preview-frame {
   max-height: 56vh;

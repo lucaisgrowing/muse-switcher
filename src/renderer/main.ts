@@ -4,6 +4,13 @@ import {
   applyGroupTemplateToMembers,
   type GroupScenarioTemplate,
 } from "../shared/group-templates";
+import {
+  filterValidMembers,
+  isSharePreviewCommitValid,
+  mergeCompressedAttachment,
+  promoteOrderedMember,
+  toggleOrderedMember,
+} from "../shared/group-ui-helpers";
 import { formatRemainingExpiry } from "../shared/quota";
 import { BUILTIN_SKILL_PRESETS, SAMPLE_CUSTOM_PLUGIN_MANIFEST } from "../shared/skills-plugins";
 import {
@@ -43,7 +50,11 @@ import {
   wrapGroupMemoryIsolationPrompt,
 } from "./capability-sync";
 import { renderGroupRichMarkdown } from "./group-markdown";
-import { renderGroupShareCardPng } from "./group-share-card";
+import {
+  MAX_SHARE_MESSAGES_ALL,
+  renderGroupShareCard,
+  type ShareCardRenderResult,
+} from "./group-share-card";
 import { loadLanguagePref, resolveLang, saveLanguagePref, t } from "./i18n";
 import { applyEnglishDomPass, pickLocalizedReleaseNotes, translateZhToEn } from "./i18n-dom";
 import { BRAND_LOGO_SVG, ICO } from "./icons";
@@ -255,11 +266,27 @@ const groupDraftByGroup = new Map<string, string>();
 const groupDraftVersionByGroup = new Map<string, number>();
 const groupSendInFlightByGroup = new Set<string>();
 const groupAttachmentsByGroup = new Map<string, GroupChatAttachment[]>();
+const groupAttachmentEpochByGroup = new Map<string, number>();
+const groupCompressingCountByGroup = new Map<string, number>();
 const groupQuoteByGroup = new Map<string, GroupQuoteRef>();
 const groupRoundsByGroup = new Map<string, number>();
 
 function getGroupAttachments(groupId: string): GroupChatAttachment[] {
   return groupAttachmentsByGroup.get(groupId) || [];
+}
+
+function getGroupAttachmentEpoch(groupId: string): number {
+  return groupAttachmentEpochByGroup.get(groupId) || 0;
+}
+
+function bumpGroupAttachmentEpoch(groupId: string): number {
+  const next = getGroupAttachmentEpoch(groupId) + 1;
+  groupAttachmentEpochByGroup.set(groupId, next);
+  return next;
+}
+
+function isGroupCompressingImages(groupId: string): boolean {
+  return (groupCompressingCountByGroup.get(groupId) || 0) > 0;
 }
 
 function getGroupRounds(groupId: string): number {
@@ -351,23 +378,43 @@ async function compressImageFileToAttachment(file: File): Promise<GroupChatAttac
 }
 
 async function addImageFilesToGroup(groupId: string, files: FileList | File[]): Promise<void> {
-  const existing = [...getGroupAttachments(groupId)];
   const list = Array.from(files).filter((f) => f && f.type.startsWith("image/"));
   if (list.length === 0) return;
-  let added = 0;
-  for (const f of list) {
-    if (existing.length >= 4) {
-      showToast(bi("单条消息最多附带 4 张图片", "Up to 4 images per message"), true);
-      break;
+  const startEpoch = getGroupAttachmentEpoch(groupId);
+  groupCompressingCountByGroup.set(groupId, (groupCompressingCountByGroup.get(groupId) || 0) + 1);
+  lastRenderedShellHtml = "";
+  render();
+  try {
+    for (const f of list) {
+      if (getGroupAttachmentEpoch(groupId) !== startEpoch) break;
+      if (!snapshot?.groupChats.some((g) => g.id === groupId)) break;
+      if (getGroupAttachments(groupId).length >= 4) {
+        showToast(bi("单条消息最多附带 4 张图片", "Up to 4 images per message"), true);
+        break;
+      }
+      const att = await compressImageFileToAttachment(f);
+      if (!att) continue;
+      if (!snapshot?.groupChats.some((g) => g.id === groupId)) break;
+      const merged = mergeCompressedAttachment({
+        liveAttachments: getGroupAttachments(groupId),
+        startEpoch,
+        currentEpoch: getGroupAttachmentEpoch(groupId),
+        incoming: att,
+        maxCount: 4,
+      });
+      if (merged.status === "stale") break;
+      if (merged.status === "limit") {
+        showToast(bi("单条消息最多附带 4 张图片", "Up to 4 images per message"), true);
+        break;
+      }
+      groupAttachmentsByGroup.set(groupId, merged.next);
+      lastRenderedShellHtml = "";
+      render();
     }
-    const att = await compressImageFileToAttachment(f);
-    if (att) {
-      existing.push(att);
-      added += 1;
-    }
-  }
-  if (added > 0) {
-    groupAttachmentsByGroup.set(groupId, existing);
+  } finally {
+    const remaining = Math.max(0, (groupCompressingCountByGroup.get(groupId) || 1) - 1);
+    if (remaining === 0) groupCompressingCountByGroup.delete(groupId);
+    else groupCompressingCountByGroup.set(groupId, remaining);
     lastRenderedShellHtml = "";
     render();
   }
@@ -466,6 +513,8 @@ type ModalState =
       previewDataUrl: string;
       rendering: boolean;
       error: string;
+      renderSeq: number;
+      stats: ShareCardRenderResult | null;
     }
   | {
       kind: "image_preview";
@@ -1858,7 +1907,7 @@ function renderGroupStage(): string {
               : ""
           }
           ${
-            pendingAttachments.length > 0
+            pendingAttachments.length > 0 || isGroupCompressingImages(g.id)
               ? `<div class="composer-att-strip">
                    ${pendingAttachments
                      .map(
@@ -1870,6 +1919,11 @@ function renderGroupStage(): string {
                        `
                      )
                      .join("")}
+                   ${
+                     isGroupCompressingImages(g.id)
+                       ? `<div class="composer-att-loading">${bi("图片压缩中…", "Compressing…")}</div>`
+                       : ""
+                   }
                  </div>`
               : ""
           }
@@ -1882,7 +1936,7 @@ function renderGroupStage(): string {
                 ? `<button class="btn danger-btn" id="btn-group-stop-inline" style="height:36px;padding:0 12px">${ICO.stopSquare} ${bi("停止", "Stop")}</button>`
                 : ""
             }
-            <button class="btn primary" id="btn-group-send" ${groupSendInFlightByGroup.has(g.id) ? "disabled" : ""} style="height:36px;padding:0 16px">${ICO.send} ${bi("发送", "Send")}</button>
+            <button class="btn primary" id="btn-group-send" ${groupSendInFlightByGroup.has(g.id) || isGroupCompressingImages(g.id) ? "disabled" : ""} style="height:36px;padding:0 16px">${ICO.send} ${isGroupCompressingImages(g.id) ? bi("处理图片…", "Preparing…") : bi("发送", "Send")}</button>
           </div>
         </div>
       </div>
@@ -3536,7 +3590,7 @@ function renderModal(): string {
               <input id="m-grp-name" class="input" placeholder="${bi("例如：代码评审团 / Muse 讨论群", "e.g. Code Review Squad / Muse Room")}" value="${esc(modal.name)}" />
             </div>
             <div class="field">
-              <label>${bi("选择群成员（指挥官模式下第 1 位勾选成员担任指挥官）", "Select Members (1st checked member acts as Commander)")}</label>
+              <label>${bi("选择群成员（按勾选先后排序，#1 成员在指挥官模式下担任总指挥）", "Select Members (ordered by check sequence; #1 acts as Commander)")}</label>
               <div class="member-check-list">
                 ${
                   allCandidates.length === 0
@@ -3544,12 +3598,21 @@ function renderModal(): string {
                     : allCandidates
                         .map((c) => {
                           const mid = memberId(c.key);
-                          const checked = modal!.kind === "group" && modal!.members.some((m) => memberId(m) === mid);
+                          const orderIdx = modal!.kind === "group" ? modal!.members.findIndex((m) => memberId(m) === mid) : -1;
+                          const checked = orderIdx >= 0;
                           return `
-                            <label class="member-check-item">
+                            <label class="member-check-item ${orderIdx === 0 ? "is-commander" : ""}">
                               <input type="checkbox" data-grp-member="${esc(mid)}" ${checked ? "checked" : ""} />
-                              <span>${esc(c.label)}</span>
+                              <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.label)}</span>
                               <span class="badge muted">${c.tag}</span>
+                              ${
+                                orderIdx === 0
+                                  ? `<span class="badge member-order-badge">#1 ${bi("指挥官", "Commander")}</span>`
+                                  : checked
+                                    ? `<span class="badge muted member-order-badge">#${orderIdx + 1}</span>
+                                       <button type="button" class="btn xs ghost member-promote-btn" data-promote-member="${esc(mid)}" title="${bi("设为第 1 位（总指挥官）", "Set as #1 Commander")}">${bi("设为指挥", "Make #1")}</button>`
+                                    : ""
+                              }
                             </label>
                           `;
                         })
@@ -3568,6 +3631,28 @@ function renderModal(): string {
   }
 
   if (modal.kind === "group_share") {
+    const shareModal = modal;
+    const shareGroup = snapshot.groupChats.find((x) => x.id === shareModal.groupId);
+    const totalEligible = shareGroup
+      ? shareGroup.messages.filter((msg) => msg.content.trim() || (msg.attachments && msg.attachments.length > 0)).length
+      : 0;
+    const allScopeLabel =
+      totalEligible > MAX_SHARE_MESSAGES_ALL
+        ? bi(`最近 ${MAX_SHARE_MESSAGES_ALL} 条（共 ${totalEligible} 条）`, `Recent ${MAX_SHARE_MESSAGES_ALL} (of ${totalEligible})`)
+        : bi(`全部消息（${totalEligible}）`, `All Messages (${totalEligible})`);
+    const stats = modal.stats;
+    const truncReasons: string[] = [];
+    if (stats && stats.omittedEarlierCount > 0) {
+      truncReasons.push(
+        bi(`已省略更早的 ${stats.omittedEarlierCount} 条`, `${stats.omittedEarlierCount} earlier omitted`)
+      );
+    }
+    if (stats && stats.omittedOverflowCount > 0) {
+      truncReasons.push(
+        bi(`受 10,000px 高度上限限制省略后续 ${stats.omittedOverflowCount} 条`, `${stats.omittedOverflowCount} omitted by 10,000px height cap`)
+      );
+    }
+    const shareReady = !modal.rendering && Boolean(modal.previewDataUrl);
     return `
       <div class="${modalBackdropCls}" id="modal-backdrop">
         <div class="modal-box" style="width:680px;max-height:88vh">
@@ -3579,7 +3664,7 @@ function renderModal(): string {
             <div class="share-opts-bar">
               <div class="seg-group">
                 <button class="seg-btn ${modal.scope === "latest_round" ? "active" : ""}" data-share-scope="latest_round">${bi("仅最后一轮", "Latest Round")}</button>
-                <button class="seg-btn ${modal.scope === "all" ? "active" : ""}" data-share-scope="all">${bi("全部消息", "All Messages")}</button>
+                <button class="seg-btn ${modal.scope === "all" ? "active" : ""}" data-share-scope="all">${allScopeLabel}</button>
               </div>
               <div class="seg-group">
                 <button class="seg-btn ${modal.theme === "light" ? "active" : ""}" data-share-theme="light">${bi("浅色卡片", "Light")}</button>
@@ -3590,6 +3675,23 @@ function renderModal(): string {
                 <span>${bi("自动隐藏邮箱与密钥", "Redact emails & keys")}</span>
               </label>
             </div>
+            ${
+              stats
+                ? `<div class="share-status-banner ${stats.truncated ? "warn" : ""}">
+                     ${
+                       stats.truncated
+                         ? bi(
+                             `实际导出 ${stats.renderedCount} / ${stats.totalEligibleCount} 条消息（${truncReasons.join("，")}），长图内已标注截断说明。`,
+                             `Exported ${stats.renderedCount} of ${stats.totalEligibleCount} messages (${truncReasons.join("; ")}). Truncation is noted on the image.`
+                           )
+                         : bi(
+                             `完整包含 ${stats.renderedCount} 条消息（${modal.redactEmails ? "已隐藏邮箱与密钥" : "未脱敏"}）`,
+                             `Includes all ${stats.renderedCount} messages (${modal.redactEmails ? "redaction on" : "redaction off"})`
+                           )
+                     }
+                   </div>`
+                : ""
+            }
             <div class="share-preview-frame">
               ${
                 modal.rendering
@@ -3604,8 +3706,8 @@ function renderModal(): string {
           </div>
           <div class="modal-foot">
             <button class="btn" id="btn-cancel-modal">${bi("关闭", "Close")}</button>
-            <button class="btn" id="btn-share-copy-img" ${!modal.previewDataUrl ? "disabled" : ""}>${ICO.copy} ${bi("复制图片", "Copy Image")}</button>
-            <button class="btn primary" id="btn-share-save-img" ${!modal.previewDataUrl ? "disabled" : ""}>${ICO.download} ${bi("保存 PNG", "Save PNG")}</button>
+            <button class="btn" id="btn-share-copy-img" ${!shareReady ? "disabled" : ""}>${ICO.copy} ${bi("复制图片", "Copy Image")}</button>
+            <button class="btn primary" id="btn-share-save-img" ${!shareReady ? "disabled" : ""}>${ICO.download} ${bi("保存 PNG", "Save PNG")}</button>
           </div>
         </div>
       </div>
@@ -4375,22 +4477,56 @@ async function refreshGroupSharePreview(): Promise<void> {
   const currentModal = modal;
   const g = snapshot.groupChats.find((x) => x.id === currentModal.groupId);
   if (!g) return;
+  const reqSeq = (currentModal.renderSeq || 0) + 1;
+  currentModal.renderSeq = reqSeq;
+  const reqSnapshot = {
+    renderSeq: reqSeq,
+    scope: currentModal.scope,
+    theme: currentModal.theme,
+    redactEmails: currentModal.redactEmails,
+  };
+  // Invalidate any stale preview immediately so Save/Copy cannot export outdated options (e.g. unredacted image)
+  currentModal.previewDataUrl = "";
+  currentModal.stats = null;
   currentModal.rendering = true;
   currentModal.error = "";
   render();
   try {
-    const dataUrl = await renderGroupShareCardPng({
+    const result = await renderGroupShareCard({
       group: g,
-      scope: currentModal.scope,
-      theme: currentModal.theme,
-      redactEmails: currentModal.redactEmails,
+      scope: reqSnapshot.scope,
+      theme: reqSnapshot.theme,
+      redactEmails: reqSnapshot.redactEmails,
     });
-    if (modal !== currentModal) return;
-    currentModal.previewDataUrl = dataUrl;
+    if (
+      modal !== currentModal ||
+      !isSharePreviewCommitValid(reqSnapshot, {
+        renderSeq: currentModal.renderSeq,
+        scope: currentModal.scope,
+        theme: currentModal.theme,
+        redactEmails: currentModal.redactEmails,
+      })
+    ) {
+      return;
+    }
+    currentModal.previewDataUrl = result.dataUrl;
+    currentModal.stats = result;
     currentModal.rendering = false;
     render();
   } catch (err) {
-    if (modal !== currentModal) return;
+    if (
+      modal !== currentModal ||
+      !isSharePreviewCommitValid(reqSnapshot, {
+        renderSeq: currentModal.renderSeq,
+        scope: currentModal.scope,
+        theme: currentModal.theme,
+        redactEmails: currentModal.redactEmails,
+      })
+    ) {
+      return;
+    }
+    currentModal.previewDataUrl = "";
+    currentModal.stats = null;
     currentModal.rendering = false;
     currentModal.error = err instanceof Error ? err.message : String(err);
     render();
@@ -5036,7 +5172,9 @@ function bindEvents(): void {
       const gid = el.dataset.deleteGroup!;
       groupDraftByGroup.delete(gid);
       groupDraftVersionByGroup.delete(gid);
+      bumpGroupAttachmentEpoch(gid);
       groupAttachmentsByGroup.delete(gid);
+      groupCompressingCountByGroup.delete(gid);
       groupQuoteByGroup.delete(gid);
       groupRoundsByGroup.delete(gid);
       selectedGroupTargets = [];
@@ -5084,6 +5222,8 @@ function bindEvents(): void {
       previewDataUrl: "",
       rendering: true,
       error: "",
+      renderSeq: 0,
+      stats: null,
     }).then(() => void refreshGroupSharePreview());
   });
 
@@ -5152,6 +5292,8 @@ function bindEvents(): void {
     const g = getActiveGroup();
     if (!g) return;
     const keep = confirm("开启新话题：点击「确定」保留共享上下文，点击「取消」同时清空共享上下文。");
+    bumpGroupAttachmentEpoch(g.id);
+    groupAttachmentsByGroup.delete(g.id);
     groupQuoteByGroup.delete(g.id);
     void runAction(() => api.startGroupNewTopic(g.id, keep));
   });
@@ -5238,8 +5380,12 @@ function bindEvents(): void {
     const g = getActiveGroup();
     if (!g || groupSendInFlightByGroup.has(g.id)) return;
     const gid = g.id;
+    if (isGroupCompressingImages(gid)) {
+      showToast(bi("图片正在压缩，请稍候片刻再发送", "Images are still compressing — please wait a moment"), true);
+      return;
+    }
     const rawText = getGroupDraft(gid).trim();
-    const pendingAtts = getGroupAttachments(gid);
+    const pendingAtts = [...getGroupAttachments(gid)];
     const pendingQuote = groupQuoteByGroup.get(gid) || null;
     const rounds = getGroupRounds(gid);
     if (!rawText && pendingAtts.length === 0) return;
@@ -5247,8 +5393,9 @@ function bindEvents(): void {
       rawText && groupIsolateMemory
         ? wrapGroupMemoryIsolationPrompt(rawText, resolveLang(languagePref))
         : rawText;
-    // Clear draft, attachments & quote immediately so any text typed while sending is never lost or clobbered
+    // Clear draft, attachments & quote immediately and bump epoch so in-flight compressions can never resurrect sent images
     const clearedVersion = setGroupDraft(gid, "");
+    const sentEpoch = bumpGroupAttachmentEpoch(gid);
     groupAttachmentsByGroup.delete(gid);
     groupQuoteByGroup.delete(gid);
     groupSendInFlightByGroup.add(gid);
@@ -5270,7 +5417,11 @@ function bindEvents(): void {
         if (getGroupDraftVersion(gid) === clearedVersion && !getGroupDraft(gid).trim()) {
           setGroupDraft(gid, rawText);
         }
-        if (pendingAtts.length > 0 && getGroupAttachments(gid).length === 0) {
+        if (
+          pendingAtts.length > 0 &&
+          getGroupAttachmentEpoch(gid) === sentEpoch &&
+          getGroupAttachments(gid).length === 0
+        ) {
           groupAttachmentsByGroup.set(gid, pendingAtts);
         }
         if (pendingQuote && !groupQuoteByGroup.has(gid)) {
@@ -6009,22 +6160,42 @@ function bindEvents(): void {
 
   if (modal?.kind === "group") {
     const m = modal;
-    const syncCheckedMembers = (): MemberKey[] => {
-      const members: MemberKey[] = [];
-      document.querySelectorAll<HTMLInputElement>("[data-grp-member]:checked").forEach((cb) => {
-        const [kind, id] = cb.dataset.grpMember!.split(":") as [MemberKind, string];
-        members.push({ kind, id });
+    const syncOrderedMembers = (): MemberKey[] => {
+      const validIds = new Set<string>();
+      document.querySelectorAll<HTMLInputElement>("[data-grp-member]").forEach((cb) => {
+        if (cb.dataset.grpMember) validIds.add(cb.dataset.grpMember);
       });
-      return members;
+      return filterValidMembers(m.members, validIds);
     };
+    const syncNameDraft = () => {
+      const curNameInput = (document.getElementById("m-grp-name") as HTMLInputElement | null)?.value;
+      if (typeof curNameInput === "string") m.name = curNameInput;
+    };
+    document.querySelectorAll<HTMLInputElement>("[data-grp-member]").forEach((cb) => {
+      cb.addEventListener("change", () => {
+        syncNameDraft();
+        const [kind, id] = cb.dataset.grpMember!.split(":") as [MemberKind, string];
+        m.members = toggleOrderedMember(m.members, { kind, id }, cb.checked);
+        render();
+      });
+    });
+    document.querySelectorAll<HTMLElement>("[data-promote-member]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        syncNameDraft();
+        const [kind, id] = btn.dataset.promoteMember!.split(":") as [MemberKind, string];
+        m.members = promoteOrderedMember(m.members, { kind, id });
+        render();
+      };
+    });
     document.querySelectorAll<HTMLElement>("[data-modal-tpl]").forEach((el) => {
       el.onclick = () => {
         const tpl = GROUP_SCENARIO_TEMPLATES.find((t) => t.id === el.dataset.modalTpl);
         if (!tpl) return;
         const isEn = resolveLang(languagePref) === "en-US";
-        const curNameInput = (document.getElementById("m-grp-name") as HTMLInputElement | null)?.value;
-        if (typeof curNameInput === "string") m.name = curNameInput;
-        m.members = syncCheckedMembers();
+        syncNameDraft();
+        m.members = syncOrderedMembers();
         if (m.templateId === tpl.id) {
           m.templateId = null;
           m.workflowMode = undefined;
@@ -6040,7 +6211,7 @@ function bindEvents(): void {
     });
     document.getElementById("btn-submit-group")?.addEventListener("click", () => {
       const name = (document.getElementById("m-grp-name") as HTMLInputElement)?.value || "";
-      const members = syncCheckedMembers();
+      const members = syncOrderedMembers();
       const tpl = m.templateId
         ? GROUP_SCENARIO_TEMPLATES.find((t) => t.id === m.templateId) || null
         : null;
@@ -6074,13 +6245,17 @@ function bindEvents(): void {
     const m = modal;
     document.querySelectorAll<HTMLElement>("[data-share-scope]").forEach((el) => {
       el.onclick = () => {
-        m.scope = el.dataset.shareScope as "latest_round" | "all";
+        const nextScope = el.dataset.shareScope as "latest_round" | "all";
+        if (m.scope === nextScope) return;
+        m.scope = nextScope;
         void refreshGroupSharePreview();
       };
     });
     document.querySelectorAll<HTMLElement>("[data-share-theme]").forEach((el) => {
       el.onclick = () => {
-        m.theme = el.dataset.shareTheme as "light" | "dark";
+        const nextTheme = el.dataset.shareTheme as "light" | "dark";
+        if (m.theme === nextTheme) return;
+        m.theme = nextTheme;
         void refreshGroupSharePreview();
       };
     });
@@ -6089,7 +6264,7 @@ function bindEvents(): void {
       void refreshGroupSharePreview();
     });
     document.getElementById("btn-share-save-img")?.addEventListener("click", () => {
-      if (!m.previewDataUrl) return;
+      if (m.rendering || !m.previewDataUrl) return;
       const g = snapshot?.groupChats.find((x) => x.id === m.groupId);
       const suggested = `${(g?.name || "muse-group").replace(/\s+/g, "-")}-${Date.now().toString().slice(-5)}.png`;
       void runAction(async () => {
@@ -6097,10 +6272,11 @@ function bindEvents(): void {
       });
     });
     document.getElementById("btn-share-copy-img")?.addEventListener("click", () => {
-      if (!m.previewDataUrl) return;
+      if (m.rendering || !m.previewDataUrl) return;
+      const snapshotDataUrl = m.previewDataUrl;
       void (async () => {
         try {
-          const resp = await fetch(m.previewDataUrl);
+          const resp = await fetch(snapshotDataUrl);
           const blob = await resp.blob();
           const ClipboardItemCtor = (window as unknown as { ClipboardItem?: typeof ClipboardItem }).ClipboardItem;
           if (ClipboardItemCtor && navigator.clipboard?.write) {

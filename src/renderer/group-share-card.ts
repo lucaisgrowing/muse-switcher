@@ -1,5 +1,9 @@
 import { redactSensitiveText } from "../shared/group-templates";
+import { computeShareCardFit } from "../shared/group-ui-helpers";
 import type { GroupChatMessage, GroupChatRecord } from "../shared/types";
+
+export const MAX_SHARE_MESSAGES_ALL = 24;
+export const MAX_SHARE_CANVAS_HEIGHT = 10000;
 
 export interface ShareCardOptions {
   group: GroupChatRecord;
@@ -8,12 +12,35 @@ export interface ShareCardOptions {
   redactEmails: boolean;
 }
 
-export function selectShareMessages(
+export interface ShareMessageSelection {
+  messages: GroupChatMessage[];
+  totalEligibleCount: number;
+  omittedEarlierCount: number;
+}
+
+export interface ShareCardRenderResult {
+  dataUrl: string;
+  totalEligibleCount: number;
+  selectedCount: number;
+  renderedCount: number;
+  omittedEarlierCount: number;
+  omittedOverflowCount: number;
+  truncated: boolean;
+}
+
+export function selectShareMessagesWithMeta(
   group: GroupChatRecord,
   scope: "latest_round" | "all"
-): GroupChatMessage[] {
+): ShareMessageSelection {
   const msgs = group.messages.filter((m) => m.content.trim() || (m.attachments && m.attachments.length > 0));
-  if (scope === "all") return msgs.slice(-24);
+  if (scope === "all") {
+    const selected = msgs.slice(-MAX_SHARE_MESSAGES_ALL);
+    return {
+      messages: selected,
+      totalEligibleCount: msgs.length,
+      omittedEarlierCount: Math.max(0, msgs.length - selected.length),
+    };
+  }
   let lastUserIdx = -1;
   for (let i = msgs.length - 1; i >= 0; i -= 1) {
     if (msgs[i].role === "user") {
@@ -21,8 +48,19 @@ export function selectShareMessages(
       break;
     }
   }
-  if (lastUserIdx < 0) return msgs.slice(-8);
-  return msgs.slice(lastUserIdx);
+  const selected = lastUserIdx < 0 ? msgs.slice(-8) : msgs.slice(lastUserIdx);
+  return {
+    messages: selected,
+    totalEligibleCount: msgs.length,
+    omittedEarlierCount: 0,
+  };
+}
+
+export function selectShareMessages(
+  group: GroupChatRecord,
+  scope: "latest_round" | "all"
+): GroupChatMessage[] {
+  return selectShareMessagesWithMeta(group, scope).messages;
 }
 
 function workflowModeLabel(mode: string): string {
@@ -101,12 +139,14 @@ function loadImage(src: string): Promise<HTMLImageElement | null> {
 }
 
 /**
- * Renders a crisp 2x Retina shareable PNG long-image of a Group Chat conversation.
+ * Renders a crisp 2x Retina shareable PNG long-image of a Group Chat conversation
+ * along with exact message/truncation metadata so callers never silently omit content.
  */
-export async function renderGroupShareCardPng(opts: ShareCardOptions): Promise<string> {
+export async function renderGroupShareCard(opts: ShareCardOptions): Promise<ShareCardRenderResult> {
   const { group, scope, theme, redactEmails } = opts;
   const dark = theme === "dark";
-  const messages = selectShareMessages(group, scope);
+  const selection = selectShareMessagesWithMeta(group, scope);
+  const messages = selection.messages;
   if (messages.length === 0) {
     throw new Error("当前群聊暂无可导出的消息");
   }
@@ -129,6 +169,9 @@ export async function renderGroupShareCardPng(opts: ShareCardOptions): Promise<s
         accent: "#60a5fa",
         badgeBg: "#1e2c44",
         quoteBg: "#1b2436",
+        warnBg: "#2c2214",
+        warnBorder: "#784c14",
+        warnText: "#fbbf24",
       }
     : {
         bg: "#f5f3ee",
@@ -141,6 +184,9 @@ export async function renderGroupShareCardPng(opts: ShareCardOptions): Promise<s
         accent: "#0064e0",
         badgeBg: "#edf4ff",
         quoteBg: "#f8f7f4",
+        warnBg: "#fffbeb",
+        warnBorder: "#fcd34d",
+        warnText: "#92400e",
       };
 
   // Offscreen measure context
@@ -200,8 +246,23 @@ export async function renderGroupShareCardPng(opts: ShareCardOptions): Promise<s
   const HEADER_H = 98;
   const FOOTER_H = 56;
   const GAP = 14;
-  const contentH = items.reduce((acc, it) => acc + it.cardH + GAP, 0);
-  const totalH = Math.min(10000, PAD + HEADER_H + contentH + FOOTER_H + PAD);
+  const NOTICE_CARD_H = 42;
+  const TOP_NOTICE_H = selection.omittedEarlierCount > 0 ? NOTICE_CARD_H + GAP : 0;
+  const BOTTOM_NOTICE_H = NOTICE_CARD_H + GAP;
+
+  const fit = computeShareCardFit(
+    items.map((it) => it.cardH),
+    {
+      maxHeight: MAX_SHARE_CANVAS_HEIGHT,
+      pad: PAD,
+      headerH: HEADER_H,
+      footerH: FOOTER_H,
+      gap: GAP,
+      topNoticeH: TOP_NOTICE_H,
+      bottomNoticeH: BOTTOM_NOTICE_H,
+    }
+  );
+  const totalH = fit.totalHeight;
   const effDpr = totalH > 5800 ? 1 : DPR;
 
   const canvas = document.createElement("canvas");
@@ -242,7 +303,11 @@ export async function renderGroupShareCardPng(opts: ShareCardOptions): Promise<s
   ctx.fillStyle = pal.text;
   ctx.fillText(groupTitle.slice(0, 34), PAD + 40, y + 33);
 
-  const metaLine = `${workflowModeLabel(group.workflowMode)} · ${group.members.length} 位协作专家 · ${new Date().toLocaleDateString("zh-CN")}`;
+  const countLabel =
+    selection.omittedEarlierCount > 0 || fit.omittedOverflowCount > 0
+      ? `展示 ${fit.renderedCount}/${selection.totalEligibleCount} 条`
+      : `共 ${fit.renderedCount} 条`;
+  const metaLine = `${workflowModeLabel(group.workflowMode)} · ${group.members.length} 位协作专家 · ${countLabel} · ${new Date().toLocaleDateString("zh-CN")}`;
   ctx.font = smallFont;
   ctx.fillStyle = pal.sub;
   ctx.fillText(metaLine, PAD + 22, y + 62);
@@ -259,9 +324,28 @@ export async function renderGroupShareCardPng(opts: ShareCardOptions): Promise<s
 
   y += HEADER_H;
 
+  const drawNoticeBanner = (text: string) => {
+    drawRoundedRect(ctx, PAD, y, CARD_W, NOTICE_CARD_H, 11);
+    ctx.fillStyle = pal.warnBg;
+    ctx.fill();
+    ctx.strokeStyle = pal.warnBorder;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.font = smallFont;
+    ctx.fillStyle = pal.warnText;
+    ctx.fillText(text, PAD + 16, y + 25);
+    y += NOTICE_CARD_H + GAP;
+  };
+
+  if (selection.omittedEarlierCount > 0) {
+    drawNoticeBanner(
+      `已省略更早的 ${selection.omittedEarlierCount} 条消息（仅保留最近 ${messages.length} 条，共 ${selection.totalEligibleCount} 条）`
+    );
+  }
+
   // Message cards
-  for (const it of items) {
-    if (y + it.cardH > totalH - FOOTER_H) break;
+  const renderedItems = items.slice(0, fit.renderedCount);
+  for (const it of renderedItems) {
     const isUser = it.msg.role === "user";
     drawRoundedRect(ctx, PAD, y, CARD_W, it.cardH, 14);
     ctx.fillStyle = isUser ? pal.userBg : pal.cardBg;
@@ -331,6 +415,12 @@ export async function renderGroupShareCardPng(opts: ShareCardOptions): Promise<s
     y += it.cardH + GAP;
   }
 
+  if (fit.hasBottomNotice && fit.omittedOverflowCount > 0) {
+    drawNoticeBanner(
+      `受单张长图高度上限（10,000px）限制，后续 ${fit.omittedOverflowCount} 条消息未绘入，可切换「仅最后一轮」完整导出`
+    );
+  }
+
   // Footer watermark
   const footY = totalH - PAD - 12;
   ctx.font = '500 12px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
@@ -345,5 +435,18 @@ export async function renderGroupShareCardPng(opts: ShareCardOptions): Promise<s
   if (!dataUrl.startsWith("data:image/png;base64,") || dataUrl.length <= 64) {
     throw new Error("长图导出失败（内容过长），请切换为「仅最后一轮」后重试");
   }
-  return dataUrl;
+  return {
+    dataUrl,
+    totalEligibleCount: selection.totalEligibleCount,
+    selectedCount: messages.length,
+    renderedCount: fit.renderedCount,
+    omittedEarlierCount: selection.omittedEarlierCount,
+    omittedOverflowCount: fit.omittedOverflowCount,
+    truncated: selection.omittedEarlierCount > 0 || fit.omittedOverflowCount > 0,
+  };
+}
+
+export async function renderGroupShareCardPng(opts: ShareCardOptions): Promise<string> {
+  const res = await renderGroupShareCard(opts);
+  return res.dataUrl;
 }
