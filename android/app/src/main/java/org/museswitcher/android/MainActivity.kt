@@ -36,10 +36,10 @@ import org.museswitcher.android.data.PersistedAppState
 import org.museswitcher.android.data.ReleaseUpdateInfo
 import org.museswitcher.android.data.WebDavConfig
 import org.museswitcher.android.data.WebDavSync
-import org.museswitcher.android.ui.AccountEditorDialog
+import org.museswitcher.android.ui.AccountEditorSheet
 import org.museswitcher.android.ui.MainScreen
 import org.museswitcher.android.ui.PassphraseDialog
-import org.museswitcher.android.ui.SettingsDialog
+import org.museswitcher.android.ui.SettingsScreen
 import org.museswitcher.android.ui.theme.MuseAtelierTheme
 import org.museswitcher.android.webview.ProfileWebViewPool
 import java.util.UUID
@@ -139,6 +139,10 @@ class MainActivity : ComponentActivity() {
             this,
             object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
+                    if (showSettings) {
+                        showSettings = false
+                        return
+                    }
                     if (webViewPool.goBackActive()) return
                     isEnabled = false
                     onBackPressedDispatcher.onBackPressed()
@@ -158,50 +162,74 @@ class MainActivity : ComponentActivity() {
                     snackbarHostState.showSnackbar(msg)
                 }
 
-                MainScreen(
-                    drawerState = drawerState,
-                    snackbarHostState = snackbarHostState,
-                    accounts = appState.accounts,
-                    activeAccountId = appState.activeAccountId,
-                    pageProgress = pageProgress,
-                    multiProfileSupported = webViewPool.isMultiProfileSupported,
-                    systemWebViewVersion = webViewPool.systemWebViewVersion,
-                    webViewContainer = webViewPool.containerView(),
-                    onOpenDrawer = { scope.launch { drawerState.open() } },
-                    onSelectAccount = { acc ->
-                        selectAccount(acc)
-                        scope.launch { drawerState.close() }
-                    },
-                    onAddAccount = {
-                        editingAccount = null
-                        showAccountEditor = true
-                        scope.launch { drawerState.close() }
-                    },
-                    onEditAccount = { acc ->
-                        editingAccount = acc
-                        showAccountEditor = true
-                        scope.launch { drawerState.close() }
-                    },
-                    onTogglePin = { acc ->
-                        mutateAccount(acc.id) { it.copy(pinned = !it.pinned) }
-                    },
-                    onDeleteAccount = { acc ->
-                        deleteAccount(acc)
-                    },
-                    onReload = { webViewPool.reloadActive() },
-                    onGoHome = { webViewPool.goHomeActive() },
-                    onOpenSettings = {
-                        showSettings = true
-                        scope.launch { drawerState.close() }
-                    },
-                    onQuickImportBackup = {
-                        scope.launch { drawerState.close() }
-                        importBackupLauncher.launch(arrayOf("*/*"))
-                    },
-                )
+                if (showSettings) {
+                    SettingsScreen(
+                        snackbarHostState = snackbarHostState,
+                        settings = appState.settings,
+                        multiProfileSupported = webViewPool.isMultiProfileSupported,
+                        systemWebViewVersion = webViewPool.systemWebViewVersion,
+                        busyText = busyStatus,
+                        updateInfo = updateInfo,
+                        onBack = { showSettings = false },
+                        onUpdateSettings = { next ->
+                            updateSettings(next)
+                        },
+                        onTestWebDav = { dav -> runTestWebDav(dav) },
+                        onPullWebDav = { dav, pass -> runPullWebDav(dav, pass) },
+                        onPushWebDav = { dav, pass -> runPushWebDav(dav, pass) },
+                        onPickImportBackup = { importBackupLauncher.launch(arrayOf("*/*")) },
+                        onPickExportBackup = {
+                            exportBackupLauncher.launch("muse-switcher-android-${System.currentTimeMillis() / 1000}.musebackup")
+                        },
+                        onCheckUpdate = { runCheckUpdate() },
+                        onOpenUrl = { url -> openExternalTrustedUrl(url) },
+                    )
+                } else {
+                    MainScreen(
+                        drawerState = drawerState,
+                        snackbarHostState = snackbarHostState,
+                        accounts = appState.accounts,
+                        activeAccountId = appState.activeAccountId,
+                        pageProgress = pageProgress,
+                        multiProfileSupported = webViewPool.isMultiProfileSupported,
+                        systemWebViewVersion = webViewPool.systemWebViewVersion,
+                        webViewContainer = webViewPool.containerView(),
+                        onOpenDrawer = { scope.launch { drawerState.open() } },
+                        onSelectAccount = { acc ->
+                            selectAccount(acc)
+                            scope.launch { drawerState.close() }
+                        },
+                        onAddAccount = {
+                            editingAccount = null
+                            showAccountEditor = true
+                            scope.launch { drawerState.close() }
+                        },
+                        onEditAccount = { acc ->
+                            editingAccount = acc
+                            showAccountEditor = true
+                            scope.launch { drawerState.close() }
+                        },
+                        onTogglePin = { acc ->
+                            mutateAccount(acc.id) { it.copy(pinned = !it.pinned) }
+                        },
+                        onDeleteAccount = { acc ->
+                            deleteAccount(acc)
+                        },
+                        onReload = { webViewPool.reloadActive() },
+                        onGoHome = { webViewPool.goHomeActive() },
+                        onOpenSettings = {
+                            showSettings = true
+                            scope.launch { drawerState.close() }
+                        },
+                        onQuickImportBackup = {
+                            scope.launch { drawerState.close() }
+                            importBackupLauncher.launch(arrayOf("*/*"))
+                        },
+                    )
+                }
 
                 if (showAccountEditor) {
-                    AccountEditorDialog(
+                    AccountEditorSheet(
                         editing = editingAccount,
                         defaultAlias = "Muse 账号 ${appState.accounts.size + 1}",
                         onDismiss = { showAccountEditor = false },
@@ -237,27 +265,6 @@ class MainActivity : ComponentActivity() {
                             pendingExportUri = null
                             exportBackupToUri(expUri, pass)
                         },
-                    )
-                }
-
-                if (showSettings) {
-                    SettingsDialog(
-                        settings = appState.settings,
-                        busyText = busyStatus,
-                        updateInfo = updateInfo,
-                        onDismiss = { showSettings = false },
-                        onUpdateSettings = { next ->
-                            updateSettings(next)
-                        },
-                        onTestWebDav = { dav -> runTestWebDav(dav) },
-                        onPullWebDav = { dav, pass -> runPullWebDav(dav, pass) },
-                        onPushWebDav = { dav, pass -> runPushWebDav(dav, pass) },
-                        onPickImportBackup = { importBackupLauncher.launch(arrayOf("*/*")) },
-                        onPickExportBackup = {
-                            exportBackupLauncher.launch("muse-switcher-android-${System.currentTimeMillis() / 1000}.musebackup")
-                        },
-                        onCheckUpdate = { runCheckUpdate() },
-                        onOpenUrl = { url -> openExternalTrustedUrl(url) },
                     )
                 }
             }

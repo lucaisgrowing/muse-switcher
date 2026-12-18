@@ -348,7 +348,10 @@ fun MainScreen(
                     )
                 } else {
                     AndroidView(
-                        factory = { webViewContainer },
+                        factory = {
+                            (webViewContainer.parent as? android.view.ViewGroup)?.removeView(webViewContainer)
+                            webViewContainer
+                        },
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
