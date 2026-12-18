@@ -11,4 +11,8 @@ icons/AppIcon.iconset/
 icons/dmg-bg.png
 windows/src-tauri/target/
 dist-windows/
+dist-android/
+android/.gradle/
+android/app/build/
+android/local.properties
 tools/tg-bot/.env
