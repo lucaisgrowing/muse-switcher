@@ -97,12 +97,14 @@ class ProfileWebViewPool(
 
     fun showAccount(account: AccountRecord) {
         val prevId = activeAccountId
-        if (!isMultiProfileSupported && prevId != null && prevId != account.id) {
-            // Snapshot previous account's cookies and swap global CookieManager asynchronously
-            // INSIDE removeAllCookies callback so cookies & WebStorage never race/leak across accounts.
-            val prevStub = AccountRecord(id = prevId, alias = "")
-            fallbackCookiesByAccount[prevId] = exportCookiesFromProfile(prevStub)
-            destroyWebView(prevId)
+        if (!isMultiProfileSupported && prevId != account.id) {
+            // Snapshot previous account's cookies (if any) and swap global CookieManager asynchronously
+            // INSIDE removeAllCookies callback (also handles prevId == null on fresh import/delete).
+            if (prevId != null) {
+                val prevStub = AccountRecord(id = prevId, alias = "")
+                fallbackCookiesByAccount[prevId] = exportCookiesFromProfile(prevStub)
+                destroyWebView(prevId)
+            }
             destroyWebView(account.id)
             activeAccountId = account.id
             val gen = ++switchGeneration
@@ -231,7 +233,9 @@ class ProfileWebViewPool(
             }
             return
         }
-        val cm = cookieManagerFor(account)
+        val profile = ProfileStore.getInstance().getOrCreateProfile(account.profileName())
+        profile.webStorage.deleteAllData()
+        val cm = profile.cookieManager
         cm.removeAllCookies {
             cm.flush()
             destroyWebView(account.id)

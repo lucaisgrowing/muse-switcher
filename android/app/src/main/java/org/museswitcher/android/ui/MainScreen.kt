@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -226,12 +227,14 @@ fun MainScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 if (activeAccount != null) {
+                                    val sub = buildAccountSubtitle(activeAccount)
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     ) {
                                         Row(
                                             modifier = Modifier
+                                                .widthIn(max = if (sub.isNotEmpty()) 120.dp else 200.dp)
                                                 .clip(RoundedCornerShape(99.dp))
                                                 .background(MaterialTheme.colorScheme.primaryContainer)
                                                 .padding(horizontal = 6.dp, vertical = 1.dp),
@@ -253,10 +256,10 @@ fun MainScreen(
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                         }
-                                        val sub = buildAccountSubtitle(activeAccount)
                                         if (sub.isNotEmpty()) {
                                             Text(
                                                 text = sub,
+                                                modifier = Modifier.weight(1f, fill = false),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 maxLines = 1,

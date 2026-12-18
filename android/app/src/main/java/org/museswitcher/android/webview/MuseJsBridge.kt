@@ -56,33 +56,29 @@ class MuseJsBridge(
     }
 
     private fun handleMessageJson(raw: String) {
-        val obj = try {
-            MuseJson.parseToJsonElement(raw).jsonObject
+        try {
+            val obj = MuseJson.parseToJsonElement(raw).jsonObject
+            when (obj["type"]?.jsonPrimitive?.content) {
+                "status" -> {
+                    val auth = normalizeAuth(obj["authState"]?.jsonPrimitive?.content ?: "")
+                    val bot = normalizeBot(obj["botState"]?.jsonPrimitive?.content ?: "")
+                    mainHandler.post { onStatusUpdate(accountId, auth, bot) }
+                }
+                "quota" -> {
+                    val qJson = obj["quotaJson"]?.jsonPrimitive?.content ?: return
+                    if (qJson.length > 4096) return
+                    val parsed = MuseJson.decodeFromString(QuotaInfo.serializer(), qJson)
+                    mainHandler.post { onQuotaUpdate(accountId, parsed) }
+                }
+                "autoApproved" -> {
+                    val clean = (obj["label"]?.jsonPrimitive?.content ?: "").trim().take(48)
+                    if (clean.isNotEmpty()) {
+                        mainHandler.post { onAutoApproved(accountId, clean) }
+                    }
+                }
+            }
         } catch (_: Exception) {
             return
-        }
-        when (obj["type"]?.jsonPrimitive?.content) {
-            "status" -> {
-                val auth = normalizeAuth(obj["authState"]?.jsonPrimitive?.content ?: "")
-                val bot = normalizeBot(obj["botState"]?.jsonPrimitive?.content ?: "")
-                mainHandler.post { onStatusUpdate(accountId, auth, bot) }
-            }
-            "quota" -> {
-                val qJson = obj["quotaJson"]?.jsonPrimitive?.content ?: return
-                if (qJson.length > 4096) return
-                val parsed = try {
-                    MuseJson.decodeFromString(QuotaInfo.serializer(), qJson)
-                } catch (_: Exception) {
-                    return
-                }
-                mainHandler.post { onQuotaUpdate(accountId, parsed) }
-            }
-            "autoApproved" -> {
-                val clean = (obj["label"]?.jsonPrimitive?.content ?: "").trim().take(48)
-                if (clean.isNotEmpty()) {
-                    mainHandler.post { onAutoApproved(accountId, clean) }
-                }
-            }
         }
     }
 

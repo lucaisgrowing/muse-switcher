@@ -22,8 +22,8 @@ object CookieParser {
     val EXPORT_URLS = listOf(
         "https://muse.ai/",
         "https://www.muse.ai/",
-        "https://auth.meta.com/",
         "https://www.meta.com/",
+        "https://auth.meta.com/",
     )
 
     fun isAllowedMuseDomain(domain: String): Boolean {

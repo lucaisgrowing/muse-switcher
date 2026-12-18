@@ -52,11 +52,12 @@ object WebDavSync {
         require(base.isNotEmpty()) { "请先填写 WebDAV 服务器地址" }
         val parsed = base.toHttpUrlOrNull() ?: throw IllegalArgumentException("WebDAV 地址格式无效")
         require(parsed.scheme == "https" || (parsed.scheme == "http" && isLocalOrLanHost(parsed.host))) {
-            "仅支持 HTTPS WebDAV（或本机 localhost HTTP）"
+            "仅支持 HTTPS WebDAV（或本机/局域网 HTTP）"
         }
         val rawName = cfg.filename.trim().ifEmpty { "muse-switcher-sync.musebackup" }
         require(
-            !rawName.contains("..") &&
+            rawName != "." &&
+                !rawName.contains("..") &&
                 !rawName.contains('/') &&
                 !rawName.contains('\\') &&
                 !rawName.contains('?') &&
@@ -90,11 +91,15 @@ object WebDavSync {
 
     suspend fun testConnection(cfg: WebDavConfig): String = withContext(Dispatchers.IO) {
         val rawBase = cfg.url.trim()
-        val withSlash = if (rawBase.endsWith("/")) rawBase else "$rawBase/"
-        val parsed = withSlash.toHttpUrlOrNull() ?: throw IllegalArgumentException("WebDAV 地址格式无效")
-        require(parsed.scheme == "https" || (parsed.scheme == "http" && isLocalOrLanHost(parsed.host))) {
+        val initial = rawBase.toHttpUrlOrNull() ?: throw IllegalArgumentException("WebDAV 地址格式无效")
+        require(initial.scheme == "https" || (initial.scheme == "http" && isLocalOrLanHost(initial.host))) {
             "仅支持 HTTPS WebDAV（或本机/局域网 HTTP）"
         }
+        val builder = initial.newBuilder().query(null).fragment(null)
+        if (initial.pathSegments.lastOrNull()?.isNotEmpty() == true) {
+            builder.addPathSegment("")
+        }
+        val parsed = builder.build()
         val reqBuilder = Request.Builder()
             .url(parsed)
             .method("OPTIONS", null)
