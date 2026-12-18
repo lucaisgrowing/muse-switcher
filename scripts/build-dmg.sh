@@ -2,14 +2,30 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+NO_REBUILD=0
+if [ "${1:-}" = "--no-rebuild" ]; then
+  NO_REBUILD=1
+  shift
+fi
 APP_PATH="${1:-$ROOT_DIR/dist/Muse Switcher.app}"
 VER="${2:-$(node -p "require('$ROOT_DIR/package.json').version")}"
 ARCH="$(uname -m)"
 OUT_DMG="${3:-$ROOT_DIR/dist/release-${VER}/Muse-Switcher-${VER}-macOS-${ARCH}.dmg}"
 VOL_NAME="Muse Switcher"
 
+if [ "$NO_REBUILD" -eq 0 ] && [ "$APP_PATH" = "$ROOT_DIR/dist/Muse Switcher.app" ]; then
+  echo "[build:dmg] Rebuilding fresh macOS app bundle first (pass --no-rebuild to skip)..."
+  bash "$ROOT_DIR/scripts/build-app.sh"
+fi
+
 if [ ! -d "$APP_PATH" ]; then
   echo "App bundle not found: $APP_PATH" >&2
+  exit 1
+fi
+
+PLIST_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Contents/Info.plist" 2>/dev/null || true)"
+if [ "$PLIST_VER" != "$VER" ]; then
+  echo "Version mismatch: Info.plist inside $APP_PATH has '$PLIST_VER', expected '$VER'" >&2
   exit 1
 fi
 
@@ -93,3 +109,11 @@ OUT_ZIP="$(dirname "$OUT_DMG")/Muse-Switcher-${VER}-macOS-${ARCH}.zip"
 rm -f "$OUT_ZIP"
 ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "$OUT_ZIP"
 echo "Built updater ZIP: $OUT_ZIP ($(du -sh "$OUT_ZIP" | awk '{print $1}'))"
+
+# Generate SHA-256 checksums for both DMG and updater ZIP
+(
+  cd "$(dirname "$OUT_DMG")"
+  shasum -a 256 "$(basename "$OUT_DMG")" > "$(basename "$OUT_DMG").sha256"
+  shasum -a 256 "$(basename "$OUT_ZIP")" > "$(basename "$OUT_ZIP").sha256"
+)
+echo "Generated SHA-256 checksums for DMG & ZIP."

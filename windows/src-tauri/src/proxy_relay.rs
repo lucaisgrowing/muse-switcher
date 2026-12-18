@@ -17,7 +17,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 use url::Url;
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct UpstreamProxy {
   pub scheme: String, // "socks5" | "http"
   pub host: String,
@@ -29,6 +29,19 @@ pub struct UpstreamProxy {
   /// client -> front -> upstream -> target and the exit IP stays
   /// the upstream's. Set via `?front=host:port` on the proxy URL.
   pub front: Option<(String, u16)>,
+}
+
+impl std::fmt::Debug for UpstreamProxy {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("UpstreamProxy")
+      .field("scheme", &self.scheme)
+      .field("host", &self.host)
+      .field("port", &self.port)
+      .field("username", &self.username)
+      .field("password", &"<redacted>")
+      .field("front", &self.front)
+      .finish()
+  }
 }
 
 fn pct_decode(s: &str) -> String {
@@ -65,8 +78,12 @@ pub fn parse_authenticated_upstream(raw: &str) -> Option<UpstreamProxy> {
   if username.is_empty() && password.is_empty() {
     return None;
   }
-  let host = parsed.host_str()?.to_string();
-  if host.is_empty() {
+  let host = parsed
+    .host_str()?
+    .trim_start_matches('[')
+    .trim_end_matches(']')
+    .to_string();
+  if host.is_empty() || host.bytes().any(|b| b <= 0x20 || b == 0x7f) {
     return None;
   }
   let port = parsed.port().unwrap_or(if scheme == "http" { 8080 } else { 1080 });
@@ -141,6 +158,12 @@ impl ProxyRelay {
   }
 }
 
+impl Drop for ProxyRelay {
+  fn drop(&mut self) {
+    self.task.abort();
+  }
+}
+
 enum Target {
   V4([u8; 4], u16),
   V6([u8; 16], u16),
@@ -148,11 +171,21 @@ enum Target {
 }
 
 impl Target {
-  fn host_port(&self) -> (String, u16) {
+  fn from_host_port(host: &str, port: u16) -> Self {
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+      match ip {
+        std::net::IpAddr::V4(v4) => Target::V4(v4.octets(), port),
+        std::net::IpAddr::V6(v6) => Target::V6(v6.octets(), port),
+      }
+    } else {
+      Target::Domain(host.to_string(), port)
+    }
+  }
+  fn http_authority(&self) -> String {
     match self {
-      Target::V4(ip, p) => (format!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3]), *p),
-      Target::V6(ip, p) => (std::net::Ipv6Addr::from(*ip).to_string(), *p),
-      Target::Domain(d, p) => (d.clone(), *p),
+      Target::V4(ip, p) => format!("{}.{}.{}.{}:{}", ip[0], ip[1], ip[2], ip[3], p),
+      Target::V6(ip, p) => format!("[{}]:{}", std::net::Ipv6Addr::from(*ip), p),
+      Target::Domain(d, p) => format!("{}:{}", d, p),
     }
   }
   fn socks_addr(&self) -> Vec<u8> {
@@ -224,7 +257,12 @@ async fn handle_conn(mut client: TcpStream, upstream: UpstreamProxy) -> io::Resu
       let mut b = vec![0u8; len[0] as usize + 2];
       read_exact_timeout(&mut client, &mut b).await?;
       let port = u16::from_be_bytes([b[b.len() - 2], b[b.len() - 1]]);
-      let domain = String::from_utf8_lossy(&b[..b.len() - 2]).into_owned();
+      let raw_domain = &b[..b.len() - 2];
+      if raw_domain.is_empty() || raw_domain.iter().any(|&c| c <= 0x20 || c == 0x7f) {
+        let _ = client.write_all(&[0x05, 0x08, 0x00, 0x01, 0, 0, 0, 0, 0, 0]).await;
+        return Ok(());
+      }
+      let domain = String::from_utf8_lossy(raw_domain).into_owned();
       Target::Domain(domain, port)
     }
     _ => {
@@ -266,7 +304,7 @@ async fn dial_upstream(up: &UpstreamProxy, target: &Target) -> io::Result<TcpStr
       if sel[0] != 0x05 || sel[1] != 0x00 {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "front socks: no-auth rejected"));
       }
-      let upstream_target = Target::Domain(up.host.clone(), up.port);
+      let upstream_target = Target::from_host_port(&up.host, up.port);
       let mut req = vec![0x05, 0x01, 0x00];
       req.extend_from_slice(&upstream_target.socks_addr());
       s.write_all(&req).await?;
@@ -307,10 +345,10 @@ async fn dial_upstream(up: &UpstreamProxy, target: &Target) -> io::Result<TcpStr
   };
 
   if up.scheme == "http" {
-    let (host, port) = target.host_port();
+    let authority = target.http_authority();
     let auth = base64_encode(format!("{}:{}", up.username, up.password).as_bytes());
     let req = format!(
-      "CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\nProxy-Authorization: Basic {auth}\r\nProxy-Connection: keep-alive\r\n\r\n"
+      "CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\nProxy-Authorization: Basic {auth}\r\nProxy-Connection: keep-alive\r\n\r\n"
     );
     stream.write_all(req.as_bytes()).await?;
     // Read response headers byte-wise until CRLFCRLF (bounded).
@@ -319,16 +357,15 @@ async fn dial_upstream(up: &UpstreamProxy, target: &Target) -> io::Result<TcpStr
     loop {
       read_exact_timeout(&mut stream, &mut byte).await?;
       buf.push(byte[0]);
-      if buf.ends_with(b"\r\n\r\n") || buf.len() > 8192 {
+      if buf.ends_with(b"\r\n\r\n") {
         break;
+      }
+      if buf.len() >= 8192 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "http proxy CONNECT header too large"));
       }
     }
     let text = String::from_utf8_lossy(&buf);
-    let status_ok = text
-      .lines()
-      .next()
-      .map(|l| l.contains(" 200"))
-      .unwrap_or(false);
+    let status_ok = is_http_connect_200(&text);
     if !status_ok {
       return Err(io::Error::new(io::ErrorKind::PermissionDenied, "http proxy CONNECT rejected"));
     }
@@ -387,6 +424,16 @@ async fn dial_upstream(up: &UpstreamProxy, target: &Target) -> io::Result<TcpStr
   Ok(stream)
 }
 
+fn is_http_connect_200(resp_head: &str) -> bool {
+  let Some(first_line) = resp_head.split("\r\n").next() else {
+    return false;
+  };
+  let mut parts = first_line.split_whitespace();
+  let Some(ver) = parts.next() else { return false };
+  let Some(code) = parts.next() else { return false };
+  ver.starts_with("HTTP/1.") && code == "200"
+}
+
 fn base64_encode(input: &[u8]) -> String {
   use base64::{engine::general_purpose::STANDARD, Engine};
   STANDARD.encode(input)
@@ -404,6 +451,17 @@ mod tests {
     assert_eq!(up.port, 8001);
     assert_eq!(up.username, "user");
     assert_eq!(up.password, "p@ss");
+    let dbg = format!("{up:?}");
+    assert!(!dbg.contains("p@ss"));
+  }
+
+  #[test]
+  fn handles_ipv6_upstream_and_connect_status() {
+    let up = parse_authenticated_upstream("http://u:p@[::1]:8080").unwrap();
+    assert_eq!(up.host, "::1");
+    assert_eq!(Target::V6(std::net::Ipv6Addr::LOCALHOST.octets(), 443).http_authority(), "[::1]:443");
+    assert!(is_http_connect_200("HTTP/1.1 200 Connection Established\r\n\r\n"));
+    assert!(!is_http_connect_200("HTTP/1.1 403 Forbidden (code 200)\r\n\r\n"));
   }
 
   #[test]

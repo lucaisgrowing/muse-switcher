@@ -266,11 +266,16 @@ pub async fn test_relay_endpoint(raw_url: &str) -> Value {
 
   let ws_t0 = std::time::Instant::now();
   let ts = now_ms() as u64;
-  let diag_room = format!("diag{:x}", ts & 0xffff_ffff);
+  let diag_room = format!("diag{:08x}", ts & 0xffff_ffff);
   let diag_token = format!("diag{:016x}{:016x}", ts, ts.wrapping_mul(6364136223846793005u64));
-  let ws_url = format!("{ws_base}/ws?room={diag_room}&role=host&token={diag_token}");
+  let ws_url = format!("{ws_base}/ws?room={diag_room}&role=host");
   let ws_res = tokio::time::timeout(Duration::from_secs(6), async {
-    let (mut stream, _) = tokio_tungstenite::connect_async(&ws_url).await.map_err(|e| e.to_string())?;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let mut ws_req = ws_url.as_str().into_client_request().map_err(|e| e.to_string())?;
+    let auth_val = tokio_tungstenite::tungstenite::http::HeaderValue::from_str(&format!("Bearer {diag_token}"))
+      .map_err(|e| e.to_string())?;
+    ws_req.headers_mut().insert(tokio_tungstenite::tungstenite::http::header::AUTHORIZATION, auth_val);
+    let (mut stream, _) = tokio_tungstenite::connect_async(ws_req).await.map_err(|e| e.to_string())?;
     stream
       .send(Message::Text(r#"{"type":"ping"}"#.into()))
       .await
@@ -430,20 +435,31 @@ async fn run_lan_http_server(
   }
 }
 
-fn allowed_cors_origin(origin: &str) -> Option<&str> {
+fn allowed_cors_origin(origin: &str) -> Option<String> {
   let o = origin.trim();
-  if o.is_empty() {
+  if o.is_empty() || o.bytes().any(|b| b < 0x20 || b == 0x7f) {
     return None;
   }
   let Ok(u) = url::Url::parse(o) else { return None };
+  let scheme = u.scheme();
+  if scheme != "http" && scheme != "https" {
+    return None;
+  }
   let host = u.host_str().unwrap_or("").to_ascii_lowercase();
+  if host.is_empty() {
+    return None;
+  }
+  let canonical = match u.port() {
+    Some(p) => format!("{scheme}://{host}:{p}"),
+    None => format!("{scheme}://{host}"),
+  };
   if host == "museswitcher.org"
     || host == "www.museswitcher.org"
     || host == "lucaisgrowing.github.io"
     || host == "localhost"
     || host == "127.0.0.1"
   {
-    return Some(o);
+    return Some(canonical);
   }
   if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
     let oct = ip.octets();
@@ -451,7 +467,7 @@ fn allowed_cors_origin(origin: &str) -> Option<&str> {
       || ip.is_loopback()
       || (oct[0] == 100 && (oct[1] & 0b1100_0000) == 64);
     if is_lan {
-      return Some(o);
+      return Some(canonical);
     }
   }
   None
@@ -564,7 +580,8 @@ async fn handle_http_client(
       }
     }
   }
-  let cors_origin = allowed_cors_origin(&origin_header);
+  let cors_origin_owned = allowed_cors_origin(&origin_header);
+  let cors_origin = cors_origin_owned.as_deref();
 
   if method == "OPTIONS" {
     write_http(&mut stream, "204 No Content", "text/plain", b"", cors_origin).await;
@@ -703,10 +720,18 @@ async fn run_remote_ws_loop(mgr: Arc<AppManager>, app: AppHandle, cfg: RelayConf
     h.update(&key_bytes);
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
   };
-  let ws_url = format!("{base}/ws?room={}&role=host&token={}", cfg.room_id, host_token);
+  let ws_url = format!("{base}/ws?room={}&role=host", cfg.room_id);
+  let mut seen_replay_keys: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
 
   while RELAY_GEN.load(Ordering::SeqCst) == gen {
-    let connect_res = tokio::time::timeout(Duration::from_secs(15), tokio_tungstenite::connect_async(&ws_url)).await;
+    let connect_res = tokio::time::timeout(Duration::from_secs(15), async {
+      use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+      let mut ws_req = ws_url.as_str().into_client_request()?;
+      if let Ok(auth_val) = tokio_tungstenite::tungstenite::http::HeaderValue::from_str(&format!("Bearer {host_token}")) {
+        ws_req.headers_mut().insert(tokio_tungstenite::tungstenite::http::header::AUTHORIZATION, auth_val);
+      }
+      tokio_tungstenite::connect_async(ws_req).await
+    }).await;
     match connect_res {
       Ok(Ok((ws_stream, _))) => {
         mgr
@@ -788,11 +813,38 @@ async fn run_remote_ws_loop(mgr: Arc<AppManager>, app: AppHandle, cfg: RelayConf
           if req_id.is_empty() || rpc_method.is_empty() {
             continue;
           }
+          if let Some(dir) = req.get("dir").and_then(|v| v.as_str()) {
+            if dir != "c2h" {
+              continue;
+            }
+          }
+          if let Some(r_room) = req.get("roomId").and_then(|v| v.as_str()) {
+            if !r_room.is_empty() && r_room != cfg.room_id {
+              continue;
+            }
+          }
+          let now = now_ms();
+          let Some(ts_val) = req.get("ts").and_then(|v| v.as_i64()) else {
+            continue;
+          };
+          if (now - ts_val).abs() > 90_000 {
+            continue;
+          }
+          seen_replay_keys.retain(|_, seen_at| now - *seen_at <= 120_000);
+          if seen_replay_keys.len() > 2048 {
+            seen_replay_keys.clear();
+          }
+          let replay_key = format!("{req_id}:{iv_b64}");
+          if seen_replay_keys.contains_key(&replay_key) {
+            continue;
+          }
+          seen_replay_keys.insert(replay_key, now);
 
           let mgr_r = Arc::clone(&mgr);
           let app_r = app.clone();
           let cipher_r = Arc::clone(&cipher);
           let tx_r = tx.clone();
+          let room_id_r = cfg.room_id.clone();
           tauri::async_runtime::spawn(async move {
             mgr_r
               .update_relay_state(&app_r, |st| {
@@ -800,8 +852,8 @@ async fn run_remote_ws_loop(mgr: Arc<AppManager>, app: AppHandle, cfg: RelayConf
               })
               .await;
             let resp_val = match mgr_r.handle_relay_rpc(&app_r, &rpc_method, rpc_params).await {
-              Ok(data) => json!({ "id": req_id, "ok": true, "data": data }),
-              Err(err) => json!({ "id": req_id, "ok": false, "error": err }),
+              Ok(data) => json!({ "id": req_id, "ok": true, "dir": "h2c", "roomId": room_id_r, "data": data }),
+              Err(err) => json!({ "id": req_id, "ok": false, "dir": "h2c", "roomId": room_id_r, "error": err }),
             };
             if let Ok(resp_bytes) = serde_json::to_vec(&resp_val) {
               let mut nonce_bytes = [0u8; 12];

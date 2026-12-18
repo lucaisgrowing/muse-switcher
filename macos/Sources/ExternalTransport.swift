@@ -245,7 +245,7 @@ func executeLocalCliTurn(
       let usesPlaceholder = agent.args.contains(where: { $0.contains("{prompt}") })
       let finalArgs = usesPlaceholder ? agent.args.map { $0.replacingOccurrences(of: "{prompt}", with: fullPrompt) } : agent.args
       proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-      proc.arguments = [agent.command] + finalArgs
+      proc.arguments = ["--", agent.command] + finalArgs
       if let wd = agent.workdir, !wd.isEmpty {
         proc.currentDirectoryURL = URL(fileURLWithPath: wd)
       }
@@ -266,11 +266,15 @@ func executeLocalCliTurn(
       var stderrData = Data()
       let lock = NSLock()
 
+      let maxCliStdoutBytes = 4 * 1024 * 1024
       outPipe.fileHandleForReading.readabilityHandler = { fh in
         let chunk = fh.availableData
         guard !chunk.isEmpty else { return }
         lock.lock()
-        stdoutData.append(chunk)
+        if stdoutData.count < maxCliStdoutBytes {
+          let remaining = maxCliStdoutBytes - stdoutData.count
+          stdoutData.append(chunk.prefix(remaining))
+        }
         let str = String(data: stdoutData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         lock.unlock()
         if !str.isEmpty { onProgress(str) }
@@ -300,6 +304,8 @@ func executeLocalCliTurn(
       waitGroup.enter()
       DispatchQueue.global().async { proc.waitUntilExit(); waitGroup.leave() }
       if waitGroup.wait(timeout: deadline) == .timedOut {
+        outPipe.fileHandleForReading.readabilityHandler = nil
+        errPipe.fileHandleForReading.readabilityHandler = nil
         proc.terminate()
         cont.resume(throwing: AppError("本地 CLI 执行超时（120 秒）"))
         return
@@ -348,34 +354,137 @@ private func escapeJsonStringInner(_ s: String) -> String {
     .replacingOccurrences(of: "\r", with: "\\r")
 }
 
+private func isForbiddenIPv4Bytes(_ o: (UInt8, UInt8, UInt8, UInt8)) -> Bool {
+  let (a, b, c, _) = o
+  if a == 0 || a == 10 || a == 127 { return true }
+  if a == 169 && b == 254 { return true }
+  if a == 172 && (16...31).contains(b) { return true }
+  if a == 192 && b == 168 { return true }
+  if a == 100 && (64...127).contains(b) { return true }
+  if a == 198 && (b == 18 || b == 19) { return true }
+  if a == 192 && b == 0 && c == 0 { return true }
+  if a == 192 && b == 0 && c == 2 { return true }
+  if a == 198 && b == 51 && c == 100 { return true }
+  if a == 203 && b == 0 && c == 113 { return true }
+  if a >= 224 { return true }
+  return false
+}
+
+private func isForbiddenSockaddr(_ sa: UnsafePointer<sockaddr>) -> Bool {
+  let family = Int32(sa.pointee.sa_family)
+  if family == AF_INET {
+    return sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { sin in
+      let ip = UInt32(bigEndian: sin.pointee.sin_addr.s_addr)
+      let bytes = (
+        UInt8((ip >> 24) & 0xff),
+        UInt8((ip >> 16) & 0xff),
+        UInt8((ip >> 8) & 0xff),
+        UInt8(ip & 0xff)
+      )
+      return isForbiddenIPv4Bytes(bytes)
+    }
+  }
+  if family == AF_INET6 {
+    return sa.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { sin6 in
+      var addr = sin6.pointee.sin6_addr
+      let bytes = withUnsafeBytes(of: &addr) { Array($0) }
+      guard bytes.count == 16 else { return true }
+      // Unspecified :: or loopback ::1
+      let allZeroPrefix15 = bytes[0..<15].allSatisfy { $0 == 0 }
+      if allZeroPrefix15 && (bytes[15] == 0 || bytes[15] == 1) { return true }
+      // IPv4-mapped ::ffff:a.b.c.d
+      if bytes[0..<10].allSatisfy({ $0 == 0 }) && bytes[10] == 0xff && bytes[11] == 0xff {
+        return isForbiddenIPv4Bytes((bytes[12], bytes[13], bytes[14], bytes[15]))
+      }
+      // NAT64 well-known prefix 64:ff9b::/96
+      if bytes[0] == 0x00 && bytes[1] == 0x64 && bytes[2] == 0xff && bytes[3] == 0x9b && bytes[4..<12].allSatisfy({ $0 == 0 }) {
+        return isForbiddenIPv4Bytes((bytes[12], bytes[13], bytes[14], bytes[15]))
+      }
+      // ULA fc00::/7, link-local fe80::/10, multicast ff00::/8
+      if (bytes[0] & 0xfe) == 0xfc { return true }
+      if bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80 { return true }
+      if bytes[0] == 0xff { return true }
+      return false
+    }
+  }
+  return true
+}
+
 private func isForbiddenWebhookHost(_ host: String) -> Bool {
   let h = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]")).trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
-  if h.isEmpty || h == "localhost" || h.hasSuffix(".localhost") || h.hasSuffix(".local") || h.hasSuffix(".internal") || h == "::1" || h == "0:0:0:0:0:0:0:1" {
+  if h.isEmpty || h == "localhost" || h.hasSuffix(".localhost") || h.hasSuffix(".local") || h.hasSuffix(".internal") {
     return true
   }
-  let parts = h.split(separator: ".").compactMap { Int($0) }
-  if parts.count == 4 && parts.allSatisfy({ $0 >= 0 && $0 <= 255 }) {
-    let (a, b) = (parts[0], parts[1])
-    if a == 0 || a == 10 || a == 127 { return true }
-    if a == 169 && b == 254 { return true }
-    if a == 172 && (16...31).contains(b) { return true }
-    if a == 192 && b == 168 { return true }
-    if a == 100 && (64...127).contains(b) { return true }
+  // Check numeric IP literals via inet_pton first
+  var v4 = in_addr()
+  if inet_pton(AF_INET, h, &v4) == 1 {
+    let ip = UInt32(bigEndian: v4.s_addr)
+    return isForbiddenIPv4Bytes((UInt8((ip >> 24) & 0xff), UInt8((ip >> 16) & 0xff), UInt8((ip >> 8) & 0xff), UInt8(ip & 0xff)))
   }
-  if h.hasPrefix("fc") || h.hasPrefix("fd") || h.hasPrefix("fe80") {
-    return true
+  var v6 = in6_addr()
+  if inet_pton(AF_INET6, h, &v6) == 1 {
+    var sin6 = sockaddr_in6()
+    sin6.sin6_family = sa_family_t(AF_INET6)
+    sin6.sin6_addr = v6
+    return withUnsafePointer(to: &sin6) {
+      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { isForbiddenSockaddr($0) }
+    }
   }
   return false
 }
 
+private func validateResolvedWebhookHost(_ host: String, port: Int) throws {
+  let cleanHost = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]")).trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+  if isForbiddenWebhookHost(cleanHost) {
+    throw AppError("出于 SSRF 安全限制，Webhook 仅允许公网 HTTPS 地址")
+  }
+  var hints = addrinfo()
+  hints.ai_socktype = SOCK_STREAM
+  hints.ai_family = AF_UNSPEC
+  var res: UnsafeMutablePointer<addrinfo>?
+  let rc = getaddrinfo(cleanHost, String(port), &hints, &res)
+  guard rc == 0, let head = res else {
+    throw AppError("Webhook 域名解析失败，已拒绝请求")
+  }
+  defer { freeaddrinfo(head) }
+  var resolvedCount = 0
+  var cursor: UnsafeMutablePointer<addrinfo>? = head
+  while let info = cursor {
+    if let sa = info.pointee.ai_addr {
+      resolvedCount += 1
+      if isForbiddenSockaddr(sa) {
+        throw AppError("出于 SSRF 安全限制，Webhook 解析到内网或保留地址，已拒绝请求")
+      }
+    }
+    cursor = info.pointee.ai_next
+  }
+  if resolvedCount == 0 {
+    throw AppError("Webhook 未解析到任何公网地址")
+  }
+}
+
 func executePluginWebhook(action: PluginWebhookAction, input: String, account: String, url: String) async throws -> String {
-  let renderedUrlStr = renderMacroTemplate(action.url, input: input, account: account, url: url)
+  // Reject template placeholders inside the scheme/authority portion of action.url
+  guard let templateBase = URL(string: action.url.replacingOccurrences(of: "{{", with: "x").replacingOccurrences(of: "}}", with: "x")),
+        templateBase.scheme?.lowercased() == "https",
+        let templateHost = templateBase.host,
+        !action.url.prefix(while: { $0 != "/" && $0 != "?" && $0 != "#" }).contains("{{") else {
+    throw AppError("出于 SSRF 安全限制，Webhook 仅允许固定公网 HTTPS 主机")
+  }
+  let encodedInput = input.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+  let encodedAccount = account.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+  let encodedUrl = url.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+  let renderedUrlStr = renderMacroTemplate(action.url, input: encodedInput, account: encodedAccount, url: encodedUrl)
   guard let endpoint = URL(string: renderedUrlStr),
         endpoint.scheme?.lowercased() == "https",
         let host = endpoint.host,
-        !isForbiddenWebhookHost(host) else {
+        host.lowercased() == templateHost.lowercased() else {
     throw AppError("出于 SSRF 安全限制，Webhook 仅允许公网 HTTPS 地址")
   }
+  let port = endpoint.port ?? 443
+  try await Task.detached(priority: .userInitiated) {
+    try validateResolvedWebhookHost(host, port: port)
+  }.value
   var req = URLRequest(url: endpoint)
   req.httpMethod = action.method
   req.timeoutInterval = 30

@@ -29,6 +29,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::webview::cookie::{time::OffsetDateTime, Cookie as WebCookie, Expiration, SameSite};
@@ -91,6 +92,35 @@ pub struct AppManager {
   inner: Mutex<InnerState>,
   usage_tracker: Arc<crate::usage::UsageTracker>,
   muse_code_proxy: Arc<crate::muse_code_proxy::MuseCodeProxyServer>,
+  minimize_to_tray_flag: AtomicBool,
+}
+
+fn is_safe_account_id(id: &str) -> bool {
+  !id.is_empty()
+    && id.len() <= 64
+    && id
+      .bytes()
+      .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn safe_profile_dir(user_data_dir: &std::path::Path, account_id: &str) -> Result<PathBuf, String> {
+  if !is_safe_account_id(account_id) {
+    return Err("无效的账号 ID".into());
+  }
+  let profiles_root = user_data_dir.join("profiles");
+  let _ = fs::create_dir_all(&profiles_root);
+  let target = profiles_root.join(account_id);
+  if target.parent() != Some(profiles_root.as_path()) {
+    return Err("账号数据目录路径越界".into());
+  }
+  Ok(target)
+}
+
+fn is_safe_external_http_url(raw: &str) -> bool {
+  url::Url::parse(raw.trim())
+    .ok()
+    .map(|u| matches!(u.scheme(), "http" | "https") && u.host_str().map(|h| !h.is_empty()).unwrap_or(false))
+    .unwrap_or(false)
 }
 
 impl AppManager {
@@ -113,9 +143,11 @@ impl AppManager {
       .or_else(|| store.accounts.first().map(|a| a.id.clone()));
     let active_group_id = store.group_chats.first().map(|g| g.id.clone());
 
+    let minimize_to_tray_flag = AtomicBool::new(store.settings.minimize_to_tray);
     Self {
       usage_tracker,
       muse_code_proxy,
+      minimize_to_tray_flag,
       inner: Mutex::new(InnerState {
         user_data_dir: base,
         store_path,
@@ -153,8 +185,8 @@ impl AppManager {
     }
   }
 
-  pub async fn minimize_to_tray_enabled(&self) -> bool {
-    self.inner.lock().await.store.settings.minimize_to_tray
+  pub fn minimize_to_tray_enabled_fast(&self) -> bool {
+    self.minimize_to_tray_flag.load(Ordering::Relaxed)
   }
 
   fn make_snapshot_locked(
@@ -375,15 +407,20 @@ impl AppManager {
   fn unique_downloads_dest(suggested: &str) -> PathBuf {
     let dl_dir = dirs::download_dir().unwrap_or_else(|| std::env::temp_dir());
     let _ = fs::create_dir_all(&dl_dir);
-    let clean: String = suggested
-      .trim()
+    let base_name = std::path::Path::new(suggested.trim())
+      .file_name()
+      .and_then(|s| s.to_str())
+      .unwrap_or("");
+    let raw_clean: String = base_name
       .chars()
+      .filter(|c| !c.is_control())
       .map(|c| match c {
         '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
         _ => c,
       })
       .collect();
-    let safe = if clean.is_empty() {
+    let clean = raw_clean.trim_start_matches('.').trim().to_string();
+    let safe = if clean.is_empty() || clean == "." || clean == ".." {
       format!("muse-file-{}", now_ms())
     } else {
       clean
@@ -411,7 +448,11 @@ impl AppManager {
         return candidate;
       }
     }
-    candidate
+    let ts_name = match &ext {
+      Some(e) => format!("{stem}-{}.{e}", now_ms()),
+      None => format!("{stem}-{}", now_ms()),
+    };
+    dl_dir.join(ts_name)
   }
 
   fn normalized_proxy_key(acc: &MuseAccountRecord) -> String {
@@ -575,7 +616,7 @@ impl AppManager {
           }
         }
       }
-      let prof = st.user_data_dir.join("profiles").join(&acc.id);
+      let prof = safe_profile_dir(&st.user_data_dir, &acc.id)?;
       let _ = fs::create_dir_all(&prof);
       (None::<String>, acc, prof, st.sidebar_collapsed, st.mini_mode)
     };
@@ -1516,6 +1557,15 @@ impl AppManager {
           if arg0.get("proxyUrl").is_some() {
             let np = normalize_account_proxy(arg0.get("proxyUrl").and_then(|v| v.as_str()))?;
             if st.store.accounts[idx].proxy_url != np {
+              let still_needs_relay = np
+                .as_deref()
+                .and_then(parse_authenticated_upstream)
+                .is_some();
+              if !still_needs_relay {
+                if let Some(relay) = st.proxy_relays.remove(&id) {
+                  relay.stop();
+                }
+              }
               st.store.accounts[idx].proxy_url = np;
               needs_recreate = true;
             }
@@ -1575,8 +1625,15 @@ impl AppManager {
 
       "deleteAccount" => {
         let id = arg0.as_str().ok_or("缺少账号 ID")?.to_string();
+        if !is_safe_account_id(&id) {
+          return Err("无效的账号 ID".into());
+        }
         let prof_dir = {
           let mut st = self.inner.lock().await;
+          let existed = st.store.accounts.iter().any(|a| a.id == id);
+          if !existed {
+            return Err("账号不存在".into());
+          }
           if let Some(rem) = st.warm_pool.remove(&id) {
             if let Some(wv) = app.get_webview(&rem.webview_label) {
               let _ = wv.close();
@@ -1599,9 +1656,11 @@ impl AppManager {
             relay.stop();
           }
           st.notice = Some("已删除账号及其隔离数据目录".into());
-          st.user_data_dir.join("profiles").join(&id)
+          safe_profile_dir(&st.user_data_dir, &id)?
         };
-        let _ = fs::remove_dir_all(prof_dir);
+        if prof_dir.exists() {
+          let _ = fs::remove_dir_all(prof_dir);
+        }
         {
           let mut st = self.inner.lock().await;
           Self::apply_layout_locked(app, &mut st);
@@ -1633,8 +1692,14 @@ impl AppManager {
 
       "clearAccountSession" => {
         let id = arg0.as_str().ok_or("缺少账号 ID")?.to_string();
+        if !is_safe_account_id(&id) {
+          return Err("无效的账号 ID".into());
+        }
         let prof_dir = {
           let mut st = self.inner.lock().await;
+          if !st.store.accounts.iter().any(|a| a.id == id) {
+            return Err("账号不存在".into());
+          }
           if let Some(rem) = st.warm_pool.remove(&id) {
             if let Some(wv) = app.get_webview(&rem.webview_label) {
               let _ = wv.close();
@@ -1652,9 +1717,11 @@ impl AppManager {
             a.cookie_session_only = false;
           }
           st.notice = Some("已清理该账号会话，请重新登录".into());
-          st.user_data_dir.join("profiles").join(&id)
+          safe_profile_dir(&st.user_data_dir, &id)?
         };
-        let _ = fs::remove_dir_all(&prof_dir);
+        if prof_dir.exists() {
+          let _ = fs::remove_dir_all(&prof_dir);
+        }
         let is_fg = self.inner.lock().await.active_account_id.as_deref() == Some(id.as_str());
         let _ = self.ensure_account_view(app, &id, is_fg).await;
         Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
@@ -1917,8 +1984,8 @@ impl AppManager {
       }
 
       "openExternalUrl" => {
-        if let Some(u) = arg0.as_str().filter(|s| !s.is_empty()) {
-          let _ = open::that(u);
+        if let Some(u) = arg0.as_str().filter(|s| is_safe_external_http_url(s)) {
+          let _ = open::that(u.trim());
         }
         Ok(Value::Bool(true))
       }
@@ -2984,6 +3051,7 @@ impl AppManager {
           }
           if let Some(m) = arg0.get("minimizeToTray").and_then(|v| v.as_bool()) {
             st.store.settings.minimize_to_tray = m;
+            self.minimize_to_tray_flag.store(m, Ordering::Relaxed);
           }
           if let Some(a) = arg0.get("autoApprove").and_then(|v| v.as_bool()) {
             st.store.settings.auto_approve = a;
@@ -3432,9 +3500,16 @@ impl AppManager {
       merged_skills: 0,
       merged_plugins: 0,
     };
-    {
+    let remapped_ids = {
       let mut st = self.inner.lock().await;
-      for acc in payload.accounts {
+      let mut remapped_ids: HashMap<String, String> = HashMap::new();
+      for mut acc in payload.accounts {
+        if !is_safe_account_id(&acc.id) {
+          let old_id = acc.id.clone();
+          let new_id = uuid::Uuid::new_v4().to_string();
+          remapped_ids.insert(old_id, new_id.clone());
+          acc.id = new_id;
+        }
         if let Some(ex) = st.store.accounts.iter_mut().find(|a| a.id == acc.id) {
           if ex.email.is_none() { ex.email = acc.email; }
           if ex.proxy_url.is_none() { ex.proxy_url = acc.proxy_url; }
@@ -3478,10 +3553,15 @@ impl AppManager {
       if st.active_account_id.is_none() {
         st.active_account_id = st.store.accounts.first().map(|a| a.id.clone());
       }
-    }
+      remapped_ids
+    };
     let active_id = self.inner.lock().await.active_account_id.clone();
-    for (acc_id, cookies) in payload.account_cookies {
+    for (raw_acc_id, cookies) in payload.account_cookies {
       if cookies.is_empty() {
+        continue;
+      }
+      let acc_id = remapped_ids.get(&raw_acc_id).cloned().unwrap_or(raw_acc_id);
+      if !is_safe_account_id(&acc_id) {
         continue;
       }
       let exists = {

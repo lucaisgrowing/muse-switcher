@@ -26,9 +26,10 @@ jobs:
           node-version: "20"
           cache: "npm"
 
-      - name: Install dependencies, typecheck, and test
+      - name: Install dependencies, audit gate, typecheck, and test
         run: |
           npm ci
+          npm run audit:gate
           npm run typecheck
           npm test
 

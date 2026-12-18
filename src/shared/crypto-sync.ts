@@ -111,7 +111,16 @@ export function decryptBackupEnvelope(
     const iv = Buffer.from(env.iv || "", "base64");
     const tag = Buffer.from(env.tag || "", "base64");
     const ciphertext = Buffer.from(env.ciphertext || "", "base64");
-    const iterations = typeof env.iterations === "number" && env.iterations >= 10_000 ? env.iterations : PBKDF2_ITERATIONS;
+    if (salt.length < 16 || iv.length !== 12 || tag.length !== 16) {
+      throw new Error("备份加密参数无效");
+    }
+    const iterations =
+      typeof env.iterations === "number" &&
+      Number.isInteger(env.iterations) &&
+      env.iterations >= 10_000 &&
+      env.iterations <= 1_000_000
+        ? env.iterations
+        : PBKDF2_ITERATIONS;
     const key = crypto.pbkdf2Sync(cleanPass, salt, iterations, 32, "sha256");
     const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
     decipher.setAuthTag(tag);

@@ -3039,3 +3039,35 @@ code {
     grid-template-columns: 1fr;
   }
 }
+
+/* Floating notice when sidebar is collapsed or in mini mode (anchored in topbar band so native WebViews never occlude it) */
+.floating-topbar-notice {
+  position: fixed;
+  top: 6px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 120;
+  max-width: min(520px, calc(100vw - 180px));
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+}
+.floating-topbar-notice .notice-bar {
+  margin: 0;
+  padding: 5px 10px;
+  box-shadow: var(--card-shadow-hover);
+}
+
+/* Account card state markers referenced by renderer */
+.pulse-badge {
+  animation: pulseBadgeGlow 1.8s ease-in-out infinite;
+}
+@keyframes pulseBadgeGlow {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.62; }
+}
+.acc-card.warm-ready {
+  border-color: rgba(0, 100, 224, 0.22);
+}
+.acc-card.pinned {
+  box-shadow: inset 2px 0 0 var(--primary);
+}

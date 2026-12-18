@@ -65,7 +65,7 @@ export function parsePairingInput(raw: string, fallbackOrigin?: string): Connect
   const relay = (sp.get("relay") || "").trim();
   const room = (sp.get("room") || "").trim();
   const key = (sp.get("key") || "").trim();
-  if (relay && room && key) {
+  if (relay && room && key && /^(?:https?|wss?):\/\//i.test(relay)) {
     return { mode: "relay", relayUrl: relay.replace(/\/+$/, ""), roomId: room, e2eeKey: key };
   }
 
@@ -201,7 +201,13 @@ export class RelayTransport {
       return;
     }
     if (!this.cryptoKey) {
-      const rawKey = b64UrlToBytes(this.cfg.e2eeKey);
+      let rawKey: Uint8Array;
+      try {
+        rawKey = b64UrlToBytes(this.cfg.e2eeKey);
+      } catch {
+        this.emitStatus({ connected: false, hostOnline: false, error: "配对密钥格式无效，请重新扫码配对" });
+        return;
+      }
       if (rawKey.length !== 32) {
         this.emitStatus({ connected: false, hostOnline: false, error: "配对密钥格式无效（需 32 字节）" });
         return;
@@ -363,7 +369,9 @@ export class RelayTransport {
         const ctBuf = ct.buffer.slice(ct.byteOffset, ct.byteOffset + ct.byteLength) as ArrayBuffer;
         const plainBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv: ivBuf }, this.cryptoKey, ctBuf);
         const plainText = new TextDecoder().decode(plainBuf);
-        const resp = JSON.parse(plainText) as { id?: string; ok?: boolean; data?: unknown; error?: string };
+        const resp = JSON.parse(plainText) as { id?: string; ok?: boolean; data?: unknown; error?: string; dir?: string; roomId?: string };
+        if (resp.dir && resp.dir !== "h2c") return;
+        if (resp.roomId && this.cfg.mode === "relay" && resp.roomId !== this.cfg.roomId) return;
         if (resp.id && this.pending.has(resp.id)) {
           const p = this.pending.get(resp.id)!;
           window.clearTimeout(p.timer);
@@ -423,7 +431,16 @@ export class RelayTransport {
       throw new Error("正在连接公网加密中继，请稍候重试…");
     }
     const id = `m_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-    const payload = new TextEncoder().encode(JSON.stringify({ id, method, params }));
+    const payload = new TextEncoder().encode(
+      JSON.stringify({
+        id,
+        method,
+        params,
+        ts: Date.now(),
+        dir: "c2h",
+        roomId: this.cfg.roomId,
+      })
+    );
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const ctBuf = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, this.cryptoKey!, payload);
     const envelope = {

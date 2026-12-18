@@ -319,6 +319,24 @@ fn resolve_upstream_url(base_url: &str, req_path: &str) -> Option<String> {
   }
 }
 
+const MAX_PROXY_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_SSE_ESTIMATE_BYTES: usize = 256 * 1024;
+
+fn is_allowed_loopback_host(host_header: Option<&String>) -> bool {
+  let Some(raw) = host_header.map(|s| s.trim().to_ascii_lowercase()) else {
+    return true;
+  };
+  if raw.is_empty() {
+    return true;
+  }
+  let host_only = if raw.starts_with('[') {
+    raw.trim_start_matches('[').split(']').next().unwrap_or("")
+  } else {
+    raw.split(':').next().unwrap_or("")
+  };
+  matches!(host_only, "127.0.0.1" | "localhost" | "::1")
+}
+
 async fn handle_connection(
   mut stream: TcpStream,
   state: Arc<Mutex<ProxySharedState>>,
@@ -328,6 +346,11 @@ async fn handle_connection(
   let Some(req) = read_http_request(&mut stream).await else {
     return;
   };
+  // Block DNS rebinding & cross-origin browser requests to loopback proxy
+  if req.headers.contains_key("origin") || !is_allowed_loopback_host(req.headers.get("host")) {
+    send_json_error(&mut stream, 403, "Forbidden: loopback CLI requests only").await;
+    return;
+  }
   if req.path == "/health" || req.path == "/v1/health" {
     let body = r#"{"ok":true,"service":"muse-switcher-proxy"}"#;
     let resp = format!(
@@ -514,7 +537,19 @@ async fn handle_connection(
           break;
         }
 
-        line_buf.push_str(&String::from_utf8_lossy(&bytes));
+        if line_buf.len() < MAX_SSE_ESTIMATE_BYTES {
+          let s = String::from_utf8_lossy(&bytes);
+          let take_bytes = MAX_SSE_ESTIMATE_BYTES - line_buf.len();
+          if s.len() <= take_bytes {
+            line_buf.push_str(&s);
+          } else {
+            let mut cut = take_bytes.min(s.len());
+            while cut > 0 && !s.is_char_boundary(cut) {
+              cut -= 1;
+            }
+            line_buf.push_str(&s[..cut]);
+          }
+        }
         while let Some(pos) = line_buf.find('\n') {
           let line = line_buf[..pos].trim().to_string();
           line_buf = line_buf[pos + 1..].to_string();
@@ -553,7 +588,9 @@ async fn handle_connection(
                   .pointer("/choices/0/delta/content")
                   .and_then(|v| v.as_str())
                 {
-                  out_text.push_str(delta);
+                  if out_text.len() < MAX_SSE_ESTIMATE_BYTES {
+                    out_text.push_str(delta);
+                  }
                 }
               }
             }
@@ -597,7 +634,16 @@ async fn handle_connection(
       }
     }
   } else {
-    let bytes = resp.bytes().await.unwrap_or_default();
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut body_stream = resp.bytes_stream();
+    while let Some(chunk_res) = body_stream.next().await {
+      let Ok(chunk) = chunk_res else { break };
+      if bytes.len().saturating_add(chunk.len()) > MAX_PROXY_RESPONSE_BYTES {
+        send_json_error(&mut stream, 502, "上游响应体超过 16MB 安全上限").await;
+        return;
+      }
+      bytes.extend_from_slice(&chunk);
+    }
     let head = format!(
       "HTTP/1.1 {} OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
       status_code,

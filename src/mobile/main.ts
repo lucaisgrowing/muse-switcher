@@ -240,6 +240,8 @@ let mobileMirrorFollowupTimer: number | null = null;
 let activeSpaceDetail: RelaySpaceDetailData | null = null;
 let spaceViewMode: "native" | "snapshot" = "native";
 let spaceInteracting = false;
+let spaceRequestSeq = 0;
+let spaceBridgeNonce = "";
 let sectionCache = new Map<string, RelaySectionData>();
 let optimisticUserMsg = new Map<string, { text: string; atMs: number }>();
 let groupCache = new Map<string, MobileGroup>();
@@ -258,6 +260,60 @@ function esc(s: string): string {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+function safeImageDataUrl(raw?: string | null): string {
+  const s = String(raw || "").trim();
+  return /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(s) ? s : "";
+}
+
+function safeChatImageUrl(raw?: string | null): string {
+  const s = String(raw || "").trim();
+  if (/^https?:\/\/[^\s"'<>]+$/i.test(s)) return s;
+  return safeImageDataUrl(s);
+}
+
+function sanitizeCssValue(raw?: string | null): string {
+  const s = String(raw || "").trim();
+  if (!s || /[<>;{}()\\]|url\s*\(|expression\s*\(/i.test(s)) return "";
+  return s.slice(0, 64);
+}
+
+function sanitizeSpaceHtml(raw: string, isFullDoc: boolean): string {
+  const cleaned = String(raw || "").replace(/\[\[hatch_widget:[^\]]+\]\]/gi, "");
+  try {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(cleaned, "text/html");
+    doc.querySelectorAll("script, iframe, object, embed, applet, frame, frameset, meta[http-equiv], base").forEach((el) => el.remove());
+    doc.querySelectorAll("*").forEach((el) => {
+      for (const attr of Array.from(el.attributes)) {
+        const name = attr.name.toLowerCase();
+        const val = attr.value.trim();
+        if (name.startsWith("on") || name === "srcdoc") {
+          el.removeAttribute(attr.name);
+        } else if (
+          (name === "href" || name === "src" || name === "action" || name === "formaction" || name === "xlink:href") &&
+          /^(?:javascript|vbscript|data:text\/html):/i.test(val.replace(/[\s\u0000-\u001f]+/g, ""))
+        ) {
+          el.removeAttribute(attr.name);
+        }
+      }
+    });
+    if (isFullDoc) {
+      return `<!doctype html>\n${doc.documentElement.outerHTML}`;
+    }
+    return doc.body.innerHTML;
+  } catch {
+    return esc(cleaned);
+  }
+}
+
+function nextSpaceBridgeNonce(): string {
+  const bytes = new Uint8Array(12);
+  if (typeof crypto !== "undefined" && crypto.getRandomValues) {
+    crypto.getRandomValues(bytes);
+  }
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("") || String(Date.now());
 }
 
 function renderMarkdownLite(raw: string): string {
@@ -427,12 +483,15 @@ function buildAccountMessagesHtml(acc: MobileAccount): { html: string; fp: strin
             const imgsHtml =
               Array.isArray(m.images) && m.images.length > 0
                 ? `<div class="msg-imgs">${m.images
+                    .map((src) => safeChatImageUrl(src))
+                    .filter(Boolean)
                     .map((src) => `<img class="msg-img" src="${esc(src)}" alt="" loading="lazy" />`)
                     .join("")}</div>`
                 : "";
             const textHtml = m.content ? renderMarkdownLite(m.content) : "";
+            const roleCls = m.role === "user" ? "user" : "assistant";
             const senderHtml = showSender
-              ? m.role === "assistant"
+              ? roleCls === "assistant"
                 ? `<div class="msg-sender">
                     <span class="msg-mini-av">${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" />` : esc(initials(acc.alias))}</span>
                     <span>${esc(acc.alias)}</span>
@@ -440,7 +499,7 @@ function buildAccountMessagesHtml(acc: MobileAccount): { html: string; fp: strin
                 : `<div class="msg-sender user-side"><span>我</span></div>`
               : "";
             return `
-            <div class="msg-row ${m.role}">
+            <div class="msg-row ${roleCls}">
               ${senderHtml}
               <div class="bubble">${textHtml}${imgsHtml}</div>
             </div>
@@ -877,7 +936,11 @@ function renderAccountChatScreen(accountId: string | null): string {
 }
 
 function buildSpaceSrcDoc(sp: RelaySpaceDetailData): string {
+  spaceBridgeNonce = nextSpaceBridgeNonce();
+  const nonceLiteral = JSON.stringify(spaceBridgeNonce);
   const clickBridgeScript = `<script>
+(function(){
+var __nonce = ${nonceLiteral};
 document.addEventListener("click", function(ev) {
   var t = ev.target && ev.target.closest ? ev.target.closest('[data-muse-act-id], a, button, [role="button"], [role="tab"], [role="switch"], input[type="checkbox"]') : null;
   if (!t) return;
@@ -886,9 +949,10 @@ document.addEventListener("click", function(ev) {
   if (actId || label) {
     ev.preventDefault();
     ev.stopPropagation();
-    window.parent.postMessage({ type: "__muse_phone_space_act__", actId: actId, label: label }, "*");
+    window.parent.postMessage({ type: "__muse_phone_space_act__", nonce: __nonce, actId: actId, label: label }, "*");
   }
 }, true);
+})();
 </script>`;
   const mobileResponsiveCss = `<style>
   *, *::before, *::after { box-sizing: border-box !important; }
@@ -918,9 +982,9 @@ document.addEventListener("click", function(ev) {
   }
 </style>`;
 
-  // Full srcdoc HTML document from Muse Space iframe: keep its own styles & layout intact, add mobile viewport & click bridge
+  // Full srcdoc HTML document from Muse Space iframe: sanitize untrusted scripts/handlers before injecting our nonce-bound click bridge
   if (sp.spaceIsFullDoc && sp.spaceHtml) {
-    let doc = sp.spaceHtml.replace(/\[\[hatch_widget:[^\]]+\]\]/gi, "");
+    let doc = sanitizeSpaceHtml(sp.spaceHtml, true);
     const viewportMeta = `<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=yes" />`;
     if (/<head[^>]*>/i.test(doc)) {
       doc = doc.replace(/<head([^>]*)>/i, `<head$1>${viewportMeta}${mobileResponsiveCss}`);
@@ -936,9 +1000,7 @@ document.addEventListener("click", function(ev) {
   }
 
   const safeCss = (sp.spaceCss || "").replace(/<\/style/gi, "<\\/style");
-  const safeHtml = (sp.spaceHtml || "")
-    .replace(/<script\b[\s\S]*?<\/script>/gi, "")
-    .replace(/\[\[hatch_widget:[^\]]+\]\]/gi, "");
+  const safeHtml = sanitizeSpaceHtml(sp.spaceHtml || "", false);
   const linkTags = (sp.spaceLinks ?? [])
     .filter((u) => /^https?:\/\//i.test(u))
     .slice(0, 16)
@@ -952,9 +1014,11 @@ document.addEventListener("click", function(ev) {
   const htmlClassAttr = sp.spaceHtmlClass ? ` class="${esc(sp.spaceHtmlClass)}"` : "";
   const htmlThemeAttr = sp.spaceHtmlTheme ? ` data-theme="${esc(sp.spaceHtmlTheme)}"` : "";
   const htmlStyleAttr = sp.spaceHtmlStyle ? ` style="${esc(sp.spaceHtmlStyle)}"` : "";
-  const isTransparent = !sp.spaceBg || sp.spaceBg === "rgba(0, 0, 0, 0)" || sp.spaceBg === "transparent";
-  const bgStyle = isTransparent ? "" : `background:${sp.spaceBg};`;
-  const colorStyle = sp.spaceColor ? `color:${sp.spaceColor};` : "";
+  const safeBg = sanitizeCssValue(sp.spaceBg);
+  const safeColor = sanitizeCssValue(sp.spaceColor);
+  const isTransparent = !safeBg || safeBg === "rgba(0, 0, 0, 0)" || safeBg === "transparent";
+  const bgStyle = isTransparent ? "" : `background:${safeBg};`;
+  const colorStyle = safeColor ? `color:${safeColor};` : "";
   return `<!doctype html>
 <html${htmlClassAttr}${htmlThemeAttr}${htmlStyleAttr}>
 <head>
@@ -988,7 +1052,8 @@ function renderSpacesScreen(): string {
   // Primary mode (macOS v1.7.1+): Real 390px Muse Mobile Web live interactive mirror!
   if (mobileMirrorSupported !== false && openAccountId) {
     const mirror = mobileMirrorCache.get(openAccountId);
-    const hasImg = Boolean(mirror?.snapshotDataUrl);
+    const safeMirrorUrl = safeImageDataUrl(mirror?.snapshotDataUrl);
+    const hasImg = Boolean(safeMirrorUrl);
     return `
       <header class="app-header">
         ${renderBrandBar()}
@@ -1020,7 +1085,7 @@ function renderSpacesScreen(): string {
         ${
           hasImg
             ? `<div id="mobile-mirror-stage" style="position:relative;width:100%;height:100%;display:flex;align-items:center;justify-content:center;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none">
-                <img id="mobile-mirror-img" src="${mirror!.snapshotDataUrl}" alt="Muse 空间" draggable="false" style="max-width:100%;max-height:100%;width:auto;height:auto;display:block;pointer-events:none;background:#fff" />
+                <img id="mobile-mirror-img" src="${esc(safeMirrorUrl)}" alt="Muse 空间" draggable="false" style="max-width:100%;max-height:100%;width:auto;height:auto;display:block;pointer-events:none;background:#fff" />
               </div>`
             : `<div class="empty-state" style="padding:36px 20px">
                 <div style="font-size:14px;font-weight:600;margin-bottom:6px">正在加载 ${esc(acc?.alias || "Muse")} 手机空间…</div>
@@ -1047,7 +1112,8 @@ function renderSpacesScreen(): string {
     const hasVisualHtml = /<(?:img|svg|table|canvas|h1|h2|h3|article|section|button)/i.test(rawHtml);
     const visLen = typeof sp.visibleTextLen === "number" ? sp.visibleTextLen : rawHtml.replace(/<[^>]+>/g, "").trim().length;
     const hasHtml = rawHtml.length >= 40 && (visLen >= 10 || hasVisualHtml || Boolean(sp.spaceIsFullDoc));
-    const hasSnapshot = Boolean(sp.snapshotDataUrl);
+    const safeSpaceSnapUrl = safeImageDataUrl(sp.snapshotDataUrl);
+    const hasSnapshot = Boolean(safeSpaceSnapUrl);
     const diagText = sp.diag
       ? `来源: ${sp.diag.source || "main"} · 子帧: ${sp.diag.childFrames ?? 0}/${sp.diag.iframeCount ?? 0}`
       : "";
@@ -1086,7 +1152,7 @@ function renderSpacesScreen(): string {
           : hasSnapshot
             ? `<div class="space-full-wrap" style="overflow-y:auto;-webkit-overflow-scrolling:touch">
                 <div class="space-snap-stage" id="space-mirror-stage" style="width:100%">
-                  <img class="space-mirror-img" id="space-mirror-img" src="${sp.snapshotDataUrl}" alt="${esc(sp.title)}" draggable="false" />
+                  <img class="space-mirror-img" id="space-mirror-img" src="${esc(safeSpaceSnapUrl)}" alt="${esc(sp.title)}" draggable="false" />
                 </div>
                 ${
                   spaceInteracting || sectionLoading
@@ -1468,7 +1534,7 @@ function renderRelaySettingsScreen(): string {
           </button>
           <div>
             <div class="header-title">Muse Relay 互联设置</div>
-            <div class="header-sub">${transportStatus.hostOnline ? "电脑端在线" : transportStatus.error || "等待连接"}</div>
+            <div class="header-sub">${esc(transportStatus.hostOnline ? "电脑端在线" : transportStatus.error || "等待连接")}</div>
           </div>
         </div>
       </div>
@@ -1797,10 +1863,11 @@ async function runMobileMirror(
     if (!silent && seq === mobileMirrorSeq) setBusy(false);
     if (viewMode === "spaces" && openAccountId === accountId) {
       const img = document.getElementById("mobile-mirror-img") as HTMLImageElement | null;
-      if (img && hadImg && merged.snapshotDataUrl) {
+      const safeNextUrl = safeImageDataUrl(merged.snapshotDataUrl);
+      if (img && hadImg && safeNextUrl) {
         img.style.transition = "";
         img.style.transform = "";
-        img.src = merged.snapshotDataUrl;
+        img.src = safeNextUrl;
       } else {
         render(false);
       }
@@ -1876,6 +1943,7 @@ async function fetchSpacesList(accountId: string, silent = true): Promise<void> 
 async function openSpaceNow(href: string, label: string): Promise<void> {
   if (!transport || !openAccountId) return;
   const targetId = openAccountId;
+  const seq = ++spaceRequestSeq;
   sectionLoading = true;
   spaceViewMode = "native";
   showToast(label ? `正在打开「${label}」…` : "正在同步当前空间…", 1600);
@@ -1886,6 +1954,7 @@ async function openSpaceNow(href: string, label: string): Promise<void> {
       { accountId: targetId, href: href || undefined, label: label || undefined, wantSnapshot: false },
       30000
     );
+    if (seq !== spaceRequestSeq || openAccountId !== targetId || viewMode !== "spaces") return;
     activeSpaceDetail = detail;
     if (detail.messages && detail.messages.length > 0) {
       chatCache.set(targetId, {
@@ -1898,10 +1967,14 @@ async function openSpaceNow(href: string, label: string): Promise<void> {
       });
     }
   } catch (e) {
-    showToast(e instanceof Error ? e.message : "打开空间失败");
+    if (seq === spaceRequestSeq) {
+      showToast(e instanceof Error ? e.message : "打开空间失败");
+    }
   } finally {
-    sectionLoading = false;
-    render(false);
+    if (seq === spaceRequestSeq) {
+      sectionLoading = false;
+      render(false);
+    }
   }
 }
 
@@ -1911,6 +1984,7 @@ async function interactSpaceNow(
 ): Promise<void> {
   if (!transport || !openAccountId || !activeSpaceDetail || spaceInteracting) return;
   const targetId = openAccountId;
+  const seq = ++spaceRequestSeq;
   const prevTitle = activeSpaceDetail.title;
   const cropRect = activeSpaceDetail.cropRect || undefined;
   spaceInteracting = true;
@@ -1932,6 +2006,7 @@ async function interactSpaceNow(
       },
       26000
     );
+    if (seq !== spaceRequestSeq || openAccountId !== targetId || viewMode !== "spaces") return;
     activeSpaceDetail = detail;
     if (detail.messages && detail.messages.length > 0) {
       chatCache.set(targetId, {
@@ -1944,10 +2019,14 @@ async function interactSpaceNow(
       });
     }
   } catch (e) {
-    showToast(e instanceof Error ? e.message : "同步网页操作失败");
+    if (seq === spaceRequestSeq) {
+      showToast(e instanceof Error ? e.message : "同步网页操作失败");
+    }
   } finally {
-    spaceInteracting = false;
-    render(false);
+    if (seq === spaceRequestSeq) {
+      spaceInteracting = false;
+      render(false);
+    }
   }
 }
 
@@ -2408,8 +2487,12 @@ function bindEvents(): void {
   });
   document.getElementById("btn-spaces-focus-desktop")?.addEventListener("click", async () => {
     if (!openAccountId || !transport) return;
-    await transport.rpc("relay.navigateSection", { accountId: openAccountId, section: "focusDesktop" });
-    showToast("已在电脑端切到该账号前台");
+    try {
+      await transport.rpc("relay.navigateSection", { accountId: openAccountId, section: "focusDesktop" });
+      showToast("已在电脑端切到该账号前台");
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "切到电脑端前台失败");
+    }
   });
   document.querySelectorAll<HTMLElement>("[data-open-space-label]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -2431,8 +2514,12 @@ function bindEvents(): void {
   document.getElementById("btn-set-reload-web")?.addEventListener("click", async () => {
     if (!openAccountId || !transport) return;
     showToast("正在刷新该账号的 Muse 网页…", 1500);
-    await transport.rpc("relay.navigateSection", { accountId: openAccountId, section: "reload" });
-    showToast("网页已刷新");
+    try {
+      await transport.rpc("relay.navigateSection", { accountId: openAccountId, section: "reload" });
+      showToast("网页已刷新");
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "刷新网页失败");
+    }
   });
   document.getElementById("btn-set-open-muse-settings")?.addEventListener("click", () => {
     if (!openAccountId) return;
@@ -2441,8 +2528,12 @@ function bindEvents(): void {
   });
   document.getElementById("btn-set-focus-desktop")?.addEventListener("click", async () => {
     if (!openAccountId || !transport) return;
-    await transport.rpc("relay.navigateSection", { accountId: openAccountId, section: "focusDesktop" });
-    showToast("已在电脑端切到该账号前台");
+    try {
+      await transport.rpc("relay.navigateSection", { accountId: openAccountId, section: "focusDesktop" });
+      showToast("已在电脑端切到该账号前台");
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "切到电脑端前台失败");
+    }
   });
   document.getElementById("btn-set-go-chat")?.addEventListener("click", () => navigateTab("account_chat"));
   document.querySelectorAll<HTMLElement>("[data-open-settings-label]").forEach((btn) => {
@@ -2482,6 +2573,7 @@ function bindEvents(): void {
   document.getElementById("btn-sw-best")?.addEventListener("click", async () => {
     if (!transport) return;
     switcherOpen = false;
+    render(false);
     try {
       const res = await transport.rpc<{ accountId: string; alias?: string }>("relay.switchBest", { handoff: false });
       if (res?.accountId) {
@@ -2490,6 +2582,7 @@ function bindEvents(): void {
       }
     } catch (e) {
       showToast(e instanceof Error ? e.message : "切换失败");
+      render(false);
     }
   });
   document.getElementById("btn-sw-acc-settings")?.addEventListener("click", () => navigateTab("account_settings"));
@@ -2716,8 +2809,11 @@ function bindEvents(): void {
 }
 
 window.addEventListener("message", (ev) => {
-  const data = ev.data as { type?: string; actId?: string; label?: string } | null;
+  const liveFrame = document.getElementById("space-live-iframe") as HTMLIFrameElement | null;
+  if (!liveFrame || !liveFrame.contentWindow || ev.source !== liveFrame.contentWindow) return;
+  const data = ev.data as { type?: string; nonce?: string; actId?: string; label?: string } | null;
   if (!data || data.type !== "__muse_phone_space_act__") return;
+  if (!spaceBridgeNonce || data.nonce !== spaceBridgeNonce) return;
   if (viewMode !== "spaces" || !activeSpaceDetail || spaceInteracting) return;
   void interactSpaceNow("clickAct", {
     actId: typeof data.actId === "string" ? data.actId : "",

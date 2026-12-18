@@ -1101,14 +1101,18 @@ pub fn timezone_override_js(tz: &str) -> String {
 }
 
 pub fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_text: &str) -> String {
-  let a_json = serde_json::to_string(adapter).unwrap_or_else(|_| "{}".into());
-  let j_json = serde_json::to_string(job_id).unwrap_or_else(|_| "\"\"".into());
-  let p_json = serde_json::to_string(prompt_text).unwrap_or_else(|_| "\"\"".into());
+  let payload_json = serde_json::json!({
+    "adapter": adapter,
+    "jobId": job_id,
+    "promptText": prompt_text,
+  })
+  .to_string();
   r####"    (() => {
       try {
-        const adapter = __ADAPTER__;
-        const jobId = __JOB_ID__;
-        const promptText = __PROMPT__;
+        const __args = __PAYLOAD__;
+        const adapter = __args.adapter;
+        const jobId = __args.jobId;
+        const promptText = __args.promptText;
         const host = (location.hostname || '').toLowerCase();
         const path = (location.pathname || '').toLowerCase();
         const isVis = (el, minW = 16, minH = 12) => {
@@ -1497,20 +1501,22 @@ pub fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_tex
         return JSON.stringify({ ok: false, status: 'error', error: String(err && (err.message || err)) });
       }
     })();"####
-    .replace("__ADAPTER__", &a_json)
-    .replace("__JOB_ID__", &j_json)
-    .replace("__PROMPT__", &p_json)
+    .replace("__PAYLOAD__", &payload_json)
 }
 
 pub fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str, member_alias: &str) -> String {
-  let a_json = serde_json::to_string(adapter).unwrap_or_else(|_| "{}".into());
-  let j_json = serde_json::to_string(job_id).unwrap_or_else(|_| "\"\"".into());
-  let alias_json = serde_json::to_string(member_alias).unwrap_or_else(|_| "\"\"".into());
+  let payload_json = serde_json::json!({
+    "adapter": adapter,
+    "jobId": job_id,
+    "memberAlias": member_alias,
+  })
+  .to_string();
   r####"    (() => {
       try {
-        const adapter = __ADAPTER__;
-        const jobId = __JOB_ID__;
-        const memberAlias = (__ALIAS__ || '').trim();
+        const __args = __PAYLOAD__;
+        const adapter = __args.adapter;
+        const jobId = __args.jobId;
+        const memberAlias = (__args.memberAlias || '').trim();
         const job = window.__museGroupJobs && window.__museGroupJobs[jobId];
         if (!job) return JSON.stringify({ state: 'error', text: '', error: '页面已刷新或任务上下文已丢失' });
 
@@ -2114,9 +2120,7 @@ pub fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str, member_ali
         return JSON.stringify({ state: 'error', text: '', error: String(err && (err.message || err)) });
       }
     })();"####
-    .replace("__ADAPTER__", &a_json)
-    .replace("__JOB_ID__", &j_json)
-    .replace("__ALIAS__", &alias_json)
+    .replace("__PAYLOAD__", &payload_json)
 }
 
 pub fn build_inject_composer_js(text: &str, auto_submit: bool) -> String {

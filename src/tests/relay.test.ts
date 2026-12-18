@@ -29,6 +29,10 @@ test("Relay pairing URL parser handles LAN, Tailscale, and remote E2EE URLs", ()
   });
 
   assert.equal(parsePairingInput("not-a-valid-link"), null);
+  assert.equal(
+    parsePairingInput("#relay=javascript%3Aalert(1)&room=aabbccddeeff001122334455&key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
+    null
+  );
 });
 
 test("Relay AES-256-GCM wire envelope matches Web Crypto / CryptoKit / Rust layout", async () => {

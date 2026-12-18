@@ -243,6 +243,7 @@ function mergeSharedCapabilities(incoming: SharedCapabilityItem[]): number {
 let selectedGroupTargets: MemberKey[] = [];
 let selectedAutoChannels: MemberKind[] = [];
 let groupDraftInput = "";
+let groupSendInFlight = false;
 let syncPassphrase = "";
 
 const AVATAR_GRADIENTS = [
@@ -1069,18 +1070,21 @@ function revealInFolderLabel(): string {
 function renderSidebar(): string {
   if (!snapshot || !sectionHasSidebar(snapshot.activeSection)) return "";
 
+  const hideSidebarNotice = sidebarCollapsed || miniMode;
   const showSnapshotNotice = snapshot.notice && snapshot.notice !== dismissedSnapshotNotice;
-  const noticeHtml = localToast
-    ? `<div class="notice-bar ${localToast.isError ? "error" : ""}">
-        <span class="notice-bar-text">${esc(localToast.text)}</span>
-        <button class="notice-bar-close" id="btn-dismiss-notice" title="关闭提示">${ICO.close}</button>
-      </div>`
-    : showSnapshotNotice
-      ? `<div class="notice-bar">
-          <span class="notice-bar-text">${esc(snapshot.notice!)}</span>
+  const noticeHtml = hideSidebarNotice
+    ? ""
+    : localToast
+      ? `<div class="notice-bar ${localToast.isError ? "error" : ""}">
+          <span class="notice-bar-text">${esc(localToast.text)}</span>
           <button class="notice-bar-close" id="btn-dismiss-notice" title="关闭提示">${ICO.close}</button>
         </div>`
-      : "";
+      : showSnapshotNotice
+        ? `<div class="notice-bar">
+            <span class="notice-bar-text">${esc(snapshot.notice!)}</span>
+            <button class="notice-bar-close" id="btn-dismiss-notice" title="关闭提示">${ICO.close}</button>
+          </div>`
+        : "";
 
   const collapsedCls = sidebarCollapsed ? "collapsed" : "";
 
@@ -1767,8 +1771,8 @@ function renderSkillsPluginsStage(): string {
                 .map(
                   (wh) => `
                 <div class="field-row">
-                  <input class="input" data-wh-input="${esc(pl.id)}:${esc(wh.id)}" placeholder="输入参数传递给 ${esc(wh.name)}…" style="padding:5px 9px;font-size:12px" />
-                  <button class="btn xs primary" data-run-wh="${esc(pl.id)}:${esc(wh.id)}">${ICO.play} ${esc(wh.name)}</button>
+                  <input class="input" data-wh-plugin-id="${esc(pl.id)}" data-wh-id="${esc(wh.id)}" placeholder="输入参数传递给 ${esc(wh.name)}…" style="padding:5px 9px;font-size:12px" />
+                  <button class="btn xs primary" data-run-wh-plugin="${esc(pl.id)}" data-run-wh-id="${esc(wh.id)}">${ICO.play} ${esc(wh.name)}</button>
                 </div>`
                 )
                 .join("")}
@@ -3816,10 +3820,14 @@ function render(): void {
   }
 
   if (appLocked && privacyPin) {
+    const existingPin = document.getElementById("lock-pin-input") as HTMLInputElement | null;
+    const savedPinVal = existingPin?.value || "";
+    const wasFocused = document.activeElement === existingPin;
     lastRenderedShellHtml = "";
     void api.setModalOpen(true);
     root.innerHTML = renderLockScreen();
     const inp = document.getElementById("lock-pin-input") as HTMLInputElement | null;
+    if (inp && savedPinVal) inp.value = savedPinVal;
     const tryUnlock = () => {
       if ((inp?.value || "").trim() === privacyPin) {
         appLocked = false;
@@ -3828,6 +3836,7 @@ function render(): void {
         render();
       } else {
         lockError = t("lockWrong", languagePref);
+        if (inp) inp.value = "";
         render();
       }
     };
@@ -3835,7 +3844,7 @@ function render(): void {
     inp?.addEventListener("keydown", (e) => {
       if (e.key === "Enter") tryUnlock();
     });
-    inp?.focus();
+    if (wasFocused || !existingPin) inp?.focus();
     return;
   }
 
@@ -3853,9 +3862,18 @@ function render(): void {
   else if (snapshot.activeSection === "sync") stageHtml = renderSyncStage();
   else stageHtml = renderSettingsStage();
 
+  const showFloatingNotice = sectionHasSidebar(snapshot.activeSection) && (sidebarCollapsed || miniMode);
+  const floatingNoticeHtml = showFloatingNotice
+    ? (() => {
+        const inner = renderSubViewNotice();
+        return inner ? `<div class="floating-topbar-notice">${inner}</div>` : "";
+      })()
+    : "";
+
   const nextHtml = `
     <div class="app-frame">
       ${renderTopBar()}
+      ${floatingNoticeHtml}
       <div class="workspace">
         ${miniMode ? "" : renderSidebar()}
         ${stageHtml}
@@ -4622,21 +4640,32 @@ function bindEvents(): void {
 
   document.getElementById("btn-group-send")?.addEventListener("click", () => {
     const g = getActiveGroup();
-    if (!g) return;
+    if (!g || groupSendInFlight) return;
     const rawText = groupDraftInput.trim();
     if (!rawText) return;
     const text = groupIsolateMemory
       ? wrapGroupMemoryIsolationPrompt(rawText, resolveLang(languagePref))
       : rawText;
-    groupDraftInput = "";
-    void runAction(() =>
-      api.sendGroupMessage({
-        groupId: g.id,
-        content: text,
-        targetMembers: selectedGroupTargets.length > 0 ? selectedGroupTargets : undefined,
-        autoChannels: selectedAutoChannels.length > 0 ? selectedAutoChannels : undefined,
-      })
-    );
+    groupSendInFlight = true;
+    const sendBtn = document.getElementById("btn-group-send") as HTMLButtonElement | null;
+    if (sendBtn) sendBtn.disabled = true;
+    void (async () => {
+      try {
+        await api.sendGroupMessage({
+          groupId: g.id,
+          content: text,
+          targetMembers: selectedGroupTargets.length > 0 ? selectedGroupTargets : undefined,
+          autoChannels: selectedAutoChannels.length > 0 ? selectedAutoChannels : undefined,
+        });
+        groupDraftInput = "";
+      } catch (err) {
+        groupDraftInput = rawText;
+        showToast(err instanceof Error ? err.message : String(err), true);
+      } finally {
+        groupSendInFlight = false;
+        render();
+      }
+    })();
   });
 
   document.querySelectorAll<HTMLElement>("[data-pin-msg]").forEach((el) => {
@@ -4903,10 +4932,12 @@ function bindEvents(): void {
     };
   });
 
-  document.querySelectorAll<HTMLElement>("[data-run-wh]").forEach((el) => {
+  document.querySelectorAll<HTMLElement>("[data-run-wh-plugin]").forEach((el) => {
     el.onclick = () => {
-      const [pid, wid] = el.dataset.runWh!.split(":");
-      const inp = document.querySelector<HTMLInputElement>(`[data-wh-input="${pid}:${wid}"]`);
+      const pid = el.dataset.runWhPlugin || "";
+      const wid = el.dataset.runWhId || "";
+      const row = el.closest(".field-row");
+      const inp = row?.querySelector<HTMLInputElement>("input[data-wh-plugin-id]") ?? null;
       void runAction(() => api.runPluginWebhook(pid, wid, inp?.value || ""));
     };
   });
@@ -5071,12 +5102,14 @@ function bindEvents(): void {
       render();
       try {
         const res = await api.testRelayEndpoint(clean);
+        if (modal !== rm) return;
         rm.diagResult = res;
         if (res.normalizedUrl) {
           rm.relayUrlInput = res.normalizedUrl;
         }
         showToast(res.ok ? res.summary : `检测未通过：${res.summary}`, !res.ok);
       } catch (err) {
+        if (modal !== rm) return;
         rm.diagResult = {
           ok: false,
           normalizedUrl: clean,
@@ -5086,7 +5119,7 @@ function bindEvents(): void {
         };
       } finally {
         rm.testing = false;
-        render();
+        if (modal === rm) render();
       }
     };
     document.getElementById("m-relay-url")?.addEventListener("input", (e) => {
@@ -5207,6 +5240,7 @@ function bindEvents(): void {
       render();
       void runAction(async () => {
         const res = await api.testProxy(proxy);
+        if (modal !== m) return;
         m.proxyTestMsg = res.message;
         render();
       });
@@ -5259,7 +5293,16 @@ function bindEvents(): void {
     });
     document.querySelectorAll<HTMLElement>("[data-delete-prompt]").forEach((el) => {
       el.onclick = () => {
-        void runAction(() => api.deleteQuickPrompt(el.dataset.deletePrompt!));
+        const id = el.dataset.deletePrompt!;
+        void runAction(async () => {
+          await api.deleteQuickPrompt(id);
+          if (m.editingId === id) {
+            m.editingId = null;
+            m.label = "";
+            m.content = "";
+          }
+          render();
+        });
       };
     });
     document.getElementById("btn-submit-prompt")?.addEventListener("click", () => {
@@ -5311,7 +5354,11 @@ function bindEvents(): void {
     });
     document.querySelectorAll<HTMLElement>("[data-del-ext]").forEach((el) => {
       el.onclick = () => {
-        void runAction(() => api.deleteExternalAgent(el.dataset.delExt!));
+        const id = el.dataset.delExt!;
+        void runAction(async () => {
+          await api.deleteExternalAgent(id);
+          render();
+        });
       };
     });
     document.getElementById("btn-submit-ext")?.addEventListener("click", () => {
@@ -5590,10 +5637,15 @@ function bindEvents(): void {
         const p = MUSE_CODE_PRESETS.find((x) => x.preset === el.dataset.mcMPreset);
         if (!p) return;
         m.preset = p.preset;
-        if (!m.editingId) m.name = p.defaultName;
-        if (p.baseUrl) m.baseUrl = p.baseUrl;
+        if (!m.editingId) {
+          m.name = p.defaultName;
+          m.baseUrl = p.baseUrl;
+          m.model = p.defaultModel;
+        } else {
+          if (p.baseUrl) m.baseUrl = p.baseUrl;
+          if (p.defaultModel) m.model = p.defaultModel;
+        }
         m.authMode = p.authMode;
-        if (p.defaultModel) m.model = p.defaultModel;
         m.testResult = null;
         render();
       };
@@ -5618,12 +5670,14 @@ function bindEvents(): void {
             apiKey: m.apiKey,
             authMode: m.authMode,
           });
+          if (modal !== m) return;
           m.testResult = res;
           if (res.models.length > 0) {
             m.availableModels = res.models;
             if (!m.model.trim()) m.model = res.models[0];
           }
         } catch (err) {
+          if (modal !== m) return;
           m.testResult = {
             ok: false,
             latencyMs: 0,
@@ -5633,7 +5687,7 @@ function bindEvents(): void {
           };
         } finally {
           m.testing = false;
-          render();
+          if (modal === m) render();
         }
       })();
     });
@@ -5684,6 +5738,9 @@ function setupNativeWindowInteractions(): void {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && modal && !appLocked) {
       e.preventDefault();
+      if (modal.kind === "update" && snapshot?.updateState?.latestVersion) {
+        rememberDismissedUpdateVersion(snapshot.updateState.latestVersion);
+      }
       void openModal(null);
       return;
     }
@@ -5768,10 +5825,11 @@ function patchUpdateProgressInPlace(next: ManagerSnapshot): boolean {
   document.querySelectorAll<HTMLElement>("[data-upd-progress-msg]").forEach((el) => {
     el.textContent = nextUpd.message || "正在自动更新…";
   });
+  const updatingLabel = bi("更新中", "Updating");
   const topPill = document.getElementById("btn-open-update-modal");
-  if (topPill) topPill.innerHTML = `${ICO.download} 更新中 ${pct}%`;
+  if (topPill) topPill.innerHTML = `${ICO.download} ${updatingLabel} ${pct}%`;
   const setBtn = document.getElementById("btn-open-update-modal-settings");
-  if (setBtn) setBtn.innerHTML = `${ICO.download} 更新中 ${pct}%`;
+  if (setBtn) setBtn.innerHTML = `${ICO.download} ${updatingLabel} ${pct}%`;
   return true;
 }
 
@@ -5800,13 +5858,14 @@ function patchDownloadProgressInPlace(next: ManagerSnapshot): boolean {
     if (d.status !== "downloading") continue;
     const hasTot = (d.totalBytes || 0) > 0;
     const pct = hasTot ? Math.min(100, Math.round((d.receivedBytes / d.totalBytes) * 100)) : 0;
-    const itemMeta = document.querySelector<HTMLElement>(`[data-dl-item-meta="${d.id}"]`);
+    const safeDlId = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(d.id) : d.id.replace(/["\\]/g, "\\$&");
+    const itemMeta = document.querySelector<HTMLElement>(`[data-dl-item-meta="${safeDlId}"]`);
     if (itemMeta) {
       itemMeta.textContent = hasTot
         ? `${formatDownloadSize(d.receivedBytes)} / ${formatDownloadSize(d.totalBytes)} (${pct}%)`
         : `${formatDownloadSize(d.receivedBytes)} · 下载中…`;
     }
-    const itemBar = document.querySelector<HTMLElement>(`[data-dl-item-bar="${d.id}"]`);
+    const itemBar = document.querySelector<HTMLElement>(`[data-dl-item-bar="${safeDlId}"]`);
     if (itemBar) {
       itemBar.classList.toggle("syncing", !hasTot);
       itemBar.style.width = `${hasTot ? pct : 36}%`;

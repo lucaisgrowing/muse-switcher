@@ -138,26 +138,59 @@ final class MuseCodeProxyServer: @unchecked Sendable {
     let body: Data
   }
 
+  private static let maxRequestHeaderBytes = 64 * 1024
+  private static let maxRequestBodyBytes = 20 * 1024 * 1024
+  private static let maxResponseBodyBytes = 16 * 1024 * 1024
+  private static let maxSseEstimateChars = 256 * 1024
+
   private func readHttpRequest(
     conn: NWConnection,
     buffer: Data,
+    deadline: DispatchTime = .now() + .seconds(30),
     completion: @escaping (ParsedHttpRequest?) -> Void
   ) {
+    var done = false
+    let timer = DispatchSource.makeTimerSource(queue: queue)
+    let finish: (ParsedHttpRequest?) -> Void = { req in
+      guard !done else { return }
+      done = true
+      timer.cancel()
+      completion(req)
+    }
+    timer.schedule(deadline: deadline)
+    timer.setEventHandler {
+      conn.cancel()
+      finish(nil)
+    }
+    timer.resume()
+
     conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
-      guard let self else { completion(nil); return }
+      guard let self else { finish(nil); return }
+      guard !done else { return }
+      timer.cancel()
       var buf = buffer
-      if let data, !data.isEmpty { buf.append(data) }
+      if let data, !data.isEmpty {
+        if buf.count + data.count > Self.maxRequestHeaderBytes + Self.maxRequestBodyBytes {
+          finish(nil)
+          return
+        }
+        buf.append(data)
+      }
 
       if let headerRange = buf.range(of: Data("\r\n\r\n".utf8)) {
+        if headerRange.lowerBound > Self.maxRequestHeaderBytes {
+          finish(nil)
+          return
+        }
         let headerData = buf.subdata(in: 0..<headerRange.lowerBound)
         let bodyStart = headerRange.upperBound
         guard let headerStr = String(data: headerData, encoding: .utf8) else {
-          completion(nil); return
+          finish(nil); return
         }
         let lines = headerStr.components(separatedBy: "\r\n")
-        guard let firstLine = lines.first else { completion(nil); return }
+        guard let firstLine = lines.first else { finish(nil); return }
         let parts = firstLine.split(separator: " ")
-        guard parts.count >= 2 else { completion(nil); return }
+        guard parts.count >= 2 else { finish(nil); return }
         let method = String(parts[0])
         let path = String(parts[1])
         var headers: [String: String] = [:]
@@ -172,49 +205,83 @@ final class MuseCodeProxyServer: @unchecked Sendable {
         let isChunked = (headers["transfer-encoding"] ?? "").lowercased().contains("chunked")
         if isChunked {
           let rawBody = buf.subdata(in: bodyStart..<buf.count)
-          if let decoded = self.tryDecodeChunked(rawBody) {
-            completion(ParsedHttpRequest(method: method, path: path, headers: headers, body: decoded))
+          switch self.tryDecodeChunked(rawBody) {
+          case .complete(let decoded):
+            finish(ParsedHttpRequest(method: method, path: path, headers: headers, body: decoded))
             return
+          case .invalid:
+            finish(nil)
+            return
+          case .incomplete:
+            break
           }
         } else {
-          let contentLen = Int(headers["content-length"] ?? "0") ?? 0
+          let clRaw = headers["content-length"] ?? "0"
+          guard let contentLen = Int(clRaw), contentLen >= 0, contentLen <= Self.maxRequestBodyBytes else {
+            finish(nil); return
+          }
+          let (bodyEnd, overflow) = bodyStart.addingReportingOverflow(contentLen)
+          guard !overflow else { finish(nil); return }
           let haveLen = buf.count - bodyStart
           if haveLen >= contentLen {
-            let body = contentLen > 0 ? buf.subdata(in: bodyStart..<(bodyStart + contentLen)) : Data()
-            completion(ParsedHttpRequest(method: method, path: path, headers: headers, body: body))
+            let body = contentLen > 0 ? buf.subdata(in: bodyStart..<bodyEnd) : Data()
+            finish(ParsedHttpRequest(method: method, path: path, headers: headers, body: body))
             return
           }
         }
-      }
-
-      if error != nil || isComplete || buf.count > 20 * 1024 * 1024 {
-        completion(nil)
+      } else if buf.count > Self.maxRequestHeaderBytes {
+        finish(nil)
         return
       }
-      self.readHttpRequest(conn: conn, buffer: buf, completion: completion)
+
+      if error != nil || isComplete || buf.count > Self.maxRequestHeaderBytes + Self.maxRequestBodyBytes {
+        finish(nil)
+        return
+      }
+      done = true
+      self.readHttpRequest(conn: conn, buffer: buf, deadline: deadline, completion: completion)
     }
   }
 
-  private func tryDecodeChunked(_ raw: Data) -> Data? {
+  private enum ChunkDecodeResult {
+    case complete(Data)
+    case incomplete
+    case invalid
+  }
+
+  private func tryDecodeChunked(_ raw: Data) -> ChunkDecodeResult {
     var out = Data()
     var idx = raw.startIndex
     let crlf = Data("\r\n".utf8)
     while idx < raw.endIndex {
-      guard let lineEnd = raw.range(of: crlf, in: idx..<raw.endIndex) else { return nil }
+      guard let lineEnd = raw.range(of: crlf, in: idx..<raw.endIndex) else { return .incomplete }
       guard let sizeStr = String(data: raw.subdata(in: idx..<lineEnd.lowerBound), encoding: .utf8)?
         .split(separator: ";").first?
         .trimmingCharacters(in: .whitespaces),
-        let size = Int(sizeStr, radix: 16) else { return nil }
+        !sizeStr.isEmpty,
+        !sizeStr.hasPrefix("-"),
+        !sizeStr.hasPrefix("+"),
+        let size = Int(sizeStr, radix: 16),
+        size >= 0 else { return .invalid }
+      if size > Self.maxRequestBodyBytes || out.count > Self.maxRequestBodyBytes - size {
+        return .invalid
+      }
       idx = lineEnd.upperBound
       if size == 0 {
-        if raw.endIndex >= idx + 2 { return out }
-        return nil
+        let (endWithCrlf, ov0) = idx.addingReportingOverflow(2)
+        guard !ov0 else { return .invalid }
+        if raw.endIndex >= endWithCrlf { return .complete(out) }
+        return .incomplete
       }
-      guard raw.endIndex >= idx + size + 2 else { return nil }
-      out.append(raw.subdata(in: idx..<(idx + size)))
-      idx += size + 2
+      let (chunkEnd, ov1) = idx.addingReportingOverflow(size)
+      guard !ov1 else { return .invalid }
+      let (nextIdx, ov2) = chunkEnd.addingReportingOverflow(2)
+      guard !ov2 else { return .invalid }
+      guard raw.endIndex >= nextIdx else { return .incomplete }
+      out.append(raw.subdata(in: idx..<chunkEnd))
+      idx = nextIdx
     }
-    return nil
+    return .incomplete
   }
 
   private func sendRaw(_ conn: NWConnection, data: Data) async {
@@ -256,7 +323,26 @@ final class MuseCodeProxyServer: @unchecked Sendable {
     return URL(string: cleanBase + "/" + subPath)
   }
 
+  private func isAllowedLoopbackHost(_ rawHost: String?) -> Bool {
+    guard let raw = rawHost?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !raw.isEmpty else {
+      return true
+    }
+    let hostOnly: String
+    if raw.hasPrefix("[") {
+      hostOnly = raw.split(separator: "]").first.map { String($0.dropFirst()) } ?? ""
+    } else {
+      hostOnly = raw.split(separator: ":").first.map(String.init) ?? ""
+    }
+    return hostOnly == "127.0.0.1" || hostOnly == "localhost" || hostOnly == "::1"
+  }
+
   private func forwardRequest(_ req: ParsedHttpRequest, on conn: NWConnection) async {
+    // Block DNS rebinding and cross-origin browser requests to loopback proxy
+    if req.headers["origin"] != nil || !isAllowedLoopbackHost(req.headers["host"]) {
+      await sendJsonError(conn, status: 403, message: "Forbidden: loopback CLI requests only")
+      return
+    }
+
     if req.path == "/health" || req.path == "/v1/health" {
       let body = Data("{\"ok\":true,\"service\":\"muse-switcher-proxy\"}".utf8)
       let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
@@ -410,7 +496,9 @@ final class MuseCodeProxyServer: @unchecked Sendable {
               if let choices = obj["choices"] as? [[String: Any]],
                  let delta = choices.first?["delta"] as? [String: Any],
                  let content = delta["content"] as? String {
-                outputTextAcc += content
+                if outputTextAcc.count < Self.maxSseEstimateChars {
+                  outputTextAcc += content.prefix(Self.maxSseEstimateChars - outputTextAcc.count)
+                }
               }
             }
           }
@@ -432,7 +520,12 @@ final class MuseCodeProxyServer: @unchecked Sendable {
         }
       } else {
         var respData = Data()
+        respData.reserveCapacity(min(65536, max(0, Int(httpResp?.expectedContentLength ?? 0))))
         for try await byte in bytes {
+          if respData.count >= Self.maxResponseBodyBytes {
+            await sendJsonError(conn, status: 502, message: "上游响应体超过 16MB 安全上限")
+            return
+          }
           respData.append(byte)
         }
         let head = "HTTP/1.1 \(status) OK\r\nContent-Type: \(ct)\r\nContent-Length: \(respData.count)\r\nConnection: close\r\n\r\n"

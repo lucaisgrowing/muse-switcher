@@ -501,12 +501,23 @@ pub async fn test_proxy_connection(raw_proxy: &str) -> ProxyTestResult {
         },
       }
     }
-    Err(e) => ProxyTestResult {
-      ok: false,
-      status_code: None,
-      latency_ms: start.elapsed().as_millis() as i64,
-      message: format!("连接失败：{e}"),
-    },
+    Err(e) => {
+      let mut msg = format!("{e}");
+      if let Some(raw_px) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(mut u) = url::Url::parse(raw_px) {
+          if !u.username().is_empty() || u.password().is_some() {
+            let _ = u.set_password(Some("***"));
+            msg = msg.replace(raw_px, u.as_str());
+          }
+        }
+      }
+      ProxyTestResult {
+        ok: false,
+        status_code: None,
+        latency_ms: start.elapsed().as_millis() as i64,
+        message: format!("连接失败：{msg}"),
+      }
+    }
   };
   if let Some(r) = relay {
     r.stop();
@@ -514,11 +525,36 @@ pub async fn test_proxy_connection(raw_proxy: &str) -> ProxyTestResult {
   result
 }
 
-fn webdav_remote_url(cfg: &WebDavConfig) -> Result<String, String> {
-  let base = cfg.url.trim().trim_end_matches('/');
-  if !base.starts_with("https://") && !base.starts_with("http://") {
-    return Err("请输入有效的 WebDAV 地址（https://...）".into());
+fn is_strict_lan_webdav_host(host: &str) -> bool {
+  let h = host.trim_matches(|c| c == '[' || c == ']').to_ascii_lowercase();
+  if h == "localhost" || h.ends_with(".local") || h == "::1" {
+    return true;
   }
+  if let Ok(ip) = h.parse::<std::net::Ipv4Addr>() {
+    let o = ip.octets();
+    return ip.is_loopback()
+      || ip.is_private()
+      || (o[0] == 100 && (o[1] & 0b1100_0000) == 64);
+  }
+  false
+}
+
+fn validate_webdav_base(raw: &str) -> Result<url::Url, String> {
+  let parsed = url::Url::parse(raw.trim()).map_err(|_| "WebDAV 地址格式无效".to_string())?;
+  let host = parsed
+    .host_str()
+    .filter(|h| !h.is_empty())
+    .ok_or_else(|| "WebDAV 地址缺少主机名".to_string())?;
+  match parsed.scheme() {
+    "https" => Ok(parsed),
+    "http" if is_strict_lan_webdav_host(host) => Ok(parsed),
+    _ => Err("公网 WebDAV 仅支持 HTTPS（局域网地址支持 HTTP）".into()),
+  }
+}
+
+fn webdav_remote_url(cfg: &WebDavConfig) -> Result<String, String> {
+  let parsed = validate_webdav_base(&cfg.url)?;
+  let base = parsed.as_str().trim_end_matches('/');
   let file = if cfg.filename.trim().is_empty() {
     "muse-switcher-sync.musebackup"
   } else {
@@ -528,17 +564,15 @@ fn webdav_remote_url(cfg: &WebDavConfig) -> Result<String, String> {
 }
 
 pub async fn test_webdav_connection(cfg: &WebDavConfig) -> Result<WebDavTestResult, String> {
-  let base = cfg.url.trim();
-  if !base.starts_with("https://") && !base.starts_with("http://") {
-    return Err("请输入有效的 WebDAV 地址".into());
-  }
+  let base_url = validate_webdav_base(&cfg.url)?;
   let client = reqwest::Client::builder()
     .timeout(Duration::from_secs(12))
+    .redirect(reqwest::redirect::Policy::none())
     .build()
     .map_err(|e| e.to_string())?;
   let mut req = client.request(
     reqwest::Method::from_bytes(b"PROPFIND").unwrap_or(reqwest::Method::HEAD),
-    base,
+    base_url,
   );
   req = req.header("Depth", "0");
   if !cfg.username.is_empty() {
@@ -569,6 +603,7 @@ pub async fn push_encrypted_webdav(
   let size_bytes = body.len();
   let client = reqwest::Client::builder()
     .timeout(Duration::from_secs(20))
+    .redirect(reqwest::redirect::Policy::none())
     .build()
     .map_err(|e| e.to_string())?;
   let mut req = client
@@ -597,6 +632,7 @@ pub async fn pull_encrypted_webdav(
   let remote = webdav_remote_url(cfg)?;
   let client = reqwest::Client::builder()
     .timeout(Duration::from_secs(20))
+    .redirect(reqwest::redirect::Policy::none())
     .build()
     .map_err(|e| e.to_string())?;
   let mut req = client.get(&remote);

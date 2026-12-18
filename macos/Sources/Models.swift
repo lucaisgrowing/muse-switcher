@@ -1227,18 +1227,20 @@ enum StorePersistence {
 
   static func saveAtomic(_ store: MuseStoreFile, to url: URL) {
     let dir = url.deletingLastPathComponent()
-    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
     guard let data = try? encoder.encode(store) else { return }
     let tmp = dir.appendingPathComponent(".muse-store.tmp.\(UUID().uuidString)")
     do {
       try data.write(to: tmp, options: .atomic)
+      try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tmp.path)
       if FileManager.default.fileExists(atPath: url.path) {
         _ = try FileManager.default.replaceItemAt(url, withItemAt: tmp)
       } else {
         try FileManager.default.moveItem(at: tmp, to: url)
       }
+      try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     } catch {
       try? FileManager.default.removeItem(at: tmp)
     }

@@ -42,9 +42,13 @@ private final class TrustedMacUpdaterRedirectDelegate: NSObject, URLSessionTaskD
 
 private func isTrustedMacUpdaterHop(_ url: URL) -> Bool {
   guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return false }
-  return host == "api.github.com"
-    || host == "github.com"
-    || host == "objects.githubusercontent.com"
+  if host == "api.github.com" {
+    return url.path.hasPrefix("/repos/lucaisgrowing/muse-switcher/")
+  }
+  if host == "github.com" {
+    return url.path.hasPrefix("/lucaisgrowing/muse-switcher/releases/download/")
+  }
+  return host == "objects.githubusercontent.com"
     || host == "release-assets.githubusercontent.com"
 }
 
@@ -58,13 +62,17 @@ private func makeUpdaterSession(timeout: TimeInterval) -> URLSession {
 }
 
 private func curlFetchData(url: String, headers: [String: String], timeoutSec: Int = 20) throws -> Data {
+  guard let parsed = URL(string: url), isTrustedMacUpdaterHop(parsed) else {
+    throw AppError("更新请求地址不在受信任白名单内")
+  }
   let proc = Process()
   proc.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
-  var args = ["-fsSL", "--http1.1", "--retry", "2", "--retry-delay", "1", "--connect-timeout", "\(timeoutSec)", "--max-time", "\(timeoutSec + 15)"]
+  var args = ["-fsS", "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "0", "--http1.1", "--retry", "2", "--retry-delay", "1", "--connect-timeout", "\(timeoutSec)", "--max-time", "\(timeoutSec + 15)"]
   for (k, v) in headers {
     args.append("-H")
     args.append("\(k): \(v)")
   }
+  args.append("--")
   args.append(url)
   proc.arguments = args
   let outPipe = Pipe()
@@ -263,6 +271,9 @@ private func downloadViaCurlFallback(
   currentVersion: String,
   onProgress: @escaping @Sendable (String, Double, String) -> Void
 ) async throws -> Int64 {
+  guard let parsed = URL(string: downloadUrl), isTrustedMacReleaseUrl(parsed) else {
+    throw AppError("更新下载地址不在官方受信任白名单内")
+  }
   try? FileManager.default.removeItem(at: zipFile)
   let totalBytes = expectedSize ?? 0
   return try await Task.detached(priority: .userInitiated) {
@@ -270,6 +281,9 @@ private func downloadViaCurlFallback(
     proc.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
     proc.arguments = [
       "-fL",
+      "--proto", "=https",
+      "--proto-redir", "=https",
+      "--max-redirs", "5",
       "--http1.1",
       "--retry", "3",
       "--retry-delay", "1",
@@ -277,6 +291,7 @@ private func downloadViaCurlFallback(
       "--max-time", "240",
       "-A", "MuseSwitcher/\(currentVersion)",
       "-o", zipFile.path,
+      "--",
       downloadUrl,
     ]
     let errPipe = Pipe()
@@ -307,8 +322,10 @@ private func downloadViaCurlFallback(
 
 private func isTrustedMacReleaseUrl(_ url: URL) -> Bool {
   guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return false }
-  return host == "github.com"
-    || host == "objects.githubusercontent.com"
+  if host == "github.com" {
+    return url.path.hasPrefix("/lucaisgrowing/muse-switcher/releases/download/")
+  }
+  return host == "objects.githubusercontent.com"
     || host == "release-assets.githubusercontent.com"
 }
 
@@ -493,6 +510,7 @@ func spawnSwapAndRelaunchHelper(scriptArgs: [String]) throws {
   sleep 0.35
   /usr/bin/open -n "$TARGET_APP" || /usr/bin/open "$TARGET_APP"
   echo "[updater] relaunched $TARGET_APP"
+  rm -f "$0"
   """
   let helperScript = URL(fileURLWithPath: NSTemporaryDirectory())
     .appendingPathComponent("muse-updater-\(UUID().uuidString.prefix(8)).sh")

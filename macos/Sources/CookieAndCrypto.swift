@@ -169,8 +169,14 @@ func makeHTTPCookie(from spec: CookieSpec) -> HTTPCookie? {
     .path: spec.path.isEmpty ? "/" : spec.path,
   ]
   if spec.hostOnly == true || spec.name.hasPrefix("__Host-") {
-    let host = String(spec.domain.drop(while: { $0 == "." }))
-    props[.originURL] = URL(string: "\(spec.secure ? "https" : "http")://\(host)\(spec.path)")!
+    let host = String(spec.domain.drop(while: { $0 == "." })).trimmingCharacters(in: .whitespacesAndNewlines)
+    let rawPath = spec.path.isEmpty ? "/" : spec.path
+    var comps = URLComponents()
+    comps.scheme = spec.secure ? "https" : "http"
+    comps.host = host
+    comps.path = rawPath.hasPrefix("/") ? rawPath : "/\(rawPath)"
+    guard let origin = comps.url else { return nil }
+    props[.originURL] = origin
   } else {
     props[.domain] = spec.domain
   }
@@ -722,10 +728,12 @@ func parseLegacyChromeExtensionExport(_ rawData: Data) throws -> [LegacyChromeAc
     var cookies: [CookieSpec] = []
     for c in rawCookies {
       guard let name = c["name"] as? String, !name.isEmpty else { continue }
+      let domain = (c["domain"] as? String) ?? ".muse.ai"
+      guard isMuseAllowedCookieDomain(domain) else { continue }
       cookies.append(CookieSpec(
         name: name,
         value: (c["value"] as? String) ?? "",
-        domain: (c["domain"] as? String) ?? ".muse.ai",
+        domain: domain,
         path: (c["path"] as? String) ?? "/",
         secure: c["secure"] as? Bool ?? true,
         httpOnly: c["httpOnly"] as? Bool ?? false,
@@ -744,14 +752,38 @@ func parseLegacyChromeExtensionExport(_ rawData: Data) throws -> [LegacyChromeAc
   return out
 }
 
+private final class NoRedirectWebDavDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+  func urlSession(
+    _ session: URLSession,
+    task: URLSessionTask,
+    willPerformHTTPRedirection response: HTTPURLResponse,
+    newRequest request: URLRequest,
+    completionHandler: @escaping (URLRequest?) -> Void
+  ) {
+    completionHandler(nil)
+  }
+}
+
+private func isStrictLanHost(_ host: String) -> Bool {
+  let h = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]")).lowercased()
+  if h == "localhost" || h.hasSuffix(".local") || h == "::1" { return true }
+  let parts = h.split(separator: ".").compactMap { Int($0) }
+  guard parts.count == 4, parts.allSatisfy({ $0 >= 0 && $0 <= 255 }),
+        parts.map(String.init).joined(separator: ".") == h else {
+    return false
+  }
+  let (a, b) = (parts[0], parts[1])
+  return a == 127 || a == 10 || (a == 192 && b == 168) || (a == 172 && (16...31).contains(b)) || (a == 100 && (64...127).contains(b))
+}
+
 func resolveWebDavUrl(_ cfg: WebDavConfig) throws -> URL {
   let base = cfg.url.trimmingCharacters(in: .whitespacesAndNewlines)
-  guard !base.isEmpty, let parsed = URL(string: base), let host = parsed.host?.lowercased() else {
+  guard !base.isEmpty, let parsed = URL(string: base), let host = parsed.host?.lowercased(), !host.isEmpty else {
     throw AppError("WebDAV 地址格式无效")
   }
-  let isLan = host == "localhost" || host == "127.0.0.1" || host.hasPrefix("192.168.") || host.hasPrefix("10.") || host.hasSuffix(".local")
-  guard parsed.scheme == "https" || (parsed.scheme == "http" && isLan) else {
-    throw AppError("公网 WebDAV 仅支持 HTTPS（局域网支持 HTTP）")
+  let isLan = isStrictLanHost(host)
+  guard parsed.scheme?.lowercased() == "https" || (parsed.scheme?.lowercased() == "http" && isLan) else {
+    throw AppError("公网 WebDAV 仅支持 HTTPS（局域网地址支持 HTTP）")
   }
   let fname = (cfg.filename.isEmpty ? "muse-switcher-sync.musebackup" : cfg.filename).trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
   let clean = parsed.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -766,14 +798,23 @@ func webDavAuthHeader(_ cfg: WebDavConfig) -> String? {
   return "Basic \(raw)"
 }
 
+private func makeWebDavSession(timeout: TimeInterval) -> URLSession {
+  let cfg = URLSessionConfiguration.ephemeral
+  cfg.timeoutIntervalForRequest = timeout
+  cfg.timeoutIntervalForResource = max(timeout, 30)
+  return URLSession(configuration: cfg, delegate: NoRedirectWebDavDelegate(), delegateQueue: nil)
+}
+
 func testWebDavConnection(_ cfg: WebDavConfig) async throws -> WebDavTestResult {
   let url = try resolveWebDavUrl(cfg)
   var req = URLRequest(url: url)
   req.httpMethod = "HEAD"
   req.timeoutInterval = 12
   if let auth = webDavAuthHeader(cfg) { req.setValue(auth, forHTTPHeaderField: "Authorization") }
+  let session = makeWebDavSession(timeout: 12)
+  defer { session.finishTasksAndInvalidate() }
   do {
-    let (_, resp) = try await URLSession.shared.data(for: req)
+    let (_, resp) = try await session.data(for: req)
     let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
     if code == 200 || code == 204 {
       return WebDavTestResult(ok: true, remoteUrl: url.absoluteString, fileExists: true, message: "连接成功，云端已存在同步文件")
@@ -802,7 +843,9 @@ func pushEncryptedWebDav(_ cfg: WebDavConfig, payload: BackupPayload, passphrase
   req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
   if let auth = webDavAuthHeader(cfg) { req.setValue(auth, forHTTPHeaderField: "Authorization") }
   req.httpBody = body
-  let (_, resp) = try await URLSession.shared.data(for: req)
+  let session = makeWebDavSession(timeout: 30)
+  defer { session.finishTasksAndInvalidate() }
+  let (_, resp) = try await session.data(for: req)
   let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
   guard (200...299).contains(code) else { throw AppError("WebDAV 上传失败（HTTP \(code)）") }
   return WebDavPushResult(
@@ -819,7 +862,9 @@ func pullEncryptedWebDav(_ cfg: WebDavConfig, passphrase: String) async throws -
   req.httpMethod = "GET"
   req.timeoutInterval = 30
   if let auth = webDavAuthHeader(cfg) { req.setValue(auth, forHTTPHeaderField: "Authorization") }
-  let (data, resp) = try await URLSession.shared.data(for: req)
+  let session = makeWebDavSession(timeout: 30)
+  defer { session.finishTasksAndInvalidate() }
+  let (data, resp) = try await session.data(for: req)
   let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
   if code == 404 { throw AppError("云端尚未找到备份文件，请先上传") }
   guard (200...299).contains(code) else { throw AppError("WebDAV 拉取失败（HTTP \(code)）") }

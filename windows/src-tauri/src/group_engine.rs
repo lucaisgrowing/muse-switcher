@@ -434,6 +434,7 @@ where
     args.push(full_prompt.to_string());
   }
   let mut cmd = Command::new(cmd_name);
+  cmd.kill_on_drop(true);
   cmd.args(&args);
   if let Some(wd) = &agent.workdir {
     if !wd.trim().is_empty() {
@@ -461,7 +462,8 @@ fn is_forbidden_webhook_ip(ip: std::net::IpAddr) -> bool {
   match ip {
     std::net::IpAddr::V4(v4) => {
       let o = v4.octets();
-      v4.is_private()
+      o[0] == 0 // 0.0.0.0/8 "this network"
+        || v4.is_private()
         || v4.is_loopback()
         || v4.is_link_local()
         || v4.is_broadcast()
@@ -469,36 +471,52 @@ fn is_forbidden_webhook_ip(ip: std::net::IpAddr) -> bool {
         || v4.is_multicast()
         || (o[0] == 100 && (o[1] & 0b1100_0000) == 64) // CGNAT 100.64.0.0/10
         || (o[0] == 169 && o[1] == 254) // cloud metadata 169.254.0.0/16
+        || (o[0] == 198 && (o[1] == 18 || o[1] == 19)) // benchmark 198.18.0.0/15
+        || o[0] >= 224 // multicast & reserved
     }
     std::net::IpAddr::V6(v6) => {
       let seg = v6.segments();
+      let nat64_v4 = if seg[0] == 0x0064 && seg[1] == 0xff9b && seg[2] == 0 && seg[3] == 0 && seg[4] == 0 && seg[5] == 0 {
+        let hi = seg[6].to_be_bytes();
+        let lo = seg[7].to_be_bytes();
+        Some(std::net::Ipv4Addr::new(hi[0], hi[1], lo[0], lo[1]))
+      } else {
+        None
+      };
       v6.is_loopback()
         || v6.is_unspecified()
         || v6.is_multicast()
         || (seg[0] & 0xfe00) == 0xfc00 // fc00::/7 unique local
         || (seg[0] & 0xffc0) == 0xfe80 // fe80::/10 link-local
         || v6.to_ipv4().map(|v4| is_forbidden_webhook_ip(std::net::IpAddr::V4(v4))).unwrap_or(false)
+        || nat64_v4.map(|v4| is_forbidden_webhook_ip(std::net::IpAddr::V4(v4))).unwrap_or(false)
     }
   }
 }
 
 async fn validate_webhook_url_safe(raw: &str) -> Result<(url::Url, Option<(String, std::net::SocketAddr)>), String> {
-  let parsed = url::Url::parse(raw.trim()).map_err(|_| "Webhook URL 格式无效".to_string())?;
+  let mut parsed = url::Url::parse(raw.trim()).map_err(|_| "Webhook URL 格式无效".to_string())?;
   if parsed.scheme() != "https" {
     return Err("为防止 SSRF，Webhook 仅允许公网 HTTPS 地址".into());
   }
-  let host = parsed
+  let raw_host = parsed
     .host_str()
-    .map(|h| h.trim_end_matches('.').to_ascii_lowercase())
+    .map(|h| h.to_ascii_lowercase())
     .filter(|h| !h.is_empty())
     .ok_or_else(|| "Webhook 缺少主机名".to_string())?;
-  if host == "localhost"
+  let host = raw_host.trim_end_matches('.').to_string();
+  if host.is_empty()
+    || host == "localhost"
     || host.ends_with(".localhost")
     || host.ends_with(".local")
     || host.ends_with(".internal")
     || host == "metadata.google.internal"
   {
     return Err("禁止访问本机或内网/云元数据 Webhook 地址".into());
+  }
+  // Normalize trailing dots so reqwest's `.resolve(host, sa)` matches `safe_url` verbatim
+  if raw_host != host {
+    parsed.set_host(Some(&host)).map_err(|_| "Webhook 主机名无效".to_string())?;
   }
   let mut pinned: Option<(String, std::net::SocketAddr)> = None;
   if let Ok(ip) = host.trim_matches(|c| c == '[' || c == ']').parse::<std::net::IpAddr>() {
@@ -543,6 +561,7 @@ pub async fn execute_plugin_webhook(
   let (safe_url, pinned) = validate_webhook_url_safe(&action.url).await?;
   let mut client_builder = reqwest::Client::builder()
     .timeout(Duration::from_secs(20))
+    .no_proxy()
     .redirect(reqwest::redirect::Policy::none());
   if let Some((ref h, sa)) = pinned {
     client_builder = client_builder.resolve(h, sa);

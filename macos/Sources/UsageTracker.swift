@@ -74,6 +74,7 @@ final class UsageTracker: @unchecked Sendable {
       enc.outputFormatting = [.prettyPrinted, .sortedKeys]
       if let data = try? enc.encode(snapshotCopy) {
         try? data.write(to: fileURL, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
       }
     }
     saveWorkItem = item

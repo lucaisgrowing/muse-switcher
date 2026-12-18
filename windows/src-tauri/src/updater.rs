@@ -93,15 +93,12 @@ fn is_trusted_updater_hop(raw: &str) -> bool {
   if u.scheme() != "https" {
     return false;
   }
-  matches!(
-    u.host_str(),
-    Some(
-      "api.github.com"
-        | "github.com"
-        | "objects.githubusercontent.com"
-        | "release-assets.githubusercontent.com"
-    )
-  )
+  match u.host_str() {
+    Some("api.github.com") => u.path().starts_with("/repos/lucaisgrowing/muse-switcher/"),
+    Some("github.com") => u.path().starts_with("/lucaisgrowing/muse-switcher/releases/download/"),
+    Some("objects.githubusercontent.com" | "release-assets.githubusercontent.com") => true,
+    _ => false,
+  }
 }
 
 fn build_updater_client(timeout_secs: u64, http1_only: bool, proxy_url: Option<&str>) -> Result<reqwest::Client, reqwest::Error> {
@@ -245,10 +242,11 @@ fn is_trusted_release_url(raw: &str) -> bool {
   if u.scheme() != "https" {
     return false;
   }
-  matches!(
-    u.host_str(),
-    Some("github.com" | "objects.githubusercontent.com" | "release-assets.githubusercontent.com")
-  )
+  match u.host_str() {
+    Some("github.com") => u.path().starts_with("/lucaisgrowing/muse-switcher/releases/download/"),
+    Some("objects.githubusercontent.com" | "release-assets.githubusercontent.com") => true,
+    _ => false,
+  }
 }
 
 async fn fetch_expected_sha256(download_url: &str, sys_proxy: Option<&str>) -> Result<String, String> {

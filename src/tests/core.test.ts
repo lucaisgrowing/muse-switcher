@@ -281,6 +281,11 @@ describe("Encrypted backup, legacy extension import, site adapters & external tr
     const decrypted = decryptBackupEnvelope(JSON.stringify(env), "my-secret-pass");
     assert.equal(decrypted.version, 1);
     assert.throws(() => decryptBackupEnvelope(JSON.stringify(env), "wrong-pass"));
+    // Rejects invalid IV/salt lengths and clamps/rejects bogus PBKDF2 iterations without hanging
+    const badIv = { ...env, iv: Buffer.from("short").toString("base64") };
+    assert.throws(() => decryptBackupEnvelope(JSON.stringify(badIv), "my-secret-pass"));
+    const hugeIter = { ...env, iterations: 2_147_483_647 };
+    assert.equal(decryptBackupEnvelope(JSON.stringify(hugeIter), "my-secret-pass").version, 1);
   });
 
   it("migrates legacy Chrome extension muse-accounts.json export", () => {

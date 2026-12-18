@@ -31,6 +31,7 @@ final class RelayService: @unchecked Sendable {
   private var wsLastRecvAtMs: Int64 = 0
   private var wsDisconnectHandledGen: Int = -1
   private var isSystemSleeping: Bool = false
+  private var seenE2eeReplayKeys: [String: Int64] = [:]
 
   init(
     mobileDistDir: URL,
@@ -356,12 +357,25 @@ final class RelayService: @unchecked Sendable {
     readHttpRequest(conn: conn, buffer: Data())
   }
 
-  private func readHttpRequest(conn: NWConnection, buffer: Data) {
+  private func readHttpRequest(conn: NWConnection, buffer: Data, deadline: DispatchTime = .now() + .seconds(10)) {
+    var done = false
+    let timer = DispatchSource.makeTimerSource(queue: queue)
+    timer.schedule(deadline: deadline)
+    timer.setEventHandler {
+      guard !done else { return }
+      done = true
+      conn.cancel()
+    }
+    timer.resume()
+
     conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
       guard let self else {
+        timer.cancel()
         conn.cancel()
         return
       }
+      guard !done else { return }
+      timer.cancel()
       var buf = buffer
       if let data, !data.isEmpty {
         buf.append(data)
@@ -369,6 +383,7 @@ final class RelayService: @unchecked Sendable {
       let maxRelayHeaderBytes = 64 * 1024
       let maxRelayBodyBytes = 2 * 1024 * 1024
       if buf.count > maxRelayHeaderBytes + maxRelayBodyBytes {
+        done = true
         self.sendHttp(conn: conn, status: "413 Payload Too Large", contentType: "text/plain", body: Data("Too large".utf8))
         return
       }
@@ -376,6 +391,7 @@ final class RelayService: @unchecked Sendable {
       let sep = Data("\r\n\r\n".utf8)
       if let range = buf.range(of: sep) {
         if range.lowerBound > maxRelayHeaderBytes {
+          done = true
           self.sendHttp(conn: conn, status: "431 Request Header Fields Too Large", contentType: "text/plain", body: Data("Header too large".utf8))
           return
         }
@@ -392,10 +408,12 @@ final class RelayService: @unchecked Sendable {
             headers[k] = v
             if k == "content-length" {
               guard let cl = Int(v), cl >= 0 else {
+                done = true
                 self.sendHttp(conn: conn, status: "400 Bad Request", contentType: "text/plain", body: Data("Invalid Content-Length".utf8))
                 return
               }
               guard cl <= maxRelayBodyBytes else {
+                done = true
                 self.sendHttp(conn: conn, status: "413 Payload Too Large", contentType: "text/plain", body: Data("Too large".utf8))
                 return
               }
@@ -405,6 +423,7 @@ final class RelayService: @unchecked Sendable {
         }
         let receivedBody = buf.count - bodyStart
         if receivedBody >= contentLength || isComplete || error != nil {
+          done = true
           let reqLine = (lines.first ?? "").split(separator: " ")
           let method = reqLine.count > 0 ? String(reqLine[0]) : "GET"
           let rawTarget = reqLine.count > 1 ? String(reqLine[1]) : "/"
@@ -420,15 +439,18 @@ final class RelayService: @unchecked Sendable {
           return
         }
       } else if buf.count > maxRelayHeaderBytes {
+        done = true
         self.sendHttp(conn: conn, status: "431 Request Header Fields Too Large", contentType: "text/plain", body: Data("Header too large".utf8))
         return
       }
 
       if isComplete || error != nil {
+        done = true
         conn.cancel()
         return
       }
-      self.readHttpRequest(conn: conn, buffer: buf)
+      done = true
+      self.readHttpRequest(conn: conn, buffer: buf, deadline: deadline)
     }
   }
 
@@ -442,22 +464,25 @@ final class RelayService: @unchecked Sendable {
   }
 
   private func allowedCorsOrigin(_ rawOrigin: String?) -> String? {
-    guard let o = rawOrigin?.trimmingCharacters(in: .whitespacesAndNewlines), !o.isEmpty,
-          let u = URL(string: o),
-          let host = u.host?.lowercased() else { return nil }
+    guard let raw = rawOrigin?.trimmingCharacters(in: .whitespaces), !raw.isEmpty,
+          !raw.contains(where: { $0.isNewline || ($0.asciiValue ?? 32) < 32 || $0.asciiValue == 127 }),
+          let u = URL(string: raw),
+          let scheme = u.scheme?.lowercased(), (scheme == "http" || scheme == "https"),
+          let host = u.host?.lowercased(), !host.isEmpty else { return nil }
+    let canonical = u.port != nil ? "\(scheme)://\(host):\(u.port!)" : "\(scheme)://\(host)"
     if host == "museswitcher.org"
       || host == "www.museswitcher.org"
       || host == "lucaisgrowing.github.io"
       || host == "localhost"
       || host == "127.0.0.1"
     {
-      return o
+      return canonical
     }
     let parts = host.split(separator: ".").compactMap { Int($0) }
-    if parts.count == 4 && parts.allSatisfy({ $0 >= 0 && $0 <= 255 }) {
+    if parts.count == 4 && parts.allSatisfy({ $0 >= 0 && $0 <= 255 }) && parts.map(String.init).joined(separator: ".") == host {
       let (a, b) = (parts[0], parts[1])
       if a == 10 || a == 127 || (a == 192 && b == 168) || (a == 172 && (16...31).contains(b)) || (a == 100 && (64...127).contains(b)) {
-        return o
+        return canonical
       }
     }
     return nil
@@ -747,16 +772,18 @@ final class RelayService: @unchecked Sendable {
       ]
     }
 
-    // Step 3: Real WebSocket handshake + ping/pong
+    // Step 3: Real WebSocket handshake + ping/pong (authenticate via Authorization header, never URL query)
     let diagRoom = "diag\(generateRandomHex(6))"
     let diagToken = generateRandomHex(16)
-    guard let wsUrl = URL(string: "\(norm.wsBase)/ws?room=\(diagRoom)&role=host&token=\(diagToken)") else {
+    guard let wsUrl = URL(string: "\(norm.wsBase)/ws?room=\(diagRoom)&role=host") else {
       steps.append(["id": "ws", "label": "实时加密通道握手 (WebSocket)", "ok": false, "detail": "WebSocket 地址无效"])
       return ["ok": false, "normalizedUrl": norm.wsBase, "summary": "WebSocket 通道不可用", "hint": "请检查地址格式", "steps": steps]
     }
 
     let wsStart = Date()
-    let wsTask = session.webSocketTask(with: wsUrl)
+    var wsReq = URLRequest(url: wsUrl)
+    wsReq.setValue("Bearer \(diagToken)", forHTTPHeaderField: "Authorization")
+    let wsTask = session.webSocketTask(with: wsReq)
     wsTask.resume()
     defer { wsTask.cancel(with: .normalClosure, reason: nil) }
 
@@ -869,7 +896,7 @@ final class RelayService: @unchecked Sendable {
       }
       return config.token
     }()
-    guard let url = URL(string: "\(wsBase)/ws?room=\(config.roomId)&role=host&token=\(hostToken)") else {
+    guard let url = URL(string: "\(wsBase)/ws?room=\(config.roomId)&role=host") else {
       state.error = "公网中继地址格式无效"
       return
     }
@@ -892,7 +919,9 @@ final class RelayService: @unchecked Sendable {
     sessionCfg.waitsForConnectivity = false
     let session = URLSession(configuration: sessionCfg)
     self.wsSession = session
-    let task = session.webSocketTask(with: url)
+    var wsReq = URLRequest(url: url)
+    wsReq.setValue("Bearer \(hostToken)", forHTTPHeaderField: "Authorization")
+    let task = session.webSocketTask(with: wsReq)
     self.wsTask = task
     task.resume()
 
@@ -1024,14 +1053,32 @@ final class RelayService: @unchecked Sendable {
       let method = req["method"] as? String
     else { return }
 
+    let now = nowMs()
+    if let dir = req["dir"] as? String, dir != "c2h" { return }
+    if let rRoom = req["roomId"] as? String, !rRoom.isEmpty, rRoom != config.roomId { return }
+    if let tsNum = req["ts"] as? NSNumber {
+      let skew = abs(now - tsNum.int64Value)
+      if skew > 90_000 { return }
+    } else {
+      return
+    }
+    let replayKey = "\(reqId):\(ivB64)"
+    seenE2eeReplayKeys = seenE2eeReplayKeys.filter { now - $0.value <= 120_000 }
+    if seenE2eeReplayKeys.count > 2048 {
+      seenE2eeReplayKeys.removeAll(keepingCapacity: true)
+    }
+    if seenE2eeReplayKeys[replayKey] != nil { return }
+    seenE2eeReplayKeys[replayKey] = now
+
     let params = (req["params"] as? [String: Any]) ?? [:]
-    state.lastClientAtMs = nowMs()
+    state.lastClientAtMs = now
     publishStateLocked()
 
     let handler = self.rpcHandler
+    let roomIdForResp = self.config.roomId
     Task { @MainActor in
       let res = await handler(method, params)
-      var respObj: [String: Any] = ["id": reqId, "ok": res.ok]
+      var respObj: [String: Any] = ["id": reqId, "ok": res.ok, "dir": "h2c", "roomId": roomIdForResp]
       if let d = res.data { respObj["data"] = d }
       if let e = res.error { respObj["error"] = e }
       guard

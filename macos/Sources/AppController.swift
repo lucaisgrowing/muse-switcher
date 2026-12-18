@@ -1,8 +1,23 @@
 import AppKit
+import CryptoKit
 import Foundation
 import UniformTypeIdentifiers
 import UserNotifications
 import WebKit
+
+private func deterministicDataStoreUUID(for accountId: String) -> UUID {
+  if let u = UUID(uuidString: accountId) { return u }
+  let digest = Array(SHA256.hash(data: Data("muse-account:\(accountId)".utf8)))
+  var b = Array(digest.prefix(16))
+  b[6] = (b[6] & 0x0f) | 0x50
+  b[8] = (b[8] & 0x3f) | 0x80
+  return UUID(uuid: (b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]))
+}
+
+private func isSafeExternalHttpUrl(_ url: URL) -> Bool {
+  guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return false }
+  return !(url.host ?? "").isEmpty
+}
 
 private let SIDEBAR_WIDTH: CGFloat = 284
 private let TOP_BAR_HEIGHT: CGFloat = 44
@@ -51,7 +66,7 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
   init(accountId: String, account: MuseAccountRecord, frame: NSRect, controller: AppController) {
     self.accountId = accountId
     self.controller = controller
-    let uuid = UUID(uuidString: accountId) ?? UUID()
+    let uuid = deterministicDataStoreUUID(for: accountId)
     let store = WKWebsiteDataStore(forIdentifier: uuid)
     if let proxyUrl = account.proxyUrl, let proxyCfg = makeProxyConfiguration(from: proxyUrl) {
       store.proxyConfigurations = [proxyCfg]
@@ -193,10 +208,15 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
       || host == "muse.ai" || host.hasSuffix(".muse.ai")
       || host == "meta.com" || host.hasSuffix(".meta.com")
       || host == "facebook.com" || host.hasSuffix(".facebook.com")
-      || host.contains("google.com") || host.contains("apple.com")
+      || host == "google.com" || host.hasSuffix(".google.com")
+      || host == "accounts.google.com"
+      || host == "apple.com" || host.hasSuffix(".apple.com")
+      || host == "appleid.apple.com"
 
     if !isMuseOrAuth, let externalUrl = url {
-      NSWorkspace.shared.open(externalUrl)
+      if isSafeExternalHttpUrl(externalUrl) {
+        NSWorkspace.shared.open(externalUrl)
+      }
       return nil
     }
 
@@ -353,10 +373,15 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
       ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads", isDirectory: true)
     try? FileManager.default.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
 
-    let raw = suggestedFilename.trimmingCharacters(in: .whitespacesAndNewlines)
-    let safeName = (raw.isEmpty ? "muse-file-\(nowMs())" : raw)
+    let raw = URL(fileURLWithPath: suggestedFilename.trimmingCharacters(in: .whitespacesAndNewlines)).lastPathComponent
+    var cleaned = raw
       .replacingOccurrences(of: "/", with: "_")
+      .replacingOccurrences(of: "\\", with: "_")
       .replacingOccurrences(of: ":", with: "_")
+      .replacingOccurrences(of: "\0", with: "")
+    while cleaned.hasPrefix(".") { cleaned.removeFirst() }
+    cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+    let safeName = (cleaned.isEmpty || cleaned == "." || cleaned == "..") ? "muse-file-\(nowMs())" : cleaned
 
     var candidate = downloadsDir.appendingPathComponent(safeName)
     if !FileManager.default.fileExists(atPath: candidate.path) {
@@ -369,6 +394,10 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
       let nextName = ext.isEmpty ? "\(base) (\(n))" : "\(base) (\(n)).\(ext)"
       candidate = downloadsDir.appendingPathComponent(nextName)
       n += 1
+    }
+    if FileManager.default.fileExists(atPath: candidate.path) {
+      let tsName = ext.isEmpty ? "\(base)-\(nowMs())" : "\(base)-\(nowMs()).\(ext)"
+      candidate = downloadsDir.appendingPathComponent(tsName)
     }
     return candidate
   }
@@ -419,7 +448,7 @@ private final class MobileMirrorView: NSObject, WKNavigationDelegate {
 
   init(accountId: String, account: MuseAccountRecord, frame: NSRect) {
     self.accountId = accountId
-    let uuid = UUID(uuidString: accountId) ?? UUID()
+    let uuid = deterministicDataStoreUUID(for: accountId)
     let store = WKWebsiteDataStore(forIdentifier: uuid)
     if let proxyUrl = account.proxyUrl, let proxyCfg = makeProxyConfiguration(from: proxyUrl) {
       store.proxyConfigurations = [proxyCfg]
@@ -972,8 +1001,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     liveDownloads.removeValue(forKey: id)
     if liveDownloads.isEmpty {
       downloadProgressTimer?.invalidate()
-    relayService?.stop()
-    museCodeProxy.stop()
       downloadProgressTimer = nil
     }
     let finalSize = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
@@ -993,8 +1020,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     liveDownloads.removeValue(forKey: id)
     if liveDownloads.isEmpty {
       downloadProgressTimer?.invalidate()
-    relayService?.stop()
-    museCodeProxy.stop()
       downloadProgressTimer = nil
     }
     if let idx = downloadItems.firstIndex(where: { $0.id == id }) {
@@ -1592,10 +1617,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   }
 
   private func writeCookies(_ cookies: [CookieSpec], toAccountId accountId: String) async -> Int {
-    let uuid = UUID(uuidString: accountId) ?? UUID()
+    let uuid = deterministicDataStoreUUID(for: accountId)
     let dataStore = warmPool[accountId]?.dataStore ?? WKWebsiteDataStore(forIdentifier: uuid)
     var count = 0
-    for spec in cookies {
+    for spec in cookies where isMuseAllowedCookieDomain(spec.domain) {
       if let hc = makeHTTPCookie(from: spec) {
         await dataStore.httpCookieStore.setCookie(hc)
         count += 1
@@ -1605,7 +1630,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   }
 
   private func readCookies(fromAccountId accountId: String) async -> [CookieSpec] {
-    let uuid = UUID(uuidString: accountId) ?? UUID()
+    let uuid = deterministicDataStoreUUID(for: accountId)
     let dataStore = warmPool[accountId]?.dataStore ?? WKWebsiteDataStore(forIdentifier: uuid)
     let all = await dataStore.httpCookieStore.allCookies()
     return all.filter { isMuseAllowedCookieDomain($0.domain) }.map(cookieSpec(from:))
@@ -2158,9 +2183,41 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     return snap
   }
 
+  // MARK: - Shell WebView Navigation & Bridge Origin Guard
+
+  private func isBundledUiUrl(_ url: URL?) -> Bool {
+    guard let url, url.isFileURL,
+          let uiDir = Bundle.main.resourceURL?.appendingPathComponent("ui", isDirectory: true).standardizedFileURL.resolvingSymlinksInPath() else {
+      return false
+    }
+    let targetPath = url.standardizedFileURL.resolvingSymlinksInPath().path
+    let basePath = uiDir.path.hasSuffix("/") ? uiDir.path : uiDir.path + "/"
+    return targetPath.hasPrefix(basePath)
+  }
+
+  func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+    if webView === uiWebView {
+      if isBundledUiUrl(navigationAction.request.url) {
+        decisionHandler(.allow)
+      } else {
+        if let u = navigationAction.request.url, isSafeExternalHttpUrl(u) {
+          NSWorkspace.shared.open(u)
+        }
+        decisionHandler(.cancel)
+      }
+      return
+    }
+    decisionHandler(.allow)
+  }
+
   // MARK: - Bridge Router (WKScriptMessageHandlerWithReply)
 
   func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) async -> (Any?, String?) {
+    guard message.webView === uiWebView,
+          message.frameInfo.isMainFrame,
+          isBundledUiUrl(message.frameInfo.request.url) else {
+      return (nil, "拒绝非受信任来源的桥接调用")
+    }
     guard let body = message.body as? [String: Any],
           let method = body["method"] as? String else {
       return (nil, "无效的桥接请求")
@@ -2667,7 +2724,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       return try toJsonObj(persistAndEmit())
 
     case "openExternalUrl":
-      if let s = args.first as? String, let u = URL(string: s) { NSWorkspace.shared.open(u) }
+      if let s = args.first as? String, let u = URL(string: s), isSafeExternalHttpUrl(u) {
+        NSWorkspace.shared.open(u)
+      }
       return true
 
     case "revealDownload":
@@ -2692,8 +2751,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       }
       if liveDownloads.isEmpty {
         downloadProgressTimer?.invalidate()
-    relayService?.stop()
-    museCodeProxy.stop()
         downloadProgressTimer = nil
       }
       return try toJsonObj(makeSnapshot())
@@ -2836,7 +2893,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       return try toJsonObj(persistAndEmit())
 
     case "updateGroupChat":
-      guard let gid = args.first as? String, let idx = store.groupChats.firstIndex(where: { $0.id == gid }) else { throw AppError("群聊不存在") }
+      guard let gid = args.first as? String, args.count >= 3, let idx = store.groupChats.firstIndex(where: { $0.id == gid }) else { throw AppError("群聊不存在或参数缺失") }
       let name = ((args[1] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       let members = try decodeArg(args[2], as: [MemberKey].self)
       guard !name.isEmpty, !members.isEmpty else { throw AppError("名称与成员均不能为空") }
@@ -2861,7 +2918,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
     case "appendGroupSharedContext":
       guard let gid = args.first as? String, let idx = store.groupChats.firstIndex(where: { $0.id == gid }) else { throw AppError("群聊不存在") }
-      let snippet = ((args[1] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let snippet = ((args.count > 1 ? args[1] as? String : nil) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       guard !snippet.isEmpty else { throw AppError("沉淀内容不能为空") }
       let prev = store.groupChats[idx].sharedContext.trimmingCharacters(in: .whitespacesAndNewlines)
       store.groupChats[idx].sharedContext = String((prev.isEmpty ? snippet : "\(prev)\n\n\(snippet)").suffix(8000))
@@ -2876,8 +2933,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
     case "updateGroupWorkflow":
       guard let gid = args.first as? String, let idx = store.groupChats.firstIndex(where: { $0.id == gid }) else { throw AppError("群聊不存在") }
-      store.groupChats[idx].workflowMode = (args[1] as? String) ?? "parallel"
-      store.groupChats[idx].maxRelayHops = max(1, min(3, (args[2] as? Int) ?? 2))
+      store.groupChats[idx].workflowMode = (args.count > 1 ? args[1] as? String : nil) ?? "parallel"
+      store.groupChats[idx].maxRelayHops = max(1, min(3, (args.count > 2 ? args[2] as? Int : nil) ?? 2))
       return try toJsonObj(persistAndEmit())
 
     case "startGroupNewTopic":
@@ -2899,7 +2956,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       return try toJsonObj(try await sendGroupMessage(groupId: gid, content: content, targetMembers: targets, autoChannels: channels))
 
     case "retryGroupMessage":
-      guard let gid = args.first as? String, let mid = args[1] as? String else { throw AppError("缺少参数") }
+      guard let gid = args.first as? String, args.count > 1, let mid = args[1] as? String else { throw AppError("缺少参数") }
       return try toJsonObj(try await retryGroupMessage(groupId: gid, messageId: mid))
 
     // MARK: External Agents
@@ -3097,7 +3154,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
     case "toggleSkill":
       guard let id = args.first as? String, let idx = store.skills.firstIndex(where: { $0.id == id }) else { throw AppError("技能不存在") }
-      store.skills[idx].enabled = (args[1] as? Bool) ?? true
+      store.skills[idx].enabled = (args.count > 1 ? args[1] as? Bool : nil) ?? true
       await syncPluginsToAllViews()
       return try toJsonObj(persistAndEmit())
 
@@ -3160,7 +3217,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       return ["savedPath": NSNull()]
 
     case "attachSkillToGroup":
-      guard let sid = args.first as? String, let gid = args[1] as? String,
+      guard let sid = args.first as? String, args.count > 1, let gid = args[1] as? String,
             let sk = store.skills.first(where: { $0.id == sid }),
             let idx = store.groupChats.firstIndex(where: { $0.id == gid }) else { throw AppError("技能或群聊不存在") }
       if let sIdx = store.groupChats[idx].sharedSkills.firstIndex(where: { $0.name == sk.name }) {
@@ -3174,7 +3231,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
     case "togglePlugin":
       guard let pid = args.first as? String, let idx = store.plugins.firstIndex(where: { $0.id == pid }) else { throw AppError("插件不存在") }
-      let enabled = (args[1] as? Bool) ?? true
+      let enabled = (args.count > 1 ? args[1] as? Bool : nil) ?? true
       store.plugins[idx].enabled = enabled
       if pid == "builtin-auto-approve" { store.settings.autoApprove = enabled }
       if pid == "builtin-quota-keepalive" { restartSilentSyncTimer() }
@@ -3184,7 +3241,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
     case "updatePluginConfig":
       guard let pid = args.first as? String, let idx = store.plugins.firstIndex(where: { $0.id == pid }) else { throw AppError("插件不存在") }
-      if let cfgRaw = args[1] as? [String: Any] {
+      if args.count > 1, let cfgRaw = args[1] as? [String: Any] {
         for (k, v) in cfgRaw {
           if let b = v as? Bool { store.plugins[idx].config[k] = .bool(b) }
           else if let i = v as? Int { store.plugins[idx].config[k] = .int(i) }
@@ -3267,7 +3324,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       return try toJsonObj(persistAndEmit())
 
     case "runPluginWebhook":
-      guard let pid = args.first as? String, let wid = args[1] as? String,
+      guard let pid = args.first as? String, args.count > 1, let wid = args[1] as? String,
             let pl = store.plugins.first(where: { $0.id == pid && $0.enabled }),
             let action = pl.webhooks?.first(where: { $0.id == wid }) else { throw AppError("Webhook 动作不可用") }
       let input = (args.count > 2 ? args[2] as? String : nil) ?? ""
@@ -3378,7 +3435,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       panel.nameFieldStringValue = "muse-switcher-backup.musebackup"
       if panel.runModal() == .OK, let url = panel.url {
         let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted]
-        try enc.encode(env).write(to: url)
+        try enc.encode(env).write(to: url, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         notice = "已加密导出 \(env.summary.accountCount) 个账号"
         emitSnapshot()
         return ["savedPath": url.path, "accountCount": env.summary.accountCount, "cookieAccountCount": env.summary.cookieAccountCount]
@@ -3439,7 +3497,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
     case "pushWebDav":
       let cfg = try decodeArg(args.first, as: WebDavConfig.self)
-      let pass = (args[1] as? String) ?? ""
+      let pass = (args.count > 1 ? args[1] as? String : nil) ?? ""
       store.settings.webdav = cfg
       StorePersistence.saveAtomic(store, to: storeUrl)
       let res = try await pushEncryptedWebDav(cfg, payload: await buildBackupPayload(), passphrase: pass)
@@ -3449,7 +3507,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
     case "pullWebDav":
       let cfg = try decodeArg(args.first, as: WebDavConfig.self)
-      let pass = (args[1] as? String) ?? ""
+      let pass = (args.count > 1 ? args[1] as? String : nil) ?? ""
       store.settings.webdav = cfg
       StorePersistence.saveAtomic(store, to: storeUrl)
       let payload = try await pullEncryptedWebDav(cfg, passphrase: pass)

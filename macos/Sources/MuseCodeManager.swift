@@ -140,12 +140,13 @@ enum MuseCodeManager {
     let backupURL = backupFileURL()
     let dirURL = settingsURL.deletingLastPathComponent()
 
-    try fm.createDirectory(at: dirURL, withIntermediateDirectories: true)
+    try fm.createDirectory(at: dirURL, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
 
     var root: [String: Any] = [:]
     if fm.fileExists(atPath: settingsURL.path) {
       if !fm.fileExists(atPath: backupURL.path) {
         try? fm.copyItem(at: settingsURL, to: backupURL)
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backupURL.path)
       }
       if let data = try? Data(contentsOf: settingsURL),
          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
@@ -192,6 +193,7 @@ enum MuseCodeManager {
 
     let encoded = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
     try encoded.write(to: settingsURL, options: .atomic)
+    try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: settingsURL.path)
   }
 
   static func restoreBackup() throws {
@@ -202,8 +204,9 @@ enum MuseCodeManager {
       throw NSError(domain: "MuseCode", code: 2, userInfo: [NSLocalizedDescriptionKey: "未找到自动备份文件"])
     }
     let data = try Data(contentsOf: backupURL)
-    try fm.createDirectory(at: settingsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try fm.createDirectory(at: settingsURL.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     try data.write(to: settingsURL, options: .atomic)
+    try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: settingsURL.path)
   }
 
   static func openSettingsFile() -> (Bool, String) {
@@ -221,8 +224,12 @@ enum MuseCodeManager {
 
   static func testProvider(baseUrl: String, apiKey: String, authMode: String) async -> MuseCodeTestResult {
     let cleanBase = normalizeBaseUrl(baseUrl)
-    guard !cleanBase.isEmpty, let url = URL(string: "\(cleanBase)/models") else {
-      return MuseCodeTestResult(ok: false, latencyMs: 0, statusCode: nil, models: [], message: "Base URL 格式无效")
+    guard !cleanBase.isEmpty,
+          let url = URL(string: "\(cleanBase)/models"),
+          let scheme = url.scheme?.lowercased(),
+          scheme == "http" || scheme == "https",
+          let host = url.host, !host.isEmpty else {
+      return MuseCodeTestResult(ok: false, latencyMs: 0, statusCode: nil, models: [], message: "Base URL 仅支持有效的 http/https 地址")
     }
     var req = URLRequest(url: url)
     req.httpMethod = "GET"

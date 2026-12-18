@@ -63,8 +63,8 @@ pub fn detect_cli_path() -> Option<String> {
 pub fn mask_auth_value(auth: Option<String>) -> Option<String> {
   let a = auth?;
   let lower = a.to_lowercase();
-  if lower.starts_with("bearer ") && a.len() > 14 {
-    let suffix = &a[a.len() - 4..];
+  if lower.starts_with("bearer ") && a.chars().count() > 14 {
+    let suffix: String = a.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
     return Some(format!("Bearer ••••{}", suffix));
   }
   Some(a)
@@ -330,13 +330,17 @@ pub fn open_settings_file() -> Result<String, String> {
 
 pub async fn test_provider(base_url: &str, api_key: &str, auth_mode: &str) -> MuseCodeTestResult {
   let clean_base = normalize_base_url(base_url);
-  if clean_base.is_empty() || url::Url::parse(&clean_base).is_err() {
+  let valid_http = url::Url::parse(&clean_base)
+    .ok()
+    .map(|u| matches!(u.scheme(), "http" | "https") && u.host_str().map(|h| !h.is_empty()).unwrap_or(false))
+    .unwrap_or(false);
+  if clean_base.is_empty() || !valid_http {
     return MuseCodeTestResult {
       ok: false,
       latency_ms: 0,
       status_code: None,
       models: Vec::new(),
-      message: "Base URL 格式无效".to_string(),
+      message: "Base URL 仅支持有效的 http/https 地址".to_string(),
     };
   }
   let target = format!("{}/models", clean_base);
