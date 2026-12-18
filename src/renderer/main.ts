@@ -2065,8 +2065,8 @@ function renderMuseCodeStage(): string {
           <div class="mc-intro-what">
             <span class="pill" style="background:var(--panel-bg);border-color:var(--primary-soft-border);color:var(--primary)">${bi("功能说明", "What is this?")}</span>
             <p>${bi(
-              "<strong>核心作用：把 Muse（Muse Code）接入其他大模型来用。</strong>Muse Code 是 Meta 官方终端 AI 编程助手，默认只走 Meta 官方模型；在这里可以一键接入你自己的 <strong>Gemini / Claude（兼容网关）/ GPT / DeepSeek / OpenRouter 或本地 Magpie</strong>，点击即热切生效（Key 不落盘、免重启终端），还能一键同步到「群聊室」一起协作。",
-              "<strong>What it does: connect Muse (Muse Code) to other AI models.</strong> Muse Code defaults to Meta's built-in model — here you can plug in your own <strong>Gemini, Claude (via gateway), GPT, DeepSeek, OpenRouter, or local Magpie</strong>, hot-switch live with keys kept off disk, and sync any provider into Group Chat."
+              "<strong>让你的 Muse 接入任何第三方模型。</strong>Muse Code 默认只走 Meta 官方模型；在这里一键接入你自己的 <strong>Gemini / Claude / GPT / DeepSeek / OpenRouter 或本地网关</strong>，点击即热切生效（Key 不落盘、免重启终端），还能一键同步到「群聊室」协作。",
+              "<strong>Connect your Muse to any third-party model.</strong> Muse Code defaults to Meta's built-in model — plug in your own <strong>Gemini, Claude, GPT, DeepSeek, OpenRouter, or local gateway</strong> in one click, hot-switch live with keys kept off disk, and sync into Group Chat."
             )}</p>
           </div>
           <div class="mc-guide">
@@ -2103,7 +2103,7 @@ function renderMuseCodeStage(): string {
           <div class="canvas-header">
             <div>
               <h1>${ICO.terminal} Muse Code · ${bi("终端编程模型热切", "CLI Model Switcher")}</h1>
-              <p class="hint-text" style="margin:4px 0 0">${bi("为 Meta 官方终端 AI 编程工具（Muse Code CLI）一键切换第三方模型与本地网关，自动保留 MCP 配置，明文 Key 不落盘。", "Switch models and local gateways for Meta's terminal AI coding CLI (Muse Code) in one click while keeping MCP settings safe and API keys off disk.")}</p>
+              <p class="hint-text" style="margin:4px 0 0">${bi("让你的 Muse（Muse Code）一键接入任何第三方模型与本地网关，自动保留 MCP 配置，明文 Key 不落盘。", "Connect your Muse (Muse Code) to any third-party model or local gateway in one click while keeping MCP settings safe and API keys off disk.")}</p>
             </div>
             <div class="row" style="gap:8px;flex-shrink:0">
               <button class="btn sm" id="btn-mc-refresh">${ICO.refresh} ${bi("刷新", "Refresh")}</button>
