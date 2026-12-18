@@ -391,6 +391,64 @@ export interface RelayState {
   error: string | null;
 }
 
+export type RelayVaultStorageMode = "local_folder" | "webdav" | "google_drive";
+
+export interface RelayVaultPeerRule {
+  id: string;
+  readerAccountId: string;
+  sourceAccountId: string;
+  includeSoul: boolean;
+  includeSkills: boolean;
+  includeAgents: boolean;
+  includeTasks: boolean;
+}
+
+export interface RelayVaultAccountProfile {
+  accountId: string;
+  soulMd: string;
+  lastBackupAtMs: number | null;
+}
+
+export interface RelayVaultConfig {
+  enabled: boolean;
+  storageMode: RelayVaultStorageMode;
+  localFolderPath: string;
+  webdavSubdir: string;
+  googleDriveFolderName: string;
+  googleDriveAccessToken: string;
+  googleDriveFolderId: string;
+  dailyBackupEnabled: boolean;
+  dailyBackupHour: number;
+  lastDailyBackupDate: string;
+  autoRelayEnabled: boolean;
+  relayChainAccountIds: string[];
+  relayThresholdRemainingPct: number;
+  emergencyScanIntervalMins: number;
+  peerRules: RelayVaultPeerRule[];
+  accountProfiles: RelayVaultAccountProfile[];
+}
+
+export interface RelayVaultEmergencyTask {
+  id: string;
+  fileName: string;
+  sourceAccountId: string;
+  sourceAccountAlias: string;
+  targetAccountId: string | null;
+  title: string;
+  createdAtMs: number;
+  status: "pending" | "done";
+  preview: string;
+}
+
+export interface RelayVaultStatus {
+  lastBackupAtMs: number | null;
+  lastScanAtMs: number | null;
+  lastRelayAtMs: number | null;
+  lastMessage: string | null;
+  pendingEmergencyCount: number;
+  pendingTasks: RelayVaultEmergencyTask[];
+}
+
 export interface AppSettings {
   theme: ThemeMode;
   language?: LanguageMode;
@@ -406,6 +464,7 @@ export interface AppSettings {
   webdav: WebDavConfig;
   autoCheckUpdates?: boolean;
   relay?: RelayConfig;
+  relayVault?: RelayVaultConfig;
 }
 
 export type UpdateStatusKind =
@@ -530,4 +589,5 @@ export interface ManagerSnapshot {
   updateState?: UpdateState;
   downloads?: DownloadItemRecord[];
   relayState?: RelayState;
+  relayVaultStatus?: RelayVaultStatus;
 }

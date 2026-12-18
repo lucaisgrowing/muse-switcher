@@ -7,6 +7,7 @@ mod muse_code_proxy;
 mod muse_scripts;
 mod proxy_relay;
 mod relay;
+mod relay_vault;
 mod updater;
 mod usage;
 

@@ -15,6 +15,8 @@ import type {
   MuseCodeStatus,
   MuseCodeTestResult,
   ProxyTestResult,
+  RelayVaultConfig,
+  RelayVaultStatus,
   ScheduledTaskItem,
   SkillScope,
   SyncImportSummary,
@@ -233,6 +235,41 @@ export interface MuseDesktopApi {
     steps: Array<{ id: string; label: string; ok: boolean; detail: string; ms?: number }>;
   }>;
   resetRelaySecrets: () => Promise<ManagerSnapshot>;
+
+  saveRelayVaultConfig: (config: RelayVaultConfig) => Promise<ManagerSnapshot>;
+  pickRelayVaultFolder: () => Promise<{ path: string | null }>;
+  backupRelayVaultNow: (accountId?: string | null) => Promise<{
+    snapshot: ManagerSnapshot;
+    backedUpCount: number;
+    targetLabel: string;
+    message: string;
+  }>;
+  readPeerVaultAndInject: (
+    ruleId: string,
+    autoSubmit?: boolean
+  ) => Promise<{
+    snapshot: ManagerSnapshot;
+    injected: boolean;
+    message: string;
+  }>;
+  triggerEmergencyRelay: (
+    sourceAccountId: string,
+    targetAccountId?: string | null,
+    reason?: string
+  ) => Promise<{
+    snapshot: ManagerSnapshot;
+    dispatched: boolean;
+    targetAlias: string | null;
+    fileName: string | null;
+    message: string;
+  }>;
+  scanEmergencyHandoffNow: (autoDispatch?: boolean) => Promise<{
+    snapshot: ManagerSnapshot;
+    pendingCount: number;
+    dispatchedCount: number;
+    status: RelayVaultStatus;
+    message: string;
+  }>;
 }
 
 declare global {
@@ -380,5 +417,15 @@ export function createNativeMuseApi(): MuseDesktopApi {
     updateRelayConfig: (patch) => invoke("updateRelayConfig", patch),
     testRelayEndpoint: (relayUrl) => invoke("testRelayEndpoint", relayUrl),
     resetRelaySecrets: () => invoke("resetRelaySecrets"),
+
+    saveRelayVaultConfig: (config) => invoke("saveRelayVaultConfig", config),
+    pickRelayVaultFolder: () => invoke("pickRelayVaultFolder"),
+    backupRelayVaultNow: (accountId) => invoke("backupRelayVaultNow", accountId ?? ""),
+    readPeerVaultAndInject: (ruleId, autoSubmit) =>
+      invoke("readPeerVaultAndInject", ruleId, Boolean(autoSubmit)),
+    triggerEmergencyRelay: (sourceAccountId, targetAccountId, reason) =>
+      invoke("triggerEmergencyRelay", sourceAccountId, targetAccountId ?? "", reason ?? "manual"),
+    scanEmergencyHandoffNow: (autoDispatch) =>
+      invoke("scanEmergencyHandoffNow", autoDispatch !== false),
   };
 }
