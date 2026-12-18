@@ -6471,7 +6471,9 @@ function bindEvents(): void {
       render();
       return true;
     });
-    if (!res) {
+    // Only discard on failure if this was a discrete structural mutation (e.g. chain/rule click),
+    // preserving unsaved text edits (soul.md / paths / tokens) so the user can fix and retry.
+    if (!res && cfgToSave) {
       relayVaultDraftDirty = false;
       relayVaultDraft = null;
       render();

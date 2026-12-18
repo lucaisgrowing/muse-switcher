@@ -95,7 +95,7 @@ enum RelayVaultService {
       .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
       .filter { seg in
         !seg.isEmpty && seg != "." && seg != ".." &&
-        seg.range(of: "^[a-zA-Z0-9._\\-\\u{4e00}-\\u{9fff}]+$", options: .regularExpression) != nil
+        seg.range(of: "^[a-zA-Z0-9._\\- \\u{4e00}-\\u{9fff}]+$", options: .regularExpression) != nil
       }
     let joined = segments.prefix(3).joined(separator: "/")
     return joined.isEmpty ? "Muse-Relay-Vault" : joined
@@ -466,8 +466,20 @@ enum RelayVaultService {
       }
       if !isLast {
         if createParents {
-          if !FileManager.default.fileExists(atPath: cur.path) {
-            try FileManager.default.createDirectory(at: cur, withIntermediateDirectories: false)
+          var isDir: ObjCBool = false
+          if FileManager.default.fileExists(atPath: cur.path, isDirectory: &isDir) {
+            guard isDir.boolValue else {
+              throw AppError("共享库路径中存在同名文件冲突：\(comp)")
+            }
+          } else {
+            do {
+              try FileManager.default.createDirectory(at: cur, withIntermediateDirectories: false)
+            } catch let err as NSError where err.code == NSFileWriteFileExistsError {
+              var recheckDir: ObjCBool = false
+              guard FileManager.default.fileExists(atPath: cur.path, isDirectory: &recheckDir), recheckDir.boolValue else {
+                throw AppError("共享库路径中存在同名文件冲突：\(comp)")
+              }
+            }
           }
         } else if !FileManager.default.fileExists(atPath: cur.path) {
           return cur
@@ -645,7 +657,7 @@ enum RelayVaultService {
   private static func webDavEnsureDirs(base: URL, segments: [String], webdav: WebDavConfig, session: URLSession) async {
     var cur = base
     for seg in segments {
-      cur = cur.appendingPathComponent(seg)
+      cur = cur.appendingPathComponent(seg, isDirectory: true)
       var req = URLRequest(url: cur)
       req.httpMethod = "MKCOL"
       if let auth = webDavAuthHeader(webdav) { req.setValue(auth, forHTTPHeaderField: "Authorization") }
@@ -685,7 +697,8 @@ enum RelayVaultService {
   }
 
   private static func webDavListPendingFiles(pendingDir: URL, webdav: WebDavConfig, session: URLSession) async throws -> [String] {
-    var req = URLRequest(url: pendingDir)
+    let dirUrl = pendingDir.absoluteString.hasSuffix("/") ? pendingDir : URL(string: pendingDir.absoluteString + "/") ?? pendingDir
+    var req = URLRequest(url: dirUrl)
     req.httpMethod = "PROPFIND"
     req.setValue("1", forHTTPHeaderField: "Depth")
     req.setValue("application/xml; charset=utf-8", forHTTPHeaderField: "Content-Type")
@@ -1137,8 +1150,7 @@ enum RelayVaultService {
       var del = URLRequest(url: pendUrl)
       del.httpMethod = "DELETE"
       if let auth = webDavAuthHeader(webdav) { del.setValue(auth, forHTTPHeaderField: "Authorization") }
-      let (_, delResp) = try await session.data(for: del)
-      let delCode = (delResp as? HTTPURLResponse)?.statusCode ?? 0
+      let (_, delCode) = try await fetchBoundedData(for: del, session: session, maxBytes: maxFileBytes, secrets: webDavSecrets(webdav))
       guard (200...299).contains(delCode) || delCode == 404 else {
         throw AppError("WebDAV 清理 pending 任务失败（HTTP \(delCode)）")
       }

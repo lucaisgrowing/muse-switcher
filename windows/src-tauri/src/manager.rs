@@ -2229,6 +2229,11 @@ impl AppManager {
               prof.last_backup_at_ms = Some(old_ts.max(cur));
             }
           }
+          if prev_key != next_key
+            || prev.relay_threshold_remaining_pct != cfg.relay_threshold_remaining_pct
+          {
+            st.relay_vault_latched_accounts.clear();
+          }
           let enabled = cfg.enabled;
           st.store.settings.relay_vault = cfg;
           st.notice = Some(if enabled {
@@ -6718,7 +6723,13 @@ impl AppManager {
     }
     let rem = relay_vault::remaining_quota_percent(&acc).unwrap_or(0);
     let reason = format!("自动限额监测：剩余额度 {rem}% ≤ 阈值 {threshold}%");
-    let _ = self.run_emergency_handoff(app, &acc.id, None, &reason).await;
+    if self
+      .run_emergency_handoff(app, &acc.id, None, &reason)
+      .await
+      .is_err()
+    {
+      self.inner.lock().await.relay_vault_latched_accounts.remove(&acc.id);
+    }
     let _ = self.persist_and_emit(app).await;
   }
 

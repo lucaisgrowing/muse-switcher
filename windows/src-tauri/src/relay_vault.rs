@@ -696,8 +696,13 @@ fn ensure_local_child(root: &Path, components: &[&str], create_parents: bool) ->
     let is_last = idx + 1 == components.len();
     if !is_last {
       if create_parents {
-        if !cur.exists() {
-          fs::create_dir(&cur).map_err(|e| format!("创建子目录失败：{e}"))?;
+        if let err = fs::create_dir(&cur).err() {
+          if err.kind() != std::io::ErrorKind::AlreadyExists {
+            return Err(format!("创建子目录失败：{err}"));
+          }
+        }
+        if !cur.is_dir() {
+          return Err(format!("共享库路径中存在同名文件冲突：{comp}"));
         }
       } else if !cur.exists() {
         return Ok(cur);
@@ -881,6 +886,18 @@ fn join_url_segments(base: &Url, extra: &[&str]) -> Result<Url, String> {
   Ok(out)
 }
 
+fn join_url_dir(base: &Url, extra: &[&str]) -> Result<Url, String> {
+  let mut out = join_url_segments(base, extra)?;
+  {
+    let mut segs = out
+      .path_segments_mut()
+      .map_err(|_| "构造 WebDAV 目录 URL 失败".to_string())?;
+    segs.pop_if_empty();
+    segs.push("");
+  }
+  Ok(out)
+}
+
 fn webdav_auth_header(webdav: &WebDavConfig) -> Option<String> {
   if webdav.username.is_empty() && webdav.password.is_empty() {
     return None;
@@ -898,7 +915,7 @@ async fn webdav_ensure_dirs(
   let mkcol = Method::from_bytes(b"MKCOL").unwrap();
   let mut cur = base.clone();
   for seg in segments {
-    if let Ok(next) = join_url_segments(&cur, &[seg.as_str()]) {
+    if let Ok(next) = join_url_dir(&cur, &[seg.as_str()]) {
       cur = next;
       let mut req = client.request(mkcol.clone(), cur.clone());
       if let Some(auth) = webdav_auth_header(webdav) {
@@ -1025,8 +1042,9 @@ async fn webdav_list_pending(
   let secrets_owned = webdav_secret_list(webdav);
   let secrets: Vec<&str> = secrets_owned.iter().map(String::as_str).collect();
   let propfind = Method::from_bytes(b"PROPFIND").unwrap();
+  let pending_dir_slash = join_url_dir(pending_dir, &[])?;
   let mut req = client
-    .request(propfind, pending_dir.clone())
+    .request(propfind, pending_dir_slash)
     .header("Depth", "1")
     .header("Content-Type", "application/xml; charset=utf-8")
     .body(r#"<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:displayname/></d:prop></d:propfind>"#);

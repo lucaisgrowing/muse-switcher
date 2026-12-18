@@ -2834,16 +2834,22 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let prevTargetKey = relayVaultStorageKey(prev)
       let nextTargetKey = relayVaultStorageKey(decoded)
       decoded.lastDailyBackupDate = (prevTargetKey == nextTargetKey) ? prev.lastDailyBackupDate : ""
-      let prevBackupMap = Dictionary(uniqueKeysWithValues: prev.accountProfiles.compactMap { p -> (String, Int64)? in
-        guard let ts = p.lastBackupAtMs else { return nil }
-        return (p.accountId, ts)
-      })
+      let prevBackupMap = Dictionary(
+        prev.accountProfiles.compactMap { p -> (String, Int64)? in
+          guard let ts = p.lastBackupAtMs else { return nil }
+          return (p.accountId, ts)
+        },
+        uniquingKeysWith: { max($0, $1) }
+      )
       for i in decoded.accountProfiles.indices {
         let aid = decoded.accountProfiles[i].accountId
         if let prevTs = prevBackupMap[aid] {
           let curTs = decoded.accountProfiles[i].lastBackupAtMs ?? 0
           decoded.accountProfiles[i].lastBackupAtMs = max(prevTs, curTs)
         }
+      }
+      if prevTargetKey != nextTargetKey || prev.relayThresholdRemainingPct != decoded.relayThresholdRemainingPct {
+        relayVaultLatchedAccounts.removeAll()
       }
       store.settings.relayVault = decoded
       notice = decoded.enabled ? "已保存共享记忆库与自动接力配置" : "已保存共享记忆库配置（当前未启用自动任务）"
@@ -5999,11 +6005,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     relayVaultInFlight = true
     defer { relayVaultInFlight = false }
     let rem = RelayVaultService.remainingQuotaPercent(acc) ?? 0
-    _ = try? await runEmergencyHandoff(
-      sourceAccountId: acc.id,
-      explicitTargetId: nil,
-      reason: "自动限额监测：剩余额度 \(rem)% ≤ 阈值 \(cfg.relayThresholdRemainingPct)%"
-    )
+    do {
+      _ = try await runEmergencyHandoff(
+        sourceAccountId: acc.id,
+        explicitTargetId: nil,
+        reason: "自动限额监测：剩余额度 \(rem)% ≤ 阈值 \(cfg.relayThresholdRemainingPct)%"
+      )
+    } catch {
+      relayVaultLatchedAccounts.remove(acc.id)
+    }
     _ = persistAndEmit()
   }
 
