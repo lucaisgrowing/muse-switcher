@@ -54,6 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -182,27 +183,34 @@ fun MainScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(52.dp)
+                                .height(54.dp)
                                 .padding(horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             IconButton(
                                 onClick = onOpenDrawer,
-                                modifier = Modifier.size(38.dp),
+                                modifier = Modifier.size(36.dp),
                             ) {
                                 Icon(Icons.Default.Menu, contentDescription = "账号列表")
                             }
 
-                            Image(
-                                painter = painterResource(id = R.mipmap.ic_launcher_foreground),
-                                contentDescription = "Muse Switcher",
+                            Box(
                                 modifier = Modifier
                                     .size(30.dp)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(MaterialTheme.colorScheme.surface)
                                     .border(0.5.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(8.dp))
                                     .clickable { onOpenDrawer() },
-                            )
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Image(
+                                    painter = painterResource(id = R.mipmap.ic_launcher_foreground),
+                                    contentDescription = "Muse Switcher",
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer(scaleX = 1.55f, scaleY = 1.55f),
+                                )
+                            }
                             Spacer(Modifier.width(7.dp))
 
                             Column(
@@ -210,27 +218,28 @@ fun MainScreen(
                                     .weight(1f)
                                     .clickable { onOpenDrawer() },
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Text(
-                                        text = "Muse Switcher",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                    )
-                                    if (activeAccount != null) {
+                                Text(
+                                    text = "Muse Switcher",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (activeAccount != null) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
                                         Row(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(99.dp))
                                                 .background(MaterialTheme.colorScheme.primaryContainer)
-                                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                                                .padding(horizontal = 6.dp, vertical = 1.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             Box(
                                                 modifier = Modifier
-                                                    .size(6.dp)
+                                                    .size(5.5.dp)
                                                     .clip(CircleShape)
                                                     .background(statusDotColor(activeAccount))
                                             )
@@ -244,18 +253,16 @@ fun MainScreen(
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                         }
-                                    }
-                                }
-                                if (activeAccount != null) {
-                                    val sub = buildAccountSubtitle(activeAccount)
-                                    if (sub.isNotEmpty()) {
-                                        Text(
-                                            text = sub,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                                        val sub = buildAccountSubtitle(activeAccount)
+                                        if (sub.isNotEmpty()) {
+                                            Text(
+                                                text = sub,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -551,7 +558,7 @@ private fun statusDotColor(acc: AccountRecord): Color = when {
     acc.authState == "logged_out" -> AtelierDanger
     acc.botState == "needs_auth" -> AtelierWarn
     acc.botState == "working" -> AtelierPrimaryLight
-    acc.authState == "ok" -> AtelierOnline
+    acc.authState == "ok" || acc.authState == "authenticated" -> AtelierOnline
     else -> Color(0xFF94A3B8)
 }
 

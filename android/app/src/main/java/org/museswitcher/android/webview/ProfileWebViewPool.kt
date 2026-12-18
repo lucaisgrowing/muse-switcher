@@ -6,6 +6,7 @@ import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.os.Message
 import android.view.View
@@ -16,6 +17,7 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
@@ -35,6 +37,7 @@ import org.museswitcher.android.data.QuotaInfo
  */
 class ProfileWebViewPool(
     private val context: Context,
+    private val getLatestAccount: (String) -> AccountRecord? = { null },
     private val onFileChooserRequest: (
         callback: ValueCallback<Array<Uri>>,
         params: WebChromeClient.FileChooserParams,
@@ -59,6 +62,8 @@ class ProfileWebViewPool(
 
     // Fallback cookie vault when system WebView < 119 lacks native MULTI_PROFILE
     private val fallbackCookiesByAccount = HashMap<String, List<CookieSpec>>()
+    private val activePopupDialogs = LinkedHashSet<Dialog>()
+    private var switchGeneration = 0L
 
     private val hostContainer = FrameLayout(context).apply {
         layoutParams = FrameLayout.LayoutParams(
@@ -93,23 +98,34 @@ class ProfileWebViewPool(
     fun showAccount(account: AccountRecord) {
         val prevId = activeAccountId
         if (!isMultiProfileSupported && prevId != null && prevId != account.id) {
-            // Snapshot previous account's cookies and swap global CookieManager for legacy WebViews (< 119)
+            // Snapshot previous account's cookies and swap global CookieManager asynchronously
+            // INSIDE removeAllCookies callback so cookies & WebStorage never race/leak across accounts.
             val prevStub = AccountRecord(id = prevId, alias = "")
             fallbackCookiesByAccount[prevId] = exportCookiesFromProfile(prevStub)
-            val cm = CookieManager.getInstance()
-            cm.removeAllCookies(null)
-            cm.flush()
-            val saved = fallbackCookiesByAccount[account.id].orEmpty()
-            for (c in saved) {
-                val (url, header) = CookieParser.toSetCookiePair(c) ?: continue
-                cm.setCookie(url, header)
-            }
-            cm.flush()
             destroyWebView(prevId)
             destroyWebView(account.id)
+            activeAccountId = account.id
+            val gen = ++switchGeneration
+            val cm = CookieManager.getInstance()
+            WebStorage.getInstance().deleteAllData()
+            cm.removeAllCookies {
+                if (gen != switchGeneration || activeAccountId != account.id) return@removeAllCookies
+                val saved = fallbackCookiesByAccount[account.id].orEmpty()
+                for (c in saved) {
+                    val (url, header) = CookieParser.toSetCookiePair(c) ?: continue
+                    cm.setCookie(url, header)
+                }
+                cm.flush()
+                mountAndShowAccountView(account)
+            }
+            return
         }
 
         activeAccountId = account.id
+        mountAndShowAccountView(account)
+    }
+
+    private fun mountAndShowAccountView(account: AccountRecord) {
         val target = warmViews[account.id] ?: createWebViewForAccount(account).also { wv ->
             warmViews[account.id] = wv
             hostContainer.addView(
@@ -182,11 +198,17 @@ class ProfileWebViewPool(
         }
         val cm = cookieManagerFor(account)
         val dedup = LinkedHashMap<String, CookieSpec>()
+        val seenMetaNames = HashSet<String>()
         for (url in CookieParser.EXPORT_URLS) {
             val host = Uri.parse(url).host ?: continue
             val domain = if (host.startsWith("www.")) ".${host.removePrefix("www.")}" else ".$host"
             val header = cm.getCookie(url) ?: continue
             for (spec in CookieParser.fromCookieHeaderForDomain(header, domain)) {
+                if (domain == ".meta.com") {
+                    seenMetaNames.add(spec.name)
+                } else if (domain == ".auth.meta.com" && seenMetaNames.contains(spec.name)) {
+                    continue
+                }
                 dedup["${spec.domain}|${spec.name}"] = spec
             }
         }
@@ -194,28 +216,58 @@ class ProfileWebViewPool(
     }
 
     fun clearAccountSession(account: AccountRecord) {
+        if (!isMultiProfileSupported) {
+            fallbackCookiesByAccount.remove(account.id)
+            destroyWebView(account.id)
+            if (activeAccountId == account.id) {
+                val cm = CookieManager.getInstance()
+                WebStorage.getInstance().deleteAllData()
+                cm.removeAllCookies {
+                    cm.flush()
+                    if (activeAccountId == account.id) {
+                        mountAndShowAccountView(account)
+                    }
+                }
+            }
+            return
+        }
         val cm = cookieManagerFor(account)
-        cm.removeAllCookies(null)
-        cm.flush()
-        destroyWebView(account.id)
-        if (activeAccountId == account.id) {
-            showAccount(account)
+        cm.removeAllCookies {
+            cm.flush()
+            destroyWebView(account.id)
+            if (activeAccountId == account.id) {
+                mountAndShowAccountView(account)
+            }
         }
     }
 
     fun deleteAccountProfile(account: AccountRecord) {
         destroyWebView(account.id)
-        if (activeAccountId == account.id) activeAccountId = null
+        val wasActive = activeAccountId == account.id
+        if (wasActive) activeAccountId = null
+        fallbackCookiesByAccount.remove(account.id)
         if (isMultiProfileSupported) {
             try {
                 ProfileStore.getInstance().deleteProfile(account.profileName())
             } catch (_: Exception) {
                 // Profile may not exist yet on disk
             }
+        } else if (wasActive) {
+            val cm = CookieManager.getInstance()
+            WebStorage.getInstance().deleteAllData()
+            cm.removeAllCookies(null)
+            cm.flush()
         }
     }
 
     fun destroyAll() {
+        for (dlg in activePopupDialogs.toList()) {
+            try {
+                dlg.dismiss()
+            } catch (_: Exception) {
+            }
+        }
+        activePopupDialogs.clear()
         val ids = warmViews.keys.toList()
         for (id in ids) destroyWebView(id)
         activeAccountId = null
@@ -243,16 +295,13 @@ class ProfileWebViewPool(
         cm.setAcceptCookie(true)
         cm.setAcceptThirdPartyCookies(wv, true)
 
-        wv.addJavascriptInterface(
-            MuseJsBridge(
-                accountId = account.id,
-                webView = wv,
-                onStatusUpdate = onStatusUpdate,
-                onQuotaUpdate = onQuotaUpdate,
-                onAutoApproved = onAutoApproved,
-            ),
-            "MuseAndroid",
-        )
+        MuseJsBridge(
+            accountId = account.id,
+            webView = wv,
+            onStatusUpdate = onStatusUpdate,
+            onQuotaUpdate = onQuotaUpdate,
+            onAutoApproved = onAutoApproved,
+        ).attachTo(wv)
 
         wv.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
@@ -261,13 +310,16 @@ class ProfileWebViewPool(
                 if (scheme == "http" || scheme == "https") {
                     return false
                 }
-                // Let external schemes (mailto:, tg:, etc.) open safely via Android chooser if present
-                return try {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    true
-                } catch (_: Exception) {
-                    true
+                // Only allow explicit user-gesture mailto: links; block arbitrary intent:// / tel: / custom schemes
+                if (request.hasGesture() && scheme == "mailto") {
+                    return try {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        true
+                    } catch (_: Exception) {
+                        true
+                    }
                 }
+                return true
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -276,7 +328,8 @@ class ProfileWebViewPool(
                 if (url != null && url.startsWith("https://")) {
                     val host = Uri.parse(url).host?.lowercase() ?: ""
                     if (host == "muse.ai" || host.endsWith(".muse.ai")) {
-                        injectTimezoneAndBridge(target, account)
+                        val fresh = getLatestAccount(account.id) ?: account
+                        injectTimezoneAndBridge(target, fresh)
                     }
                 }
             }
@@ -338,7 +391,9 @@ class ProfileWebViewPool(
             }
         }
         dialog.setContentView(popup)
+        activePopupDialogs.add(dialog)
         dialog.setOnDismissListener {
+            activePopupDialogs.remove(dialog)
             try {
                 popup.stopLoading()
                 popup.destroy()
@@ -358,7 +413,7 @@ class ProfileWebViewPool(
             setSupportMultipleWindows(true)
             javaScriptCanOpenWindowsAutomatically = true
             allowFileAccess = false
-            allowContentAccess = true
+            allowContentAccess = false
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             mediaPlaybackRequiresUserGesture = false
             loadWithOverviewMode = true
@@ -428,7 +483,11 @@ class ProfileWebViewPool(
                 .setMimeType(mimetype)
                 .addRequestHeader("User-Agent", userAgent)
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+            } else {
+                req.setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, fileName)
+            }
             cookieManagerFor(account).getCookie(url)?.let { req.addRequestHeader("Cookie", it) }
             dm.enqueue(req)
             onToast("开始下载：$fileName")
@@ -451,7 +510,11 @@ class ProfileWebViewPool(
             wv.onPause()
             wv.stopLoading()
             hostContainer.removeView(wv)
-            wv.removeJavascriptInterface("MuseAndroid")
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                WebViewCompat.removeWebMessageListener(wv, MuseJsBridge.WEB_MESSAGE_OBJ)
+            } else {
+                wv.removeJavascriptInterface(MuseJsBridge.LEGACY_JS_OBJ)
+            }
             wv.destroy()
         } catch (_: Exception) {
         }

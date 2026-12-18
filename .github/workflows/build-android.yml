@@ -84,7 +84,7 @@ jobs:
           path: dist-android/*
           if-no-files-found: error
 
-      - name: Upload to GitHub Release (if release exists)
+      - name: Upload to GitHub Release (if release exists, including draft)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -98,8 +98,21 @@ jobs:
             echo "No release tag specified; skipping release upload."
             exit 0
           fi
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG does not exist yet; skipping release upload."
+          REL_ID=$(gh api "repos/${{ github.repository }}/releases?per_page=20" --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -n 1)
+          if [ -z "$REL_ID" ]; then
+            echo "Release $TAG does not exist yet (not even as draft); skipping release upload."
             exit 0
           fi
-          gh release upload "$TAG" dist-android/*.apk dist-android/*.sha256 --clobber
+          echo "Found release $TAG (id=$REL_ID), uploading Android assets..."
+          for FILE in dist-android/*.apk dist-android/*.sha256; do
+            NAME=$(basename "$FILE")
+            OLD_ID=$(gh api "repos/${{ github.repository }}/releases/$REL_ID/assets" --jq ".[] | select(.name == \"$NAME\") | .id" | head -n 1)
+            if [ -n "$OLD_ID" ]; then
+              gh api -X DELETE "repos/${{ github.repository }}/releases/assets/$OLD_ID" >/dev/null || true
+            fi
+            gh api -X POST \
+              -H "Content-Type: application/octet-stream" \
+              "https://uploads.github.com/repos/${{ github.repository }}/releases/$REL_ID/assets?name=$NAME" \
+              --input "$FILE" >/dev/null
+            echo "Uploaded $NAME to release $TAG"
+          done

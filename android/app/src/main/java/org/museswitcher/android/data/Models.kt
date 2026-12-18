@@ -137,10 +137,21 @@ data class AppSettings(
 )
 
 @Serializable
+data class DesktopBackupCollections(
+    val groupChats: List<JsonElement> = emptyList(),
+    val externalAgents: List<JsonElement> = emptyList(),
+    val museCodeProviders: List<JsonElement> = emptyList(),
+    val skills: List<JsonElement> = emptyList(),
+    val plugins: List<JsonElement> = emptyList(),
+    val siteAdapterOverrides: List<JsonElement> = emptyList(),
+)
+
+@Serializable
 data class PersistedAppState(
     val activeAccountId: String? = null,
     val accounts: List<AccountRecord> = emptyList(),
     val settings: AppSettings = AppSettings(),
+    val desktopCollections: DesktopBackupCollections = DesktopBackupCollections(),
 )
 
 data class ReleaseUpdateInfo(

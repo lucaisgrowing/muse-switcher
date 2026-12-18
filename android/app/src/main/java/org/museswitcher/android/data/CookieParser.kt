@@ -213,7 +213,7 @@ object CookieParser {
                     path = "/",
                     secure = true,
                     httpOnly = isLikelyHttpOnly,
-                    sameSite = "Lax",
+                    sameSite = "lax",
                 )
             )
         }

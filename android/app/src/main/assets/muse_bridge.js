@@ -1,5 +1,5 @@
 (function () {
-  if (!/\.?muse\.ai$/i.test(location.hostname)) return;
+  if (!/^(?:.+\.)?muse\.ai$/i.test(location.hostname)) return;
 
   const ACCOUNT_SAFETY_RE = /(?:退出登录|注销账号|删除账号|永久删除账号|取消订阅|支付|付款|绑定银行卡|log\s*out|sign\s*out|delete\s*account|deactivate\s*account|cancel\s*subscription|payment|billing|credit\s*card)/i;
   const BASE_DANGER_RE = /(?:删除|移除|清空|覆盖|格式化|重置|密码|凭证|密钥|delete|remove|drop|wipe|format|reset|password|credential|secret|token|sudo|rm\s+-rf)/i;
@@ -23,11 +23,22 @@
     return st.display !== "none" && st.visibility !== "hidden" && Number(st.opacity) > 0.05;
   }
 
+  function postBridge(payload) {
+    try {
+      if (window.MuseAndroidBridge && typeof window.MuseAndroidBridge.postMessage === "function") {
+        window.MuseAndroidBridge.postMessage(JSON.stringify(payload));
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
   function reportStatusSafe(authState, botState) {
     const key = authState + "|" + botState;
     if (key === lastStatusKey) return;
     lastStatusKey = key;
     try {
+      if (postBridge({ type: "status", authState: authState, botState: botState })) return;
       if (window.MuseAndroid && typeof window.MuseAndroid.reportStatus === "function") {
         window.MuseAndroid.reportStatus(authState, botState);
       }
@@ -39,6 +50,7 @@
       const json = JSON.stringify(obj);
       if (json === lastQuotaKey) return;
       lastQuotaKey = json;
+      if (postBridge({ type: "quota", quotaJson: json })) return;
       if (window.MuseAndroid && typeof window.MuseAndroid.reportQuota === "function") {
         window.MuseAndroid.reportQuota(json);
       }
@@ -96,7 +108,8 @@
         lastApproveAt = Date.now();
         approval.button.click();
         try {
-          if (window.MuseAndroid && typeof window.MuseAndroid.reportAutoApproved === "function") {
+          if (!postBridge({ type: "autoApproved", label: approval.label }) &&
+              window.MuseAndroid && typeof window.MuseAndroid.reportAutoApproved === "function") {
             window.MuseAndroid.reportAutoApproved(approval.label);
           }
         } catch (_) {}

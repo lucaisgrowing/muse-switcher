@@ -1,5 +1,6 @@
 package org.museswitcher.android.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -95,6 +96,11 @@ fun SettingsScreen(
         password = davPass,
         filename = davFile.trim().ifEmpty { "muse-switcher-sync.musebackup" },
     )
+
+    BackHandler {
+        onUpdateSettings(settings.copy(webDav = currentDav()))
+        onBack()
+    }
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -262,6 +268,7 @@ fun SettingsScreen(
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(
+                        enabled = busyText == null && davUrl.isNotBlank(),
                         onClick = {
                             val d = currentDav()
                             onUpdateSettings(settings.copy(webDav = d))
@@ -270,7 +277,7 @@ fun SettingsScreen(
                         shape = RoundedCornerShape(10.dp),
                     ) { Text("测速") }
                     Button(
-                        enabled = syncPassphrase.trim().length >= 4 && davUrl.isNotBlank(),
+                        enabled = busyText == null && syncPassphrase.trim().length >= 4 && davUrl.isNotBlank(),
                         onClick = {
                             val d = currentDav()
                             onUpdateSettings(settings.copy(webDav = d))
@@ -284,7 +291,7 @@ fun SettingsScreen(
                         Text("拉取同步")
                     }
                     OutlinedButton(
-                        enabled = syncPassphrase.trim().length >= 4 && davUrl.isNotBlank(),
+                        enabled = busyText == null && syncPassphrase.trim().length >= 4 && davUrl.isNotBlank(),
                         onClick = {
                             val d = currentDav()
                             onUpdateSettings(settings.copy(webDav = d))
@@ -371,6 +378,7 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Button(
+                        enabled = busyText == null,
                         onClick = onCheckUpdate,
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.weight(1f),

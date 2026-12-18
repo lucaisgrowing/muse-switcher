@@ -10,8 +10,11 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -32,6 +35,7 @@ import org.museswitcher.android.data.BackupCrypto
 import org.museswitcher.android.data.BackupPayload
 import org.museswitcher.android.data.CookieParser
 import org.museswitcher.android.data.CookieSpec
+import org.museswitcher.android.data.DesktopBackupCollections
 import org.museswitcher.android.data.PersistedAppState
 import org.museswitcher.android.data.ReleaseUpdateInfo
 import org.museswitcher.android.data.WebDavConfig
@@ -62,6 +66,7 @@ class MainActivity : ComponentActivity() {
 
     private var showAccountEditor by mutableStateOf(false)
     private var editingAccount by mutableStateOf<AccountRecord?>(null)
+    private var pendingDeleteAccount by mutableStateOf<AccountRecord?>(null)
     private var showSettings by mutableStateOf(false)
     private var pendingImportUri by mutableStateOf<Uri?>(null)
     private var pendingExportUri by mutableStateOf<Uri?>(null)
@@ -99,6 +104,7 @@ class MainActivity : ComponentActivity() {
 
         webViewPool = ProfileWebViewPool(
             context = this,
+            getLatestAccount = { id -> appState.accounts.firstOrNull { it.id == id } },
             onFileChooserRequest = { callback, params ->
                 pendingFileCallback?.onReceiveValue(null)
                 pendingFileCallback = callback
@@ -213,7 +219,7 @@ class MainActivity : ComponentActivity() {
                             mutateAccount(acc.id) { it.copy(pinned = !it.pinned) }
                         },
                         onDeleteAccount = { acc ->
-                            deleteAccount(acc)
+                            pendingDeleteAccount = acc
                         },
                         onReload = { webViewPool.reloadActive() },
                         onGoHome = { webViewPool.goHomeActive() },
@@ -234,8 +240,27 @@ class MainActivity : ComponentActivity() {
                         defaultAlias = "Muse 账号 ${appState.accounts.size + 1}",
                         onDismiss = { showAccountEditor = false },
                         onSave = { alias, note, tz, cookieText ->
-                            saveAccount(editingAccount, alias, note, tz, cookieText)
-                            showAccountEditor = false
+                            if (saveAccount(editingAccount, alias, note, tz, cookieText)) {
+                                showAccountEditor = false
+                            }
+                        },
+                    )
+                }
+
+                val toDelete = pendingDeleteAccount
+                if (toDelete != null) {
+                    AlertDialog(
+                        onDismissRequest = { pendingDeleteAccount = null },
+                        title = { Text("删除账号容器") },
+                        text = { Text("确认删除「${toDelete.alias}」及其独立 WebView 登录数据？此操作不可撤销。") },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                pendingDeleteAccount = null
+                                deleteAccount(toDelete)
+                            }) { Text("确认删除") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { pendingDeleteAccount = null }) { Text("取消") }
                         },
                     )
                 }
@@ -308,13 +333,13 @@ class MainActivity : ComponentActivity() {
         note: String,
         timezone: String?,
         cookieText: String,
-    ) {
+    ): Boolean {
         val parsedCookies = if (cookieText.isNotBlank()) {
             try {
                 CookieParser.parseCookieInput(cookieText)
             } catch (e: Exception) {
                 showMessage(e.message ?: "Cookie 格式无效")
-                return
+                return false
             }
         } else {
             emptyList()
@@ -357,6 +382,7 @@ class MainActivity : ComponentActivity() {
             showMessage("已写入 $count 条 Cookie 至「${target.alias}」")
         }
         selectAccount(target)
+        return true
     }
 
     private fun deleteAccount(account: AccountRecord) {
@@ -378,6 +404,7 @@ class MainActivity : ComponentActivity() {
             val list = webViewPool.exportCookiesFromProfile(acc)
             if (list.isNotEmpty()) cookiesMap[acc.id] = list
         }
+        val dc = appState.desktopCollections
         return BackupPayload(
             version = 1,
             exportedAtMs = System.currentTimeMillis(),
@@ -392,10 +419,16 @@ class MainActivity : ComponentActivity() {
                     timezone = it.timezone,
                     proxyUrl = it.proxyUrl,
                     createdAtMs = it.createdAtMs,
-                    authState = it.authState,
+                    authState = if (it.authState == "ok") "authenticated" else it.authState,
                 )
             },
             accountCookies = cookiesMap,
+            groupChats = dc.groupChats,
+            externalAgents = dc.externalAgents,
+            museCodeProviders = dc.museCodeProviders,
+            skills = dc.skills,
+            plugins = dc.plugins,
+            siteAdapterOverrides = dc.siteAdapterOverrides,
         )
     }
 
@@ -406,6 +439,11 @@ class MainActivity : ComponentActivity() {
         var cookieAccounts = 0
 
         for (dto in payload.accounts) {
+            val normAuth = when (dto.authState) {
+                "ok", "authenticated" -> "authenticated"
+                "logged_out" -> "logged_out"
+                else -> "unknown"
+            }
             val existing = byId[dto.id]
             val merged = if (existing == null) {
                 added += 1
@@ -420,7 +458,7 @@ class MainActivity : ComponentActivity() {
                     proxyUrl = dto.proxyUrl,
                     avatarColor = AVATAR_PALETTE[(byId.size) % AVATAR_PALETTE.size],
                     createdAtMs = dto.createdAtMs,
-                    authState = dto.authState,
+                    authState = normAuth,
                 )
             } else {
                 updated += 1
@@ -432,6 +470,7 @@ class MainActivity : ComponentActivity() {
                     pinned = dto.pinned,
                     timezone = dto.timezone ?: existing.timezone,
                     proxyUrl = dto.proxyUrl ?: existing.proxyUrl,
+                    authState = if (normAuth != "unknown") normAuth else existing.authState,
                 )
             }
             byId[merged.id] = merged
@@ -443,10 +482,26 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        val prevDc = appState.desktopCollections
+        val nextDc = DesktopBackupCollections(
+            groupChats = payload.groupChats.ifEmpty { prevDc.groupChats },
+            externalAgents = payload.externalAgents.ifEmpty { prevDc.externalAgents },
+            museCodeProviders = payload.museCodeProviders.ifEmpty { prevDc.museCodeProviders },
+            skills = payload.skills.ifEmpty { prevDc.skills },
+            plugins = payload.plugins.ifEmpty { prevDc.plugins },
+            siteAdapterOverrides = payload.siteAdapterOverrides.ifEmpty { prevDc.siteAdapterOverrides },
+        )
+
         val finalList = byId.values.toList()
         val nextActiveId = appState.activeAccountId?.takeIf { id -> finalList.any { it.id == id } }
             ?: finalList.firstOrNull()?.id
-        persist(appState.copy(accounts = finalList, activeAccountId = nextActiveId))
+        persist(
+            appState.copy(
+                accounts = finalList,
+                activeAccountId = nextActiveId,
+                desktopCollections = nextDc,
+            )
+        )
         finalList.firstOrNull { it.id == nextActiveId }?.let { webViewPool.showAccount(it) }
         return "导入完成：新增 $added、更新 $updated 个账号，恢复 $cookieAccounts 个登录态"
     }
@@ -456,7 +511,7 @@ class MainActivity : ComponentActivity() {
             busyStatus = "正在解密备份…"
             try {
                 val raw = withContext(Dispatchers.IO) {
-                    contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    contentResolver.openInputStream(uri)?.use { WebDavSync.readBoundedBytes(it) }
                         ?: throw IllegalStateException("无法读取所选文件")
                 }
                 val payload = withContext(Dispatchers.Default) {

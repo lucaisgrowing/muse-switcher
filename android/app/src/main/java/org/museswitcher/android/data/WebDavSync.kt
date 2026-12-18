@@ -31,28 +31,56 @@ object WebDavSync {
         "release-assets.githubusercontent.com",
     )
 
+    private const val MAX_BACKUP_BYTES = 32 * 1024 * 1024
+
+    fun readBoundedBytes(stream: java.io.InputStream, maxBytes: Int = MAX_BACKUP_BYTES): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val n = stream.read(buf)
+            if (n <= 0) break
+            total += n
+            require(total <= maxBytes) { "备份文件过大（超过 ${maxBytes / (1024 * 1024)}MB 安全上限）" }
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
     fun resolveRemoteUrl(cfg: WebDavConfig): HttpUrl {
         val base = cfg.url.trim().trimEnd('/')
         require(base.isNotEmpty()) { "请先填写 WebDAV 服务器地址" }
         val parsed = base.toHttpUrlOrNull() ?: throw IllegalArgumentException("WebDAV 地址格式无效")
         require(parsed.scheme == "https" || (parsed.scheme == "http" && isLocalOrLanHost(parsed.host))) {
-            "仅支持 HTTPS WebDAV（或本机/局域网 HTTP）"
+            "仅支持 HTTPS WebDAV（或本机 localhost HTTP）"
         }
         val rawName = cfg.filename.trim().ifEmpty { "muse-switcher-sync.musebackup" }
-        require(!rawName.contains("..") && !rawName.contains('/') && !rawName.contains('\\')) {
+        require(
+            !rawName.contains("..") &&
+                !rawName.contains('/') &&
+                !rawName.contains('\\') &&
+                !rawName.contains('?') &&
+                !rawName.contains('#')
+        ) {
             "同步文件名非法"
         }
-        val joined = "$base/$rawName"
-        return joined.toHttpUrlOrNull() ?: throw IllegalArgumentException("无法构建 WebDAV 文件路径")
+        return parsed.newBuilder()
+            .query(null)
+            .fragment(null)
+            .addPathSegment(rawName)
+            .build()
     }
 
     private fun isLocalOrLanHost(host: String): Boolean {
-        val h = host.lowercase()
-        return h == "localhost" ||
-            h == "127.0.0.1" ||
-            h.startsWith("192.168.") ||
-            h.startsWith("10.") ||
-            h.endsWith(".local")
+        val h = host.trim('[', ']').lowercase()
+        if (h == "localhost" || h == "::1" || h.endsWith(".local")) return true
+        val parts = h.split('.')
+        if (parts.size != 4) return false
+        val octets = parts.map { it.toIntOrNull() ?: return false }
+        if (octets.any { it !in 0..255 }) return false
+        if (octets.joinToString(".") != h) return false
+        val (a, b) = octets[0] to octets[1]
+        return a == 127 || a == 10 || (a == 192 && b == 168) || (a == 172 && b in 16..31) || (a == 100 && b in 64..127)
     }
 
     private fun authHeader(cfg: WebDavConfig): String? {
@@ -61,8 +89,9 @@ object WebDavSync {
     }
 
     suspend fun testConnection(cfg: WebDavConfig): String = withContext(Dispatchers.IO) {
-        val base = cfg.url.trim().trimEnd('/')
-        val parsed = base.toHttpUrlOrNull() ?: throw IllegalArgumentException("WebDAV 地址格式无效")
+        val rawBase = cfg.url.trim()
+        val withSlash = if (rawBase.endsWith("/")) rawBase else "$rawBase/"
+        val parsed = withSlash.toHttpUrlOrNull() ?: throw IllegalArgumentException("WebDAV 地址格式无效")
         require(parsed.scheme == "https" || (parsed.scheme == "http" && isLocalOrLanHost(parsed.host))) {
             "仅支持 HTTPS WebDAV（或本机/局域网 HTTP）"
         }
@@ -115,9 +144,10 @@ object WebDavSync {
             if (resp.code !in 200..299) {
                 throw IllegalStateException("拉取失败（HTTP ${resp.code}）")
             }
-            val body = resp.body?.bytes() ?: throw IllegalStateException("云端返回内容为空")
-            require(body.size <= 32 * 1024 * 1024) { "备份文件过大（超过 32MB 安全上限）" }
-            body
+            val contentLen = resp.body?.contentLength() ?: -1L
+            require(contentLen <= MAX_BACKUP_BYTES) { "备份文件过大（超过 32MB 安全上限）" }
+            val stream = resp.body?.byteStream() ?: throw IllegalStateException("云端返回内容为空")
+            stream.use { readBoundedBytes(it, MAX_BACKUP_BYTES) }
         }
     }
 
