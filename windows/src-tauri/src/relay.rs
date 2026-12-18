@@ -437,7 +437,12 @@ fn allowed_cors_origin(origin: &str) -> Option<&str> {
   }
   let Ok(u) = url::Url::parse(o) else { return None };
   let host = u.host_str().unwrap_or("").to_ascii_lowercase();
-  if host == "lucaisgrowing.github.io" || host == "localhost" || host == "127.0.0.1" {
+  if host == "museswitcher.org"
+    || host == "www.museswitcher.org"
+    || host == "lucaisgrowing.github.io"
+    || host == "localhost"
+    || host == "127.0.0.1"
+  {
     return Some(o);
   }
   if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {

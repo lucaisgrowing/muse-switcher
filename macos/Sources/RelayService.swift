@@ -423,7 +423,12 @@ final class RelayService: @unchecked Sendable {
     guard let o = rawOrigin?.trimmingCharacters(in: .whitespacesAndNewlines), !o.isEmpty,
           let u = URL(string: o),
           let host = u.host?.lowercased() else { return nil }
-    if host == "lucaisgrowing.github.io" || host == "localhost" || host == "127.0.0.1" {
+    if host == "museswitcher.org"
+      || host == "www.museswitcher.org"
+      || host == "lucaisgrowing.github.io"
+      || host == "localhost"
+      || host == "127.0.0.1"
+    {
       return o
     }
     let parts = host.split(separator: ".").compactMap { Int($0) }
