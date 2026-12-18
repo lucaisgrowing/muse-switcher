@@ -1149,7 +1149,11 @@ impl AppManager {
         st.store.accounts.iter().find(|a| a.id == account_id).cloned()
       };
       if let Some(acc) = acc_opt {
-        self.maybe_auto_relay_for_account(app, acc).await;
+        let m = Arc::clone(self);
+        let a = app.clone();
+        tauri::async_runtime::spawn(async move {
+          m.maybe_auto_relay_for_account(&a, acc).await;
+        });
       }
     }
   }

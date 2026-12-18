@@ -466,7 +466,9 @@ enum RelayVaultService {
       }
       if !isLast {
         if createParents {
-          try FileManager.default.createDirectory(at: cur, withIntermediateDirectories: false)
+          if !FileManager.default.fileExists(atPath: cur.path) {
+            try FileManager.default.createDirectory(at: cur, withIntermediateDirectories: false)
+          }
         } else if !FileManager.default.fileExists(atPath: cur.path) {
           return cur
         }
