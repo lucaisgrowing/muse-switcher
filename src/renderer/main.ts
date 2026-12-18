@@ -2050,8 +2050,8 @@ function renderMuseCodeStage(): string {
           <div class="mc-intro-what">
             <span class="pill" style="background:var(--panel-bg);border-color:var(--primary-soft-border);color:var(--primary)">${bi("功能说明", "What is this?")}</span>
             <p>${bi(
-              "<strong>Muse Code</strong> 是 Meta 官方推出的终端 AI 编程助手（类似 Claude Code / Codex CLI），在命令行里帮你读代码、改文件、跑命令。本页面可让你<strong>绕开单一官方限制</strong>：自由接入 OpenRouter / Gemini / GPT / Claude 兼容网关 / DeepSeek 或本地 Magpie，点击一键热切模型，无需手改配置或重启终端。",
-              "<strong>Muse Code</strong> is Meta's official terminal AI coding CLI (like Claude Code / Codex CLI) for reading code, editing files, and running commands. This page lets you <strong>switch beyond Meta's default model</strong> — connect OpenRouter, Gemini, GPT, Claude gateways, DeepSeek, or local Magpie and hot-switch live with zero manual config edits."
+              "<strong>核心作用：把 Muse（Muse Code）接入其他大模型来用。</strong>Muse Code 是 Meta 官方终端 AI 编程助手，默认只走 Meta 官方模型；在这里可以一键接入你自己的 <strong>Gemini / Claude（兼容网关）/ GPT / DeepSeek / OpenRouter 或本地 Magpie</strong>，点击即热切生效（Key 不落盘、免重启终端），还能一键同步到「群聊室」一起协作。",
+              "<strong>What it does: connect Muse (Muse Code) to other AI models.</strong> Muse Code defaults to Meta's built-in model — here you can plug in your own <strong>Gemini, Claude (via gateway), GPT, DeepSeek, OpenRouter, or local Magpie</strong>, hot-switch live with keys kept off disk, and sync any provider into Group Chat."
             )}</p>
           </div>
           <div class="mc-guide">
