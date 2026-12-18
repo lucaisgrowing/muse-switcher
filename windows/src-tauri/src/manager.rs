@@ -31,6 +31,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+use tauri::webview::cookie::{time::OffsetDateTime, Cookie as WebCookie, Expiration, SameSite};
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager};
 use tokio::sync::Mutex;
 use url::Url;
@@ -1450,7 +1451,7 @@ impl AppManager {
         };
         let _ = self.ensure_account_view(app, &new_id, true).await;
         if !cookies.is_empty() {
-          self.inject_cookies_via_js(app, &new_id, &cookies).await;
+          self.inject_cookies_native(app, &new_id, &cookies).await;
         }
         Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
       }
@@ -1555,7 +1556,7 @@ impl AppManager {
           let is_fg = self.inner.lock().await.active_account_id.as_deref() == Some(id.as_str());
           let _ = self.ensure_account_view(app, &id, is_fg).await;
           if !imported_cookies.is_empty() {
-            self.inject_cookies_via_js(app, &id, &imported_cookies).await;
+            self.inject_cookies_native(app, &id, &imported_cookies).await;
           }
         }
         Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
@@ -1684,17 +1685,8 @@ impl AppManager {
       "copyAccountCookies" => {
         let id = arg0.as_str().ok_or("缺少账号 ID")?;
         let fmt = arg1.as_str().unwrap_or("netscape");
-        let label = self.ensure_account_view(app, id, false).await?;
-        let mut specs: Vec<CookieSpec> = Vec::new();
-        if let Some(wv) = app.get_webview(&label) {
-          if let Some(val) = Self::eval_json(&wv, "JSON.stringify(document.cookie || '')").await {
-            if let Some(raw) = val.as_str() {
-              if let Ok(parsed) = parse_cookie_input(raw) {
-                specs = parsed;
-              }
-            }
-          }
-        }
+        let _ = self.ensure_account_view(app, id, false).await?;
+        let specs = self.export_cookies_native(app, id).await;
         let formatted = format_cookies_export(&specs, fmt);
         if let Ok(mut cb) = arboard::Clipboard::new() {
           let _ = cb.set_text(formatted);
@@ -3086,7 +3078,7 @@ impl AppManager {
       // ---- Backup & WebDAV ----
       "exportEncryptedBackup" => {
         let pass = arg0.as_str().unwrap_or("");
-        let payload = self.build_backup_payload().await;
+        let payload = self.build_backup_payload(app).await;
         let env = encrypt_backup_payload(&payload, pass)?;
         if let Some(path) = rfd::FileDialog::new()
           .set_file_name("muse-switcher-backup.musebackup")
@@ -3125,12 +3117,17 @@ impl AppManager {
           let raw = fs::read_to_string(&path).map_err(|e| e.to_string())?;
           let accounts = parse_legacy_chrome_export(&raw)?;
           let count = accounts.len();
+          let mut pending_cookies: Vec<(String, Vec<CookieSpec>)> = Vec::new();
           {
             let mut st = self.inner.lock().await;
             for item in accounts {
               let (exp, sess) = summarize_cookie_expiry(&item.cookies);
+              let new_id = uuid::Uuid::new_v4().to_string();
+              if !item.cookies.is_empty() {
+                pending_cookies.push((new_id.clone(), item.cookies.clone()));
+              }
               st.store.accounts.push(MuseAccountRecord {
-                id: uuid::Uuid::new_v4().to_string(),
+                id: new_id,
                 alias: item.alias,
                 email: extract_email_hint_from_cookies(&item.cookies),
                 display_name: None,
@@ -3157,6 +3154,13 @@ impl AppManager {
             }
             st.notice = Some(format!("已导入 {count} 个旧版账号"));
           }
+          let active_id = self.inner.lock().await.active_account_id.clone();
+          for (acc_id, cookies) in pending_cookies {
+            let is_fg = active_id.as_deref() == Some(acc_id.as_str());
+            if self.ensure_account_view(app, &acc_id, is_fg).await.is_ok() {
+              self.inject_cookies_native(app, &acc_id, &cookies).await;
+            }
+          }
           let snap = self.persist_and_emit(app).await;
           return Ok(json!({ "snapshot": snap, "imported": count }));
         }
@@ -3182,7 +3186,7 @@ impl AppManager {
           st.store.settings.webdav = cfg.clone();
           save_store_atomic(&st.store, &st.store_path);
         }
-        let payload = self.build_backup_payload().await;
+        let payload = self.build_backup_payload(app).await;
         let res = push_encrypted_webdav(&cfg, &payload, pass).await?;
         {
           let mut st = self.inner.lock().await;
@@ -3219,28 +3223,138 @@ impl AppManager {
     app.get_webview(&label)
   }
 
-  async fn inject_cookies_via_js(&self, app: &AppHandle, account_id: &str, cookies: &[CookieSpec]) {
+  async fn inject_cookies_native(&self, app: &AppHandle, account_id: &str, cookies: &[CookieSpec]) -> usize {
     let label = {
       let st = self.inner.lock().await;
       match st.warm_pool.get(account_id) {
         Some(e) => e.webview_label.clone(),
-        None => return,
+        None => return 0,
       }
     };
-    if let Some(wv) = app.get_webview(&label) {
-      let mut stmts = String::new();
-      for c in cookies {
-        if !c.http_only && is_muse_allowed_cookie_domain(&c.domain) {
-          let line = format!("{}={}; path={}; secure", c.name, c.value, c.path);
+    let Some(wv) = app.get_webview(&label) else {
+      return 0;
+    };
+    let allowed: Vec<CookieSpec> = cookies
+      .iter()
+      .filter(|c| !c.name.trim().is_empty() && is_muse_allowed_cookie_domain(&c.domain))
+      .cloned()
+      .collect();
+    if allowed.is_empty() {
+      return 0;
+    }
+
+    let wv_native = wv.clone();
+    let (injected_count, fallback_js) = tokio::task::spawn_blocking(move || {
+      let mut ok_count = 0usize;
+      let mut js_fallback = String::new();
+      for c in allowed {
+        let mut ck = WebCookie::new(c.name.clone(), c.value.clone());
+        let dom = c.domain.trim();
+        ck.set_domain(if dom.is_empty() { "muse.ai".to_string() } else { dom.to_string() });
+        let path = c.path.trim();
+        ck.set_path(if path.is_empty() { "/".to_string() } else { path.to_string() });
+        let mut secure = c.secure;
+        if let Some(ss) = c.same_site.as_deref() {
+          match ss.trim().to_ascii_lowercase().as_str() {
+            "strict" => ck.set_same_site(Some(SameSite::Strict)),
+            "lax" => ck.set_same_site(Some(SameSite::Lax)),
+            "none" | "no_restriction" => {
+              ck.set_same_site(Some(SameSite::None));
+              secure = true;
+            }
+            _ => {}
+          }
+        }
+        ck.set_secure(secure);
+        ck.set_http_only(c.http_only);
+        if let Some(exp) = c.expiration_date {
+          if exp.is_finite() && exp > 0.0 {
+            let secs = if exp > 10_000_000_000.0 { (exp / 1000.0) as i64 } else { exp as i64 };
+            if let Ok(dt) = OffsetDateTime::from_unix_timestamp(secs) {
+              ck.set_expires(Expiration::DateTime(dt));
+            }
+          }
+        }
+        if wv_native.set_cookie(ck).is_ok() {
+          ok_count += 1;
+        } else if !c.http_only {
+          let line = format!("{}={}; path={}; secure", c.name, c.value, if path.is_empty() { "/" } else { path });
           if let Ok(js_str) = serde_json::to_string(&line) {
-            stmts.push_str(&format!("try{{document.cookie={js_str};}}catch(_){{}}"));
+            js_fallback.push_str(&format!("try{{document.cookie={js_str};}}catch(_){{}}"));
           }
         }
       }
-      if !stmts.is_empty() {
-        let _ = wv.eval(&format!("(() => {{{stmts}}})();"));
+      (ok_count, js_fallback)
+    })
+    .await
+    .unwrap_or((0, String::new()));
+
+    if !fallback_js.is_empty() {
+      let _ = wv.eval(&format!("(() => {{{fallback_js}}})();"));
+    }
+    if injected_count > 0 {
+      let _ = wv.navigate(Url::parse("https://muse.ai/").unwrap());
+    }
+    injected_count
+  }
+
+  async fn export_cookies_native(&self, app: &AppHandle, account_id: &str) -> Vec<CookieSpec> {
+    let label = {
+      let st = self.inner.lock().await;
+      match st.warm_pool.get(account_id) {
+        Some(e) => e.webview_label.clone(),
+        None => return vec![],
+      }
+    };
+    let Some(wv) = app.get_webview(&label) else {
+      return vec![];
+    };
+    let wv_native = wv.clone();
+    let native_specs: Vec<CookieSpec> = tokio::task::spawn_blocking(move || {
+      let Ok(list) = wv_native.cookies() else {
+        return vec![];
+      };
+      let mut out = Vec::new();
+      for c in list {
+        let domain = c.domain().unwrap_or("muse.ai").to_string();
+        if !is_muse_allowed_cookie_domain(&domain) {
+          continue;
+        }
+        let exp_secs = c.expires_datetime().map(|dt| dt.unix_timestamp() as f64);
+        let same_site = c.same_site().map(|s| match s {
+          SameSite::Strict => "strict".to_string(),
+          SameSite::Lax => "lax".to_string(),
+          SameSite::None => "none".to_string(),
+        });
+        out.push(CookieSpec {
+          name: c.name().to_string(),
+          value: c.value().to_string(),
+          domain: domain.clone(),
+          path: c.path().unwrap_or("/").to_string(),
+          secure: c.secure().unwrap_or(false),
+          http_only: c.http_only().unwrap_or(false),
+          same_site,
+          expiration_date: exp_secs,
+          host_only: Some(!domain.starts_with('.')),
+          session: Some(exp_secs.is_none()),
+        });
+      }
+      out
+    })
+    .await
+    .unwrap_or_default();
+
+    if !native_specs.is_empty() {
+      return native_specs;
+    }
+    if let Some(val) = Self::eval_json(&wv, "JSON.stringify(document.cookie || '')").await {
+      if let Some(raw) = val.as_str() {
+        if let Ok(parsed) = parse_cookie_input(raw) {
+          return parsed;
+        }
       }
     }
+    vec![]
   }
 
   fn pick_best_quota_locked(&self, st: &InnerState, excluding: Option<&str>) -> Option<String> {
@@ -3259,13 +3373,31 @@ impl AppManager {
     cands.first().map(|(a, _)| a.id.clone())
   }
 
-  async fn build_backup_payload(&self) -> BackupPayload {
+  async fn build_backup_payload(&self, app: &AppHandle) -> BackupPayload {
+    let accounts = {
+      let st = self.inner.lock().await;
+      st.store.accounts.clone()
+    };
+    let mut account_cookies: HashMap<String, Vec<CookieSpec>> = HashMap::new();
+    for acc in &accounts {
+      let already_warm = {
+        let st = self.inner.lock().await;
+        st.warm_pool.contains_key(&acc.id)
+      };
+      if !already_warm {
+        let _ = self.ensure_account_view(app, &acc.id, false).await;
+      }
+      let specs = self.export_cookies_native(app, &acc.id).await;
+      if !specs.is_empty() {
+        account_cookies.insert(acc.id.clone(), specs);
+      }
+    }
     let st = self.inner.lock().await;
     BackupPayload {
       version: 1,
       exported_at_ms: now_ms(),
       accounts: st.store.accounts.clone(),
-      account_cookies: HashMap::new(),
+      account_cookies,
       group_chats: st.store.group_chats.clone(),
       external_agents: st.store.external_agents.clone(),
       muse_code_providers: st.store.muse_code_providers.clone(),
@@ -3330,6 +3462,25 @@ impl AppManager {
       st.store.plugins = ensure_builtin_plugins(st.store.plugins.clone());
       if st.active_account_id.is_none() {
         st.active_account_id = st.store.accounts.first().map(|a| a.id.clone());
+      }
+    }
+    let active_id = self.inner.lock().await.active_account_id.clone();
+    for (acc_id, cookies) in payload.account_cookies {
+      if cookies.is_empty() {
+        continue;
+      }
+      let exists = {
+        let st = self.inner.lock().await;
+        st.store.accounts.iter().any(|a| a.id == acc_id)
+      };
+      if !exists {
+        continue;
+      }
+      let is_fg = active_id.as_deref() == Some(acc_id.as_str());
+      if self.ensure_account_view(app, &acc_id, is_fg).await.is_ok() {
+        if self.inject_cookies_native(app, &acc_id, &cookies).await > 0 {
+          s.imported_cookie_accounts += 1;
+        }
       }
     }
     self.sync_plugins_to_all(app).await;
