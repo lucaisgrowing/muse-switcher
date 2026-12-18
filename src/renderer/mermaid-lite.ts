@@ -564,7 +564,8 @@ export function renderMermaidToSvg(source: string, dark = false): MermaidRenderR
         .replace(/\[\*\]/g, "StartEnd((●))")
         .replace(/^(.+?)\s*-->\s*([^:]+?)\s*:\s*(.+)$/, "$1 -->|$3| $2")
     );
-    return renderFlowchart(normalized, "flowchart TD", pal);
+    const res = renderFlowchart(normalized, "flowchart TD", pal);
+    return { ...res, kind: "stateDiagram" };
   }
   if (/^pie\b/i.test(header)) {
     return renderPie(body, header, pal);

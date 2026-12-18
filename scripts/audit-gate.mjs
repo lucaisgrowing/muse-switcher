@@ -84,6 +84,18 @@ checkCssClassesPresent("src/renderer/styles.css", [
   "pulse-badge",
   "warm-ready",
   "pinned",
+  "grp-tpl-grid",
+  "grp-tpl-card",
+  "gm-mermaid-card",
+  "gm-code-wrap",
+  "msg-quote-ref",
+  "msg-att-thumb",
+  "composer-quote-chip",
+  "composer-att-strip",
+  "rounds-picker",
+  "share-preview-frame",
+  "lightbox-img",
+  "danger-btn",
 ]);
 checkCssClassesPresent("src/mobile/styles.css", [
   "space-full-wrap",
@@ -160,6 +172,13 @@ const winGroup = read("windows/src-tauri/src/group_engine.rs");
 assert(winGroup.includes("kill_on_drop(true)") && winGroup.includes("parsed.set_host("), "Windows group_engine.rs: CLI kill_on_drop & trailing-dot DNS pin normalization present");
 const winScripts = read("windows/src-tauri/src/muse_scripts.rs");
 assert(!winScripts.includes('.replace("__ADAPTER__", &a_json)\n    .replace("__JOB_ID__"'), "Windows muse_scripts.rs: single JSON payload substitution (no chained replace injection)");
+
+// 9. v1.9.0 Group Chat parity & security invariants
+const mermaidLite = read("src/renderer/mermaid-lite.ts").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+assert(!mermaidLite.includes("foreignObject"), "mermaid-lite.ts: zero <foreignObject> in code (Canvas PNG safe)");
+assert(macApp.includes("stopGroupGeneration") && macApp.includes("saveGroupShareImage") && macApp.includes("runCommanderPipeline"), "macOS AppController: v1.9.0 commander/stop/share IPCs present");
+assert(winMgr.includes("stopGroupGeneration") && winMgr.includes("saveGroupShareImage") && winMgr.includes("run_commander_pipeline"), "Windows manager.rs: v1.9.0 commander/stop/share IPCs present");
+assert(macApp.includes("groupRunGen") && winMgr.includes("group_cancel_flags"), "Both platforms track group generation cancellation cleanly");
 
 console.log(`[audit:gate] ${checks.length} passed, ${errors.length} failed.`);
 if (errors.length > 0) {
