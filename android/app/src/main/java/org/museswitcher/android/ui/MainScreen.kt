@@ -1,6 +1,7 @@
 package org.museswitcher.android.ui
 
 import android.widget.FrameLayout
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -53,10 +54,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import org.museswitcher.android.R
 import org.museswitcher.android.data.AccountRecord
 import org.museswitcher.android.ui.theme.AtelierDanger
 import org.museswitcher.android.ui.theme.AtelierOnline
@@ -179,34 +182,71 @@ fun MainScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(50.dp)
-                                .padding(horizontal = 6.dp),
+                                .height(52.dp)
+                                .padding(horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            IconButton(onClick = onOpenDrawer) {
+                            IconButton(
+                                onClick = onOpenDrawer,
+                                modifier = Modifier.size(38.dp),
+                            ) {
                                 Icon(Icons.Default.Menu, contentDescription = "账号列表")
                             }
 
-                            if (activeAccount != null) {
-                                AccountAvatar(
-                                    alias = activeAccount.alias,
-                                    colorHex = activeAccount.avatarColor,
-                                    statusColor = statusDotColor(activeAccount),
-                                    sizeDp = 30,
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Column(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clickable { onOpenDrawer() },
+                            Image(
+                                painter = painterResource(id = R.mipmap.ic_launcher_foreground),
+                                contentDescription = "Muse Switcher",
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.surface)
+                                    .border(0.5.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(8.dp))
+                                    .clickable { onOpenDrawer() },
+                            )
+                            Spacer(Modifier.width(7.dp))
+
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { onOpenDrawer() },
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     Text(
-                                        text = activeAccount.alias,
+                                        text = "Muse Switcher",
                                         style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
+                                        fontWeight = FontWeight.Bold,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
                                     )
+                                    if (activeAccount != null) {
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(99.dp))
+                                                .background(MaterialTheme.colorScheme.primaryContainer)
+                                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(6.dp)
+                                                    .clip(CircleShape)
+                                                    .background(statusDotColor(activeAccount))
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(
+                                                text = activeAccount.alias,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                                if (activeAccount != null) {
                                     val sub = buildAccountSubtitle(activeAccount)
                                     if (sub.isNotEmpty()) {
                                         Text(
@@ -218,23 +258,16 @@ fun MainScreen(
                                         )
                                     }
                                 }
-                            } else {
-                                Text(
-                                    text = "Muse Switcher",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.weight(1f),
-                                )
                             }
 
-                            IconButton(onClick = onGoHome) {
-                                Icon(Icons.Default.Home, contentDescription = "主页")
+                            IconButton(onClick = onGoHome, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Default.Home, contentDescription = "主页", modifier = Modifier.size(20.dp))
                             }
-                            IconButton(onClick = onReload) {
-                                Icon(Icons.Default.Refresh, contentDescription = "刷新")
+                            IconButton(onClick = onReload, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Default.Refresh, contentDescription = "刷新", modifier = Modifier.size(20.dp))
                             }
-                            IconButton(onClick = onOpenSettings) {
-                                Icon(Icons.Default.Settings, contentDescription = "设置")
+                            IconButton(onClick = onOpenSettings, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Default.Settings, contentDescription = "设置", modifier = Modifier.size(20.dp))
                             }
                         }
 

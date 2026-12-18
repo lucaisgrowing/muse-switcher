@@ -4,15 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional existing GitHub Release tag to attach the Android APK to"
+        description: "Optional existing GitHub Release tag (e.g. v1.9.1) to attach the Android APK to"
         required: false
         default: ""
   push:
-    branches:
-      - "feat/android-app"
-    paths:
-      - "android/**"
-      - ".github/workflows/build-android.yml"
+    tags:
+      - "v*"
 
 permissions:
   contents: write
@@ -35,6 +32,16 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
+      - name: Resolve version metadata
+        id: ver
+        run: |
+          VER=$(node -p "require('./package.json').version" 2>/dev/null || echo "1.0.0")
+          IFS='.' read -r MAJ MIN PAT <<< "${VER%%-*}"
+          CODE=$(( ${MAJ:-1} * 10000 + ${MIN:-0} * 100 + ${PAT:-0} ))
+          echo "version_name=$VER" >> "$GITHUB_OUTPUT"
+          echo "version_code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "Resolved Android version: $VER (code $CODE)"
+
       - name: Decode release keystore (if configured)
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -54,7 +61,7 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: gradle --no-daemon assembleRelease
+        run: gradle --no-daemon -PappVersionName="${{ steps.ver.outputs.version_name }}" -PappVersionCode="${{ steps.ver.outputs.version_code }}" assembleRelease
 
       - name: Package standardized APK & SHA-256
         run: |
@@ -64,7 +71,7 @@ jobs:
             echo "APK not found!"
             exit 1
           fi
-          OUT="dist-android/Muse-Switcher-Android-1.0.0.apk"
+          OUT="dist-android/Muse-Switcher-${{ steps.ver.outputs.version_name }}-Android.apk"
           cp "$APK" "$OUT"
           (cd dist-android && sha256sum "$(basename "$OUT")" > "$(basename "$OUT").sha256")
           ls -lh dist-android/
@@ -77,9 +84,22 @@ jobs:
           path: dist-android/*
           if-no-files-found: error
 
-      - name: Upload to GitHub Release (only when release_tag input is given)
-        if: ${{ inputs.release_tag != '' }}
+      - name: Upload to GitHub Release (if release exists)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload "${{ inputs.release_tag }}" dist-android/*.apk dist-android/*.sha256 --clobber
+          TAG=""
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+          elif [ -n "${{ inputs.release_tag }}" ]; then
+            TAG="${{ inputs.release_tag }}"
+          fi
+          if [ -z "$TAG" ]; then
+            echo "No release tag specified; skipping release upload."
+            exit 0
+          fi
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG does not exist yet; skipping release upload."
+            exit 0
+          fi
+          gh release upload "$TAG" dist-android/*.apk dist-android/*.sha256 --clobber
