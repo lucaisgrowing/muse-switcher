@@ -428,7 +428,7 @@ where
     }
   }
   if !substituted {
-    if !args.iter().any(|a| a == "--") {
+    if full_prompt.starts_with('-') && !args.iter().any(|a| a == "--") {
       args.push("--".to_string());
     }
     args.push(full_prompt.to_string());

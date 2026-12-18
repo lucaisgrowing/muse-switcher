@@ -43,6 +43,8 @@ const api: MuseDesktopApi = createNativeMuseApi();
 let snapshot: ManagerSnapshot | null = null;
 let localToast: { text: string; isError: boolean } | null = null;
 let dismissedSnapshotNotice: string | null = null;
+let lastSeenSnapshotNotice: string | null = null;
+let snapshotNoticeTimer: number | null = null;
 let toastTimer: number | null = null;
 
 // Local UI state
@@ -2916,6 +2918,7 @@ function renderModal(): string {
               }
             `
             }
+            <div class="hint-text" style="margin-top:10px;font-size:11.5px;opacity:.85">安全提示：配对凭证保存在二维码链接与手机本地存储中，共享屏幕或更换设备后建议点击下方「重置配对密钥」立即作废旧令牌。</div>
           </div>
           <div class="modal-foot" style="justify-content:space-between">
             <button class="btn sm" id="btn-reset-relay-secrets" title="立即作废旧二维码与已配对手机">重置配对密钥</button>
@@ -3788,6 +3791,29 @@ function render(): void {
   applyDynamicAvatarAccent();
   const root = document.getElementById("app");
   if (!root || !snapshot) return;
+
+  const curNotice = snapshot.notice || null;
+  if (curNotice !== lastSeenSnapshotNotice) {
+    lastSeenSnapshotNotice = curNotice;
+    if (snapshotNoticeTimer !== null) {
+      window.clearTimeout(snapshotNoticeTimer);
+      snapshotNoticeTimer = null;
+    }
+    if (curNotice) {
+      if (dismissedSnapshotNotice === curNotice) {
+        dismissedSnapshotNotice = null;
+      }
+      snapshotNoticeTimer = window.setTimeout(() => {
+        snapshotNoticeTimer = null;
+        if (snapshot?.notice === curNotice) {
+          dismissedSnapshotNotice = curNotice;
+          render();
+        }
+      }, 5000);
+    } else {
+      dismissedSnapshotNotice = null;
+    }
+  }
 
   if (appLocked && privacyPin) {
     lastRenderedShellHtml = "";

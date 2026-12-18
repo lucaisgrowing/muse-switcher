@@ -32,6 +32,7 @@ pub const BACKGROUND_RAF_INIT_JS: &str = r####"  (() => {
 
 pub const BACKGROUND_SUSPEND_INIT_JS: &str = r####"  (() => {
     try {
+      if (window !== window.top) return;
       if (window.__museBgSuspendInstalled) return;
       window.__museBgSuspendInstalled = true;
       window.__museBgSuspended = false;
@@ -63,6 +64,7 @@ pub const BACKGROUND_SUSPEND_INIT_JS: &str = r####"  (() => {
 
 pub const NET_HOOK_INIT_JS: &str = r####"  (() => {
     try {
+      if (window !== window.top) return;
       if (window.__museNet && window.__museNet.installed) return;
       const state = { installed: true, seq: 0, entries: [], wsLastAt: 0, wsText: '', esLastAt: 0, esText: '' };
       window.__museNet = state;
@@ -343,17 +345,17 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
       if (isMuseHost) {
         try {
           const tpArr = Array.isArray(globalThis.TURBOPACK) ? globalThis.TURBOPACK : [];
-          tpArr.forEach(scanTpChunk);
+          try { tpArr.forEach(scanTpChunk); } catch (_) {}
           const origArrPush = Array.prototype.push;
           tpArr.push = function(...items) {
-            items.forEach(scanTpChunk);
+            try { items.forEach(scanTpChunk); } catch (_) {}
             return origArrPush.apply(this, items);
           };
           let tpRuntime = (!Array.isArray(globalThis.TURBOPACK) && globalThis.TURBOPACK) ? globalThis.TURBOPACK : null;
           if (tpRuntime && typeof tpRuntime.push === 'function') {
             const origObjPush = tpRuntime.push.bind(tpRuntime);
             tpRuntime.push = function(...items) {
-              items.forEach(scanTpChunk);
+              try { items.forEach(scanTpChunk); } catch (_) {}
               return origObjPush(...items);
             };
           } else {
@@ -365,7 +367,7 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
                 if (val && typeof val === 'object' && !Array.isArray(val) && typeof val.push === 'function') {
                   const origPush = val.push.bind(val);
                   val.push = function(...items) {
-                    items.forEach(scanTpChunk);
+                    try { items.forEach(scanTpChunk); } catch (_) {}
                     return origPush(...items);
                   };
                   tpRuntime = val;
@@ -539,9 +541,9 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
                     markAuthOk();
                   }
                 }
-                const isChatTraffic = !!(reqPath && (reqPath.startsWith('/api/chat') || reqPath.startsWith('/api/messages') || reqPath.startsWith('/api/conversations') || reqPath.startsWith('/api/threads') || reqPath.startsWith('/api/upload') || reqPath.startsWith('/api/files')));
+                const isChatTraffic = !!(reqPath && (reqPath.startsWith('/api/chat') || reqPath.startsWith('/api/messages') || reqPath.startsWith('/api/conversations') || reqPath.startsWith('/api/threads') || reqPath.startsWith('/api/upload') || reqPath.startsWith('/api/files') || reqPath.startsWith('/api/media') || reqPath.startsWith('/api/attachments') || reqPath.startsWith('/api/spaces')));
                 const isAccountMetaPath = !!(reqPath && /auth|account|profile|user|viewer|me\b|settings|billing|subscription|quota|usage|credit|client-version/i.test(reqPath));
-                if (!isChatTraffic && res.status !== 204 && !ct.includes('event-stream') && !ct.includes('ndjson') && !ct.includes('text/x-component') && (ct.includes('json') || ct.includes('text/plain')) && (isAccountMetaPath || !window.__museQuotaDetail)) {
+                if (reqPath && !isChatTraffic && isAccountMetaPath && res.status !== 204 && !ct.includes('event-stream') && !ct.includes('ndjson') && !ct.includes('text/x-component') && (ct.includes('json') || ct.includes('text/plain'))) {
                   res.clone().text().then(inspectText).catch(() => {});
                 }
                 if (reqUrl.includes('/api/chat') || reqUrl.includes('/api/messages')) {

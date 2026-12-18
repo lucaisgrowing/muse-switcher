@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 
 private let GITHUB_LATEST_RELEASE_URL = "https://api.github.com/repos/lucaisgrowing/muse-switcher/releases/latest"
@@ -280,18 +281,53 @@ private func downloadViaCurlFallback(
   }.value
 }
 
+private func isTrustedMacReleaseUrl(_ url: URL) -> Bool {
+  guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return false }
+  return host == "github.com"
+    || host == "objects.githubusercontent.com"
+    || host == "release-assets.githubusercontent.com"
+}
+
+private func fetchExpectedZipSha256(downloadUrl: String, currentVersion: String) async throws -> String {
+  guard let shaUrl = URL(string: "\(downloadUrl).sha256"), isTrustedMacReleaseUrl(shaUrl) else {
+    throw AppError("SHA-256 校验文件地址无效")
+  }
+  var req = URLRequest(url: shaUrl)
+  req.timeoutInterval = 20
+  req.setValue("MuseSwitcher/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+  let cfg = URLSessionConfiguration.ephemeral
+  cfg.timeoutIntervalForRequest = 20
+  let session = URLSession(configuration: cfg)
+  defer { session.finishTasksAndInvalidate() }
+  let (data, resp) = try await session.data(for: req)
+  let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+  guard code == 200 else {
+    throw AppError("该版本缺少官方 .sha256 校验文件（HTTP \(code)），为保障安全已中止自动更新，请前往 GitHub 手动核对下载")
+  }
+  let text = String(data: data, encoding: .utf8) ?? ""
+  let first = text.split(whereSeparator: { $0.isWhitespace }).first.map { String($0).lowercased() } ?? ""
+  let hexSet = CharacterSet(charactersIn: "0123456789abcdef")
+  guard first.count == 64 && first.unicodeScalars.allSatisfy({ hexSet.contains($0) }) else {
+    throw AppError("官方 .sha256 校验文件格式无效，已中止自动更新")
+  }
+  return first
+}
+
 func downloadAndPrepareAutoUpdate(
   downloadUrl: String,
   expectedSize: Int64?,
   currentVersion: String,
   onProgress: @escaping @Sendable (String, Double, String) -> Void
 ) async throws -> (scriptArgs: [String], targetAppPath: String) {
-  guard let url = URL(string: downloadUrl) else {
-    throw AppError("下载地址无效")
+  guard let url = URL(string: downloadUrl), isTrustedMacReleaseUrl(url) else {
+    throw AppError("更新下载地址非受信任的 GitHub 官方域名，已拦截")
   }
   guard downloadUrl.lowercased().hasSuffix(".zip") else {
     throw AppError("当前 Release 仅提供非 ZIP 安装包，请点击「前往 GitHub 下载」手动安装")
   }
+
+  onProgress("downloading", 0.03, "正在获取官方 SHA-256 校验指纹…")
+  let expectedSha256 = try await fetchExpectedZipSha256(downloadUrl: downloadUrl, currentVersion: currentVersion)
 
   let workDir = FileManager.default.temporaryDirectory
     .appendingPathComponent("muse-switcher-update-\(UUID().uuidString.prefix(8))", isDirectory: true)
@@ -352,7 +388,15 @@ func downloadAndPrepareAutoUpdate(
     }
   }
 
-  onProgress("installing", 0.86, "正在解压更新包…")
+  onProgress("installing", 0.84, "正在校验安装包 SHA-256 指纹…")
+  let zipData = try Data(contentsOf: zipFile, options: .mappedIfSafe)
+  let actualSha256 = SHA256.hash(data: zipData).map { String(format: "%02x", $0) }.joined()
+  guard actualSha256 == expectedSha256 else {
+    try? FileManager.default.removeItem(at: workDir)
+    throw AppError("安装包 SHA-256 校验失败（期望 \(expectedSha256.prefix(12))…，实际 \(actualSha256.prefix(12))…），文件可能损坏或被篡改")
+  }
+
+  onProgress("installing", 0.86, "SHA-256 校验通过，正在解压更新包…")
   let ditto = Process()
   ditto.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
   ditto.arguments = ["-xk", zipFile.path, extractDir.path]

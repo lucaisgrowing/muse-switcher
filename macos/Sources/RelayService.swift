@@ -493,7 +493,17 @@ final class RelayService: @unchecked Sendable {
     // Serve static Mobile PWA files with canonical symlink-resolved prefix verification
     if method == "GET" {
       let cleanPath = path == "/" ? "index.html" : String(path.dropFirst())
-      if cleanPath.contains("..") || cleanPath.contains("\\") || cleanPath.contains("\0") {
+      let lowerPath = cleanPath.lowercased()
+      if cleanPath.isEmpty
+        || cleanPath.hasPrefix("/")
+        || cleanPath.contains("..")
+        || cleanPath.contains("\\")
+        || cleanPath.contains(":")
+        || lowerPath.contains("%2e")
+        || lowerPath.contains("%5c")
+        || lowerPath.contains("%00")
+        || cleanPath.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f })
+      {
         sendHttp(conn: conn, status: "403 Forbidden", contentType: "text/plain", body: Data("Forbidden".utf8), corsOrigin: corsOrigin)
         return
       }
@@ -532,6 +542,7 @@ final class RelayService: @unchecked Sendable {
       head += "Access-Control-Allow-Origin: \(orig)\r\n"
       head += "Vary: Origin\r\n"
     }
+    head += "X-Content-Type-Options: nosniff\r\n"
     head += "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
     head += "Access-Control-Allow-Headers: Content-Type, Authorization\r\n"
     head += "Cache-Control: no-cache\r\n"

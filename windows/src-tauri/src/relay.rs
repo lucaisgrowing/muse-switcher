@@ -468,6 +468,7 @@ async fn write_http(
      Content-Type: {content_type}\r\n\
      Content-Length: {}\r\n\
      {cors_line}\
+     X-Content-Type-Options: nosniff\r\n\
      Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
      Access-Control-Allow-Headers: Content-Type, Authorization\r\n\
      Cache-Control: no-cache\r\n\
@@ -624,7 +625,17 @@ async fn handle_http_client(
 
   if method == "GET" {
     let rel = if path == "/" { "index.html" } else { path.trim_start_matches('/') };
-    if rel.contains("..") || rel.contains('\\') || rel.contains('\0') {
+    let rel_lower = rel.to_ascii_lowercase();
+    if rel.is_empty()
+      || rel.starts_with('/')
+      || rel.contains("..")
+      || rel.contains('\\')
+      || rel.contains(':')
+      || rel_lower.contains("%2e")
+      || rel_lower.contains("%5c")
+      || rel_lower.contains("%00")
+      || rel.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
       write_http(&mut stream, "403 Forbidden", "text/plain", b"Forbidden", cors_origin).await;
       return;
     }
