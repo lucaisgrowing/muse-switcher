@@ -242,8 +242,24 @@ function mergeSharedCapabilities(incoming: SharedCapabilityItem[]): number {
 }
 let selectedGroupTargets: MemberKey[] = [];
 let selectedAutoChannels: MemberKind[] = [];
-let groupDraftInput = "";
-let groupSendInFlight = false;
+const groupDraftByGroup = new Map<string, string>();
+const groupDraftVersionByGroup = new Map<string, number>();
+const groupSendInFlightByGroup = new Set<string>();
+
+function getGroupDraft(groupId: string): string {
+  return groupDraftByGroup.get(groupId) || "";
+}
+
+function setGroupDraft(groupId: string, value: string): number {
+  groupDraftByGroup.set(groupId, value);
+  const nextVer = (groupDraftVersionByGroup.get(groupId) || 0) + 1;
+  groupDraftVersionByGroup.set(groupId, nextVer);
+  return nextVer;
+}
+
+function getGroupDraftVersion(groupId: string): number {
+  return groupDraftVersionByGroup.get(groupId) || 0;
+}
 let syncPassphrase = "";
 
 const AVATAR_GRADIENTS = [
@@ -1560,8 +1576,8 @@ function renderGroupStage(): string {
               .join("")}
           </div>
           <div class="composer-box">
-            <textarea id="group-input" rows="2" placeholder="输入群聊问题（⌘/Ctrl + Enter 发送，支持 @成员名 或 @Muse）…">${esc(groupDraftInput)}</textarea>
-            <button class="btn primary" id="btn-group-send" style="height:36px;padding:0 16px">${ICO.send} 发送</button>
+            <textarea id="group-input" rows="2" placeholder="输入群聊问题（⌘/Ctrl + Enter 发送，支持 @成员名 或 @Muse）…">${esc(getGroupDraft(g.id))}</textarea>
+            <button class="btn primary" id="btn-group-send" ${groupSendInFlightByGroup.has(g.id) ? "disabled" : ""} style="height:36px;padding:0 16px">${ICO.send} 发送</button>
           </div>
         </div>
       </div>
@@ -4628,7 +4644,8 @@ function bindEvents(): void {
   const groupInput = document.getElementById("group-input") as HTMLTextAreaElement | null;
   if (groupInput) {
     groupInput.addEventListener("input", () => {
-      groupDraftInput = groupInput.value;
+      const g = getActiveGroup();
+      if (g) setGroupDraft(g.id, groupInput.value);
     });
     groupInput.addEventListener("keydown", (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
@@ -4640,29 +4657,36 @@ function bindEvents(): void {
 
   document.getElementById("btn-group-send")?.addEventListener("click", () => {
     const g = getActiveGroup();
-    if (!g || groupSendInFlight) return;
-    const rawText = groupDraftInput.trim();
+    if (!g || groupSendInFlightByGroup.has(g.id)) return;
+    const gid = g.id;
+    const rawText = getGroupDraft(gid).trim();
     if (!rawText) return;
     const text = groupIsolateMemory
       ? wrapGroupMemoryIsolationPrompt(rawText, resolveLang(languagePref))
       : rawText;
-    groupSendInFlight = true;
+    // Clear draft immediately and record its version so any text typed while sending is never lost or clobbered
+    const clearedVersion = setGroupDraft(gid, "");
+    const curInput = document.getElementById("group-input") as HTMLTextAreaElement | null;
+    if (curInput) curInput.value = "";
+    groupSendInFlightByGroup.add(gid);
     const sendBtn = document.getElementById("btn-group-send") as HTMLButtonElement | null;
     if (sendBtn) sendBtn.disabled = true;
     void (async () => {
       try {
         await api.sendGroupMessage({
-          groupId: g.id,
+          groupId: gid,
           content: text,
           targetMembers: selectedGroupTargets.length > 0 ? selectedGroupTargets : undefined,
           autoChannels: selectedAutoChannels.length > 0 ? selectedAutoChannels : undefined,
         });
-        groupDraftInput = "";
       } catch (err) {
-        groupDraftInput = rawText;
+        // Restore failed draft only if the user hasn't started typing a newer draft in this group
+        if (getGroupDraftVersion(gid) === clearedVersion && !getGroupDraft(gid).trim()) {
+          setGroupDraft(gid, rawText);
+        }
         showToast(err instanceof Error ? err.message : String(err), true);
       } finally {
-        groupSendInFlight = false;
+        groupSendInFlightByGroup.delete(gid);
         render();
       }
     })();

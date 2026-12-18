@@ -103,6 +103,46 @@ fn is_safe_account_id(id: &str) -> bool {
       .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+fn remap_member_key_account_id(mk: &mut MemberKey, remapped: &HashMap<String, String>) {
+  if mk.kind == "muse" {
+    if let Some(new_id) = remapped.get(&mk.id) {
+      mk.id = new_id.clone();
+    }
+  }
+}
+
+fn remap_group_chat_account_ids(g: &mut GroupChatRecord, remapped: &HashMap<String, String>) {
+  if remapped.is_empty() {
+    return;
+  }
+  for m in &mut g.members {
+    remap_member_key_account_id(m, remapped);
+  }
+  for r in &mut g.member_roles {
+    remap_member_key_account_id(&mut r.member, remapped);
+  }
+  for msg in &mut g.messages {
+    if let Some(ref mut sender) = msg.sender {
+      remap_member_key_account_id(sender, remapped);
+    }
+    for t in &mut msg.targets {
+      remap_member_key_account_id(t, remapped);
+    }
+  }
+  if !g.thread_bindings.is_empty() {
+    let old_bindings = std::mem::take(&mut g.thread_bindings);
+    for (k, v) in old_bindings {
+      if let Some(old_id) = k.strip_prefix("muse:") {
+        if let Some(new_id) = remapped.get(old_id) {
+          g.thread_bindings.insert(format!("muse:{new_id}"), v);
+          continue;
+        }
+      }
+      g.thread_bindings.insert(k, v);
+    }
+  }
+}
+
 fn safe_profile_dir(user_data_dir: &std::path::Path, account_id: &str) -> Result<PathBuf, String> {
   if !is_safe_account_id(account_id) {
     return Err("无效的账号 ID".into());
@@ -3531,7 +3571,8 @@ impl AppManager {
           st.store.muse_code_providers.push(mp);
         }
       }
-      for g in payload.group_chats {
+      for mut g in payload.group_chats {
+        remap_group_chat_account_ids(&mut g, &remapped_ids);
         if !st.store.group_chats.iter().any(|x| x.id == g.id) {
           st.store.group_chats.push(g);
           s.merged_groups += 1;
@@ -4939,5 +4980,79 @@ impl AppManager {
 
       _ => Err(format!("未知 Relay 指令：{method}")),
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn validates_safe_account_ids() {
+    assert!(is_safe_account_id("a1b2c3d4-e5f6-4789-abcd-0123456789ef"));
+    assert!(is_safe_account_id("legacy_acc_1"));
+    assert!(!is_safe_account_id(""));
+    assert!(!is_safe_account_id("../evil"));
+    assert!(!is_safe_account_id("foo/bar"));
+    assert!(!is_safe_account_id("foo\\bar"));
+    assert!(!is_safe_account_id("acc.with.dots"));
+  }
+
+  #[test]
+  fn remaps_all_group_chat_references_on_account_id_migration() {
+    let mut remapped = HashMap::new();
+    remapped.insert("../bad-id".to_string(), "safe-uuid-1".to_string());
+
+    let mut thread_bindings = HashMap::new();
+    thread_bindings.insert("muse:../bad-id".to_string(), "https://muse.ai/t/1".to_string());
+    thread_bindings.insert("api:ext-1".to_string(), "https://muse.ai/t/2".to_string());
+
+    let mut g = GroupChatRecord {
+      id: "g1".into(),
+      name: "Test Group".into(),
+      members: vec![
+        MemberKey { kind: "muse".into(), id: "../bad-id".into() },
+        MemberKey { kind: "api".into(), id: "../bad-id".into() },
+      ],
+      created_at_ms: 1,
+      messages: vec![GroupChatMessage {
+        id: "m1".into(),
+        role: "assistant".into(),
+        sender: Some(MemberKey { kind: "muse".into(), id: "../bad-id".into() }),
+        sender_name: "A".into(),
+        content: "hi".into(),
+        created_at_ms: 2,
+        status: "done".into(),
+        targets: vec![
+          MemberKey { kind: "muse".into(), id: "../bad-id".into() },
+          MemberKey { kind: "api".into(), id: "ext-1".into() },
+        ],
+        error: None,
+        stage_label: None,
+        hop_depth: 0,
+        auto_routed_channel: None,
+      }],
+      shared_context: String::new(),
+      shared_skills: vec![],
+      member_roles: vec![GroupMemberRole {
+        member: MemberKey { kind: "muse".into(), id: "../bad-id".into() },
+        role: "reviewer".into(),
+      }],
+      workflow_mode: "parallel".into(),
+      max_relay_hops: 2,
+      thread_bindings,
+    };
+
+    remap_group_chat_account_ids(&mut g, &remapped);
+
+    assert_eq!(g.members[0].id, "safe-uuid-1");
+    assert_eq!(g.members[1].id, "../bad-id"); // non-muse api member untouched
+    assert_eq!(g.member_roles[0].member.id, "safe-uuid-1");
+    assert_eq!(g.messages[0].sender.as_ref().unwrap().id, "safe-uuid-1");
+    assert_eq!(g.messages[0].targets[0].id, "safe-uuid-1");
+    assert_eq!(g.messages[0].targets[1].id, "ext-1");
+    assert_eq!(g.thread_bindings.get("muse:safe-uuid-1").map(String::as_str), Some("https://muse.ai/t/1"));
+    assert!(!g.thread_bindings.contains_key("muse:../bad-id"));
+    assert_eq!(g.thread_bindings.get("api:ext-1").map(String::as_str), Some("https://muse.ai/t/2"));
   }
 }

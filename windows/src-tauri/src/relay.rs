@@ -198,6 +198,7 @@ pub async fn test_relay_endpoint(raw_url: &str) -> Value {
   };
   let t0 = std::time::Instant::now();
   let health_url = format!("{http_base}/health");
+  let mut supports_header_auth = true;
   match client.get(&health_url).send().await {
     Ok(resp) => {
       let ms = t0.elapsed().as_millis() as u64;
@@ -205,13 +206,20 @@ pub async fn test_relay_endpoint(raw_url: &str) -> Value {
       let body = resp.text().await.unwrap_or_default();
       let parsed_json: Value = serde_json::from_str(&body).unwrap_or_else(|_| json!({}));
       let service = parsed_json.get("service").and_then(|v| v.as_str()).unwrap_or("");
+      let worker_ver = parsed_json.get("version").and_then(|v| v.as_u64()).unwrap_or(1);
+      let auth_header_cap = parsed_json.get("authHeader").and_then(|v| v.as_bool()).unwrap_or(false);
       if code == 200 && service == "muse-switcher-relay" {
+        supports_header_auth = auth_header_cap || worker_ver >= 2;
         steps.push(json!({
           "id": "health",
           "label": "中继服务可达性 (/health)",
           "ok": true,
           "ms": ms,
-          "detail": format!("已检测到 Muse Switcher 中继服务（{ms}ms）")
+          "detail": if supports_header_auth {
+            format!("已检测到 Muse Switcher 中继服务 v{worker_ver}（{ms}ms，支持 Header 鉴权）")
+          } else {
+            format!("已检测到旧版 v1 中继 Worker（{ms}ms，建议执行 npx wrangler deploy 升级至 v2）")
+          }
         }));
       } else if code == 404 {
         steps.push(json!({
@@ -268,7 +276,11 @@ pub async fn test_relay_endpoint(raw_url: &str) -> Value {
   let ts = now_ms() as u64;
   let diag_room = format!("diag{:08x}", ts & 0xffff_ffff);
   let diag_token = format!("diag{:016x}{:016x}", ts, ts.wrapping_mul(6364136223846793005u64));
-  let ws_url = format!("{ws_base}/ws?room={diag_room}&role=host");
+  let ws_url = if supports_header_auth {
+    format!("{ws_base}/ws?room={diag_room}&role=host")
+  } else {
+    format!("{ws_base}/ws?room={diag_room}&role=host&token={diag_token}")
+  };
   let ws_res = tokio::time::timeout(Duration::from_secs(6), async {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     let mut ws_req = ws_url.as_str().into_client_request().map_err(|e| e.to_string())?;
@@ -298,13 +310,25 @@ pub async fn test_relay_endpoint(raw_url: &str) -> Value {
         "label": "实时加密通道握手 (WebSocket)",
         "ok": true,
         "ms": ws_ms,
-        "detail": format!("双向加密通道正常（握手 {ws_ms}ms，房间隔离已就绪）")
+        "detail": if supports_header_auth {
+          format!("双向加密通道正常（握手 {ws_ms}ms，Header 鉴权已启用）")
+        } else {
+          format!("双向加密通道正常（握手 {ws_ms}ms，当前为旧版 v1 兼容模式）")
+        }
       }));
       json!({
         "ok": true,
         "normalizedUrl": ws_base,
-        "summary": format!("中继服务完全正常（延迟 {ws_ms}ms），可以扫码配对手机！"),
-        "hint": "",
+        "summary": if supports_header_auth {
+          format!("中继服务完全正常（延迟 {ws_ms}ms），可以扫码配对手机！")
+        } else {
+          format!("中继服务可用（延迟 {ws_ms}ms，旧版 v1 兼容模式）")
+        },
+        "hint": if supports_header_auth {
+          ""
+        } else {
+          "检测到你部署的仍是旧版 v1 relay-worker，桌面端已自动兼容连接；建议拉取最新仓库代码并在 relay-worker 目录重新执行 npx wrangler deploy 升级至 v2 Header 鉴权。"
+        },
         "steps": steps
       })
     }
@@ -690,6 +714,61 @@ async fn handle_http_client(
   write_http(&mut stream, "405 Method Not Allowed", "text/plain", b"Method Not Allowed", cors_origin).await;
 }
 
+async fn probe_relay_worker_supports_header_auth(http_base: &str) -> bool {
+  let health_url = format!("{http_base}/health");
+  let Ok(client) = reqwest::Client::builder()
+    .timeout(Duration::from_secs(4))
+    .build()
+  else {
+    return true;
+  };
+  let Ok(resp) = client.get(&health_url).send().await else {
+    return true;
+  };
+  if resp.status().as_u16() != 200 {
+    return true;
+  }
+  let Ok(val) = resp.json::<Value>().await else {
+    return true;
+  };
+  if val.get("service").and_then(|v| v.as_str()) != Some("muse-switcher-relay") {
+    return true;
+  }
+  let ver = val.get("version").and_then(|v| v.as_u64()).unwrap_or(1);
+  let auth_header = val.get("authHeader").and_then(|v| v.as_bool()).unwrap_or(false);
+  auth_header || ver >= 2
+}
+
+fn send_e2ee_error(
+  cipher: &Aes256Gcm,
+  tx: &tokio::sync::mpsc::UnboundedSender<String>,
+  req_id: &str,
+  room_id: &str,
+  err_msg: &str,
+) {
+  let resp_val = json!({
+    "id": req_id,
+    "ok": false,
+    "dir": "h2c",
+    "roomId": room_id,
+    "error": err_msg,
+  });
+  if let Ok(resp_bytes) = serde_json::to_vec(&resp_val) {
+    let mut nonce_bytes = [0u8; 12];
+    rand::rngs::OsRng.fill_bytes(&mut nonce_bytes);
+    if let Ok(enc) = cipher.encrypt(Nonce::from_slice(&nonce_bytes), resp_bytes.as_ref()) {
+      let env = json!({
+        "v": 1,
+        "type": "e2ee",
+        "id": req_id,
+        "iv": base64::engine::general_purpose::STANDARD.encode(nonce_bytes),
+        "ct": base64::engine::general_purpose::STANDARD.encode(enc),
+      });
+      let _ = tx.send(env.to_string());
+    }
+  }
+}
+
 async fn run_remote_ws_loop(mgr: Arc<AppManager>, app: AppHandle, cfg: RelayConfig, gen: u64) {
   let key_bytes = match base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(cfg.e2ee_key.trim()) {
     Ok(k) if k.len() == 32 => k,
@@ -720,10 +799,22 @@ async fn run_remote_ws_loop(mgr: Arc<AppManager>, app: AppHandle, cfg: RelayConf
     h.update(&key_bytes);
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
   };
-  let ws_url = format!("{base}/ws?room={}&role=host", cfg.room_id);
+  let http_base = if base.to_ascii_lowercase().starts_with("wss://") {
+    format!("https://{}", &base[6..])
+  } else if base.to_ascii_lowercase().starts_with("ws://") {
+    format!("http://{}", &base[5..])
+  } else {
+    base.clone()
+  };
   let mut seen_replay_keys: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
 
   while RELAY_GEN.load(Ordering::SeqCst) == gen {
+    let supports_header = probe_relay_worker_supports_header_auth(&http_base).await;
+    let ws_url = if supports_header {
+      format!("{base}/ws?room={}&role=host", cfg.room_id)
+    } else {
+      format!("{base}/ws?room={}&role=host&token={}", cfg.room_id, host_token)
+    };
     let connect_res = tokio::time::timeout(Duration::from_secs(15), async {
       use tokio_tungstenite::tungstenite::client::IntoClientRequest;
       let mut ws_req = ws_url.as_str().into_client_request()?;
@@ -734,10 +825,15 @@ async fn run_remote_ws_loop(mgr: Arc<AppManager>, app: AppHandle, cfg: RelayConf
     }).await;
     match connect_res {
       Ok(Ok((ws_stream, _))) => {
+        let legacy_notice = if supports_header {
+          None
+        } else {
+          Some("当前已兼容连接旧版 v1 中继 Worker，建议进入 relay-worker 目录执行 npx wrangler deploy 升级至 v2 Header 鉴权".to_string())
+        };
         mgr
           .update_relay_state(&app, |st| {
             st.remote_connected = true;
-            st.error = None;
+            st.error = legacy_notice.clone();
           })
           .await;
         let (mut write, mut read) = ws_stream.split();
@@ -825,9 +921,23 @@ async fn run_remote_ws_loop(mgr: Arc<AppManager>, app: AppHandle, cfg: RelayConf
           }
           let now = now_ms();
           let Some(ts_val) = req.get("ts").and_then(|v| v.as_i64()) else {
+            send_e2ee_error(
+              &cipher,
+              &tx,
+              &req_id,
+              &cfg.room_id,
+              "手机端页面版本过旧（缺少安全时间戳），请下拉刷新或重新打开 museswitcher.org/mobile/ 升级后再试",
+            );
             continue;
           };
           if (now - ts_val).abs() > 90_000 {
+            send_e2ee_error(
+              &cipher,
+              &tx,
+              &req_id,
+              &cfg.room_id,
+              "请求时间戳偏差超过 90 秒，请检查手机与电脑系统时间后重试",
+            );
             continue;
           }
           seen_replay_keys.retain(|_, seen_at| now - *seen_at <= 120_000);

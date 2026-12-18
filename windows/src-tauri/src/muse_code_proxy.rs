@@ -637,7 +637,16 @@ async fn handle_connection(
     let mut bytes: Vec<u8> = Vec::new();
     let mut body_stream = resp.bytes_stream();
     while let Some(chunk_res) = body_stream.next().await {
-      let Ok(chunk) = chunk_res else { break };
+      let chunk = match chunk_res {
+        Ok(c) => c,
+        Err(e) => {
+          if let Ok(mut g) = state.lock() {
+            g.last_error = Some(format!("读取上游响应失败: {e}"));
+          }
+          send_json_error(&mut stream, 502, &format!("读取上游响应中断: {e}")).await;
+          return;
+        }
+      };
       if bytes.len().saturating_add(chunk.len()) > MAX_PROXY_RESPONSE_BYTES {
         send_json_error(&mut stream, 502, "上游响应体超过 16MB 安全上限").await;
         return;

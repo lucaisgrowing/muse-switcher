@@ -1858,7 +1858,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       emitSnapshot()
     }
 
-    let uuid = UUID(uuidString: accountId) ?? UUID()
+    let uuid = deterministicDataStoreUUID(for: accountId)
     let ds = WKWebsiteDataStore(forIdentifier: uuid)
     if let proxyUrl = acc.proxyUrl, let proxyCfg = makeProxyConfiguration(from: proxyUrl) {
       ds.proxyConfigurations = [proxyCfg]
@@ -1962,7 +1962,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       guard let self else { return }
       defer { self.metaEmailProbeInflight.remove(accountId) }
 
-      let uuid = UUID(uuidString: accountId) ?? UUID()
+      let uuid = deterministicDataStoreUUID(for: accountId)
       let ds = self.warmPool[accountId]?.dataStore ?? WKWebsiteDataStore(forIdentifier: uuid)
       if let proxyUrl = acc.proxyUrl, let proxyCfg = makeProxyConfiguration(from: proxyUrl) {
         ds.proxyConfigurations = [proxyCfg]
@@ -2475,9 +2475,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let removed = store.accounts.remove(at: idx)
       if let entry = warmPool.removeValue(forKey: id) { entry.webView.removeFromSuperview() }
       if let mv = mobileMirrorPool.removeValue(forKey: id) { mv.webView.stopLoading(); mv.webView.removeFromSuperview() }
-      if let uuid = UUID(uuidString: id) {
-        try? await WKWebsiteDataStore.remove(forIdentifier: uuid)
-      }
+      let uuid = deterministicDataStoreUUID(for: id)
+      try? await WKWebsiteDataStore.remove(forIdentifier: uuid)
       accountErrors.removeValue(forKey: id)
       let key = MemberKey(kind: "muse", id: id)
       for i in store.groupChats.indices {
@@ -2500,7 +2499,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     case "clearAccountSession":
       guard let id = args.first as? String,
             let idx = store.accounts.firstIndex(where: { $0.id == id }) else { throw AppError("账号不存在") }
-      let uuid = UUID(uuidString: id) ?? UUID()
+      let uuid = deterministicDataStoreUUID(for: id)
       let ds = warmPool[id]?.dataStore ?? WKWebsiteDataStore(forIdentifier: uuid)
       await ds.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
       store.accounts[idx].authState = "logged_out"

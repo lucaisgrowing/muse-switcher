@@ -240,8 +240,17 @@ let mobileMirrorFollowupTimer: number | null = null;
 let activeSpaceDetail: RelaySpaceDetailData | null = null;
 let spaceViewMode: "native" | "snapshot" = "native";
 let spaceInteracting = false;
-let spaceRequestSeq = 0;
+let spaceOpenSeq = 0;
+let spaceInteractSeq = 0;
 let spaceBridgeNonce = "";
+
+function resetSpaceUiState(): void {
+  spaceOpenSeq += 1;
+  spaceInteractSeq += 1;
+  activeSpaceDetail = null;
+  sectionLoading = false;
+  spaceInteracting = false;
+}
 let sectionCache = new Map<string, RelaySectionData>();
 let optimisticUserMsg = new Map<string, { text: string; atMs: number }>();
 let groupCache = new Map<string, MobileGroup>();
@@ -1792,7 +1801,7 @@ function switchToAccount(id: string): void {
   switcherOpen = false;
   threadsDrawerOpen = false;
   quickPromptsOpen = false;
-  activeSpaceDetail = null;
+  resetSpaceUiState();
   if (viewMode === "spaces") {
     render(false);
     if (mobileMirrorSupported !== false) {
@@ -1943,7 +1952,10 @@ async function fetchSpacesList(accountId: string, silent = true): Promise<void> 
 async function openSpaceNow(href: string, label: string): Promise<void> {
   if (!transport || !openAccountId) return;
   const targetId = openAccountId;
-  const seq = ++spaceRequestSeq;
+  const openSeq = ++spaceOpenSeq;
+  // Cancel any stale in-flight interaction from a previously viewed Space so spaceInteracting can never stick
+  spaceInteractSeq += 1;
+  spaceInteracting = false;
   sectionLoading = true;
   spaceViewMode = "native";
   showToast(label ? `正在打开「${label}」…` : "正在同步当前空间…", 1600);
@@ -1954,7 +1966,7 @@ async function openSpaceNow(href: string, label: string): Promise<void> {
       { accountId: targetId, href: href || undefined, label: label || undefined, wantSnapshot: false },
       30000
     );
-    if (seq !== spaceRequestSeq || openAccountId !== targetId || viewMode !== "spaces") return;
+    if (openSeq !== spaceOpenSeq || openAccountId !== targetId || viewMode !== "spaces") return;
     activeSpaceDetail = detail;
     if (detail.messages && detail.messages.length > 0) {
       chatCache.set(targetId, {
@@ -1967,11 +1979,11 @@ async function openSpaceNow(href: string, label: string): Promise<void> {
       });
     }
   } catch (e) {
-    if (seq === spaceRequestSeq) {
+    if (openSeq === spaceOpenSeq) {
       showToast(e instanceof Error ? e.message : "打开空间失败");
     }
   } finally {
-    if (seq === spaceRequestSeq) {
+    if (openSeq === spaceOpenSeq) {
       sectionLoading = false;
       render(false);
     }
@@ -1984,7 +1996,7 @@ async function interactSpaceNow(
 ): Promise<void> {
   if (!transport || !openAccountId || !activeSpaceDetail || spaceInteracting) return;
   const targetId = openAccountId;
-  const seq = ++spaceRequestSeq;
+  const interactSeq = ++spaceInteractSeq;
   const prevTitle = activeSpaceDetail.title;
   const cropRect = activeSpaceDetail.cropRect || undefined;
   spaceInteracting = true;
@@ -2006,7 +2018,7 @@ async function interactSpaceNow(
       },
       26000
     );
-    if (seq !== spaceRequestSeq || openAccountId !== targetId || viewMode !== "spaces") return;
+    if (interactSeq !== spaceInteractSeq || openAccountId !== targetId || viewMode !== "spaces") return;
     activeSpaceDetail = detail;
     if (detail.messages && detail.messages.length > 0) {
       chatCache.set(targetId, {
@@ -2019,11 +2031,11 @@ async function interactSpaceNow(
       });
     }
   } catch (e) {
-    if (seq === spaceRequestSeq) {
+    if (interactSeq === spaceInteractSeq) {
       showToast(e instanceof Error ? e.message : "同步网页操作失败");
     }
   } finally {
-    if (seq === spaceRequestSeq) {
+    if (interactSeq === spaceInteractSeq) {
       spaceInteracting = false;
       render(false);
     }
@@ -2093,7 +2105,7 @@ function navigateTab(tab: ViewMode): void {
   }
   if (tab === "spaces") {
     ensureActiveAccountSelected();
-    activeSpaceDetail = null;
+    resetSpaceUiState();
     viewMode = "spaces";
     render(false);
     if (openAccountId) {
@@ -2293,7 +2305,7 @@ function bindEvents(): void {
     void openSpaceNow("", lbl);
   });
   document.getElementById("btn-back-spaces-list")?.addEventListener("click", () => {
-    activeSpaceDetail = null;
+    resetSpaceUiState();
     render(false);
   });
   document.getElementById("btn-refresh-space-detail")?.addEventListener("click", () => {
@@ -2795,7 +2807,7 @@ function bindEvents(): void {
     chatCache.clear();
     threadsCache.clear();
     spacesListCache.clear();
-    activeSpaceDetail = null;
+    resetSpaceUiState();
     sectionCache.clear();
     groupCache.clear();
     openAccountId = null;

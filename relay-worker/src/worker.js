@@ -22,7 +22,7 @@ export default {
     }
     if (url.pathname === "/health" || url.pathname === "/") {
       return new Response(
-        JSON.stringify({ ok: true, service: "muse-switcher-relay", version: 1 }),
+        JSON.stringify({ ok: true, service: "muse-switcher-relay", version: 2, authHeader: true }),
         { status: 200, headers: { "Content-Type": "application/json", ...CORS_HEADERS } }
       );
     }

@@ -31,6 +31,7 @@ final class RelayService: @unchecked Sendable {
   private var wsLastRecvAtMs: Int64 = 0
   private var wsDisconnectHandledGen: Int = -1
   private var isSystemSleeping: Bool = false
+  private var wsUsingLegacyV1Worker: Bool = false
   private var seenE2eeReplayKeys: [String: Int64] = [:]
 
   init(
@@ -692,6 +693,7 @@ final class RelayService: @unchecked Sendable {
       return ["ok": false, "normalizedUrl": norm.wsBase, "summary": "中继检测失败", "hint": "请检查地址拼写", "steps": steps]
     }
 
+    var supportsHeaderAuth = true
     do {
       let (data, resp) = try await session.data(from: healthUrl)
       let ms = Int(Date().timeIntervalSince(t0) * 1000)
@@ -699,13 +701,18 @@ final class RelayService: @unchecked Sendable {
       let bodyText = String(data: data, encoding: .utf8) ?? ""
       let json = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
       let service = (json["service"] as? String) ?? ""
+      let workerVersion = (json["version"] as? Int) ?? 1
+      let authHeaderCap = (json["authHeader"] as? Bool) ?? false
       if statusCode == 200 && service == "muse-switcher-relay" {
+        supportsHeaderAuth = authHeaderCap || workerVersion >= 2
         steps.append([
           "id": "health",
           "label": "中继服务可达性 (/health)",
           "ok": true,
           "ms": ms,
-          "detail": "已检测到 Muse Switcher 中继服务（\(ms)ms）",
+          "detail": supportsHeaderAuth
+            ? "已检测到 Muse Switcher 中继服务 v\(workerVersion)（\(ms)ms，支持 Header 鉴权）"
+            : "已检测到旧版 v1 中继 Worker（\(ms)ms，建议执行 npx wrangler deploy 升级至 v2）",
         ])
       } else if statusCode == 404 {
         steps.append([
@@ -772,10 +779,13 @@ final class RelayService: @unchecked Sendable {
       ]
     }
 
-    // Step 3: Real WebSocket handshake + ping/pong (authenticate via Authorization header, never URL query)
+    // Step 3: Real WebSocket handshake + ping/pong (Header auth on v2+, legacy query compat only on confirmed v1 Worker)
     let diagRoom = "diag\(generateRandomHex(6))"
     let diagToken = generateRandomHex(16)
-    guard let wsUrl = URL(string: "\(norm.wsBase)/ws?room=\(diagRoom)&role=host") else {
+    let wsUrlStr = supportsHeaderAuth
+      ? "\(norm.wsBase)/ws?room=\(diagRoom)&role=host"
+      : "\(norm.wsBase)/ws?room=\(diagRoom)&role=host&token=\(diagToken)"
+    guard let wsUrl = URL(string: wsUrlStr) else {
       steps.append(["id": "ws", "label": "实时加密通道握手 (WebSocket)", "ok": false, "detail": "WebSocket 地址无效"])
       return ["ok": false, "normalizedUrl": norm.wsBase, "summary": "WebSocket 通道不可用", "hint": "请检查地址格式", "steps": steps]
     }
@@ -812,14 +822,20 @@ final class RelayService: @unchecked Sendable {
         "label": "实时加密通道握手 (WebSocket)",
         "ok": true,
         "ms": wsMs,
-        "detail": "双向加密通道正常（握手 \(wsMs)ms，房间隔离已就绪）",
+        "detail": supportsHeaderAuth
+          ? "双向加密通道正常（握手 \(wsMs)ms，Header 鉴权已启用）"
+          : "双向加密通道正常（握手 \(wsMs)ms，当前为旧版 v1 兼容模式）",
       ])
       let _ = gotReply
       return [
         "ok": true,
         "normalizedUrl": norm.wsBase,
-        "summary": "中继服务完全正常（延迟 \(wsMs)ms），可以扫码配对手机！",
-        "hint": "",
+        "summary": supportsHeaderAuth
+          ? "中继服务完全正常（延迟 \(wsMs)ms），可以扫码配对手机！"
+          : "中继服务可用（延迟 \(wsMs)ms，旧版 v1 兼容模式）",
+        "hint": supportsHeaderAuth
+          ? ""
+          : "检测到你部署的仍是旧版 v1 relay-worker，桌面端已自动兼容连接；建议拉取最新仓库代码并在 relay-worker 目录重新执行 npx wrangler deploy 升级至 v2 Header 鉴权。",
         "steps": steps,
       ]
     } catch {
@@ -876,6 +892,31 @@ final class RelayService: @unchecked Sendable {
     timer.resume()
   }
 
+  /// Probes `/health` to distinguish v2 (Authorization header) vs legacy v1 (query token) self-hosted Workers.
+  /// Defaults to `true` (header-only) on any network/format uncertainty so tokens are never leaked to unknown endpoints.
+  private static func probeRelayWorkerSupportsHeaderAuth(httpBase: String) async -> Bool {
+    guard let url = URL(string: "\(httpBase)/health") else { return true }
+    let cfg = URLSessionConfiguration.ephemeral
+    cfg.timeoutIntervalForRequest = 4
+    cfg.timeoutIntervalForResource = 5
+    let session = URLSession(configuration: cfg)
+    defer { session.finishTasksAndInvalidate() }
+    do {
+      let (data, resp) = try await session.data(from: url)
+      let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+      guard code == 200,
+            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            (obj["service"] as? String) == "muse-switcher-relay" else {
+        return true
+      }
+      let ver = (obj["version"] as? Int) ?? 1
+      let authHeader = (obj["authHeader"] as? Bool) ?? false
+      return authHeader || ver >= 2
+    } catch {
+      return true
+    }
+  }
+
   private func startRemoteWsLocked() {
     guard config.enabled, !isSystemSleeping else { return }
     let raw = config.relayUrl.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -887,6 +928,9 @@ final class RelayService: @unchecked Sendable {
       wsBase = "ws://" + wsBase.dropFirst(7)
     }
     while wsBase.hasSuffix("/") { wsBase.removeLast() }
+    let httpBase = wsBase
+      .replacingOccurrences(of: "wss://", with: "https://", options: [.anchored, .caseInsensitive])
+      .replacingOccurrences(of: "ws://", with: "http://", options: [.anchored, .caseInsensitive])
     let hostToken: String = {
       if let rawKey = Self.decodeBase64Url(config.e2eeKey), rawKey.count == 32 {
         var payload = Data("muse-relay-host:".utf8)
@@ -896,10 +940,6 @@ final class RelayService: @unchecked Sendable {
       }
       return config.token
     }()
-    guard let url = URL(string: "\(wsBase)/ws?room=\(config.roomId)&role=host") else {
-      state.error = "公网中继地址格式无效"
-      return
-    }
 
     wsPingTimer?.cancel()
     wsPingTimer = nil
@@ -913,43 +953,57 @@ final class RelayService: @unchecked Sendable {
     wsActiveGen += 1
     let gen = wsActiveGen
     wsLastRecvAtMs = nowMs()
-
-    let sessionCfg = URLSessionConfiguration.ephemeral
-    sessionCfg.timeoutIntervalForRequest = 15
-    sessionCfg.waitsForConnectivity = false
-    let session = URLSession(configuration: sessionCfg)
-    self.wsSession = session
-    var wsReq = URLRequest(url: url)
-    wsReq.setValue("Bearer \(hostToken)", forHTTPHeaderField: "Authorization")
-    let task = session.webSocketTask(with: wsReq)
-    self.wsTask = task
-    task.resume()
-
     state.remotePairUrl = buildRemotePairUrlLocked()
     publishStateLocked()
 
-    // Active heartbeat + half-open zombie socket watchdog:
-    // Sends ping every 15s, checks send errors, and forces reconnect if >34s elapse with zero RX/pong.
-    let ping = DispatchSource.makeTimerSource(queue: queue)
-    ping.schedule(deadline: .now() + 12, repeating: 15)
-    ping.setEventHandler { [weak self] in
-      guard let self, self.wsActiveGen == gen, !self.isSystemSleeping, let t = self.wsTask else { return }
-      let idleMs = nowMs() - self.wsLastRecvAtMs
-      if idleMs > 34_000 {
-        self.handleWsDisconnectLocked(gen: gen, reason: "心跳超时（休眠或网络切换）")
-        return
-      }
-      t.send(.string("{\"type\":\"ping\"}")) { [weak self] err in
-        guard let self, let err else { return }
-        self.queue.async {
-          self.handleWsDisconnectLocked(gen: gen, reason: err.localizedDescription)
+    let roomId = config.roomId
+    Task { [weak self] in
+      let supportsHeader = await Self.probeRelayWorkerSupportsHeaderAuth(httpBase: httpBase)
+      self?.queue.async {
+        guard let self, self.wsActiveGen == gen, self.config.enabled, !self.isSystemSleeping else { return }
+        self.wsUsingLegacyV1Worker = !supportsHeader
+        let wsUrlStr = supportsHeader
+          ? "\(wsBase)/ws?room=\(roomId)&role=host"
+          : "\(wsBase)/ws?room=\(roomId)&role=host&token=\(hostToken)"
+        guard let url = URL(string: wsUrlStr) else {
+          self.state.error = "公网中继地址格式无效"
+          self.publishStateLocked()
+          return
         }
+        let sessionCfg = URLSessionConfiguration.ephemeral
+        sessionCfg.timeoutIntervalForRequest = 15
+        sessionCfg.waitsForConnectivity = false
+        let session = URLSession(configuration: sessionCfg)
+        self.wsSession = session
+        var wsReq = URLRequest(url: url)
+        wsReq.setValue("Bearer \(hostToken)", forHTTPHeaderField: "Authorization")
+        let task = session.webSocketTask(with: wsReq)
+        self.wsTask = task
+        task.resume()
+
+        // Active heartbeat + half-open zombie socket watchdog:
+        let ping = DispatchSource.makeTimerSource(queue: self.queue)
+        ping.schedule(deadline: .now() + 12, repeating: 15)
+        ping.setEventHandler { [weak self] in
+          guard let self, self.wsActiveGen == gen, !self.isSystemSleeping, let t = self.wsTask else { return }
+          let idleMs = nowMs() - self.wsLastRecvAtMs
+          if idleMs > 34_000 {
+            self.handleWsDisconnectLocked(gen: gen, reason: "心跳超时（休眠或网络切换）")
+            return
+          }
+          t.send(.string("{\"type\":\"ping\"}")) { [weak self] err in
+            guard let self, let err else { return }
+            self.queue.async {
+              self.handleWsDisconnectLocked(gen: gen, reason: err.localizedDescription)
+            }
+          }
+        }
+        ping.resume()
+        self.wsPingTimer = ping
+
+        self.receiveWsLoop(task: task, gen: gen)
       }
     }
-    ping.resume()
-    wsPingTimer = ping
-
-    receiveWsLoop(task: task, gen: gen)
   }
 
   private func handleWsDisconnectLocked(gen: Int, reason: String) {
@@ -976,7 +1030,9 @@ final class RelayService: @unchecked Sendable {
           self.wsLastRecvAtMs = nowMs()
           if !self.state.remoteConnected {
             self.state.remoteConnected = true
-            self.state.error = nil
+            self.state.error = self.wsUsingLegacyV1Worker
+              ? "当前已兼容连接旧版 v1 中继 Worker，建议进入 relay-worker 目录执行 npx wrangler deploy 升级至 v2 Header 鉴权"
+              : nil
             self.publishStateLocked()
           }
           let rawText: String
@@ -1053,13 +1109,39 @@ final class RelayService: @unchecked Sendable {
       let method = req["method"] as? String
     else { return }
 
+    let sendEncryptedError: (String) -> Void = { errMsg in
+      let respObj: [String: Any] = ["id": reqId, "ok": false, "dir": "h2c", "roomId": self.config.roomId, "error": errMsg]
+      guard
+        let respPlain = try? JSONSerialization.data(withJSONObject: respObj),
+        let sealed = try? AES.GCM.seal(respPlain, using: symKey)
+      else { return }
+      var combinedCt = Data()
+      combinedCt.append(sealed.ciphertext)
+      combinedCt.append(sealed.tag)
+      let envelope: [String: Any] = [
+        "v": 1,
+        "type": "e2ee",
+        "id": reqId,
+        "iv": Data(sealed.nonce).base64EncodedString(),
+        "ct": combinedCt.base64EncodedString(),
+      ]
+      if let envData = try? JSONSerialization.data(withJSONObject: envelope),
+         let envStr = String(data: envData, encoding: .utf8) {
+        task.send(.string(envStr)) { _ in }
+      }
+    }
+
     let now = nowMs()
     if let dir = req["dir"] as? String, dir != "c2h" { return }
     if let rRoom = req["roomId"] as? String, !rRoom.isEmpty, rRoom != config.roomId { return }
     if let tsNum = req["ts"] as? NSNumber {
       let skew = abs(now - tsNum.int64Value)
-      if skew > 90_000 { return }
+      if skew > 90_000 {
+        sendEncryptedError("请求时间戳偏差超过 90 秒，请检查手机与电脑系统时间后重试")
+        return
+      }
     } else {
+      sendEncryptedError("手机端页面版本过旧（缺少安全时间戳），请下拉刷新或重新打开 museswitcher.org/mobile/ 升级后再试")
       return
     }
     let replayKey = "\(reqId):\(ivB64)"

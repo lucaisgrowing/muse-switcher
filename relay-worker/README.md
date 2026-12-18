@@ -25,3 +25,4 @@
 
 - **`Could not detect a directory containing static files`**：未进入 `relay-worker` 目录，请先运行 `cd relay-worker` 再执行 `npx wrangler deploy`。
 - **不确定是否部署成功**：把终端输出整段粘贴进桌面端「手机互联 → 部署报错一键排障」即可自动诊断并实测连通性。
+- **从旧版 v1 Worker 升级到 v2（推荐）**：新版 `worker.js` 支持 `Authorization: Bearer` 请求头鉴权（不再在 WebSocket URL 查询参数中暴露 `token`）、房间客户端上限与频控。已部署旧版 v1 的用户升级桌面端后会自动以兼容模式保持在线，拉取最新代码后在 `relay-worker` 目录重新执行一次 `npx wrangler deploy` 即可无缝切到 v2。

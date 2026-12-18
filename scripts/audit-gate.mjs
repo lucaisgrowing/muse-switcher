@@ -5,9 +5,10 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 
-const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const errors = [];
 const checks = [];
 
@@ -105,6 +106,7 @@ assert(sharedCrypto.includes("1_000_000") && sharedCrypto.includes("Number.isInt
 
 // 6. Relay worker syntax & protocol invariants
 const workerJs = read("relay-worker/src/worker.js");
+assert(workerJs.includes("version: 2") && workerJs.includes("authHeader: true"), "relay-worker: advertises v2 authHeader capability on /health");
 assert(workerJs.includes('"Sec-WebSocket-Protocol": selectedProto'), "relay-worker: echoes Sec-WebSocket-Protocol on 101");
 assert(workerJs.includes("MAX_CLIENTS_PER_ROOM"), "relay-worker: enforces client connection cap");
 assert(workerJs.includes("message.byteLength"), "relay-worker: checks binary size before TextDecoder");
@@ -124,12 +126,16 @@ assert(
   (macApp.match(/relayService\?\.stop\(\)/g) || []).length === 1,
   "macOS AppController: relayService?.stop() only called in applicationWillTerminate (not download handlers)"
 );
+assert(
+  (macApp.match(/UUID\(uuidString:/g) || []).length === 1,
+  "macOS AppController: all DataStore lookups go through deterministicDataStoreUUID"
+);
 const macExt = read("macos/Sources/ExternalTransport.swift");
 assert(macExt.includes("getaddrinfo(") && macExt.includes("isForbiddenSockaddr("), "macOS ExternalTransport: webhook DNS + IP SSRF guard present");
 const macProxy = read("macos/Sources/MuseCodeProxy.swift");
 assert(macProxy.includes("addingReportingOverflow") && macProxy.includes("isAllowedLoopbackHost"), "macOS MuseCodeProxy: chunked overflow & DNS rebinding guards present");
 const macRelay = read("macos/Sources/RelayService.swift");
-assert(!macRelay.includes("&token=\\(hostToken)"), "macOS RelayService: hostToken not leaked in WS query string");
+assert(macRelay.includes("Bearer \\(hostToken)") && macRelay.includes("probeRelayWorkerSupportsHeaderAuth"), "macOS RelayService: prefers Bearer header auth with explicit v1 Worker version probe");
 assert(macRelay.includes("seenE2eeReplayKeys") && macRelay.includes("maxRelayBodyBytes"), "macOS RelayService: E2EE replay guard & body cap present");
 const macUpdater = read("macos/Sources/Updater.swift");
 assert(macUpdater.includes("/lucaisgrowing/muse-switcher/releases/download/") && macUpdater.includes("--proto-redir"), "macOS Updater: repo path & curl https-only redirect guard present");
@@ -139,9 +145,10 @@ const winLib = read("windows/src-tauri/src/lib.rs");
 assert(!winLib.includes("block_on("), "Windows lib.rs: no main-thread block_on deadlock");
 const winMgr = read("windows/src-tauri/src/manager.rs");
 assert(winMgr.includes("fn is_safe_account_id(") && winMgr.includes("fn safe_profile_dir("), "Windows manager.rs: account profile path traversal guard present");
+assert(winMgr.includes("fn remap_group_chat_account_ids("), "Windows manager.rs: backup import migrates group chat account references");
 assert(winMgr.includes("fn is_safe_external_http_url("), "Windows manager.rs: openExternalUrl http/https scheme guard present");
 const winRelay = read("windows/src-tauri/src/relay.rs");
-assert(!winRelay.includes("&token={}"), "Windows relay.rs: host_token not leaked in WS query string");
+assert(winRelay.includes("Bearer {host_token}") && winRelay.includes("probe_relay_worker_supports_header_auth"), "Windows relay.rs: prefers Bearer header auth with explicit v1 Worker version probe");
 assert(winRelay.includes("seen_replay_keys") && winRelay.includes("diag{:08x}"), "Windows relay.rs: E2EE replay guard & zero-padded diag_room present");
 const winProxy = read("windows/src-tauri/src/muse_code_proxy.rs");
 assert(winProxy.includes("is_allowed_loopback_host") && winProxy.includes("MAX_PROXY_RESPONSE_BYTES"), "Windows muse_code_proxy.rs: loopback host & response cap present");

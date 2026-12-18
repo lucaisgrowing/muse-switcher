@@ -57,3 +57,109 @@ test("Relay AES-256-GCM wire envelope matches Web Crypto / CryptoKit / Rust layo
   assert.equal(decoded.id, "req_1");
   assert.equal(decoded.method, "relay.snapshot");
 });
+
+test("Relay worker advertises v2 authHeader, accepts Bearer/Subprotocol/legacy auth, and echoes subprotocol", async () => {
+  const path = await import("node:path");
+  const { pathToFileURL } = await import("node:url");
+  const workerUrl = pathToFileURL(path.resolve(process.cwd(), "relay-worker/src/worker.js")).href;
+  const esmImport = new Function("u", "return import(u)") as (u: string) => Promise<{
+    default: { fetch: (req: Request, env: unknown) => Promise<Response> };
+    RelayRoom: new (state: unknown) => { fetch: (req: Request) => Promise<Response> };
+  }>;
+  const mod = await esmImport(workerUrl);
+  const worker = mod.default;
+  const { RelayRoom } = mod;
+
+  // 1. /health reports v2 + authHeader: true
+  const healthRes = await worker.fetch(new Request("https://relay.example.org/health"), {});
+  assert.equal(healthRes.status, 200);
+  const healthJson = await healthRes.json();
+  assert.equal(healthJson.ok, true);
+  assert.equal(healthJson.service, "muse-switcher-relay");
+  assert.equal(healthJson.version, 2);
+  assert.equal(healthJson.authHeader, true);
+
+  // 2. Mock Durable Object state + WebSocketPair + Response (Node's Fetch Response forbids 101)
+  const origWebSocketPair = (globalThis as Record<string, unknown>).WebSocketPair;
+  const origResponse = globalThis.Response;
+  class MockWebSocketPair {
+    0 = { send() {}, close() {} };
+    1 = { send() {}, close() {} };
+  }
+  class PatchedResponse extends origResponse {
+    public ws?: unknown;
+    public customStatus?: number;
+    public customHeaders?: Headers;
+    constructor(body?: BodyInit | null, init?: ResponseInit & { webSocket?: unknown }) {
+      if (init && init.status === 101) {
+        super(null, { status: 200, headers: init.headers });
+        this.ws = init.webSocket;
+        this.customStatus = 101;
+        this.customHeaders = new Headers(init.headers);
+      } else {
+        super(body, init);
+      }
+    }
+  }
+  (globalThis as Record<string, unknown>).WebSocketPair = MockWebSocketPair;
+  globalThis.Response = PatchedResponse as typeof Response;
+  try {
+    const store = new Map<string, unknown>();
+    const sockets: Array<{ ws: unknown; tags: string[] }> = [];
+    const state = {
+      storage: {
+        get: async (k: string) => store.get(k),
+        put: async (k: string, v: unknown) => {
+          store.set(k, v);
+        },
+      },
+      acceptWebSocket(ws: unknown, tags: string[]) {
+        sockets.push({ ws, tags });
+      },
+      getWebSockets(tag: string) {
+        return sockets.filter((s) => s.tags.includes(tag)).map((s) => s.ws);
+      },
+      getTags(ws: unknown) {
+        return sockets.find((s) => s.ws === ws)?.tags ?? [];
+      },
+    };
+    const room = new RelayRoom(state);
+    const tok = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+
+    // Register with Authorization: Bearer
+    const r1 = (await room.fetch(
+      new Request("https://relay.example.org/ws?room=room1234567890&role=host", {
+        headers: { Upgrade: "websocket", Authorization: `Bearer ${tok}` },
+      })
+    )) as unknown as PatchedResponse;
+    assert.equal(r1.customStatus, 101);
+
+    // Reject wrong token with 403
+    const rBad = await room.fetch(
+      new Request("https://relay.example.org/ws?room=room1234567890&role=host", {
+        headers: { Upgrade: "websocket", Authorization: "Bearer wrong_token_000000000000" },
+      })
+    );
+    assert.equal(rBad.status, 403);
+
+    // Accept Sec-WebSocket-Protocol: muse-host.<token> AND echo it back on 101
+    const rProto = (await room.fetch(
+      new Request("https://relay.example.org/ws?room=room1234567890&role=host", {
+        headers: { Upgrade: "websocket", "Sec-WebSocket-Protocol": `muse-host.${tok}` },
+      })
+    )) as unknown as PatchedResponse;
+    assert.equal(rProto.customStatus, 101);
+    assert.equal(rProto.customHeaders?.get("Sec-WebSocket-Protocol"), `muse-host.${tok}`);
+
+    // Accept legacy ?token= for backwards compatibility
+    const rLegacy = (await room.fetch(
+      new Request(`https://relay.example.org/ws?room=room1234567890&role=host&token=${tok}`, {
+        headers: { Upgrade: "websocket" },
+      })
+    )) as unknown as PatchedResponse;
+    assert.equal(rLegacy.customStatus, 101);
+  } finally {
+    (globalThis as Record<string, unknown>).WebSocketPair = origWebSocketPair;
+    globalThis.Response = origResponse;
+  }
+});
