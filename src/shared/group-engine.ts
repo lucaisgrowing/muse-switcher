@@ -357,6 +357,69 @@ export function buildReviewStageInstruction(
   ].join("\n");
 }
 
+export function buildCommanderStageInstruction(
+  stage: "dispatch" | "execute" | "synthesize",
+  commanderAlias: string,
+  peers: Array<{ alias: string; role: string }>,
+  planText = "",
+  workerAlias = "",
+  workerRole = "",
+  workerResults: Array<{ author: string; content: string }> = []
+): string {
+  if (stage === "dispatch") {
+    const roster = peers
+      .map((p, idx) => `${idx + 1}. @${p.alias}${p.role ? `（角色：${p.role}）` : ""}`)
+      .join("\n");
+    return [
+      `你担任本轮「总指挥官（${commanderAlias}）」，负责拆解任务并派活给以下专家成员：`,
+      roster,
+      "请输出清晰的任务拆解与分工方案，明确每位成员 @成员名 的子任务目标、关注边界与交付要求，篇幅精炼可执行。",
+    ].join("\n");
+  }
+  if (stage === "execute") {
+    return [
+      `你正在执行总指挥官「${commanderAlias}」分配的专家子任务（你是「${workerAlias}」${workerRole ? `，角色：${workerRole}` : ""}）。`,
+      "--- 指挥官分工方案 ---",
+      planText.slice(0, 3200),
+      "---",
+      "请聚焦分配给你的子任务与专业视角，给出扎实、可验证的具体成果或分析，无需重复他人的部分。",
+    ].join("\n");
+  }
+  const resultsText = workerResults
+    .map((r) => `【${r.author} 交付成果】\n${r.content.slice(0, 2000)}`)
+    .join("\n\n");
+  return [
+    `你是总指挥官「${commanderAlias}」，现进入「汇总拍板」阶段。`,
+    "--- 你之前的分工方案 ---",
+    planText.slice(0, 1600),
+    "--- 各专家交付成果 ---",
+    resultsText.slice(0, 4800),
+    "---",
+    "请整合所有专家交付内容，裁决分歧、补齐衔接，输出最终可执行的综合结论与行动清单。",
+  ].join("\n");
+}
+
+export function buildDiscussionRoundInstruction(
+  roundIndex: number,
+  totalRounds: number,
+  memberAlias: string,
+  prevRoundReplies: Array<{ author: string; content: string }>
+): string {
+  const prevSummary = prevRoundReplies
+    .map((r) => `【${r.author}】\n${r.content.slice(0, 1500)}`)
+    .join("\n\n");
+  const isFinal = roundIndex >= totalRounds;
+  return [
+    `当前进入多轮托管讨论第 ${roundIndex}/${totalRounds} 轮（你是「${memberAlias}」）。以下是上一轮各成员的观点：`,
+    "---",
+    prevSummary.slice(0, 4200),
+    "---",
+    isFinal
+      ? "这是最后一轮：请直接针对分歧点收敛共识，给出你修正后的最终核心立场与落地建议（不要重复客套）。"
+      : "请直接回应其他成员的观点：指出你认同/质疑的地方、补充关键遗漏，推动讨论向可执行结论收敛。",
+  ].join("\n");
+}
+
 export function summarizeLatestRoundForContext(group: GroupChatRecord): string | null {
   let lastUserIdx = -1;
   for (let i = group.messages.length - 1; i >= 0; i -= 1) {

@@ -1,11 +1,13 @@
 use crate::models::{
-  now_ms, ExternalAgentRecord, GroupChatRecord, MemberKey, MuseAccountRecord, PluginRecord,
-  PluginWebhookAction, SkillRecord,
+  now_ms, ExternalAgentRecord, GroupChatAttachment, GroupChatRecord, MemberKey, MuseAccountRecord,
+  PluginRecord, PluginWebhookAction, SkillRecord,
 };
 use futures_util::StreamExt;
 use serde_json::Value;
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::process::Command;
 
@@ -152,6 +154,104 @@ pub fn build_review_stage_instruction(
   }
 }
 
+pub fn build_commander_stage_instruction(
+  stage: &str,
+  commander_alias: &str,
+  peers: &[(String, String)],
+  plan_text: &str,
+  worker_alias: &str,
+  worker_role: &str,
+  worker_results: &[(String, String)],
+) -> String {
+  match stage {
+    "dispatch" => {
+      let roster = peers
+        .iter()
+        .enumerate()
+        .map(|(idx, (alias, role))| {
+          if role.trim().is_empty() {
+            format!("{}. @{}", idx + 1, alias)
+          } else {
+            format!("{}. @{}（角色：{}）", idx + 1, alias, role.trim())
+          }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+      format!(
+        "你担任本轮「总指挥官（{commander_alias}）」，负责拆解任务并派活给以下专家成员：\n{roster}\n请输出清晰的任务拆解与分工方案，明确每位成员 @成员名 的子任务目标、关注边界与交付要求，篇幅精炼可执行。"
+      )
+    }
+    "execute" => {
+      let role_suffix = if worker_role.trim().is_empty() {
+        String::new()
+      } else {
+        format!("，角色：{}", worker_role.trim())
+      };
+      format!(
+        "你正在执行总指挥官「{commander_alias}」分配的专家子任务（你是「{worker_alias}」{role_suffix}）。\n--- 指挥官分工方案 ---\n{}\n---\n请聚焦分配给你的子任务与专业视角，给出扎实、可验证的具体成果或分析，无需重复他人的部分。",
+        plan_text.chars().take(3200).collect::<String>()
+      )
+    }
+    _ => {
+      let results_text = worker_results
+        .iter()
+        .map(|(author, content)| {
+          format!(
+            "【{author} 交付成果】\n{}",
+            content.chars().take(2000).collect::<String>()
+          )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+      format!(
+        "你是总指挥官「{commander_alias}」，现进入「汇总拍板」阶段。\n--- 你之前的分工方案 ---\n{}\n--- 各专家交付成果 ---\n{}\n---\n请整合所有专家交付内容，裁决分歧、补齐衔接，输出最终可执行的综合结论与行动清单。",
+        plan_text.chars().take(1600).collect::<String>(),
+        results_text.chars().take(4800).collect::<String>()
+      )
+    }
+  }
+}
+
+pub fn build_discussion_round_instruction(
+  round_index: usize,
+  total_rounds: usize,
+  member_alias: &str,
+  prev_round_replies: &[(String, String)],
+) -> String {
+  let prev_summary = prev_round_replies
+    .iter()
+    .map(|(author, content)| {
+      format!(
+        "【{author}】\n{}",
+        content.chars().take(1500).collect::<String>()
+      )
+    })
+    .collect::<Vec<_>>()
+    .join("\n\n");
+  let tail = if round_index >= total_rounds {
+    "这是最后一轮：请直接针对分歧点收敛共识，给出你修正后的最终核心立场与落地建议（不要重复客套）。"
+  } else {
+    "请直接回应其他成员的观点：指出你认同/质疑的地方、补充关键遗漏，推动讨论向可执行结论收敛。"
+  };
+  format!(
+    "当前进入多轮托管讨论第 {round_index}/{total_rounds} 轮（你是「{member_alias}」）。以下是上一轮各成员的观点：\n---\n{}\n---\n{tail}",
+    prev_summary.chars().take(4200).collect::<String>()
+  )
+}
+
+pub fn is_valid_group_image_data_url(raw: &str) -> bool {
+  let s = raw.trim();
+  if s.len() < 32 || s.len() > 6_000_000 {
+    return false;
+  }
+  let lower = s.get(..32).unwrap_or("").to_ascii_lowercase();
+  lower.starts_with("data:image/png;base64,")
+    || lower.starts_with("data:image/jpeg;base64,")
+    || lower.starts_with("data:image/jpg;base64,")
+    || lower.starts_with("data:image/webp;base64,")
+    || lower.starts_with("data:image/gif;base64,")
+}
+
 pub fn build_group_member_prompt(
   group: &GroupChatRecord,
   member_key: &MemberKey,
@@ -251,11 +351,16 @@ pub async fn execute_openai_api_turn<F>(
   agent: &ExternalAgentRecord,
   system_prompt: &str,
   user_prompt: &str,
+  attachments: &[GroupChatAttachment],
+  cancel: &Arc<AtomicBool>,
   mut on_partial: F,
 ) -> Result<(String, crate::usage::ExternalApiUsage), String>
 where
   F: FnMut(String),
 {
+  if cancel.load(Ordering::SeqCst) {
+    return Err("__CANCELLED__".into());
+  }
   let base = agent
     .base_url
     .as_deref()
@@ -276,7 +381,23 @@ where
   if !system_prompt.trim().is_empty() {
     messages.push(serde_json::json!({ "role": "system", "content": system_prompt }));
   }
-  messages.push(serde_json::json!({ "role": "user", "content": user_prompt }));
+  let valid_atts: Vec<&GroupChatAttachment> = attachments
+    .iter()
+    .filter(|a| is_valid_group_image_data_url(&a.data_url))
+    .take(4)
+    .collect();
+  if valid_atts.is_empty() {
+    messages.push(serde_json::json!({ "role": "user", "content": user_prompt }));
+  } else {
+    let mut parts = vec![serde_json::json!({ "type": "text", "text": user_prompt })];
+    for att in valid_atts {
+      parts.push(serde_json::json!({
+        "type": "image_url",
+        "image_url": { "url": att.data_url }
+      }));
+    }
+    messages.push(serde_json::json!({ "role": "user", "content": parts }));
+  }
   let body = serde_json::json!({
     "model": model,
     "messages": messages,
@@ -336,6 +457,9 @@ where
   let mut saw_exact = false;
   let mut stream = resp.bytes_stream();
   while let Some(chunk) = stream.next().await {
+    if cancel.load(Ordering::SeqCst) {
+      return Err("__CANCELLED__".into());
+    }
     let bytes = chunk.map_err(|e| e.to_string())?;
     buf.push_str(&String::from_utf8_lossy(&bytes));
     while let Some(pos) = buf.find('\n') {
@@ -406,11 +530,15 @@ where
 pub async fn execute_local_cli_turn<F>(
   agent: &ExternalAgentRecord,
   full_prompt: &str,
+  cancel: &Arc<AtomicBool>,
   mut on_partial: F,
 ) -> Result<String, String>
 where
   F: FnMut(String),
 {
+  if cancel.load(Ordering::SeqCst) {
+    return Err("__CANCELLED__".into());
+  }
   let cmd_name = agent
     .command
     .as_deref()
@@ -422,6 +550,9 @@ where
   for a in &agent.args {
     if a.contains("{{prompt}}") {
       args.push(a.replace("{{prompt}}", full_prompt));
+      substituted = true;
+    } else if a.contains("{prompt}") {
+      args.push(a.replace("{prompt}", full_prompt));
       substituted = true;
     } else {
       args.push(a.clone());
@@ -441,10 +572,32 @@ where
       cmd.current_dir(wd.trim());
     }
   }
-  let output = tokio::time::timeout(Duration::from_secs(120), cmd.output())
-    .await
-    .map_err(|_| "本地 CLI 执行超时".to_string())?
+  let mut child = cmd
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::piped())
+    .spawn()
     .map_err(|e| format!("启动 CLI 失败：{e}"))?;
+
+  let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+  loop {
+    if cancel.load(Ordering::SeqCst) {
+      let _ = child.kill().await;
+      return Err("__CANCELLED__".into());
+    }
+    if tokio::time::Instant::now() >= deadline {
+      let _ = child.kill().await;
+      return Err("本地 CLI 执行超时".into());
+    }
+    match child.try_wait() {
+      Ok(Some(_)) => break,
+      Ok(None) => tokio::time::sleep(Duration::from_millis(120)).await,
+      Err(e) => return Err(format!("等待 CLI 失败：{e}")),
+    }
+  }
+  let output = child
+    .wait_with_output()
+    .await
+    .map_err(|e| format!("读取 CLI 输出失败：{e}"))?;
   let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
   let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
   if !output.status.success() && stdout.is_empty() {
@@ -708,4 +861,59 @@ pub fn validate_custom_plugin_manifest(raw: &str) -> Result<PluginRecord, String
     }
   }
   Ok(pl)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn commander_stage_instructions_include_roles_and_outputs() {
+    let peers = vec![
+      ("Claude".to_string(), "安全审计".to_string()),
+      ("GPT".to_string(), "性能优化".to_string()),
+    ];
+    let dispatch = build_commander_stage_instruction("dispatch", "MuseLead", &peers, "", "", "", &[]);
+    assert!(dispatch.contains("总指挥官（MuseLead）"));
+    assert!(dispatch.contains("@Claude（角色：安全审计）"));
+    assert!(dispatch.contains("@GPT（角色：性能优化）"));
+
+    let exec = build_commander_stage_instruction("execute", "MuseLead", &peers, "Step 1: check XSS", "Claude", "安全审计", &[]);
+    assert!(exec.contains("Step 1: check XSS"));
+    assert!(exec.contains("Claude"));
+
+    let synth = build_commander_stage_instruction(
+      "synthesize",
+      "MuseLead",
+      &peers,
+      "Step 1: check XSS",
+      "",
+      "",
+      &[("Claude".into(), "Found 0 XSS".into())],
+    );
+    assert!(synth.contains("汇总拍板"));
+    assert!(synth.contains("Found 0 XSS"));
+  }
+
+  #[test]
+  fn discussion_round_instruction_marks_final_round() {
+    let prev = vec![("Alice".to_string(), "Option A is faster".to_string())];
+    let mid = build_discussion_round_instruction(2, 3, "Bob", &prev);
+    assert!(mid.contains("第 2/3 轮"));
+    assert!(mid.contains("Option A is faster"));
+    assert!(!mid.contains("这是最后一轮"));
+
+    let fin = build_discussion_round_instruction(3, 3, "Bob", &prev);
+    assert!(fin.contains("第 3/3 轮"));
+    assert!(fin.contains("这是最后一轮"));
+  }
+
+  #[test]
+  fn validates_group_image_data_urls_strictly() {
+    let valid = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    assert!(is_valid_group_image_data_url(valid));
+    assert!(!is_valid_group_image_data_url("data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="));
+    assert!(!is_valid_group_image_data_url("javascript:alert(1)"));
+    assert!(!is_valid_group_image_data_url("https://example.com/a.png"));
+  }
 }

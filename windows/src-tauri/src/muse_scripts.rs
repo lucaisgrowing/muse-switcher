@@ -1100,11 +1100,17 @@ pub fn timezone_override_js(tz: &str) -> String {
     })();"####.replace("__TZ__", &tz_json)
 }
 
-pub fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_text: &str) -> String {
+pub fn build_group_send_js(
+  adapter: &SiteAdapterConfig,
+  job_id: &str,
+  prompt_text: &str,
+  attachments: &[crate::models::GroupChatAttachment],
+) -> String {
   let payload_json = serde_json::json!({
     "adapter": adapter,
     "jobId": job_id,
     "promptText": prompt_text,
+    "attachments": attachments,
   })
   .to_string();
   r####"    (() => {
@@ -1113,6 +1119,7 @@ pub fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_tex
         const adapter = __args.adapter;
         const jobId = __args.jobId;
         const promptText = __args.promptText;
+        const attachments = __args.attachments || [];
         const host = (location.hostname || '').toLowerCase();
         const path = (location.pathname || '').toLowerCase();
         const isVis = (el, minW = 16, minH = 12) => {
@@ -1377,6 +1384,40 @@ pub fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_tex
         window.__museGroupJobs[jobId] = jobRec;
 
         composer.focus();
+        let attachedImagesCount = 0;
+        if (Array.isArray(attachments) && attachments.length > 0) {
+          try {
+            const dt = new DataTransfer();
+            for (let ai = 0; ai < attachments.length && ai < 4; ai++) {
+              const att = attachments[ai];
+              if (!att || typeof att.dataUrl !== 'string' || !att.dataUrl.startsWith('data:image/')) continue;
+              const comma = att.dataUrl.indexOf(',');
+              if (comma < 0) continue;
+              const bstr = atob(att.dataUrl.slice(comma + 1));
+              const u8 = new Uint8Array(bstr.length);
+              for (let bi = 0; bi < bstr.length; bi++) u8[bi] = bstr.charCodeAt(bi);
+              const mime = att.mimeType || 'image/png';
+              const fname = att.name || ('image-' + (ai + 1) + '.png');
+              dt.items.add(new File([u8], fname, { type: mime }));
+            }
+            if (dt.files && dt.files.length > 0) {
+              attachedImagesCount = dt.files.length;
+              const formScope = composer.closest('form') || composerBar || document;
+              const fileInput = formScope.querySelector('input[type="file"]');
+              if (fileInput) {
+                try {
+                  fileInput.files = dt.files;
+                  fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+                } catch (_) {}
+              } else {
+                try {
+                  const ev = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt });
+                  composer.dispatchEvent(ev);
+                } catch (_) {}
+              }
+            }
+          } catch (_) {}
+        }
         if (composer.tagName === 'TEXTAREA' || composer.tagName === 'INPUT') {
           const tracker = composer._valueTracker;
           if (tracker && typeof tracker.setValue === 'function') { try { tracker.setValue(''); } catch (_) {} }
@@ -1495,10 +1536,50 @@ pub fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_tex
             dispatchEnter();
           } catch (_) {}
         };
-        Promise.resolve().then(() => { setTimeout(() => trySubmit(0), 60); });
+        const submitDelay = attachedImagesCount > 0 ? 360 : 60;
+        Promise.resolve().then(() => { setTimeout(() => trySubmit(0), submitDelay); });
         return JSON.stringify({ ok: true, status: 'sent', error: '' });
       } catch (err) {
         return JSON.stringify({ ok: false, status: 'error', error: String(err && (err.message || err)) });
+      }
+    })();"####
+    .replace("__PAYLOAD__", &payload_json)
+}
+
+pub fn build_stop_group_webview_js(adapter: &SiteAdapterConfig) -> String {
+  let payload_json = serde_json::json!({ "adapter": adapter }).to_string();
+  r####"    (() => {
+      try {
+        const adapter = (__PAYLOAD__).adapter;
+        const isVis = (el) => {
+          if (!el || !el.isConnected) return false;
+          const r = el.getBoundingClientRect();
+          if (r.width < 12 || r.height < 12) return false;
+          try {
+            const st = getComputedStyle(el);
+            if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) < 0.05) return false;
+          } catch (_) {}
+          return true;
+        };
+        for (const sel of (adapter.stopButtonSelectors || [])) {
+          if (!sel) continue;
+          try {
+            for (const b of document.querySelectorAll(sel)) {
+              if (!b.disabled && isVis(b)) { b.click(); return JSON.stringify({ clicked: true }); }
+            }
+          } catch (_) {}
+        }
+        for (const b of document.querySelectorAll('button, [role="button"]')) {
+          if (b.disabled || !isVis(b)) continue;
+          const lbl = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.innerText || '')).trim().toLowerCase();
+          if (/^(?:stop|停止|停止生成|中止|abort|cancel generation)$/.test(lbl) || /stop\s+(?:generating|streaming|response)|停止生成/.test(lbl)) {
+            b.click();
+            return JSON.stringify({ clicked: true });
+          }
+        }
+        return JSON.stringify({ clicked: false });
+      } catch (_) {
+        return JSON.stringify({ clicked: false });
       }
     })();"####
     .replace("__PAYLOAD__", &payload_json)

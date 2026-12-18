@@ -307,6 +307,20 @@ struct GroupThreadBinding: Codable, Equatable {
   var updatedAtMs: Int64
 }
 
+struct GroupChatAttachment: Codable, Equatable {
+  var id: String
+  var name: String
+  var mimeType: String
+  var dataUrl: String
+  var sizeBytes: Int?
+}
+
+struct GroupQuoteRef: Codable, Equatable {
+  var messageId: String
+  var senderName: String
+  var snippet: String
+}
+
 struct GroupChatMessage: Codable, Equatable {
   var id: String
   var role: String // "user" | "assistant"
@@ -314,12 +328,50 @@ struct GroupChatMessage: Codable, Equatable {
   var senderName: String
   var content: String
   var createdAtMs: Int64
-  var status: String // "queued" | "sending" | "streaming" | "done" | "needs_auth" | "error"
+  var status: String // "queued" | "sending" | "streaming" | "done" | "stopped" | "needs_auth" | "error"
   var targets: [MemberKey]
   var error: String?
   var stageLabel: String?
   var hopDepth: Int?
   var autoRoutedChannel: String?
+  var attachments: [GroupChatAttachment]?
+  var quote: GroupQuoteRef?
+
+  enum CodingKeys: String, CodingKey {
+    case id, role, sender, senderName, content, createdAtMs, status, targets
+    case error, stageLabel, hopDepth, autoRoutedChannel, attachments, quote
+  }
+
+  init(
+    id: String, role: String, sender: MemberKey?, senderName: String, content: String,
+    createdAtMs: Int64, status: String, targets: [MemberKey], error: String?,
+    stageLabel: String?, hopDepth: Int?, autoRoutedChannel: String?,
+    attachments: [GroupChatAttachment]? = nil, quote: GroupQuoteRef? = nil
+  ) {
+    self.id = id; self.role = role; self.sender = sender; self.senderName = senderName
+    self.content = content; self.createdAtMs = createdAtMs; self.status = status
+    self.targets = targets; self.error = error; self.stageLabel = stageLabel
+    self.hopDepth = hopDepth; self.autoRoutedChannel = autoRoutedChannel
+    self.attachments = attachments; self.quote = quote
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(String.self, forKey: .id)
+    role = (try? c.decodeIfPresent(String.self, forKey: .role)) ?? "assistant"
+    sender = try? c.decodeIfPresent(MemberKey.self, forKey: .sender)
+    senderName = (try? c.decodeIfPresent(String.self, forKey: .senderName)) ?? ""
+    content = (try? c.decodeIfPresent(String.self, forKey: .content)) ?? ""
+    createdAtMs = (try? c.decodeIfPresent(Int64.self, forKey: .createdAtMs)) ?? nowMs()
+    status = (try? c.decodeIfPresent(String.self, forKey: .status)) ?? "done"
+    targets = (try? c.decodeIfPresent([MemberKey].self, forKey: .targets)) ?? []
+    error = try? c.decodeIfPresent(String.self, forKey: .error)
+    stageLabel = try? c.decodeIfPresent(String.self, forKey: .stageLabel)
+    hopDepth = try? c.decodeIfPresent(Int.self, forKey: .hopDepth)
+    autoRoutedChannel = try? c.decodeIfPresent(String.self, forKey: .autoRoutedChannel)
+    attachments = try? c.decodeIfPresent([GroupChatAttachment].self, forKey: .attachments)
+    quote = try? c.decodeIfPresent(GroupQuoteRef.self, forKey: .quote)
+  }
 }
 
 struct GroupChatRecord: Codable, Equatable {

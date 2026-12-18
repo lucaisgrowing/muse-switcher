@@ -144,6 +144,32 @@ where
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct GroupChatAttachment {
+  #[serde(default)]
+  pub id: String,
+  #[serde(default)]
+  pub name: String,
+  #[serde(default)]
+  pub mime_type: String,
+  #[serde(default)]
+  pub data_url: String,
+  #[serde(default)]
+  pub size_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupQuoteRef {
+  #[serde(default)]
+  pub message_id: String,
+  #[serde(default)]
+  pub sender_name: String,
+  #[serde(default)]
+  pub snippet: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GroupChatMessage {
   pub id: String,
   pub role: String,
@@ -162,6 +188,10 @@ pub struct GroupChatMessage {
   #[serde(default, deserialize_with = "deserialize_null_default")]
   pub hop_depth: i32,
   pub auto_routed_channel: Option<String>,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub attachments: Vec<GroupChatAttachment>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub quote: Option<GroupQuoteRef>,
 }
 
 fn default_done() -> String {

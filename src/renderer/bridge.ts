@@ -2,7 +2,9 @@ import type {
   AppSection,
   AppSettings,
   ExternalAgentKind,
+  GroupChatAttachment,
   GroupMemberRole,
+  GroupQuoteRef,
   GroupSharedSkill,
   GroupWorkflowMode,
   ManagerSnapshot,
@@ -117,8 +119,16 @@ export interface MuseDesktopApi {
     content: string;
     targetMembers?: MemberKey[];
     autoChannels?: MemberKind[];
+    attachments?: GroupChatAttachment[];
+    quote?: GroupQuoteRef | null;
+    discussionRounds?: number;
   }) => Promise<ManagerSnapshot>;
+  stopGroupGeneration: (groupId: string) => Promise<ManagerSnapshot>;
   retryGroupMessage: (groupId: string, messageId: string) => Promise<ManagerSnapshot>;
+  saveGroupShareImage: (
+    dataUrl: string,
+    suggestedName: string
+  ) => Promise<{ savedPath: string | null }>;
 
   upsertExternalAgent: (payload: {
     id?: string;
@@ -318,7 +328,10 @@ export function createNativeMuseApi(): MuseDesktopApi {
     startGroupNewTopic: (groupId, keepSharedContext) =>
       invoke("startGroupNewTopic", groupId, keepSharedContext),
     sendGroupMessage: (payload) => invoke("sendGroupMessage", payload),
+    stopGroupGeneration: (groupId) => invoke("stopGroupGeneration", groupId),
     retryGroupMessage: (groupId, messageId) => invoke("retryGroupMessage", groupId, messageId),
+    saveGroupShareImage: (dataUrl, suggestedName) =>
+      invoke("saveGroupShareImage", dataUrl, suggestedName),
 
     upsertExternalAgent: (payload) => invoke("upsertExternalAgent", payload),
     deleteExternalAgent: (id) => invoke("deleteExternalAgent", id),

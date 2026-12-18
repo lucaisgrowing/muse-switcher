@@ -97,10 +97,22 @@ func renderMacroTemplate(_ template: String, input: String, account: String, url
     .replacingOccurrences(of: "{{date}}", with: dateStr)
 }
 
+func isValidGroupImageDataUrl(_ raw: String) -> Bool {
+  let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+  guard s.count >= 32, s.count <= 6_000_000 else { return false }
+  let lower = s.lowercased()
+  return lower.hasPrefix("data:image/png;base64,")
+    || lower.hasPrefix("data:image/jpeg;base64,")
+    || lower.hasPrefix("data:image/jpg;base64,")
+    || lower.hasPrefix("data:image/webp;base64,")
+    || lower.hasPrefix("data:image/gif;base64,")
+}
+
 func executeOpenAiApiTurn(
   agent: ExternalAgentRecord,
   systemPrompt: String,
   userPrompt: String,
+  attachments: [GroupChatAttachment] = [],
   onProgress: @escaping @Sendable (String) -> Void,
   onUsage: (@Sendable (ExternalApiUsage) -> Void)? = nil
 ) async throws -> String {
@@ -108,11 +120,20 @@ func executeOpenAiApiTurn(
   let endpointStr = cleanBase.hasSuffix("/chat/completions") ? cleanBase : "\(cleanBase)/chat/completions"
   guard let endpoint = URL(string: endpointStr) else { throw AppError("API Base URL 无效") }
 
-  var messages: [[String: String]] = []
+  var messages: [[String: Any]] = []
   if !systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
     messages.append(["role": "system", "content": systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)])
   }
-  messages.append(["role": "user", "content": userPrompt])
+  let validAttachments = attachments.filter { isValidGroupImageDataUrl($0.dataUrl) }
+  if validAttachments.isEmpty {
+    messages.append(["role": "user", "content": userPrompt])
+  } else {
+    var parts: [[String: Any]] = [["type": "text", "text": userPrompt]]
+    for att in validAttachments {
+      parts.append(["type": "image_url", "image_url": ["url": att.dataUrl]])
+    }
+    messages.append(["role": "user", "content": parts])
+  }
 
   let bodyObj: [String: Any] = [
     "model": agent.model,
@@ -191,6 +212,7 @@ func executeOpenAiApiTurn(
   var exactTot: Int64 = 0
   var sawExactUsage = false
   for try await rawLine in bytes.lines {
+    if Task.isCancelled { throw CancellationError() }
     let line = rawLine.trimmingCharacters(in: .whitespaces)
     guard line.hasPrefix("data:") else { continue }
     let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
@@ -239,93 +261,139 @@ func executeLocalCliTurn(
   fullPrompt: String,
   onProgress: @escaping @Sendable (String) -> Void
 ) async throws -> String {
-  try await withCheckedThrowingContinuation { cont in
-    DispatchQueue.global(qos: .userInitiated).async {
-      let proc = Process()
-      let usesPlaceholder = agent.args.contains(where: { $0.contains("{prompt}") })
-      let finalArgs = usesPlaceholder ? agent.args.map { $0.replacingOccurrences(of: "{prompt}", with: fullPrompt) } : agent.args
-      proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-      proc.arguments = ["--", agent.command] + finalArgs
-      if let wd = agent.workdir, !wd.isEmpty {
-        proc.currentDirectoryURL = URL(fileURLWithPath: wd)
-      }
-      var env = ProcessInfo.processInfo.environment
-      let home = NSHomeDirectory()
-      let extras = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "\(home)/.local/bin", "\(home)/.npm-global/bin", "\(home)/.cargo/bin"]
-      env["PATH"] = ([env["PATH"] ?? ""] + extras).filter { !$0.isEmpty }.joined(separator: ":")
-      proc.environment = env
+  final class ProcBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var proc: Process?
+    private var cancelled = false
 
-      let outPipe = Pipe()
-      let errPipe = Pipe()
-      let inPipe = Pipe()
-      proc.standardOutput = outPipe
-      proc.standardError = errPipe
-      if !usesPlaceholder { proc.standardInput = inPipe }
+    func attach(_ p: Process) -> Bool {
+      lock.lock()
+      defer { lock.unlock() }
+      if cancelled { return false }
+      proc = p
+      return true
+    }
 
-      var stdoutData = Data()
-      var stderrData = Data()
-      let lock = NSLock()
+    func cancel() {
+      lock.lock()
+      cancelled = true
+      let p = proc
+      lock.unlock()
+      if let p, p.isRunning { p.terminate() }
+    }
 
-      let maxCliStdoutBytes = 4 * 1024 * 1024
-      outPipe.fileHandleForReading.readabilityHandler = { fh in
-        let chunk = fh.availableData
-        guard !chunk.isEmpty else { return }
-        lock.lock()
-        if stdoutData.count < maxCliStdoutBytes {
-          let remaining = maxCliStdoutBytes - stdoutData.count
-          stdoutData.append(chunk.prefix(remaining))
+    var isCancelled: Bool {
+      lock.lock()
+      defer { lock.unlock() }
+      return cancelled
+    }
+  }
+  let box = ProcBox()
+  return try await withTaskCancellationHandler {
+    try await withCheckedThrowingContinuation { cont in
+      DispatchQueue.global(qos: .userInitiated).async {
+        let proc = Process()
+        let usesPlaceholder = agent.args.contains(where: { $0.contains("{prompt}") })
+        let finalArgs = usesPlaceholder ? agent.args.map { $0.replacingOccurrences(of: "{prompt}", with: fullPrompt) } : agent.args
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        proc.arguments = ["--", agent.command] + finalArgs
+        if let wd = agent.workdir, !wd.isEmpty {
+          proc.currentDirectoryURL = URL(fileURLWithPath: wd)
         }
-        let str = String(data: stdoutData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        lock.unlock()
-        if !str.isEmpty { onProgress(str) }
-      }
-      errPipe.fileHandleForReading.readabilityHandler = { fh in
-        let chunk = fh.availableData
-        guard !chunk.isEmpty else { return }
-        lock.lock()
-        if stderrData.count < 4096 { stderrData.append(chunk) }
-        lock.unlock()
-      }
+        var env = ProcessInfo.processInfo.environment
+        let home = NSHomeDirectory()
+        let extras = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "\(home)/.local/bin", "\(home)/.npm-global/bin", "\(home)/.cargo/bin"]
+        env["PATH"] = ([env["PATH"] ?? ""] + extras).filter { !$0.isEmpty }.joined(separator: ":")
+        proc.environment = env
 
-      do {
-        try proc.run()
-      } catch {
-        cont.resume(throwing: AppError("启动本地 CLI「\(agent.command)」失败：\(error.localizedDescription)"))
-        return
-      }
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        let inPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = errPipe
+        if !usesPlaceholder { proc.standardInput = inPipe }
 
-      if !usesPlaceholder {
-        if let d = fullPrompt.data(using: .utf8) { try? inPipe.fileHandleForWriting.write(contentsOf: d) }
-        try? inPipe.fileHandleForWriting.close()
-      }
+        var stdoutData = Data()
+        var stderrData = Data()
+        let lock = NSLock()
 
-      let deadline = DispatchTime.now() + .seconds(120)
-      let waitGroup = DispatchGroup()
-      waitGroup.enter()
-      DispatchQueue.global().async { proc.waitUntilExit(); waitGroup.leave() }
-      if waitGroup.wait(timeout: deadline) == .timedOut {
+        let maxCliStdoutBytes = 4 * 1024 * 1024
+        outPipe.fileHandleForReading.readabilityHandler = { fh in
+          let chunk = fh.availableData
+          guard !chunk.isEmpty else { return }
+          lock.lock()
+          if stdoutData.count < maxCliStdoutBytes {
+            let remaining = maxCliStdoutBytes - stdoutData.count
+            stdoutData.append(chunk.prefix(remaining))
+          }
+          let str = String(data: stdoutData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+          lock.unlock()
+          if !str.isEmpty { onProgress(str) }
+        }
+        errPipe.fileHandleForReading.readabilityHandler = { fh in
+          let chunk = fh.availableData
+          guard !chunk.isEmpty else { return }
+          lock.lock()
+          if stderrData.count < 4096 { stderrData.append(chunk) }
+          lock.unlock()
+        }
+
+        if !box.attach(proc) {
+          outPipe.fileHandleForReading.readabilityHandler = nil
+          errPipe.fileHandleForReading.readabilityHandler = nil
+          cont.resume(throwing: CancellationError())
+          return
+        }
+
+        do {
+          try proc.run()
+        } catch {
+          outPipe.fileHandleForReading.readabilityHandler = nil
+          errPipe.fileHandleForReading.readabilityHandler = nil
+          cont.resume(throwing: AppError("启动本地 CLI「\(agent.command)」失败：\(error.localizedDescription)"))
+          return
+        }
+
+        if !usesPlaceholder {
+          if let d = fullPrompt.data(using: .utf8) { try? inPipe.fileHandleForWriting.write(contentsOf: d) }
+          try? inPipe.fileHandleForWriting.close()
+        }
+
+        let deadline = DispatchTime.now() + .seconds(120)
+        let waitGroup = DispatchGroup()
+        waitGroup.enter()
+        DispatchQueue.global().async { proc.waitUntilExit(); waitGroup.leave() }
+        if waitGroup.wait(timeout: deadline) == .timedOut {
+          outPipe.fileHandleForReading.readabilityHandler = nil
+          errPipe.fileHandleForReading.readabilityHandler = nil
+          proc.terminate()
+          cont.resume(throwing: AppError("本地 CLI 执行超时（120 秒）"))
+          return
+        }
         outPipe.fileHandleForReading.readabilityHandler = nil
         errPipe.fileHandleForReading.readabilityHandler = nil
-        proc.terminate()
-        cont.resume(throwing: AppError("本地 CLI 执行超时（120 秒）"))
-        return
-      }
-      outPipe.fileHandleForReading.readabilityHandler = nil
-      errPipe.fileHandleForReading.readabilityHandler = nil
 
-      lock.lock()
-      let outText = (String(data: stdoutData, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-      let errText = (String(data: stderrData, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-      lock.unlock()
+        if box.isCancelled {
+          cont.resume(throwing: CancellationError())
+          return
+        }
 
-      if !outText.isEmpty {
-        onProgress(outText)
-        cont.resume(returning: outText)
-      } else {
-        let msg = errText.isEmpty ? "本地 CLI 退出码 \(proc.terminationStatus)，未输出有效内容" : String(errText.prefix(240))
-        cont.resume(throwing: AppError(msg))
+        lock.lock()
+        let outText = (String(data: stdoutData, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let errText = (String(data: stderrData, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        lock.unlock()
+
+        if !outText.isEmpty {
+          onProgress(outText)
+          cont.resume(returning: outText)
+        } else {
+          let msg = errText.isEmpty ? "本地 CLI 退出码 \(proc.terminationStatus)，未输出有效内容" : String(errText.prefix(240))
+          cont.resume(throwing: AppError(msg))
+        }
       }
     }
+  } onCancel: {
+    box.cancel()
   }
 }
 

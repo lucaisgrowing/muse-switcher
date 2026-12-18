@@ -175,6 +175,68 @@ func buildReviewStageInstruction(stage: String, draftText: String, draftAuthor: 
   return "你负责「综合定稿」阶段。以下是「\(draftAuthor)」初稿与评审意见：\n--- 初稿 ---\n\(draftText.prefix(2500))\n--- 评审意见 ---\n\(summary.prefix(4000))\n---\n请吸收合理建议输出最终定稿结论。"
 }
 
+func buildCommanderStageInstruction(
+  stage: String,
+  commanderAlias: String,
+  peers: [(alias: String, role: String)],
+  planText: String = "",
+  workerAlias: String = "",
+  workerRole: String = "",
+  workerResults: [(String, String)] = []
+) -> String {
+  if stage == "dispatch" {
+    let roster = peers.enumerated().map { idx, p in
+      let roleStr = p.role.isEmpty ? "" : "（角色：\(p.role)）"
+      return "\(idx + 1). @\(p.alias)\(roleStr)"
+    }.joined(separator: "\n")
+    return [
+      "你担任本轮「总指挥官（\(commanderAlias)）」，负责拆解任务并派活给以下专家成员：",
+      roster,
+      "请输出清晰的任务拆解与分工方案，明确每位成员 @成员名 的子任务目标、关注边界与交付要求，篇幅精炼可执行。",
+    ].joined(separator: "\n")
+  }
+  if stage == "execute" {
+    let roleSuffix = workerRole.isEmpty ? "" : "，角色：\(workerRole)"
+    return [
+      "你正在执行总指挥官「\(commanderAlias)」分配的专家子任务（你是「\(workerAlias)」\(roleSuffix)）。",
+      "--- 指挥官分工方案 ---",
+      String(planText.prefix(3200)),
+      "---",
+      "请聚焦分配给你的子任务与专业视角，给出扎实、可验证的具体成果或分析，无需重复他人的部分。",
+    ].joined(separator: "\n")
+  }
+  let resultsText = workerResults.map { "【\($0.0) 交付成果】\n\($0.1.prefix(2000))" }.joined(separator: "\n\n")
+  return [
+    "你是总指挥官「\(commanderAlias)」，现进入「汇总拍板」阶段。",
+    "--- 你之前的分工方案 ---",
+    String(planText.prefix(1600)),
+    "--- 各专家交付成果 ---",
+    String(resultsText.prefix(4800)),
+    "---",
+    "请整合所有专家交付内容，裁决分歧、补齐衔接，输出最终可执行的综合结论与行动清单。",
+  ].joined(separator: "\n")
+}
+
+func buildDiscussionRoundInstruction(
+  roundIndex: Int,
+  totalRounds: Int,
+  memberAlias: String,
+  prevRoundReplies: [(String, String)]
+) -> String {
+  let prevSummary = prevRoundReplies.map { "【\($0.0)】\n\($0.1.prefix(1500))" }.joined(separator: "\n\n")
+  let isFinal = roundIndex >= totalRounds
+  let tail = isFinal
+    ? "这是最后一轮：请直接针对分歧点收敛共识，给出你修正后的最终核心立场与落地建议（不要重复客套）。"
+    : "请直接回应其他成员的观点：指出你认同/质疑的地方、补充关键遗漏，推动讨论向可执行结论收敛。"
+  return [
+    "当前进入多轮托管讨论第 \(roundIndex)/\(totalRounds) 轮（你是「\(memberAlias)」）。以下是上一轮各成员的观点：",
+    "---",
+    String(prevSummary.prefix(4200)),
+    "---",
+    tail,
+  ].joined(separator: "\n")
+}
+
 func summarizeLatestRound(_ group: GroupChatRecord) -> String? {
   guard let lastUserIdx = group.messages.lastIndex(where: { $0.role == "user" }) else { return nil }
   let userMsg = group.messages[lastUserIdx]

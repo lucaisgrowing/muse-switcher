@@ -266,8 +266,24 @@ export type GroupReplyStatus =
   | "sending"
   | "streaming"
   | "done"
+  | "stopped"
   | "needs_auth"
   | "error";
+
+export interface GroupChatAttachment {
+  id: string;
+  kind?: "image";
+  mimeType: string;
+  dataUrl: string;
+  name?: string | null;
+  sizeBytes?: number | null;
+}
+
+export interface GroupQuoteRef {
+  messageId: string;
+  senderName: string;
+  snippet: string;
+}
 
 export interface GroupSharedSkill {
   id: string;
@@ -283,7 +299,7 @@ export interface GroupMemberRole {
   role: string;
 }
 
-export type GroupWorkflowMode = "parallel" | "review" | "a2a_relay";
+export type GroupWorkflowMode = "parallel" | "review" | "a2a_relay" | "commander";
 
 export interface GroupThreadBinding {
   member: MemberKey;
@@ -304,6 +320,8 @@ export interface GroupChatMessage {
   stageLabel?: string | null;
   hopDepth?: number;
   autoRoutedChannel?: string | null;
+  attachments?: GroupChatAttachment[];
+  quote?: GroupQuoteRef | null;
 }
 
 export interface GroupChatRecord {

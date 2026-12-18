@@ -5,9 +5,10 @@ use crate::crypto_backup::{
   summarize_cookie_expiry, test_proxy_connection, test_webdav_connection,
 };
 use crate::group_engine::{
-  build_group_member_prompt, build_review_stage_instruction, evaluate_account_quota,
-  execute_local_cli_turn, execute_openai_api_turn, execute_plugin_webhook, parse_at_mentions,
-  parse_skill_markdown, scan_local_skills_directory, serialize_skill_markdown,
+  build_commander_stage_instruction, build_discussion_round_instruction, build_group_member_prompt,
+  build_review_stage_instruction, evaluate_account_quota, execute_local_cli_turn,
+  execute_openai_api_turn, execute_plugin_webhook, is_valid_group_image_data_url,
+  parse_at_mentions, parse_skill_markdown, scan_local_skills_directory, serialize_skill_markdown,
   slugify_skill_name, summarize_latest_round, validate_custom_plugin_manifest, AccountQuotaEval,
   EligibleMember,
 };
@@ -15,9 +16,9 @@ use crate::models::{
   ensure_builtin_plugins, generate_random_hex, generate_relay_e2ee_key, load_store,
   merge_site_adapters, now_ms, resolve_adapter_for_host, save_store_atomic, AccountBotState,
   AccountPageError, BackupPayload, CookieSpec, DownloadItemRecord, ExternalAgentRecord,
-  GroupChatMessage, GroupChatRecord, GroupMemberRole, GroupSharedSkill, ManagerSnapshot, MemberKey,
-  MuseAccountRecord, MuseCodeProviderRecord, MuseStoreFile, PluginSlashCommand, QuickPromptRecord,
-  QuotaDetail, RelayState,
+  GroupChatAttachment, GroupChatMessage, GroupChatRecord, GroupMemberRole, GroupQuoteRef,
+  GroupSharedSkill, ManagerSnapshot, MemberKey, MuseAccountRecord, MuseCodeProviderRecord,
+  MuseStoreFile, PluginSlashCommand, QuickPromptRecord, QuotaDetail, RelayState,
   SiteAdapterConfig, SiteAdaptersSnapshot, SkillRecord, SyncImportSummary, UpdateState,
   WebDavConfig,
 };
@@ -78,6 +79,8 @@ struct InnerState {
   busy_members: HashSet<String>,
   in_flight_group_counts: HashMap<String, usize>,
   active_member_turns: HashSet<String>,
+  group_run_gen: HashMap<String, u64>,
+  group_cancel_flags: HashMap<String, Arc<AtomicBool>>,
   cooldown_until_ms: HashMap<String, i64>,
   last_assigned_ms: HashMap<String, i64>,
   sticky_channel_account: HashMap<String, MemberKey>,
@@ -213,6 +216,8 @@ impl AppManager {
         busy_members: HashSet::new(),
         in_flight_group_counts: HashMap::new(),
         active_member_turns: HashSet::new(),
+        group_run_gen: HashMap::new(),
+        group_cancel_flags: HashMap::new(),
         cooldown_until_ms: HashMap::new(),
         last_assigned_ms: HashMap::new(),
         sticky_channel_account: HashMap::new(),
@@ -2339,13 +2344,16 @@ impl AppManager {
 
       "deleteGroupChat" => {
         let gid = arg0.as_str().ok_or("缺少群聊 ID")?;
-        {
+        let stop_targets = {
           let mut st = self.inner.lock().await;
+          let targets = Self::cancel_group_tasks_locked(&mut st, gid);
           st.store.group_chats.retain(|g| g.id != gid);
           if st.active_group_id.as_deref() == Some(gid) {
             st.active_group_id = st.store.group_chats.first().map(|g| g.id.clone());
           }
-        }
+          targets
+        };
+        Self::dispatch_stop_to_webviews(app, stop_targets);
         Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
       }
 
@@ -2396,7 +2404,11 @@ impl AppManager {
 
       "updateGroupWorkflow" => {
         let gid = arg0.as_str().ok_or("缺少群聊 ID")?;
-        let mode = arg1.as_str().unwrap_or("parallel").to_string();
+        let raw_mode = arg1.as_str().unwrap_or("parallel");
+        let mode = match raw_mode {
+          "parallel" | "review" | "a2a_relay" | "commander" => raw_mode.to_string(),
+          _ => "parallel".to_string(),
+        };
         let hops = arg2.as_i64().unwrap_or(2).clamp(1, 5) as i32;
         {
           let mut st = self.inner.lock().await;
@@ -2410,8 +2422,9 @@ impl AppManager {
       "startGroupNewTopic" => {
         let gid = arg0.as_str().ok_or("缺少群聊 ID")?;
         let keep_ctx = arg1.as_bool().unwrap_or(true);
-        {
+        let stop_targets = {
           let mut st = self.inner.lock().await;
+          let targets = Self::cancel_group_tasks_locked(&mut st, gid);
           let g = st.store.group_chats.iter_mut().find(|x| x.id == gid).ok_or("群聊不存在")?;
           g.messages.clear();
           g.thread_bindings.clear();
@@ -2419,7 +2432,9 @@ impl AppManager {
             g.shared_context.clear();
           }
           st.group_context_synced.retain(|k, _| !k.starts_with(&format!("{gid}|")));
-        }
+          targets
+        };
+        Self::dispatch_stop_to_webviews(app, stop_targets);
         Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
       }
 
@@ -2428,8 +2443,34 @@ impl AppManager {
         let content = arg0.get("content").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
         let targets: Option<Vec<MemberKey>> = arg0.get("targetMembers").and_then(|v| serde_json::from_value(v.clone()).ok());
         let auto_ch: Option<Vec<String>> = arg0.get("autoChannels").and_then(|v| serde_json::from_value(v.clone()).ok());
-        let snap = self.send_group_message(app, gid, content, targets, auto_ch).await?;
+        let attachments: Vec<GroupChatAttachment> = arg0
+          .get("attachments")
+          .and_then(|v| serde_json::from_value(v.clone()).ok())
+          .unwrap_or_default();
+        let quote: Option<GroupQuoteRef> = arg0
+          .get("quote")
+          .and_then(|v| serde_json::from_value(v.clone()).ok());
+        let discussion_rounds = arg0
+          .get("discussionRounds")
+          .and_then(|v| v.as_u64())
+          .unwrap_or(1)
+          .clamp(1, 5) as usize;
+        let snap = self
+          .send_group_message(app, gid, content, targets, auto_ch, attachments, quote, discussion_rounds)
+          .await?;
         Ok(serde_json::to_value(snap).unwrap())
+      }
+
+      "stopGroupGeneration" => {
+        let gid = arg0.as_str().ok_or("缺少 groupId")?.to_string();
+        let snap = self.stop_group_generation(app, &gid).await;
+        Ok(serde_json::to_value(snap).unwrap())
+      }
+
+      "saveGroupShareImage" => {
+        let data_url = arg0.as_str().ok_or("缺少图片数据")?;
+        let suggested = arg1.as_str().unwrap_or("muse-group-share.png");
+        self.save_group_share_image(app, data_url, suggested).await
       }
 
       "retryGroupMessage" => {
@@ -3685,6 +3726,223 @@ impl AppManager {
     Ok(usable[0].0.clone())
   }
 
+  fn validate_group_attachments(raw: Vec<GroupChatAttachment>) -> Vec<GroupChatAttachment> {
+    let mut out = Vec::new();
+    for item in raw.into_iter().take(4) {
+      if !is_valid_group_image_data_url(&item.data_url) {
+        continue;
+      }
+      let mime_lc = item.mime_type.trim().to_ascii_lowercase();
+      let safe_mime = match mime_lc.as_str() {
+        "image/png" | "image/jpeg" | "image/jpg" | "image/webp" | "image/gif" => mime_lc,
+        _ => "image/png".to_string(),
+      };
+      let safe_name: String = item.name.trim().chars().take(80).collect();
+      let safe_id: String = if item.id.trim().is_empty() {
+        uuid::Uuid::new_v4().to_string()
+      } else {
+        item.id.trim().chars().take(64).collect()
+      };
+      out.push(GroupChatAttachment {
+        id: safe_id,
+        name: if safe_name.is_empty() {
+          format!("image-{}.png", out.len() + 1)
+        } else {
+          safe_name
+        },
+        mime_type: safe_mime,
+        data_url: item.data_url.trim().to_string(),
+        size_bytes: item.size_bytes,
+      });
+    }
+    out
+  }
+
+  fn effective_group_prompt(
+    content: &str,
+    quote: Option<&GroupQuoteRef>,
+    has_attachments: bool,
+  ) -> String {
+    let base = content.trim();
+    let text = if base.is_empty() && has_attachments {
+      "请查看并分析附图内容。"
+    } else {
+      base
+    };
+    if let Some(q) = quote {
+      let snip: String = q.snippet.trim().chars().take(320).collect();
+      if !snip.is_empty() {
+        let who = q.sender_name.trim();
+        let label = if who.is_empty() { "历史消息" } else { who };
+        return format!("[引用「{label}」的发言]\n{snip}\n\n{text}");
+      }
+    }
+    text.to_string()
+  }
+
+  fn get_group_cancel_token_locked(st: &mut InnerState, group_id: &str) -> (u64, Arc<AtomicBool>) {
+    let gen = *st.group_run_gen.entry(group_id.to_string()).or_insert(0);
+    let flag = st
+      .group_cancel_flags
+      .entry(group_id.to_string())
+      .or_insert_with(|| Arc::new(AtomicBool::new(false)))
+      .clone();
+    (gen, flag)
+  }
+
+  fn cancel_group_tasks_locked(
+    st: &mut InnerState,
+    group_id: &str,
+  ) -> Vec<(String, Vec<SiteAdapterConfig>)> {
+    let next_gen = st.group_run_gen.entry(group_id.to_string()).or_insert(0);
+    *next_gen = next_gen.wrapping_add(1);
+    if let Some(old) = st.group_cancel_flags.insert(
+      group_id.to_string(),
+      Arc::new(AtomicBool::new(false)),
+    ) {
+      old.store(true, Ordering::SeqCst);
+    }
+    let overrides = st.store.site_adapter_overrides.clone();
+    let mut stop_labels = Vec::new();
+    if let Some(g) = st.store.group_chats.iter().find(|g| g.id == group_id) {
+      let mut seen = HashSet::new();
+      for m in &g.messages {
+        if m.role == "assistant"
+          && matches!(m.status.as_str(), "queued" | "sending" | "streaming")
+        {
+          if let Some(sender) = &m.sender {
+            if sender.kind == "muse" && seen.insert(sender.id.clone()) {
+              if let Some(entry) = st.warm_pool.get(&sender.id) {
+                stop_labels.push((entry.webview_label.clone(), overrides.clone()));
+              }
+            }
+          }
+        }
+      }
+    }
+    stop_labels
+  }
+
+  fn dispatch_stop_to_webviews(app: &AppHandle, targets: Vec<(String, Vec<SiteAdapterConfig>)>) {
+    for (label, overrides) in targets {
+      if let Some(wv) = app.get_webview(&label) {
+        let host = wv
+          .url()
+          .ok()
+          .and_then(|u| u.host_str().map(String::from))
+          .unwrap_or_else(|| "muse.ai".into());
+        let adapter = resolve_adapter_for_host(&overrides, &host);
+        let js = muse_scripts::build_stop_group_webview_js(&adapter);
+        let _ = wv.eval(&js);
+      }
+    }
+  }
+
+  async fn is_group_run_cancelled(&self, group_id: &str, expected_gen: u64, cancel: &Arc<AtomicBool>) -> bool {
+    if cancel.load(Ordering::SeqCst) {
+      return true;
+    }
+    let st = self.inner.lock().await;
+    st.group_run_gen.get(group_id).copied().unwrap_or(0) != expected_gen
+  }
+
+  async fn stop_group_generation(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    group_id: &str,
+  ) -> ManagerSnapshot {
+    let stop_targets = {
+      let mut st = self.inner.lock().await;
+      let targets = Self::cancel_group_tasks_locked(&mut st, group_id);
+      if let Some(g) = st.store.group_chats.iter_mut().find(|g| g.id == group_id) {
+        for m in &mut g.messages {
+          if m.role == "assistant"
+            && matches!(m.status.as_str(), "queued" | "sending" | "streaming")
+          {
+            m.status = "stopped".into();
+            m.error = None;
+          }
+        }
+      }
+      st.notice = Some("已停止本轮群聊生成".into());
+      targets
+    };
+    Self::dispatch_stop_to_webviews(app, stop_targets);
+    self.persist_and_emit(app).await
+  }
+
+  async fn save_group_share_image(
+    &self,
+    app: &AppHandle,
+    data_url: &str,
+    suggested_name: &str,
+  ) -> Result<Value, String> {
+    use base64::Engine;
+    let trimmed = data_url.trim();
+    let lower_prefix = trimmed.get(..22).unwrap_or("").to_ascii_lowercase();
+    if lower_prefix != "data:image/png;base64," {
+      return Err("仅支持保存 PNG 图片".into());
+    }
+    let b64 = &trimmed[22..];
+    if b64.len() > 34_000_000 {
+      return Err("图片数据超出大小限制".into());
+    }
+    let png_bytes = base64::engine::general_purpose::STANDARD
+      .decode(b64)
+      .map_err(|_| "图片 Base64 数据无效".to_string())?;
+    if png_bytes.is_empty() {
+      return Err("图片数据为空".into());
+    }
+    let clean_name: String = suggested_name
+      .chars()
+      .map(|c| {
+        if c.is_alphanumeric() || c == '-' || c == '_' || c == '.' {
+          c
+        } else {
+          '-'
+        }
+      })
+      .collect::<String>()
+      .trim_matches(|c| c == '.' || c == '-')
+      .to_string();
+    let file_name = if clean_name.is_empty() {
+      "muse-group-share.png".to_string()
+    } else if clean_name.to_ascii_lowercase().ends_with(".png") {
+      clean_name
+    } else {
+      format!("{clean_name}.png")
+    };
+    let saved = tokio::task::spawn_blocking(move || {
+      let path = rfd::FileDialog::new()
+        .add_filter("PNG Image", &["png"])
+        .set_file_name(&file_name)
+        .save_file();
+      if let Some(p) = path {
+        fs::write(&p, &png_bytes).map_err(|e| format!("保存图片失败：{e}"))?;
+        Ok(Some(p))
+      } else {
+        Ok(None)
+      }
+    })
+    .await
+    .map_err(|e| format!("打开保存对话框失败：{e}"))??;
+    if let Some(path) = saved {
+      let fname = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("muse-group-share.png")
+        .to_string();
+      {
+        self.inner.lock().await.notice = Some(format!("长图已保存至 {fname}"));
+      }
+      self.emit_snapshot(app).await;
+      Ok(json!({ "savedPath": path.to_string_lossy().to_string() }))
+    } else {
+      Ok(json!({ "canceled": true }))
+    }
+  }
+
+  #[allow(clippy::too_many_arguments)]
   async fn send_group_message(
     self: &Arc<Self>,
     app: &AppHandle,
@@ -3692,11 +3950,30 @@ impl AppManager {
     content: String,
     target_members: Option<Vec<MemberKey>>,
     auto_channels: Option<Vec<String>>,
+    raw_attachments: Vec<GroupChatAttachment>,
+    raw_quote: Option<GroupQuoteRef>,
+    discussion_rounds: usize,
   ) -> Result<ManagerSnapshot, String> {
-    if content.is_empty() {
+    let attachments = Self::validate_group_attachments(raw_attachments);
+    if content.is_empty() && attachments.is_empty() {
       return Err("发送内容不能为空".into());
     }
-    let (workflow_mode, jobs) = {
+    let total_rounds = discussion_rounds.clamp(1, 5);
+    let clean_quote = raw_quote.and_then(|q| {
+      let snip: String = q.snippet.trim().chars().take(320).collect();
+      if snip.is_empty() {
+        None
+      } else {
+        Some(GroupQuoteRef {
+          message_id: q.message_id.chars().take(64).collect(),
+          sender_name: q.sender_name.trim().chars().take(48).collect(),
+          snippet: snip,
+        })
+      }
+    });
+    let prompt_text = Self::effective_group_prompt(&content, clean_quote.as_ref(), !attachments.is_empty());
+
+    let (workflow_mode, jobs, run_gen, cancel_flag) = {
       let mut st = self.inner.lock().await;
       let g_idx = st.store.group_chats.iter().position(|g| g.id == group_id).ok_or("未找到群聊")?;
       let g_clone = st.store.group_chats[g_idx].clone();
@@ -3746,18 +4023,24 @@ impl AppManager {
         status: "done".into(),
         targets,
         error: None,
-        stage_label: None,
+        stage_label: if total_rounds >= 2 { Some(format!("托管讨论 {total_rounds} 轮")) } else { None },
         hop_depth: 0,
         auto_routed_channel: None,
+        attachments: attachments.clone(),
+        quote: clean_quote.clone(),
       });
 
       let total = dispatch_list.len();
       let mut jobs: Vec<(EligibleMember, String, Option<String>)> = Vec::new();
       for (idx, (m, auto_ch)) in dispatch_list.into_iter().enumerate() {
-        let stage = if g_clone.workflow_mode == "review" && total >= 2 {
+        let stage = if g_clone.workflow_mode == "commander" && total >= 2 {
+          if idx == 0 { Some("指挥官派活".into()) } else { Some("专家执行".into()) }
+        } else if g_clone.workflow_mode == "review" && total >= 2 {
           if idx == 0 { Some("方案初稿".into()) }
           else if idx == total - 1 && total >= 3 { Some("综合定稿".into()) }
           else { Some("交叉评审".into()) }
+        } else if total_rounds >= 2 {
+          Some(format!("托管讨论 1/{total_rounds}"))
         } else {
           None
         };
@@ -3775,31 +4058,76 @@ impl AppManager {
           stage_label: stage,
           hop_depth: 0,
           auto_routed_channel: auto_ch.clone(),
+          attachments: vec![],
+          quote: None,
         });
         jobs.push((m, mid, auto_ch));
       }
-      (g_clone.workflow_mode, jobs)
+      let (gen, flag) = Self::get_group_cancel_token_locked(&mut st, &group_id);
+      (g_clone.workflow_mode, jobs, gen, flag)
     };
     let snap = self.persist_and_emit(app).await;
 
     let mgr = Arc::clone(self);
     let app_c = app.clone();
-    if workflow_mode == "review" && jobs.len() >= 2 {
+    if workflow_mode == "commander" && jobs.len() >= 2 {
       tauri::async_runtime::spawn(async move {
-        mgr.run_review_pipeline(&app_c, &group_id, &content, jobs).await;
+        let participants: Vec<(EligibleMember, Option<String>)> = jobs.iter().map(|(m, _, ch)| (m.clone(), ch.clone())).collect();
+        let round1 = mgr.run_commander_pipeline(&app_c, &group_id, &prompt_text, jobs, &attachments, run_gen, &cancel_flag).await;
+        if total_rounds >= 2 && !round1.is_empty() && !mgr.is_group_run_cancelled(&group_id, run_gen, &cancel_flag).await {
+          mgr.run_extra_discussion_rounds(&app_c, &group_id, &prompt_text, participants, round1, total_rounds, run_gen, &cancel_flag).await;
+        }
       });
-    } else {
+    } else if workflow_mode == "review" && jobs.len() >= 2 {
+      tauri::async_runtime::spawn(async move {
+        let participants: Vec<(EligibleMember, Option<String>)> = jobs.iter().map(|(m, _, ch)| (m.clone(), ch.clone())).collect();
+        let round1 = mgr.run_review_pipeline(&app_c, &group_id, &prompt_text, jobs, &attachments, run_gen, &cancel_flag).await;
+        if total_rounds >= 2 && !round1.is_empty() && !mgr.is_group_run_cancelled(&group_id, run_gen, &cancel_flag).await {
+          mgr.run_extra_discussion_rounds(&app_c, &group_id, &prompt_text, participants, round1, total_rounds, run_gen, &cancel_flag).await;
+        }
+      });
+    } else if workflow_mode == "a2a_relay" {
+      let visited: Vec<MemberKey> = jobs.iter().map(|(m, _, _)| m.key.clone()).collect();
       for (member, msg_id, auto_ch) in jobs {
         let m_c = Arc::clone(&mgr);
         let a_c = app_c.clone();
         let gid_c = group_id.clone();
-        let raw_c = content.clone();
+        let raw_c = prompt_text.clone();
+        let att_c = attachments.clone();
+        let vis_c = visited.clone();
+        let flag_c = Arc::clone(&cancel_flag);
         tauri::async_runtime::spawn(async move {
-          let _ = m_c
-            .run_member_turn_with_failover(&a_c, &gid_c, member, &msg_id, &raw_c, None, 0, auto_ch)
-            .await;
+          m_c.run_a2a_chain(&a_c, &gid_c, member, &msg_id, &raw_c, 0, vis_c, auto_ch, &att_c, run_gen, &flag_c).await;
         });
       }
+    } else {
+      tauri::async_runtime::spawn(async move {
+        let participants: Vec<(EligibleMember, Option<String>)> = jobs.iter().map(|(m, _, ch)| (m.clone(), ch.clone())).collect();
+        let mut handles = Vec::new();
+        for (member, msg_id, auto_ch) in jobs {
+          let m_c = Arc::clone(&mgr);
+          let a_c = app_c.clone();
+          let gid_c = group_id.clone();
+          let raw_c = prompt_text.clone();
+          let att_c = attachments.clone();
+          let flag_c = Arc::clone(&cancel_flag);
+          handles.push(tauri::async_runtime::spawn(async move {
+            m_c
+              .run_member_turn_with_failover(&a_c, &gid_c, member, &msg_id, &raw_c, None, 0, auto_ch, &att_c, run_gen, &flag_c)
+              .await
+              .map(|(m, r)| (m.alias, r))
+          }));
+        }
+        let mut round1 = Vec::new();
+        for h in handles {
+          if let Ok(Some(pair)) = h.await {
+            round1.push(pair);
+          }
+        }
+        if total_rounds >= 2 && !round1.is_empty() && !mgr.is_group_run_cancelled(&group_id, run_gen, &cancel_flag).await {
+          mgr.run_extra_discussion_rounds(&app_c, &group_id, &prompt_text, participants, round1, total_rounds, run_gen, &cancel_flag).await;
+        }
+      });
     }
     Ok(snap)
   }
@@ -3810,7 +4138,7 @@ impl AppManager {
     group_id: String,
     message_id: String,
   ) -> Result<ManagerSnapshot, String> {
-    let (member, raw_content, auto_ch) = {
+    let (member, raw_content, auto_ch, attachments, run_gen, cancel_flag) = {
       let mut st = self.inner.lock().await;
       let g_idx = st.store.group_chats.iter().position(|g| g.id == group_id).ok_or("未找到群聊")?;
       let m_idx = st.store.group_chats[g_idx]
@@ -3821,26 +4149,30 @@ impl AppManager {
       let sender = st.store.group_chats[g_idx].messages[m_idx].sender.clone().ok_or("缺少发送者")?;
       let alias = st.store.group_chats[g_idx].messages[m_idx].sender_name.clone();
       let auto_ch = st.store.group_chats[g_idx].messages[m_idx].auto_routed_channel.clone();
-      let user_content = st.store.group_chats[g_idx].messages[..m_idx]
+      let orig_user = st.store.group_chats[g_idx].messages[..m_idx]
         .iter()
         .rev()
         .find(|m| m.role == "user")
-        .map(|m| m.content.clone())
-        .unwrap_or_default();
-      if user_content.is_empty() {
+        .cloned();
+      let user_content = orig_user.as_ref().map(|m| m.content.clone()).unwrap_or_default();
+      let user_atts = orig_user.as_ref().map(|m| m.attachments.clone()).unwrap_or_default();
+      let user_quote = orig_user.as_ref().and_then(|m| m.quote.clone());
+      if user_content.is_empty() && user_atts.is_empty() {
         return Err("缺少原始提问".into());
       }
+      let prompt_text = Self::effective_group_prompt(&user_content, user_quote.as_ref(), !user_atts.is_empty());
       st.store.group_chats[g_idx].messages[m_idx].status = "queued".into();
       st.store.group_chats[g_idx].messages[m_idx].content.clear();
       st.store.group_chats[g_idx].messages[m_idx].error = None;
-      (EligibleMember { key: sender, alias }, user_content, auto_ch)
+      let (gen, flag) = Self::get_group_cancel_token_locked(&mut st, &group_id);
+      (EligibleMember { key: sender, alias }, prompt_text, auto_ch, user_atts, gen, flag)
     };
     let snap = self.persist_and_emit(app).await;
     let mgr = Arc::clone(self);
     let app_c = app.clone();
     tauri::async_runtime::spawn(async move {
       let _ = mgr
-        .run_member_turn_with_failover(&app_c, &group_id, member, &message_id, &raw_content, None, 0, auto_ch)
+        .run_member_turn_with_failover(&app_c, &group_id, member, &message_id, &raw_content, None, 0, auto_ch, &attachments, run_gen, &cancel_flag)
         .await;
     });
     Ok(snap)
@@ -3873,13 +4205,239 @@ impl AppManager {
     }
   }
 
+  #[allow(clippy::too_many_arguments)]
+  async fn run_commander_pipeline(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    group_id: &str,
+    raw_content: &str,
+    jobs: Vec<(EligibleMember, String, Option<String>)>,
+    attachments: &[GroupChatAttachment],
+    run_gen: u64,
+    cancel: &Arc<AtomicBool>,
+  ) -> Vec<(String, String)> {
+    let commander_job = &jobs[0];
+    let worker_jobs = &jobs[1..];
+    let roles_map: HashMap<String, String> = {
+      let st = self.inner.lock().await;
+      st.store
+        .group_chats
+        .iter()
+        .find(|g| g.id == group_id)
+        .map(|g| {
+          g.member_roles
+            .iter()
+            .map(|r| (r.member.key_id(), r.role.trim().to_string()))
+            .collect()
+        })
+        .unwrap_or_default()
+    };
+    let peers: Vec<(String, String)> = worker_jobs
+      .iter()
+      .map(|(m, _, _)| (m.alias.clone(), roles_map.get(&m.key.key_id()).cloned().unwrap_or_default()))
+      .collect();
+    let dispatch_instr = build_commander_stage_instruction(
+      "dispatch",
+      &commander_job.0.alias,
+      &peers,
+      "",
+      "",
+      "",
+      &[],
+    );
+    let Some((cmd_m, plan_reply)) = self
+      .run_member_turn_with_failover(
+        app,
+        group_id,
+        commander_job.0.clone(),
+        &commander_job.1,
+        raw_content,
+        Some(&dispatch_instr),
+        0,
+        commander_job.2.clone(),
+        attachments,
+        run_gen,
+        cancel,
+      )
+      .await
+    else {
+      if !self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+        for rest in worker_jobs {
+          self.update_msg(app, group_id, &rest.1, Some("error"), None, Some(Some("指挥官派活失败，专家任务已跳过".into())), true).await;
+        }
+      }
+      return vec![];
+    };
+    if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+      return vec![(cmd_m.alias, plan_reply)];
+    }
+
+    let mut handles = Vec::new();
+    for (wm, w_mid, w_ch) in worker_jobs.iter().cloned() {
+      let w_role = roles_map.get(&wm.key.key_id()).cloned().unwrap_or_default();
+      let exec_instr = build_commander_stage_instruction(
+        "execute",
+        &cmd_m.alias,
+        &peers,
+        &plan_reply,
+        &wm.alias,
+        &w_role,
+        &[],
+      );
+      let m_c = Arc::clone(self);
+      let a_c = app.clone();
+      let gid_c = group_id.to_string();
+      let raw_c = raw_content.to_string();
+      let att_c = attachments.to_vec();
+      let flag_c = Arc::clone(cancel);
+      handles.push(tauri::async_runtime::spawn(async move {
+        m_c
+          .run_member_turn_with_failover(&a_c, &gid_c, wm, &w_mid, &raw_c, Some(&exec_instr), 0, w_ch, &att_c, run_gen, &flag_c)
+          .await
+          .map(|(m, r)| (m.alias, r))
+      }));
+    }
+    let mut worker_results = Vec::new();
+    for h in handles {
+      if let Ok(Some(pair)) = h.await {
+        worker_results.push(pair);
+      }
+    }
+
+    let mut all_replies = vec![(cmd_m.alias.clone(), plan_reply.clone())];
+    all_replies.extend(worker_results.iter().cloned());
+    if worker_results.is_empty() || self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+      return all_replies;
+    }
+
+    let synth_mid = uuid::Uuid::new_v4().to_string();
+    {
+      let mut st = self.inner.lock().await;
+      if let Some(g) = st.store.group_chats.iter_mut().find(|g| g.id == group_id) {
+        g.messages.push(GroupChatMessage {
+          id: synth_mid.clone(),
+          role: "assistant".into(),
+          sender: Some(cmd_m.key.clone()),
+          sender_name: cmd_m.alias.clone(),
+          content: String::new(),
+          created_at_ms: now_ms(),
+          status: "queued".into(),
+          targets: vec![],
+          error: None,
+          stage_label: Some("指挥官拍板".into()),
+          hop_depth: 0,
+          auto_routed_channel: commander_job.2.clone(),
+          attachments: vec![],
+          quote: None,
+        });
+      }
+    }
+    self.persist_and_emit(app).await;
+    let synth_instr = build_commander_stage_instruction(
+      "synthesize",
+      &cmd_m.alias,
+      &peers,
+      &plan_reply,
+      "",
+      "",
+      &worker_results,
+    );
+    if let Some((sm, sr)) = self
+      .run_member_turn_with_failover(app, group_id, cmd_m, &synth_mid, raw_content, Some(&synth_instr), 0, commander_job.2.clone(), &[], run_gen, cancel)
+      .await
+    {
+      all_replies.push((sm.alias, sr));
+    }
+    all_replies
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  async fn run_extra_discussion_rounds(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    group_id: &str,
+    raw_content: &str,
+    participants: Vec<(EligibleMember, Option<String>)>,
+    initial_replies: Vec<(String, String)>,
+    total_rounds: usize,
+    run_gen: u64,
+    cancel: &Arc<AtomicBool>,
+  ) {
+    let mut prev_replies = initial_replies;
+    if total_rounds < 2 || participants.is_empty() {
+      return;
+    }
+    for round_idx in 2..=total_rounds {
+      if prev_replies.is_empty() || self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+        break;
+      }
+      let round_jobs: Vec<(EligibleMember, String, Option<String>)> = {
+        let mut st = self.inner.lock().await;
+        let Some(g) = st.store.group_chats.iter_mut().find(|g| g.id == group_id) else {
+          break;
+        };
+        let ts = now_ms();
+        let mut rj = Vec::new();
+        for (i, (m, ch)) in participants.iter().enumerate() {
+          let mid = uuid::Uuid::new_v4().to_string();
+          g.messages.push(GroupChatMessage {
+            id: mid.clone(),
+            role: "assistant".into(),
+            sender: Some(m.key.clone()),
+            sender_name: m.alias.clone(),
+            content: String::new(),
+            created_at_ms: ts + (i as i64),
+            status: "queued".into(),
+            targets: vec![],
+            error: None,
+            stage_label: Some(format!("托管讨论 {round_idx}/{total_rounds}")),
+            hop_depth: 0,
+            auto_routed_channel: ch.clone(),
+            attachments: vec![],
+            quote: None,
+          });
+          rj.push((m.clone(), mid, ch.clone()));
+        }
+        rj
+      };
+      self.persist_and_emit(app).await;
+
+      let mut handles = Vec::new();
+      for (m, mid, ch) in round_jobs {
+        let instr = build_discussion_round_instruction(round_idx, total_rounds, &m.alias, &prev_replies);
+        let m_c = Arc::clone(self);
+        let a_c = app.clone();
+        let gid_c = group_id.to_string();
+        let raw_c = raw_content.to_string();
+        let flag_c = Arc::clone(cancel);
+        handles.push(tauri::async_runtime::spawn(async move {
+          m_c
+            .run_member_turn_with_failover(&a_c, &gid_c, m, &mid, &raw_c, Some(&instr), 0, ch, &[], run_gen, &flag_c)
+            .await
+            .map(|(rm, rr)| (rm.alias, rr))
+        }));
+      }
+      let mut next_replies = Vec::new();
+      for h in handles {
+        if let Ok(Some(pair)) = h.await {
+          next_replies.push(pair);
+        }
+      }
+      prev_replies = next_replies;
+    }
+  }
+
+  #[allow(clippy::too_many_arguments)]
   async fn run_review_pipeline(
     self: &Arc<Self>,
     app: &AppHandle,
     group_id: &str,
     raw_content: &str,
     jobs: Vec<(EligibleMember, String, Option<String>)>,
-  ) {
+    attachments: &[GroupChatAttachment],
+    run_gen: u64,
+    cancel: &Arc<AtomicBool>,
+  ) -> Vec<(String, String)> {
     let draft_job = &jobs[0];
     let draft_instr = build_review_stage_instruction("draft", "", &draft_job.0.alias, &[]);
     let Some((draft_m, draft_reply)) = self
@@ -3892,34 +4450,142 @@ impl AppManager {
         Some(&draft_instr),
         0,
         draft_job.2.clone(),
+        attachments,
+        run_gen,
+        cancel,
       )
       .await
     else {
-      for rest in jobs.iter().skip(1) {
-        self.update_msg(app, group_id, &rest.1, Some("error"), None, Some(Some("初稿失败，评审已跳过".into())), true).await;
+      if !self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+        for rest in jobs.iter().skip(1) {
+          self.update_msg(app, group_id, &rest.1, Some("error"), None, Some(Some("初稿失败，评审已跳过".into())), true).await;
+        }
       }
-      return;
+      return vec![];
     };
+    let mut collected = vec![(draft_m.alias.clone(), draft_reply.clone())];
+    if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+      return collected;
+    }
     let has_synth = jobs.len() >= 3;
     let crit_slice = if has_synth { &jobs[1..jobs.len() - 1] } else { &jobs[1..] };
     let crit_instr = build_review_stage_instruction("critique", &draft_reply, &draft_m.alias, &[]);
     let mut critiques = Vec::new();
     for cj in crit_slice {
+      if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+        return collected;
+      }
       if let Some((cm, cr)) = self
-        .run_member_turn_with_failover(app, group_id, cj.0.clone(), &cj.1, raw_content, Some(&crit_instr), 0, cj.2.clone())
+        .run_member_turn_with_failover(app, group_id, cj.0.clone(), &cj.1, raw_content, Some(&crit_instr), 0, cj.2.clone(), attachments, run_gen, cancel)
         .await
       {
-        critiques.push((cm.alias, cr));
+        critiques.push((cm.alias.clone(), cr.clone()));
+        collected.push((cm.alias, cr));
       }
     }
-    if has_synth {
+    if has_synth && !self.is_group_run_cancelled(group_id, run_gen, cancel).await {
       if let Some(synth_job) = jobs.last() {
         let synth_instr = build_review_stage_instruction("synthesis", &draft_reply, &draft_m.alias, &critiques);
-        let _ = self
-          .run_member_turn_with_failover(app, group_id, synth_job.0.clone(), &synth_job.1, raw_content, Some(&synth_instr), 0, synth_job.2.clone())
-          .await;
+        if let Some((sm, sr)) = self
+          .run_member_turn_with_failover(app, group_id, synth_job.0.clone(), &synth_job.1, raw_content, Some(&synth_instr), 0, synth_job.2.clone(), &[], run_gen, cancel)
+          .await
+        {
+          collected.push((sm.alias, sr));
+        }
       }
     }
+    collected
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  fn run_a2a_chain<'a>(
+    self: &'a Arc<Self>,
+    app: &'a AppHandle,
+    group_id: &'a str,
+    member: EligibleMember,
+    msg_id: &'a str,
+    raw_content: &'a str,
+    hop_depth: i32,
+    visited: Vec<MemberKey>,
+    auto_ch: Option<String>,
+    attachments: &'a [GroupChatAttachment],
+    run_gen: u64,
+    cancel: &'a Arc<AtomicBool>,
+  ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+    Box::pin(async move {
+      if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+        return;
+      }
+      let atts = if hop_depth == 0 { attachments } else { &[] };
+      let Some((res_m, res_reply)) = self
+        .run_member_turn_with_failover(app, group_id, member, msg_id, raw_content, None, hop_depth, auto_ch, atts, run_gen, cancel)
+        .await
+      else {
+        return;
+      };
+      if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+        return;
+      }
+      let (eligible, max_hops) = {
+        let st = self.inner.lock().await;
+        let Some(g) = st.store.group_chats.iter().find(|g| g.id == group_id) else {
+          return;
+        };
+        (Self::eligible_members_locked(&st, g), g.max_relay_hops)
+      };
+      if hop_depth >= max_hops {
+        return;
+      }
+      let parsed = parse_at_mentions(&res_reply, &eligible);
+      let next_keys: Vec<MemberKey> = parsed
+        .keys
+        .into_iter()
+        .filter(|k| !visited.contains(k))
+        .take(2)
+        .collect();
+      for nk in next_keys {
+        if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+          return;
+        }
+        let Some(next_m) = eligible.iter().find(|e| e.key == nk).cloned() else {
+          continue;
+        };
+        let next_mid = uuid::Uuid::new_v4().to_string();
+        {
+          let mut st = self.inner.lock().await;
+          if let Some(g) = st.store.group_chats.iter_mut().find(|g| g.id == group_id) {
+            g.messages.push(GroupChatMessage {
+              id: next_mid.clone(),
+              role: "assistant".into(),
+              sender: Some(next_m.key.clone()),
+              sender_name: next_m.alias.clone(),
+              content: String::new(),
+              created_at_ms: now_ms(),
+              status: "queued".into(),
+              targets: vec![],
+              error: None,
+              stage_label: Some(format!("A2A 接力 #{}", hop_depth + 1)),
+              hop_depth: hop_depth + 1,
+              auto_routed_channel: None,
+              attachments: vec![],
+              quote: None,
+            });
+          }
+        }
+        self.persist_and_emit(app).await;
+        let handoff = format!(
+          "前序成员「{}」向你接力：\n---\n{}\n---\n原始问题：{}",
+          res_m.alias,
+          res_reply.chars().take(3200).collect::<String>(),
+          raw_content
+        );
+        let mut next_visited = visited.clone();
+        next_visited.push(nk);
+        self
+          .run_a2a_chain(app, group_id, next_m, &next_mid, &handoff, hop_depth + 1, next_visited, None, &[], run_gen, cancel)
+          .await;
+      }
+    })
   }
 
   #[allow(clippy::too_many_arguments)]
@@ -3933,15 +4599,24 @@ impl AppManager {
     stage_instr: Option<&str>,
     hop_depth: i32,
     auto_ch: Option<String>,
+    attachments: &[GroupChatAttachment],
+    run_gen: u64,
+    cancel: &Arc<AtomicBool>,
   ) -> Option<(EligibleMember, String)> {
+    if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+      return None;
+    }
     if let Some(reply) = self
-      .run_single_member_turn(app, group_id, &member, msg_id, raw_content, stage_instr, hop_depth)
+      .run_single_member_turn(app, group_id, &member, msg_id, raw_content, stage_instr, hop_depth, attachments, run_gen, cancel)
       .await
     {
       let mut st = self.inner.lock().await;
       st.sticky_channel_account.insert(format!("{group_id}:{}", member.key.kind), member.key.clone());
       st.cooldown_until_ms.remove(&member.key.key_id());
       return Some((member, reply));
+    }
+    if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+      return None;
     }
     {
       let mut st = self.inner.lock().await;
@@ -3967,7 +4642,7 @@ impl AppManager {
     };
     self.persist_and_emit(app).await;
     if let Some(reply2) = self
-      .run_single_member_turn(app, group_id, &next_m, msg_id, raw_content, stage_instr, hop_depth)
+      .run_single_member_turn(app, group_id, &next_m, msg_id, raw_content, stage_instr, hop_depth, attachments, run_gen, cancel)
       .await
     {
       return Some((next_m, reply2));
@@ -3985,14 +4660,24 @@ impl AppManager {
     raw_content: &str,
     stage_instr: Option<&str>,
     hop_depth: i32,
+    attachments: &[GroupChatAttachment],
+    run_gen: u64,
+    cancel: &Arc<AtomicBool>,
   ) -> Option<String> {
+    if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+      return None;
+    }
     let busy_key = member.key.key_id();
     {
       let mut st = self.inner.lock().await;
       *st.in_flight_group_counts.entry(busy_key.clone()).or_insert(0) += 1;
       st.busy_members.insert(busy_key.clone());
     }
+    let mut acquired_active = false;
     loop {
+      if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+        break;
+      }
       let acquired = {
         let mut st = self.inner.lock().await;
         if !st.active_member_turns.contains(&busy_key) {
@@ -4002,17 +4687,26 @@ impl AppManager {
           false
         }
       };
-      if acquired { break; }
+      if acquired {
+        acquired_active = true;
+        break;
+      }
       tokio::time::sleep(Duration::from_millis(250)).await;
     }
 
-    let result = self
-      .execute_member_turn_inner(app, group_id, member, msg_id, raw_content, stage_instr, hop_depth)
-      .await;
+    let result = if acquired_active && !self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+      self
+        .execute_member_turn_inner(app, group_id, member, msg_id, raw_content, stage_instr, hop_depth, attachments, run_gen, cancel)
+        .await
+    } else {
+      None
+    };
 
     {
       let mut st = self.inner.lock().await;
-      st.active_member_turns.remove(&busy_key);
+      if acquired_active {
+        st.active_member_turns.remove(&busy_key);
+      }
       if let Some(c) = st.in_flight_group_counts.get_mut(&busy_key) {
         *c = c.saturating_sub(1);
         if *c == 0 {
@@ -4035,7 +4729,13 @@ impl AppManager {
     raw_content: &str,
     stage_instr: Option<&str>,
     hop_depth: i32,
+    attachments: &[GroupChatAttachment],
+    run_gen: u64,
+    cancel: &Arc<AtomicBool>,
   ) -> Option<String> {
+    if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+      return None;
+    }
     let (prompts, fp, sync_key, ext_agent, adapter_overrides) = {
       let st = self.inner.lock().await;
       let g = st.store.group_chats.iter().find(|g| g.id == group_id)?.clone();
@@ -4058,7 +4758,7 @@ impl AppManager {
         return None;
       };
       let res = if ext.kind == "openai_api" {
-        match execute_openai_api_turn(&ext, &prompts.system_prompt, &prompts.user_prompt, |_| {}).await {
+        match execute_openai_api_turn(&ext, &prompts.system_prompt, &prompts.user_prompt, attachments, cancel, |_| {}).await {
           Ok((reply, api_usage)) => {
             let model_name = ext.model.as_deref().unwrap_or("default");
             self.usage_tracker.record_byok(
@@ -4073,12 +4773,18 @@ impl AppManager {
           Err(e) => Err(e),
         }
       } else {
-        execute_local_cli_turn(&ext, &prompts.combined_web_prompt, |_| {}).await
+        execute_local_cli_turn(&ext, &prompts.combined_web_prompt, cancel, |_| {}).await
       };
+      if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+        return None;
+      }
       match res {
         Ok(reply) => {
           self.update_msg(app, group_id, msg_id, Some("done"), Some(reply.clone()), Some(None), true).await;
           return Some(reply);
+        }
+        Err(e) if e == "__CANCELLED__" => {
+          return None;
         }
         Err(e) => {
           self.update_msg(app, group_id, msg_id, Some("error"), None, Some(Some(e)), true).await;
@@ -4090,28 +4796,42 @@ impl AppManager {
     let label = match self.ensure_account_view(app, &member.key.id, false).await {
       Ok(l) => l,
       Err(e) => {
-        self.update_msg(app, group_id, msg_id, Some("error"), None, Some(Some(e)), true).await;
+        if !self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+          self.update_msg(app, group_id, msg_id, Some("error"), None, Some(Some(e)), true).await;
+        }
         return None;
       }
     };
     let Some(wv) = app.get_webview(&label) else { return None };
     let _ = wv.eval("window.__museSetBgSuspended && window.__museSetBgSuspended(false);");
     for _ in 0..40 {
+      if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+        return None;
+      }
       if self.inner.lock().await.warm_pool.get(&member.key.id).map(|e| e.ready).unwrap_or(false) {
         break;
       }
       tokio::time::sleep(Duration::from_millis(350)).await;
     }
+    if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+      return None;
+    }
 
     let _ = Self::eval_json(&wv, muse_scripts::WAKE_GROUP_WEBVIEW_JS).await;
     tokio::time::sleep(Duration::from_millis(380)).await;
+    if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+      return None;
+    }
     let host = wv.url().ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_else(|| "muse.ai".into());
     let adapter = resolve_adapter_for_host(&adapter_overrides, &host);
     let job_id = format!("job_{}", &uuid::Uuid::new_v4().to_string()[..8]);
-    let send_js = muse_scripts::build_group_send_js(&adapter, &job_id, &prompts.combined_web_prompt);
+    let send_js = muse_scripts::build_group_send_js(&adapter, &job_id, &prompts.combined_web_prompt, attachments);
 
     let mut send_obj = Value::Null;
     for attempt in 0..20 {
+      if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+        return None;
+      }
       if let Some(v) = Self::eval_json(&wv, &send_js).await {
         let ok = v.get("ok").and_then(|b| b.as_bool()).unwrap_or(false);
         let st = v.get("status").and_then(|s| s.as_str()).unwrap_or("error").to_string();
@@ -4123,6 +4843,9 @@ impl AppManager {
       tokio::time::sleep(Duration::from_millis(500)).await;
     }
 
+    if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+      return None;
+    }
     if send_obj.get("ok").and_then(|b| b.as_bool()) != Some(true) {
       let st = send_obj.get("status").and_then(|s| s.as_str()).unwrap_or("error");
       let final_st = if st == "needs_auth" || st == "logged_out" { "needs_auth" } else { "error" };
@@ -4141,7 +4864,16 @@ impl AppManager {
     let mut last_disp = String::new();
     for _ in 0..400 {
       tokio::time::sleep(Duration::from_millis(450)).await;
+      if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+        if !last_real.is_empty() {
+          self.update_msg(app, group_id, msg_id, Some("stopped"), Some(last_real), Some(None), true).await;
+        }
+        return None;
+      }
       let Some(p) = Self::eval_json(&wv, &poll_js).await else { continue };
+      if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+        return None;
+      }
       let state = p.get("state").and_then(|s| s.as_str()).unwrap_or("streaming");
       let transient = p.get("transient").and_then(|b| b.as_bool()).unwrap_or(false);
       let txt = p.get("text").and_then(|s| s.as_str()).unwrap_or("").trim().to_string();
@@ -4172,6 +4904,9 @@ impl AppManager {
         self.update_msg(app, group_id, msg_id, Some(final_st), Some(last_real), Some(Some(err)), true).await;
         return None;
       }
+    }
+    if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+      return None;
     }
     if !last_real.is_empty() {
       self.update_msg(app, group_id, msg_id, Some("done"), Some(last_real.clone()), Some(None), true).await;
@@ -4371,7 +5106,7 @@ impl AppManager {
         let host = wv.url().ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_else(|| "muse.ai".into());
         let adapter = resolve_adapter_for_host(&overrides, &host);
         let job_id = format!("relay_{}", &uuid::Uuid::new_v4().to_string()[..8]);
-        let send_js = muse_scripts::build_group_send_js(&adapter, &job_id, text);
+        let send_js = muse_scripts::build_group_send_js(&adapter, &job_id, text, &[]);
         let mut ok_sent = false;
         let mut last_err = "发送失败，请确认账号已登录且页面加载完成".to_string();
         for attempt in 0..8 {
@@ -5031,6 +5766,8 @@ mod tests {
         stage_label: None,
         hop_depth: 0,
         auto_routed_channel: None,
+        attachments: vec![],
+        quote: None,
       }],
       shared_context: String::new(),
       shared_skills: vec![],
