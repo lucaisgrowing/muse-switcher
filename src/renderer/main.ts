@@ -1965,20 +1965,24 @@ function renderMuseCodeStage(): string {
       ? `<div class="notice-bar" style="margin:0">${esc(snapshot.notice)}</div>`
       : "";
 
-  const presetChips = MUSE_CODE_PRESETS.map(
+  const presetCards = MUSE_CODE_PRESETS.map(
     (p) => `
-      <button class="btn sm" data-mc-preset="${esc(p.preset)}" title="${esc(bi(p.hintZh, p.hintEn))}">
-        ${ICO.plus} ${esc(bi(p.labelZh, p.labelEn))}
+      <button class="mc-preset-card" data-mc-preset="${esc(p.preset)}" title="${esc(bi(p.hintZh, p.hintEn))}">
+        <div class="mc-preset-top">
+          <span class="mc-preset-name">${esc(bi(p.labelZh, p.labelEn))}</span>
+          <span class="mc-preset-add">${ICO.plus}</span>
+        </div>
+        <div class="mc-preset-desc">${esc(bi(p.hintZh, p.hintEn))}</div>
       </button>
     `
   ).join("");
 
   const officialCard = `
-    <div class="card" style="${isOfficialActive ? "border-color:var(--accent);box-shadow:0 0 0 1px var(--accent-soft)" : ""}">
+    <div class="card mc-prov-card ${isOfficialActive ? "is-active" : ""}">
       <div class="row" style="justify-content:space-between;align-items:flex-start;gap:8px">
-        <div>
-          <div style="font-weight:750;font-size:14px">Meta 官方默认</div>
-          <div class="hint-text" style="margin-top:2px">${bi("移除 endpoint_transport，恢复 Meta 官方 OAuth 登录与原生模型额度", "Removes endpoint_transport to restore native Meta OAuth & quota")}</div>
+        <div style="min-width:0">
+          <div style="font-weight:750;font-size:14px">${bi("Meta 官方默认", "Meta Official Default")}</div>
+          <div class="hint-text" style="margin-top:3px;line-height:1.45">${bi("使用 Meta 官方 OAuth 登录与原生额度，不走第三方接口", "Uses native Meta OAuth login & built-in quota without third-party endpoints")}</div>
         </div>
         ${
           isOfficialActive
@@ -1986,9 +1990,9 @@ function renderMuseCodeStage(): string {
             : `<span class="pill">${bi("官方", "Official")}</span>`
         }
       </div>
-      <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap">
+      <div class="row" style="margin-top:auto;padding-top:12px;gap:8px;flex-wrap:wrap">
         <button class="btn sm ${isOfficialActive ? "" : "primary"}" data-mc-apply="official" ${isOfficialActive ? "disabled" : ""}>
-          ${isOfficialActive ? bi("已生效", "Active") : bi("切回官方默认", "Switch to Official")}
+          ${isOfficialActive ? bi("✓ 当前正在使用", "✓ Active") : bi("切回官方默认", "Switch to Official")}
         </button>
       </div>
     </div>
@@ -2005,7 +2009,7 @@ function renderMuseCodeStage(): string {
             ? `Bearer ${maskSecretInline(p.apiKey)}`
             : bi("环境变量 META_API_KEY", "Env META_API_KEY");
       return `
-        <div class="card" style="${active ? "border-color:var(--accent);box-shadow:0 0 0 1px var(--accent-soft)" : ""}">
+        <div class="card mc-prov-card ${active ? "is-active" : ""}">
           <div class="row" style="justify-content:space-between;align-items:flex-start;gap:8px">
             <div style="min-width:0">
               <div class="row" style="gap:6px;flex-wrap:wrap">
@@ -2021,9 +2025,9 @@ function renderMuseCodeStage(): string {
             <span><strong>${bi("模型：", "Model: ")}</strong>${esc(p.model || bi("跟随服务端默认", "Server default"))}</span>
             <span><strong>${bi("鉴权：", "Auth: ")}</strong>${esc(authLabel)}</span>
           </div>
-          <div class="row" style="margin-top:12px;gap:6px;flex-wrap:wrap">
+          <div class="row" style="margin-top:auto;padding-top:12px;gap:6px;flex-wrap:wrap">
             <button class="btn sm ${active ? "" : "primary"}" data-mc-apply="${esc(p.id)}" ${active ? "disabled" : ""}>
-              ${active ? bi("已生效", "Active") : bi("立即启用", "Activate")}
+              ${active ? bi("✓ 当前正在使用", "✓ Active") : bi("立即启用", "Activate")}
             </button>
             <button class="btn sm" data-mc-test="${esc(p.id)}">${ICO.zap} ${bi("测速/拉模型", "Test & Fetch")}</button>
             <button class="btn sm" data-mc-sync-group="${esc(p.id)}" title="${bi("一键同步到群聊室外部 Agent，可在群里直接 @ 它", "Sync to Group Chat external agents")}">${ICO.groups} ${bi("同步到群聊", "Add to Group")}</button>
@@ -2035,47 +2039,79 @@ function renderMuseCodeStage(): string {
     })
     .join("");
 
+  const activeNameLabel = isOfficialActive
+    ? bi("Meta 官方默认", "Meta Official")
+    : `${activeProv ? activeProv.name : st?.currentBaseUrl || "Custom"}${st?.currentModel ? ` · ${st.currentModel}` : ""}`;
+
+  const onboardingStrip =
+    providers.length === 0
+      ? `
+        <div class="mc-guide">
+          <div class="mc-guide-step ${st?.cliInstalled ? "done" : ""}">
+            <span class="mc-step-num">${st?.cliInstalled ? "✓" : "1"}</span>
+            <div>
+              <strong>${bi("安装 Muse Code CLI", "Install Muse Code CLI")}</strong>
+              <span>${st?.cliInstalled ? bi("已检测到本机 CLI，可直接切换模型", "CLI detected and ready") : bi("还没装？点下方「复制安装命令」到终端执行", "Click Copy Install Cmd below and run in terminal")}</span>
+            </div>
+          </div>
+          <div class="mc-guide-step">
+            <span class="mc-step-num">2</span>
+            <div>
+              <strong>${bi("选一个预设填入 API Key", "Pick a Preset & Add Key")}</strong>
+              <span>${bi("支持 Gemini / OpenAI / Claude 网关 / DeepSeek / 本地 Magpie", "Works with Gemini, OpenAI, Claude gateways, DeepSeek & Magpie")}</span>
+            </div>
+          </div>
+          <div class="mc-guide-step">
+            <span class="mc-step-num">3</span>
+            <div>
+              <strong>${bi("点「立即启用」热切生效", "Click Activate to Hot-Switch")}</strong>
+              <span>${bi("终端里直接跑 muse 立即用新模型，无需重启或改环境变量", "Run muse in terminal immediately — no restarts or env edits")}</span>
+            </div>
+          </div>
+        </div>
+      `
+      : "";
+
   return `
     <main class="stage">
       <div class="stage-body">
         <div class="centered-canvas">
           <div class="canvas-header">
             <div>
-              <h1>${ICO.terminal} Muse Code ${bi("供应商切换", "Provider Switcher")}</h1>
-              <p class="hint-text" style="margin:4px 0 0">${bi("统一管理本机 ~/.config/muse/settings.json，一键在 Meta 官方默认、本地 Magpie 网关与 OpenRouter / Gemini / GPT / 中转站之间切换，自动保留原有 MCP 等配置。", "Manage ~/.config/muse/settings.json safely to switch between Meta official, local Magpie, OpenRouter, Gemini, GPT, or custom relays while preserving MCP & existing settings.")}</p>
+              <h1>${ICO.terminal} Muse Code · ${bi("模型与供应商热切", "Model & Provider Switcher")}</h1>
+              <p class="hint-text" style="margin:4px 0 0">${bi("给终端里的 Muse Code CLI 一键切换模型来源（Meta 官方 / 本地 Magpie / OpenRouter / Gemini / GPT / Claude 网关 / DeepSeek），自动保留 MCP 配置，无需手动改 settings.json。", "Switch models for Muse Code CLI in one click (Meta Official, local Magpie, OpenRouter, Gemini, GPT, Claude gateways, DeepSeek) while keeping MCP settings intact.")}</p>
             </div>
             <div class="row" style="gap:8px;flex-shrink:0">
-              <button class="btn sm" id="btn-mc-refresh">${ICO.refresh} ${bi("刷新状态", "Refresh")}</button>
+              <button class="btn sm" id="btn-mc-refresh">${ICO.refresh} ${bi("刷新", "Refresh")}</button>
               <button class="btn sm primary" id="btn-mc-add">${ICO.plus} ${bi("新增供应商", "Add Provider")}</button>
             </div>
           </div>
 
           ${noticeHtml}
+          ${onboardingStrip}
 
-          <div class="card">
-            <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
-              <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+          <div class="mc-status-grid">
+            <div class="card mc-status-card">
+              <div class="mc-status-head">
+                <span class="mc-status-label">${bi("当前生效配置", "Active Configuration")}</span>
                 <span class="pill ${st?.cliInstalled ? "ok" : ""}">
-                  ${st?.cliInstalled ? bi("Muse Code CLI 已安装", "Muse Code CLI Installed") : bi("未检测到 muse CLI", "muse CLI Not Found")}
-                </span>
-                <span class="pill ${isOfficialActive ? "" : "ok"}">
-                  ${
-                    isOfficialActive
-                      ? bi("当前生效：Meta 官方默认", "Active: Meta Official")
-                      : `${bi("当前生效：", "Active: ")}${esc(activeProv ? activeProv.name : st?.currentBaseUrl || "Custom")}${st?.currentModel ? ` · ${esc(st.currentModel)}` : ""}`
-                  }
+                  ${st?.cliInstalled ? bi("✓ CLI 已安装", "✓ CLI Installed") : bi("未检测到 muse CLI", "CLI Not Installed")}
                 </span>
               </div>
-              <div class="row" style="gap:6px;flex-wrap:wrap">
+              <div class="mc-status-value">${esc(activeNameLabel)}</div>
+              <div class="hint-text mc-mono-line" title="${esc(st?.settingsPath || "~/.config/muse/settings.json")}">
+                ${esc(st?.settingsPath || "~/.config/muse/settings.json")}
+              </div>
+              <div class="row" style="margin-top:auto;padding-top:10px;gap:6px;flex-wrap:wrap">
                 ${
                   !st?.cliInstalled
-                    ? `<button class="btn xs" id="btn-mc-copy-install" data-install-cmd="${esc(installCmd)}">${ICO.terminal} ${bi("复制安装命令", "Copy Install Cmd")}</button>`
+                    ? `<button class="btn xs primary" id="btn-mc-copy-install" data-install-cmd="${esc(installCmd)}">${ICO.terminal} ${bi("复制安装命令", "Copy Install Cmd")}</button>`
                     : ""
                 }
                 <button class="btn xs" id="btn-mc-open-file">${ICO.folder} ${bi("查看配置文件", "Reveal File")}</button>
                 ${
                   st?.hasBackup
-                    ? `<button class="btn xs" id="btn-mc-restore-bak">${ICO.refresh} ${bi("还原自动备份", "Restore Backup")}</button>`
+                    ? `<button class="btn xs" id="btn-mc-restore-bak">${ICO.refresh} ${bi("还原备份", "Restore Backup")}</button>`
                     : ""
                 }
                 ${
@@ -2085,60 +2121,57 @@ function renderMuseCodeStage(): string {
                 }
               </div>
             </div>
-            <div class="hint-text" style="margin-top:8px;font-family:var(--mono);font-size:11.5px;word-break:break-all">
-              ${bi("配置路径：", "Config: ")}${esc(st?.settingsPath || "~/.config/muse/settings.json")}
-              ${st?.currentBaseUrl ? ` · Base URL: ${esc(st.currentBaseUrl)}` : ""}
-              ${st?.currentAuth ? ` · Auth: ${esc(st.currentAuth)}` : ""}
-            </div>
-          </div>
 
-          <div class="card">
-            <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
-              <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+            <div class="card mc-status-card">
+              <div class="mc-status-head">
+                <span class="mc-status-label">${bi("本机热切代理", "Local Hot-Switch Proxy")}</span>
                 <span class="pill ${st?.proxy?.running ? "ok" : ""}">
                   ${
                     st?.proxy?.enabled
                       ? st.proxy.running
-                        ? `${bi("本机回环热切代理运行中", "Loopback Hot-Switch Proxy Running")} · ${esc(st.proxy.baseUrl)}`
-                        : bi("本机回环代理启动中…", "Loopback Proxy Starting…")
-                      : bi("本机回环代理已关闭（直连模式）", "Loopback Proxy Off (Direct Mode)")
+                        ? bi("● 运行中", "● Running")
+                        : bi("启动中…", "Starting…")
+                      : bi("直连模式", "Direct Mode")
                   }
                 </span>
-                ${
-                  st?.usingProxy
-                    ? `<span class="pill ok">${bi("Key 不落盘 + 精确用量统计", "No Key on Disk + Exact Usage")}</span>`
-                    : ""
-                }
-                ${
-                  st?.proxy?.requestsHandled
-                    ? `<span class="pill">${bi("已转发", "Forwarded")} ${st.proxy.requestsHandled} ${bi("次", "reqs")}</span>`
-                    : ""
-                }
               </div>
-              <div class="row" style="gap:6px;flex-wrap:wrap">
-                <button class="btn xs" id="btn-mc-open-usage">${ICO.chart} ${bi("查看用量统计", "Usage Stats")}</button>
+              <div class="mc-status-value" style="font-family:var(--mono);font-size:13.5px">
+                ${st?.proxy?.enabled ? esc(st.proxy.baseUrl || "http://127.0.0.1:18421/v1") : bi("已关闭（API Key 写入配置文件）", "Off (Writes key to settings.json)")}
+              </div>
+              <div class="hint-text" style="font-size:12px;line-height:1.45">
+                ${bi(
+                  "推荐开启：明文 API Key 不落盘、切模型免重启终端，并自动统计精确 Token。",
+                  "Recommended: keeps API keys off disk, hot-switches without terminal restarts, and tracks exact tokens."
+                )}
+                ${st?.proxy?.requestsHandled ? ` · ${bi("已转发", "Forwarded")} ${st.proxy.requestsHandled} ${bi("次", "reqs")}` : ""}
+                ${st?.proxy?.lastError ? `<div style="color:var(--danger);margin-top:4px">${esc(st.proxy.lastError)}</div>` : ""}
+              </div>
+              <div class="row" style="margin-top:auto;padding-top:10px;gap:6px;flex-wrap:wrap">
                 <button class="btn xs ${st?.proxy?.enabled ? "" : "primary"}" id="btn-mc-toggle-proxy">
-                  ${st?.proxy?.enabled ? bi("切回直连模式", "Switch to Direct") : bi("开启回环热切代理", "Enable Hot-Switch Proxy")}
+                  ${st?.proxy?.enabled ? bi("切回直连模式", "Switch to Direct") : bi("开启热切代理", "Enable Proxy")}
                 </button>
+                <button class="btn xs" id="btn-mc-open-usage">${ICO.chart} ${bi("查看用量统计", "Usage Stats")}</button>
               </div>
             </div>
-            <div class="hint-text" style="margin-top:6px;line-height:1.45">
-              ${bi(
-                "开启后，Muse Code 指向本机 127.0.0.1 回环地址（auth: none），切供应商无需改动终端环境变量、明文 API Key 不写入 settings.json，并自动统计每次调用的精确 Token 用量。",
-                "When enabled, Muse Code routes through 127.0.0.1 (auth: none) so switching providers needs no env changes, plaintext API keys stay out of settings.json, and exact token usage is recorded."
-              )}
-              ${st?.proxy?.lastError ? `<div style="color:var(--danger);margin-top:4px">${esc(st.proxy.lastError)}</div>` : ""}
+          </div>
+
+          <div class="mc-block">
+            <div class="mc-block-head">
+              <h2>${bi("我的供应商", "My Providers")}</h2>
+              <span class="pill">${providers.length + 1} ${bi("个可用", "available")}</span>
+            </div>
+            <div class="section-grid">
+              ${officialCard}
+              ${providerCards}
             </div>
           </div>
 
-          <div class="card">
-            <div style="font-weight:650;font-size:13px;margin-bottom:8px">${bi("快速套用预设模板", "Quick Preset Templates")}</div>
-            <div class="row" style="gap:8px;flex-wrap:wrap">${presetChips}</div>
-          </div>
-
-          <div class="section-grid">
-            ${officialCard}
-            ${providerCards}
+          <div class="mc-block">
+            <div class="mc-block-head">
+              <h2>${bi("一键添加常用预设", "Quick-Add Presets")}</h2>
+              <span class="hint-text" style="font-size:12px">${bi("点击任意平台自动填好接口地址与默认模型", "Click any provider to pre-fill endpoint & model")}</span>
+            </div>
+            <div class="mc-preset-grid">${presetCards}</div>
           </div>
         </div>
       </div>

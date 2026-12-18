@@ -2787,3 +2787,172 @@ code {
   background: rgba(217, 45, 75, 0.16);
   border-color: rgba(217, 45, 75, 0.4);
 }
+
+/* Muse Code Onboarding, Status Dashboard & Preset Gallery */
+.mc-guide {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--primary-soft);
+  border: 1px solid var(--primary-soft-border);
+}
+.mc-guide-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.mc-guide-step strong {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+.mc-guide-step span {
+  display: block;
+  font-size: 11.5px;
+  color: var(--text-sub);
+  line-height: 1.45;
+  margin-top: 2px;
+}
+.mc-step-num {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--primary);
+  color: #ffffff;
+  font-size: 11.5px;
+  font-weight: 750;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+.mc-guide-step.done .mc-step-num {
+  background: var(--online);
+}
+
+.mc-status-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.mc-status-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mc-status-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.mc-status-label {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text-muted);
+}
+.mc-status-value {
+  font-size: 15px;
+  font-weight: 760;
+  color: var(--text-main);
+  letter-spacing: -0.015em;
+  word-break: break-all;
+}
+.mc-mono-line {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mc-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.mc-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.mc-block-head h2 {
+  font-size: 14px;
+  font-weight: 740;
+  color: var(--text-main);
+  margin: 0;
+}
+
+.mc-prov-card {
+  display: flex;
+  flex-direction: column;
+}
+.mc-prov-card.is-active {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 1px var(--primary-soft), var(--card-shadow);
+}
+
+.mc-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+  gap: 10px;
+}
+.mc-preset-card {
+  text-align: left;
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 14px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  transition: border-color 0.15s ease, transform 0.14s ease, box-shadow 0.15s ease;
+}
+.mc-preset-card:hover {
+  border-color: var(--primary);
+  transform: translateY(-1px);
+  box-shadow: var(--card-shadow-hover);
+}
+.mc-preset-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.mc-preset-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+.mc-preset-add {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.mc-preset-desc {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+@media (max-width: 760px) {
+  .mc-guide, .mc-status-grid {
+    grid-template-columns: 1fr;
+  }
+}
