@@ -39,11 +39,12 @@ macOS 14+ Native (~4 MB · Swift 6 + WebKit) · Windows 10/11 Native (~4.5 MB ·
 | Area | Highlights |
 | :--- | :--- |
 | **OS-Level Account Isolation** | Dedicated per-account UUID containers (`WKWebsiteDataStore` on macOS / `WebView2 Profile` on Windows), instant `⌘1–9` / `Ctrl+1–9` switching, idle hibernation |
-| **Per-Account Auth Proxies** | Dedicated HTTP / SOCKS5 proxies & custom timezones; built-in Windows loopback auth relay for authenticated `user:pass` proxies with masked UI display |
+| **Per-Account Auth Proxies** | Dedicated HTTP / SOCKS5 proxies & custom timezones; built-in Windows loopback auth relay (`user:pass` + optional `?front=host:port` chain) with masked UI display |
 | **Muse Code Hot-Switch Proxy** | Safe `~/.config/muse/settings.json` manager with 7 built-in presets + local loopback proxy (no plaintext API keys on disk, zero terminal restarts) |
 | **Usage & Token Analytics** | Per-account Muse quota deltas / turns / estimated tokens + exact external BYOK token tracking, 14-day trend chart & CSV / JSON export |
 | **Mobile Companion (`Muse Relay`)** | Full-screen PWA synced via QR code: live desktop chat history, one-thumb switcher, direct LAN/Tailscale or 4G/5G `AES-256-GCM` E2EE relay |
-| **Group Chat, Skills & Sync** | Multi-account + external API/CLI group chats, `SKILL.md` library & plugins, cross-platform `.musebackup` / WebDAV encrypted sync |
+| **Multi-Account Group Chat (`v1.9.0`)** | Commander dispatch + 4 scenario templates, image upload & Mermaid SVG diagrams, 1-click 2x shareable long-image PNG, multi-round auto-discussion, stop & quote-reply |
+| **Skills, Plugins & Sync** | `SKILL.md` library, safe auto-approval (incl. full tool/network permissions), cross-platform `.musebackup` / WebDAV encrypted sync |
 
 ---
 
@@ -74,10 +75,11 @@ Pair your iPhone or Android in 3 seconds via offline QR code and add it to your 
 
 - Syncs real desktop `muse.ai` chat history and images, includes a one-thumb bottom-sheet account switcher, remote group chat & tool approvals, plus a 3-step live relay health check and deployment error troubleshooter.
 
-### 5. Multi-Account Group Chat, `SKILL.md` & Encrypted Sync
-- **Group Chat Orchestration**: Combine isolated Muse accounts, OpenAI-compatible APIs (1-click sync from Muse Code providers), and local CLIs (Claude Code / Codex CLI) in Parallel, Review Pipeline, or A2A Relay modes.
-- **`SKILL.md` & Plugin Center**: Import/export standard `SKILL.md` files, `/slash` completion, safe auto-approval, Markdown export, and custom plugins.
-- **Cross-Platform Encrypted Sync**: Lossless macOS ↔ Windows sync via local `.musebackup` (`PBKDF2-SHA256` + `AES-256-GCM`) or any WebDAV server.
+### 5. Multi-Account Group Chat Studio (`v1.9.0`), `SKILL.md` & Encrypted Sync
+- **Commander Mode & 4 Scenario Templates**: Combine isolated Muse accounts, OpenAI-compatible APIs (1-click sync from Muse Code providers), and local CLIs (Claude Code / Codex CLI) in **Commander Dispatch** (Plan → Parallel Execute → Final Synthesis), Parallel, Review Pipeline, or A2A Relay modes, with 4 ready-to-use templates (Code Review, Product Brainstorm, Research Debate, Copywriting Studio) and exact check-order Commander selection.
+- **Rich Media, Mermaid & One-Click Shareable Long Image**: Paste, drag, or upload up to 4 images per message (with Lightbox preview & PNG save), render Markdown + pure-SVG **Mermaid** diagrams (`flowchart` / `sequenceDiagram` / `stateDiagram` / `pie`), and export crisp **2x Retina PNG long images** (Light/Dark themes + automatic email/API-key redaction).
+- **Precision Chat Controls**: Instant **Stop Generation** (aborting WebView streams, API calls, and local CLI subprocesses), **2–5 round autonomous multi-round discussion**, and **quote-reply** with targeted `@` follow-ups.
+- **`SKILL.md`, Plugins & Cross-Platform Encrypted Sync**: Import/export standard `SKILL.md` files, `/slash` completion, configurable auto-approval (with Prefer Always Allow & Allow All Tool/Network Permissions toggles), plus lossless macOS ↔ Windows sync via `.musebackup` (`PBKDF2-SHA256` + `AES-256-GCM`) or WebDAV.
 
 ---
 

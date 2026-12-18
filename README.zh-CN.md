@@ -39,11 +39,12 @@ macOS 14+ 原生（~4 MB · Swift 6 + WebKit） · Windows 10/11 原生（~4.5 M
 | 模块 | 核心特性 |
 | :--- | :--- |
 | **多账号容器隔离** | OS 级独立沙箱（macOS `WKWebsiteDataStore` / Windows `WebView2 Profile`），零串号、`⌘1–9` / `Ctrl+1–9` 秒切、自动休眠省内存 |
-| **独立代理与认证中继** | 单账号独立 HTTP / SOCKS5 代理与自定义时区；Windows 内置本地回环认证中继，原生支持带账密代理并自动隐藏密码 |
+| **独立代理与认证中继** | 单账号独立 HTTP / SOCKS5 代理与自定义时区；Windows 内置本地回环认证中继（支持 `user:pass` 与 `?front=host:port` 前置链式代理）并自动脱敏 |
 | **Muse Code 供应商热切** | 安全管理 `~/.config/muse/settings.json`，内置 7 大预设 + 本机回环热切代理（API Key 不落盘、免改终端环境变量） |
 | **全景用量统计看板** | Muse 站内分账号额度增量 / 轮次 / 估算 Token + 站外 BYOK 精确 Token 统计，支持 14 天趋势图与 CSV / JSON 导出 |
 | **手机互联（Muse Relay）** | 扫码全屏 PWA 操控电脑端全部账号，同步真实聊天记录、单手抽屉切号，支持局域网直连与 4G/5G `AES-256-GCM` 端到端加密中继 |
-| **群聊、Skill 与同步** | 多 Muse 账号 + 外部 API / CLI 同群协作、`SKILL.md` 技能库与插件中心、`.musebackup` / WebDAV 跨端加密同步 |
+| **多账号群聊室（`v1.9.0`）** | 指挥官派活模式 + 4 套场景模板、发图与 Mermaid 流程图渲染、一键高清分享长图（自动脱敏）、2–5 轮自主讨论、随时停止与引用追问 |
+| **Skill、插件与加密同步** | `SKILL.md` 技能库、可配置工具权限自动审批、`.musebackup` / WebDAV 跨端加密同步 |
 
 ---
 
@@ -74,10 +75,11 @@ macOS 14+ 原生（~4 MB · Swift 6 + WebKit） · Windows 10/11 原生（~4.5 M
 
 - 同步电脑端真实对话历史与图片，iOS 风格单手底部抽屉切号，支持远程群聊与一键批准工具授权；内置「三步中继体检」与「终端报错排障助手」。
 
-### 5. 多账号群聊、`SKILL.md` 与跨端加密同步
-- **多账号群聊协作**：支持将多个 Muse 账号、OpenAI 兼容 API（可从 Muse Code 供应商一键同步）与本地 CLI（Claude Code / Codex CLI）拉入同一群聊，支持并行讨论、评审流与 A2A 接力。
-- **Skill 与插件中心**：支持导入/导出标准 `SKILL.md`、页内 `/slash` 补全、安全自动审批、对话导出 Markdown 与自定义插件。
-- **跨端加密同步**：macOS 与 Windows 通过 `.musebackup`（`PBKDF2-SHA256` + `AES-256-GCM`）或 WebDAV（坚果云 / Nextcloud / AList / NAS）双向无缝互通。
+### 5. 多账号群聊室大升级（`v1.9.0`）、`SKILL.md` 与加密同步
+- **指挥官派活模式 & 4 套场景模板**：将多个 Muse 账号、OpenAI 兼容 API（可从 Muse Code 一键同步）与本地 CLI（Claude Code / Codex CLI）拉入同一群聊；支持 **指挥官模式**（总指挥拆解派活 → 专家并行执行 → 终局汇总拍板）、并行讨论、评审流与 A2A 接力，内置代码审计/产品头脑风暴/深度研报/文案策划 4 套开箱模板，按勾选顺序指定 `#1 指挥官`。
+- **富媒体发图、Mermaid 图表与一键高清分享长图**：支持粘贴/拖拽/上传图片（最多 4 张，带 Lightbox 大图预览与保存）、原生 Markdown + 纯 SVG **Mermaid 流程图/时序图/状态图/饼图**渲染，以及一键生成 **2x Retina 高清分享长图 PNG**（支持深浅色卡片与自动隐藏邮箱/API Key）。
+- **精细化交互控制**：支持随时 **一键停止生成**（即时中止 WebView / API / 本地 CLI）、**2–5 轮自主多轮讨论** 与 **引用追问**。
+- **Skill、自动审批与跨端同步**：支持 `SKILL.md` 技能库、页内 `/slash` 补全、工具权限自动审批（支持优先点击「总是允许」与全量工具/联网权限自动放行），以及 macOS ↔ Windows 通过 `.musebackup`（`PBKDF2-SHA256` + `AES-256-GCM`）或 WebDAV 无损互通。
 
 ---
 
