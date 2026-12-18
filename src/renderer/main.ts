@@ -899,6 +899,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
       const d = acc.quotaDetail;
       const pPct = typeof d.planUsedPercent === "number" ? d.planUsedPercent : null;
       const ePct = typeof d.extraUsedPercent === "number" ? d.extraUsedPercent : null;
+      const safePlanLabel = d.planLabel || bi("基础额度", "Plan");
       if (pPct !== null && pPct >= 100 && ePct !== null) {
         compactBarPct = ePct;
         compactBarCls = ePct >= 95 ? "danger" : ePct >= 80 ? "warn" : "";
@@ -906,9 +907,9 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
       } else if (pPct !== null) {
         compactBarPct = pPct;
         compactBarCls = pPct >= 95 ? "danger" : pPct >= 80 ? "warn" : "";
-        compactQuotaLabel = `${d.planLabel} ${pPct}%`;
+        compactQuotaLabel = `${safePlanLabel} ${pPct}%`;
       } else {
-        compactQuotaLabel = d.planValue || d.planLabel;
+        compactQuotaLabel = d.planValue || safePlanLabel;
       }
     } else if (isSyncing) {
       compactQuotaLabel = "同步额度中…";
@@ -3692,11 +3693,11 @@ function renderModal(): string {
       `
     ).join("");
     return `
-      <div class="modal-backdrop">
-        <div class="modal" style="width:580px;max-width:94vw">
+      <div class="${modalBackdropCls}" id="modal-backdrop">
+        <div class="${modalBoxCls}" style="max-width:580px">
           <div class="modal-head">
-            <h3>${modal.editingId ? bi("编辑 Muse Code 供应商", "Edit Muse Code Provider") : bi("新增 Muse Code 供应商", "Add Muse Code Provider")}</h3>
-            <button class="top-icon-btn" id="btn-close-modal">${ICO.close}</button>
+            <span>${modal.editingId ? bi("编辑 Muse Code 供应商", "Edit Muse Code Provider") : bi("新增 Muse Code 供应商", "Add Muse Code Provider")}</span>
+            <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
           </div>
           <div class="modal-body">
             <div class="field">
