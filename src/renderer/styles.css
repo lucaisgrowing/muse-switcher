@@ -22,6 +22,10 @@
   --primary-grad: linear-gradient(135deg, #0059d6 0%, #1a7eff 100%);
   --primary-soft: rgba(0, 100, 224, 0.095);
   --primary-soft-border: rgba(0, 100, 224, 0.22);
+  --accent: var(--primary);
+  --accent-soft: var(--primary-soft);
+  --text-2: var(--text-sub);
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --online: #0e9f6e;
   --online-soft: rgba(14, 159, 110, 0.12);
   --warn: #c27803;
@@ -68,6 +72,9 @@
   --primary-grad: linear-gradient(135deg, #2563eb 0%, #3b82f6 100%);
   --primary-soft: rgba(59, 130, 246, 0.16);
   --primary-soft-border: rgba(59, 130, 246, 0.34);
+  --accent: var(--primary);
+  --accent-soft: var(--primary-soft);
+  --text-2: var(--text-sub);
   --online: #34d399;
   --online-soft: rgba(52, 211, 153, 0.16);
   --warn: #f59e0b;
@@ -2708,4 +2715,75 @@ code {
   border-color: var(--primary);
   background: var(--primary-soft);
   color: var(--primary);
+}
+
+/* ==================== Shared Canvas Cards (Muse Code & Usage Analytics) ==================== */
+.row {
+  display: flex;
+  align-items: center;
+}
+
+.card {
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 16px 18px;
+  box-shadow: var(--card-shadow);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.card:hover {
+  border-color: var(--border-strong);
+}
+
+.section-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 720px) {
+  .section-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 99px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  background: var(--panel-subtle);
+  border: 1px solid var(--border);
+  color: var(--text-sub);
+  white-space: nowrap;
+}
+
+.pill.ok {
+  background: var(--online-soft);
+  border-color: rgba(14, 159, 110, 0.25);
+  color: var(--online);
+}
+
+.btn.xs {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  border-radius: 7px;
+  gap: 4px;
+}
+
+.btn.danger {
+  color: var(--danger);
+  border-color: rgba(217, 45, 75, 0.26);
+  background: var(--danger-soft);
+}
+
+.btn.danger:hover:not(:disabled) {
+  background: rgba(217, 45, 75, 0.16);
+  border-color: rgba(217, 45, 75, 0.4);
 }

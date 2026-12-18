@@ -793,15 +793,12 @@ function renderTopBar(): string {
           <span>Muse Code</span>
           ${(snapshot.museCodeProviders?.length ?? 0) > 0 ? `<span class="nav-count">${snapshot.museCodeProviders!.length}</span>` : ""}
         </button>
-        <button class="nav-pill ${sec === "usage" ? "active" : ""}" data-nav="usage">
-          ${ICO.chart}
-          <span>${bi("用量", "Usage")}</span>
-        </button>
       </nav>
 
       <div class="topbar-right">
         ${updateBtnHtml}
         ${snapshot.accounts.length > 1 ? `<button class="top-icon-btn ${isSplitViewActive() ? "active" : ""}" id="btn-toggle-split-view" data-no-drag="1" title="${bi(`双号分屏对照 (${modKeyLabel()}⇧\\)`, `Split View (${modKeyLabel()}Shift+\\)`)}">${ICO.columns}</button>` : ""}
+        <button class="top-icon-btn ${sec === "usage" ? "active" : ""}" data-nav="usage" data-no-drag="1" title="${bi("用量统计看板", "Usage & Token Analytics")}">${ICO.chart}</button>
         <button class="top-icon-btn" id="btn-open-tasks-modal" data-no-drag="1" title="${t("tasksTitle", languagePref)}">${ICO.calendar}</button>
         <button class="top-icon-btn" id="btn-toggle-mini-mode" data-no-drag="1" title="${t("miniModeTitle", languagePref)}">${ICO.miniWin}</button>
         ${privacyPin ? `<button class="top-icon-btn" id="btn-lock-now" data-no-drag="1" title="${t("settingsPinLockNow", languagePref)}">${ICO.lock}</button>` : ""}
@@ -2047,7 +2044,7 @@ function renderMuseCodeStage(): string {
               <h1>${ICO.terminal} Muse Code ${bi("供应商切换", "Provider Switcher")}</h1>
               <p class="hint-text" style="margin:4px 0 0">${bi("统一管理本机 ~/.config/muse/settings.json，一键在 Meta 官方默认、本地 Magpie 网关与 OpenRouter / Gemini / GPT / 中转站之间切换，自动保留原有 MCP 等配置。", "Manage ~/.config/muse/settings.json safely to switch between Meta official, local Magpie, OpenRouter, Gemini, GPT, or custom relays while preserving MCP & existing settings.")}</p>
             </div>
-            <div class="row" style="gap:8px;flex-wrap:wrap">
+            <div class="row" style="gap:8px;flex-shrink:0">
               <button class="btn sm" id="btn-mc-refresh">${ICO.refresh} ${bi("刷新状态", "Refresh")}</button>
               <button class="btn sm primary" id="btn-mc-add">${ICO.plus} ${bi("新增供应商", "Add Provider")}</button>
             </div>
@@ -2289,7 +2286,7 @@ function renderUsageStage(): string {
               <h1>${ICO.chart} ${bi("用量统计看板", "Usage & Token Analytics")}</h1>
               <p class="hint-text" style="margin:4px 0 0">${bi("统一查看 Muse 站内分账号消耗（官方额度增量 + 估算 Token）与站外 BYOK（Muse Code 回环代理 + 群聊室 API 精确 Token）。", "Track per-account Muse usage (official quota delta + estimated tokens) alongside external BYOK token usage (Muse Code loopback proxy + Group Chat APIs).")}</p>
             </div>
-            <div class="row" style="gap:6px;flex-wrap:wrap">
+            <div class="row" style="gap:6px;flex-wrap:wrap;flex-shrink:0">
               ${rangeBtns}
               <button class="btn xs" id="btn-usage-copy-csv">${ICO.download} ${bi("复制 CSV", "Copy CSV")}</button>
               <button class="btn xs" id="btn-usage-copy-json">${ICO.copy} ${bi("复制 JSON", "Copy JSON")}</button>
