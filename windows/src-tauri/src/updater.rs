@@ -1,6 +1,7 @@
 use crate::models::{now_ms, UpdateState};
 use futures_util::StreamExt;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::Write;
 use std::path::PathBuf;
@@ -213,6 +214,49 @@ pub async fn fetch_latest_github_release(current_version: &str) -> UpdateState {
   st
 }
 
+fn is_trusted_release_url(raw: &str) -> bool {
+  let Ok(u) = url::Url::parse(raw) else { return false };
+  if u.scheme() != "https" {
+    return false;
+  }
+  matches!(
+    u.host_str(),
+    Some("github.com" | "objects.githubusercontent.com" | "release-assets.githubusercontent.com")
+  )
+}
+
+async fn fetch_expected_sha256(download_url: &str, sys_proxy: Option<&str>) -> Result<String, String> {
+  let sha_url = format!("{download_url}.sha256");
+  let client = build_updater_client(20, false, sys_proxy)
+    .or_else(|_| build_updater_client(20, true, None))
+    .map_err(|e| format!("初始化校验客户端失败：{e}"))?;
+  let resp = client
+    .get(&sha_url)
+    .send()
+    .await
+    .map_err(|e| format!("无法获取官方 SHA-256 校验文件：{e}"))?;
+  if !resp.status().is_success() {
+    return Err(format!(
+      "该版本缺少官方 .sha256 校验文件（HTTP {}），为保障安全已中止自动安装，请前往 GitHub 手动核对下载",
+      resp.status().as_u16()
+    ));
+  }
+  let body = resp
+    .text()
+    .await
+    .map_err(|e| format!("读取 .sha256 校验文件失败：{e}"))?;
+  let first = body
+    .split_whitespace()
+    .next()
+    .unwrap_or("")
+    .trim()
+    .to_ascii_lowercase();
+  if first.len() != 64 || !first.chars().all(|c| c.is_ascii_hexdigit()) {
+    return Err("官方 .sha256 校验文件格式无效，已中止自动安装".into());
+  }
+  Ok(first)
+}
+
 pub async fn download_and_launch_windows_installer<F>(
   download_url: &str,
   expected_size: Option<i64>,
@@ -221,11 +265,18 @@ pub async fn download_and_launch_windows_installer<F>(
 where
   F: FnMut(f64, String),
 {
+  if !is_trusted_release_url(download_url) {
+    return Err("更新下载地址非受信任的 GitHub 官方域名，已拦截".into());
+  }
   let out_path = std::env::temp_dir().join(format!("Muse-Switcher-Update-{}.exe", now_ms()));
   let mut last_err = String::from("下载更新包失败");
   let mut downloaded_ok = false;
+  let mut actual_sha256 = String::new();
 
   let sys_proxy = detect_system_proxy();
+  on_progress(0.02, "正在获取官方 SHA-256 校验指纹…".into());
+  let expected_sha256 = fetch_expected_sha256(download_url, sys_proxy.as_deref()).await?;
+
   for attempt in 1..=3 {
     if attempt > 1 {
       on_progress(0.05, format!("网络波动，正在第 {attempt} 次重试下载…"));
@@ -264,6 +315,7 @@ where
       Err(e) => return Err(format!("创建临时安装文件失败：{e}")),
     };
     let mut downloaded: i64 = 0;
+    let mut hasher = Sha256::new();
     let mut stream = resp.bytes_stream();
     let mut stream_err: Option<String> = None;
     while let Some(chunk) = stream.next().await {
@@ -273,9 +325,10 @@ where
             stream_err = Some(e.to_string());
             break;
           }
+          hasher.update(&bytes);
           downloaded += bytes.len() as i64;
           let prog = if total > 0 {
-            (downloaded as f64 / total as f64).clamp(0.05, 0.98)
+            (downloaded as f64 / total as f64).clamp(0.05, 0.96)
           } else {
             0.5
           };
@@ -299,8 +352,18 @@ where
       continue;
     }
     if downloaded >= 100_000 {
-      downloaded_ok = true;
-      break;
+      let digest = hasher.finalize();
+      actual_sha256 = digest.iter().map(|b| format!("{b:02x}")).collect::<String>();
+      if actual_sha256 == expected_sha256 {
+        downloaded_ok = true;
+        break;
+      }
+      last_err = format!(
+        "安装包 SHA-256 校验失败（期望 {}…，实际 {}…），文件可能被篡改或下载损坏",
+        &expected_sha256[..12],
+        &actual_sha256[..12]
+      );
+      continue;
     }
     last_err = format!("下载文件不完整（仅 {downloaded} 字节）");
   }
@@ -309,7 +372,7 @@ where
     let _ = std::fs::remove_file(&out_path);
     return Err(last_err);
   }
-  on_progress(1.0, "正在启动安装程序…".into());
+  on_progress(0.99, format!("SHA-256 校验通过（{}…），正在启动安装程序…", &actual_sha256[..10]));
   Command::new(&out_path)
     .spawn()
     .map_err(|e| format!("无法启动安装程序：{e}"))?;

@@ -428,6 +428,9 @@ where
     }
   }
   if !substituted {
+    if !args.iter().any(|a| a == "--") {
+      args.push("--".to_string());
+    }
     args.push(full_prompt.to_string());
   }
   let mut cmd = Command::new(cmd_name);
@@ -454,22 +457,94 @@ where
   Ok(stdout)
 }
 
+fn is_forbidden_webhook_ip(ip: std::net::IpAddr) -> bool {
+  match ip {
+    std::net::IpAddr::V4(v4) => {
+      let o = v4.octets();
+      v4.is_private()
+        || v4.is_loopback()
+        || v4.is_link_local()
+        || v4.is_broadcast()
+        || v4.is_unspecified()
+        || v4.is_multicast()
+        || (o[0] == 100 && (o[1] & 0b1100_0000) == 64) // CGNAT 100.64.0.0/10
+        || (o[0] == 169 && o[1] == 254) // cloud metadata 169.254.0.0/16
+    }
+    std::net::IpAddr::V6(v6) => {
+      let seg = v6.segments();
+      v6.is_loopback()
+        || v6.is_unspecified()
+        || v6.is_multicast()
+        || (seg[0] & 0xfe00) == 0xfc00 // fc00::/7 unique local
+        || (seg[0] & 0xffc0) == 0xfe80 // fe80::/10 link-local
+        || v6.to_ipv4().map(|v4| is_forbidden_webhook_ip(std::net::IpAddr::V4(v4))).unwrap_or(false)
+    }
+  }
+}
+
+async fn validate_webhook_url_safe(raw: &str) -> Result<url::Url, String> {
+  let parsed = url::Url::parse(raw.trim()).map_err(|_| "Webhook URL 格式无效".to_string())?;
+  if parsed.scheme() != "https" {
+    return Err("为防止 SSRF，Webhook 仅允许公网 HTTPS 地址".into());
+  }
+  let host = parsed
+    .host_str()
+    .map(|h| h.trim_end_matches('.').to_ascii_lowercase())
+    .filter(|h| !h.is_empty())
+    .ok_or_else(|| "Webhook 缺少主机名".to_string())?;
+  if host == "localhost"
+    || host.ends_with(".localhost")
+    || host.ends_with(".local")
+    || host.ends_with(".internal")
+    || host == "metadata.google.internal"
+  {
+    return Err("禁止访问本机或内网/云元数据 Webhook 地址".into());
+  }
+  if let Ok(ip) = host.trim_matches(|c| c == '[' || c == ']').parse::<std::net::IpAddr>() {
+    if is_forbidden_webhook_ip(ip) {
+      return Err("禁止访问私网、回环或云元数据 IP 地址".into());
+    }
+  } else {
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    let addrs = tokio::net::lookup_host((host.as_str(), port))
+      .await
+      .map_err(|e| format!("Webhook 域名解析失败：{e}"))?;
+    let mut resolved_any = false;
+    for sa in addrs {
+      resolved_any = true;
+      if is_forbidden_webhook_ip(sa.ip()) {
+        return Err("Webhook 域名解析到内网或云元数据地址，已拦截".into());
+      }
+    }
+    if !resolved_any {
+      return Err("Webhook 域名未解析到有效地址".into());
+    }
+  }
+  Ok(parsed)
+}
+
+fn escape_json_str_inner(s: &str) -> String {
+  match serde_json::to_string(s) {
+    Ok(quoted) if quoted.len() >= 2 => quoted[1..quoted.len() - 1].to_string(),
+    _ => s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\r', "\\r"),
+  }
+}
+
 pub async fn execute_plugin_webhook(
   action: &PluginWebhookAction,
   input: &str,
   account: &str,
   url_str: &str,
 ) -> Result<String, String> {
-  if !action.url.starts_with("https://") && !action.url.starts_with("http://127.0.0.1") && !action.url.starts_with("http://localhost") {
-    return Err("Webhook 仅允许 HTTPS 或本机回环地址".into());
-  }
+  let safe_url = validate_webhook_url_safe(&action.url).await?;
   let client = reqwest::Client::builder()
     .timeout(Duration::from_secs(20))
+    .redirect(reqwest::redirect::Policy::none())
     .build()
     .map_err(|e| e.to_string())?;
   let method = reqwest::Method::from_bytes(action.method.to_uppercase().as_bytes())
     .unwrap_or(reqwest::Method::POST);
-  let mut req = client.request(method, &action.url);
+  let mut req = client.request(method, safe_url);
   if let Some(hdrs) = &action.headers {
     for (k, v) in hdrs {
       req = req.header(k, v);
@@ -477,14 +552,17 @@ pub async fn execute_plugin_webhook(
   }
   if let Some(tpl) = &action.body_template {
     let rendered = tpl
-      .replace("{{input}}", input)
-      .replace("{{account}}", account)
-      .replace("{{url}}", url_str);
+      .replace("{{input}}", &escape_json_str_inner(input))
+      .replace("{{account}}", &escape_json_str_inner(account))
+      .replace("{{url}}", &escape_json_str_inner(url_str));
     req = req
       .header("Content-Type", "application/json")
       .body(rendered);
   }
   let resp = req.send().await.map_err(|e| format!("Webhook 请求失败：{e}"))?;
+  if resp.status().is_redirection() {
+    return Err(format!("Webhook 返回重定向（HTTP {}），出于安全策略禁止自动跟随", resp.status().as_u16()));
+  }
   let txt = resp.text().await.unwrap_or_default();
   Ok(txt)
 }

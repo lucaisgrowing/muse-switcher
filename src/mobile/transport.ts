@@ -109,11 +109,12 @@ export function buildPairingShareUrl(cfg: ConnectionConfig): string {
   return `${base}${buildPairingHash(cfg)}`;
 }
 
-export function syncUrlHash(cfg: ConnectionConfig): void {
+export function syncUrlHash(_cfg: ConnectionConfig): void {
+  // Scrub pairing credentials from the browser URL bar once persisted to localStorage
+  // so E2EE keys / bearer tokens do not linger in browser history or screenshots.
   try {
-    const nextHash = buildPairingHash(cfg);
-    if (window.location.hash !== nextHash) {
-      window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}${nextHash}`);
+    if (window.location.hash) {
+      window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
     }
   } catch {
     // ignore
@@ -147,8 +148,6 @@ export function consumeUrlPairing(): ConnectionConfig | null {
   if (!hash || hash.length < 4) return null;
   const parsed = parsePairingInput(window.location.href, window.location.origin);
   if (parsed) {
-    // Keep the URL #fragment intact (never sent to servers) so iOS Code Scanner
-    // "Open in Safari" and Safari "Add to Home Screen" preserve pairing seamlessly.
     saveConnection(parsed);
   }
   return parsed;

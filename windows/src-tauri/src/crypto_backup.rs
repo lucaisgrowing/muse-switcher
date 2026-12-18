@@ -398,7 +398,10 @@ pub fn decrypt_backup_envelope(raw: &[u8], passphrase: &str) -> Result<BackupPay
   let mut combined = Vec::with_capacity(ct.len() + tag.len());
   combined.extend_from_slice(&ct);
   combined.extend_from_slice(&tag);
-  let iters = env.iterations.max(10_000);
+  if env.iterations < 10_000 || env.iterations > 1_000_000 {
+    return Err("备份加密迭代次数超出安全允许范围（10,000 ~ 1,000,000）".to_string());
+  }
+  let iters = env.iterations;
 
   let try_decrypt = |pw: &str| -> Result<Vec<u8>, ()> {
     let mut key = [0u8; 32];

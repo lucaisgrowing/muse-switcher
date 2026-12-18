@@ -265,8 +265,10 @@ pub async fn test_relay_endpoint(raw_url: &str) -> Value {
   }
 
   let ws_t0 = std::time::Instant::now();
-  let diag_room = format!("diag{:x}", now_ms() & 0xffff_ffff);
-  let ws_url = format!("{ws_base}/ws?room={diag_room}&role=host");
+  let ts = now_ms() as u64;
+  let diag_room = format!("diag{:x}", ts & 0xffff_ffff);
+  let diag_token = format!("diag{:016x}{:016x}", ts, ts.wrapping_mul(6364136223846793005u64));
+  let ws_url = format!("{ws_base}/ws?room={diag_room}&role=host&token={diag_token}");
   let ws_res = tokio::time::timeout(Duration::from_secs(6), async {
     let (mut stream, _) = tokio_tungstenite::connect_async(&ws_url).await.map_err(|e| e.to_string())?;
     stream
@@ -428,12 +430,44 @@ async fn run_lan_http_server(
   }
 }
 
-async fn write_http(stream: &mut TcpStream, status: &str, content_type: &str, body: &[u8]) {
+fn allowed_cors_origin(origin: &str) -> Option<&str> {
+  let o = origin.trim();
+  if o.is_empty() {
+    return None;
+  }
+  let Ok(u) = url::Url::parse(o) else { return None };
+  let host = u.host_str().unwrap_or("").to_ascii_lowercase();
+  if host == "lucaisgrowing.github.io" || host == "localhost" || host == "127.0.0.1" {
+    return Some(o);
+  }
+  if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
+    let oct = ip.octets();
+    let is_lan = ip.is_private()
+      || ip.is_loopback()
+      || (oct[0] == 100 && (oct[1] & 0b1100_0000) == 64);
+    if is_lan {
+      return Some(o);
+    }
+  }
+  None
+}
+
+async fn write_http(
+  stream: &mut TcpStream,
+  status: &str,
+  content_type: &str,
+  body: &[u8],
+  cors_origin: Option<&str>,
+) {
+  let cors_line = match cors_origin {
+    Some(orig) => format!("Access-Control-Allow-Origin: {orig}\r\nVary: Origin\r\n"),
+    None => String::new(),
+  };
   let head = format!(
     "HTTP/1.1 {status}\r\n\
      Content-Type: {content_type}\r\n\
      Content-Length: {}\r\n\
-     Access-Control-Allow-Origin: *\r\n\
+     {cors_line}\
      Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
      Access-Control-Allow-Headers: Content-Type, Authorization\r\n\
      Cache-Control: no-cache\r\n\
@@ -452,12 +486,14 @@ async fn handle_http_client(
   token: String,
   mobile_dir: PathBuf,
 ) {
+  const MAX_HEADER_BYTES: usize = 32 * 1024;
+  const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
   let mut buf = Vec::with_capacity(8192);
   let mut tmp = [0u8; 4096];
   let mut header_end: Option<usize> = None;
   let mut content_length: usize = 0;
 
-  while buf.len() < 2 * 1024 * 1024 {
+  while buf.len() < MAX_HEADER_BYTES + MAX_BODY_BYTES {
     let n = match tokio::time::timeout(Duration::from_secs(10), stream.read(&mut tmp)).await {
       Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break,
       Ok(Ok(n)) => n,
@@ -465,19 +501,36 @@ async fn handle_http_client(
     buf.extend_from_slice(&tmp[..n]);
     if header_end.is_none() {
       if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+        if pos > MAX_HEADER_BYTES {
+          write_http(&mut stream, "431 Request Header Fields Too Large", "text/plain", b"Headers too large", None).await;
+          return;
+        }
         header_end = Some(pos + 4);
         let head_str = String::from_utf8_lossy(&buf[..pos]);
         for line in head_str.lines().skip(1) {
           if let Some((k, v)) = line.split_once(':') {
             if k.trim().eq_ignore_ascii_case("content-length") {
-              content_length = v.trim().parse::<usize>().unwrap_or(0);
+              match v.trim().parse::<usize>() {
+                Ok(cl) if cl <= MAX_BODY_BYTES => content_length = cl,
+                _ => {
+                  write_http(&mut stream, "413 Payload Too Large", "text/plain", b"Payload too large", None).await;
+                  return;
+                }
+              }
             }
           }
         }
+      } else if buf.len() > MAX_HEADER_BYTES {
+        write_http(&mut stream, "431 Request Header Fields Too Large", "text/plain", b"Headers too large", None).await;
+        return;
       }
     }
     if let Some(end) = header_end {
-      if buf.len() >= end + content_length {
+      let Some(target_len) = end.checked_add(content_length) else {
+        write_http(&mut stream, "413 Payload Too Large", "text/plain", b"Payload too large", None).await;
+        return;
+      };
+      if buf.len() >= target_len {
         break;
       }
     }
@@ -495,16 +548,20 @@ async fn handle_http_client(
   let path = raw_target.split('?').next().unwrap_or("/");
 
   let mut auth_header = String::new();
+  let mut origin_header = String::new();
   for line in lines {
     if let Some((k, v)) = line.split_once(':') {
       if k.trim().eq_ignore_ascii_case("authorization") {
         auth_header = v.trim().to_string();
+      } else if k.trim().eq_ignore_ascii_case("origin") {
+        origin_header = v.trim().to_string();
       }
     }
   }
+  let cors_origin = allowed_cors_origin(&origin_header);
 
   if method == "OPTIONS" {
-    write_http(&mut stream, "204 No Content", "text/plain", b"").await;
+    write_http(&mut stream, "204 No Content", "text/plain", b"", cors_origin).await;
     return;
   }
 
@@ -514,6 +571,7 @@ async fn handle_http_client(
       "200 OK",
       "application/json; charset=utf-8",
       br#"{"ok":true,"service":"muse-switcher-lan"}"#,
+      cors_origin,
     )
     .await;
     return;
@@ -527,11 +585,12 @@ async fn handle_http_client(
         "401 Unauthorized",
         "application/json; charset=utf-8",
         br#"{"ok":false,"error":"Unauthorized"}"#,
+        cors_origin,
       )
       .await;
       return;
     }
-    let body_end = (end + content_length).min(buf.len());
+    let body_end = end.saturating_add(content_length).min(buf.len());
     let body_slice = &buf[end..body_end];
     let parsed: Value = match serde_json::from_slice(body_slice) {
       Ok(v) => v,
@@ -541,6 +600,7 @@ async fn handle_http_client(
           "400 Bad Request",
           "application/json; charset=utf-8",
           br#"{"ok":false,"error":"Invalid JSON"}"#,
+          cors_origin,
         )
         .await;
         return;
@@ -558,35 +618,43 @@ async fn handle_http_client(
       Err(err) => json!({ "ok": false, "error": err }),
     };
     let out = serde_json::to_vec(&resp).unwrap_or_else(|_| br#"{"ok":false}"#.to_vec());
-    write_http(&mut stream, "200 OK", "application/json; charset=utf-8", &out).await;
+    write_http(&mut stream, "200 OK", "application/json; charset=utf-8", &out, cors_origin).await;
     return;
   }
 
   if method == "GET" {
     let rel = if path == "/" { "index.html" } else { path.trim_start_matches('/') };
-    if rel.contains("..") || rel.contains('\\') {
-      write_http(&mut stream, "403 Forbidden", "text/plain", b"Forbidden").await;
+    if rel.contains("..") || rel.contains('\\') || rel.contains('\0') {
+      write_http(&mut stream, "403 Forbidden", "text/plain", b"Forbidden", cors_origin).await;
       return;
     }
-    let candidate = mobile_dir.join(rel);
-    if candidate.is_file() {
-      if let Ok(bytes) = fs::read(&candidate) {
-        write_http(&mut stream, "200 OK", mime_type(&candidate), &bytes).await;
-        return;
+    if let Ok(canon_root) = fs::canonicalize(&mobile_dir) {
+      let candidate = mobile_dir.join(rel);
+      if let Ok(canon_cand) = fs::canonicalize(&candidate) {
+        if !canon_cand.starts_with(&canon_root) {
+          write_http(&mut stream, "403 Forbidden", "text/plain", b"Forbidden", cors_origin).await;
+          return;
+        }
+        if canon_cand.is_file() {
+          if let Ok(bytes) = fs::read(&canon_cand) {
+            write_http(&mut stream, "200 OK", mime_type(&canon_cand), &bytes, cors_origin).await;
+            return;
+          }
+        }
+      }
+      let fallback = canon_root.join("index.html");
+      if fallback.is_file() {
+        if let Ok(bytes) = fs::read(&fallback) {
+          write_http(&mut stream, "200 OK", "text/html; charset=utf-8", &bytes, cors_origin).await;
+          return;
+        }
       }
     }
-    let fallback = mobile_dir.join("index.html");
-    if fallback.is_file() {
-      if let Ok(bytes) = fs::read(&fallback) {
-        write_http(&mut stream, "200 OK", "text/html; charset=utf-8", &bytes).await;
-        return;
-      }
-    }
-    write_http(&mut stream, "404 Not Found", "text/plain", b"Mobile UI not found").await;
+    write_http(&mut stream, "404 Not Found", "text/plain", b"Mobile UI not found", cors_origin).await;
     return;
   }
 
-  write_http(&mut stream, "405 Method Not Allowed", "text/plain", b"Method Not Allowed").await;
+  write_http(&mut stream, "405 Method Not Allowed", "text/plain", b"Method Not Allowed", cors_origin).await;
 }
 
 async fn run_remote_ws_loop(mgr: Arc<AppManager>, app: AppHandle, cfg: RelayConfig, gen: u64) {
@@ -612,7 +680,14 @@ async fn run_remote_ws_loop(mgr: Arc<AppManager>, app: AppHandle, cfg: RelayConf
   } else if base.to_ascii_lowercase().starts_with("http://") {
     base = format!("ws://{}", &base[7..]);
   }
-  let ws_url = format!("{base}/ws?room={}&role=host", cfg.room_id);
+  let host_token: String = {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"muse-relay-host:");
+    h.update(&key_bytes);
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+  };
+  let ws_url = format!("{base}/ws?room={}&role=host&token={}", cfg.room_id, host_token);
 
   while RELAY_GEN.load(Ordering::SeqCst) == gen {
     let connect_res = tokio::time::timeout(Duration::from_secs(15), tokio_tungstenite::connect_async(&ws_url)).await;

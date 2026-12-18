@@ -171,6 +171,9 @@ struct ParsedRequest {
   body: Vec<u8>,
 }
 
+const MAX_PROXY_HEADER_BYTES: usize = 64 * 1024;
+const MAX_PROXY_BODY_BYTES: usize = 16 * 1024 * 1024;
+
 fn decode_chunked(raw: &[u8]) -> Option<Vec<u8>> {
   let mut out = Vec::new();
   let mut idx = 0usize;
@@ -179,18 +182,25 @@ fn decode_chunked(raw: &[u8]) -> Option<Vec<u8>> {
     let line = std::str::from_utf8(&raw[idx..idx + rel]).ok()?;
     let size_hex = line.split(';').next()?.trim();
     let size = usize::from_str_radix(size_hex, 16).ok()?;
-    idx += rel + 2;
+    if size > MAX_PROXY_BODY_BYTES {
+      return None;
+    }
+    idx = idx.checked_add(rel)?.checked_add(2)?;
     if size == 0 {
-      if raw.len() >= idx + 2 {
+      if raw.len() >= idx.checked_add(2)? {
         return Some(out);
       }
       return None;
     }
-    if raw.len() < idx + size + 2 {
+    if out.len().checked_add(size)? > MAX_PROXY_BODY_BYTES {
       return None;
     }
-    out.extend_from_slice(&raw[idx..idx + size]);
-    idx += size + 2;
+    let next_idx = idx.checked_add(size)?;
+    if raw.len() < next_idx.checked_add(2)? {
+      return None;
+    }
+    out.extend_from_slice(&raw[idx..next_idx]);
+    idx = next_idx.checked_add(2)?;
   }
   None
 }
@@ -199,12 +209,18 @@ async fn read_http_request(stream: &mut TcpStream) -> Option<ParsedRequest> {
   let mut buf = Vec::with_capacity(4096);
   let mut tmp = [0u8; 8192];
   loop {
-    let n = stream.read(&mut tmp).await.ok()?;
+    let n = tokio::time::timeout(Duration::from_secs(30), stream.read(&mut tmp))
+      .await
+      .ok()?
+      .ok()?;
     if n == 0 {
       return None;
     }
     buf.extend_from_slice(&tmp[..n]);
     if let Some(hdr_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+      if hdr_end > MAX_PROXY_HEADER_BYTES {
+        return None;
+      }
       let header_str = std::str::from_utf8(&buf[..hdr_end]).ok()?;
       let mut lines = header_str.split("\r\n");
       let first = lines.next()?;
@@ -217,12 +233,15 @@ async fn read_http_request(stream: &mut TcpStream) -> Option<ParsedRequest> {
           headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
         }
       }
-      let body_start = hdr_end + 4;
+      let body_start = hdr_end.checked_add(4)?;
       let is_chunked = headers
         .get("transfer-encoding")
         .map(|v| v.to_ascii_lowercase().contains("chunked"))
         .unwrap_or(false);
       if is_chunked {
+        if buf.len().saturating_sub(body_start) > MAX_PROXY_BODY_BYTES + 64 * 1024 {
+          return None;
+        }
         if let Some(decoded) = decode_chunked(&buf[body_start..]) {
           return Some(ParsedRequest {
             method,
@@ -236,17 +255,23 @@ async fn read_http_request(stream: &mut TcpStream) -> Option<ParsedRequest> {
           .get("content-length")
           .and_then(|v| v.parse().ok())
           .unwrap_or(0);
-        if buf.len() >= body_start + content_len {
+        if content_len > MAX_PROXY_BODY_BYTES {
+          return None;
+        }
+        let target_end = body_start.checked_add(content_len)?;
+        if buf.len() >= target_end {
           return Some(ParsedRequest {
             method,
             path,
             headers,
-            body: buf[body_start..body_start + content_len].to_vec(),
+            body: buf[body_start..target_end].to_vec(),
           });
         }
       }
+    } else if buf.len() > MAX_PROXY_HEADER_BYTES {
+      return None;
     }
-    if buf.len() > 20 * 1024 * 1024 {
+    if buf.len() > MAX_PROXY_HEADER_BYTES + MAX_PROXY_BODY_BYTES {
       return None;
     }
   }

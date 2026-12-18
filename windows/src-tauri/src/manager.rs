@@ -1205,6 +1205,7 @@ impl AppManager {
         let active_to_open = {
           let mut st = self.inner.lock().await;
           st.active_section = sec.clone();
+          st.notice = None;
           if sec == "accounts" {
             st.active_account_id.clone()
           } else {
@@ -1442,6 +1443,7 @@ impl AppManager {
           });
           st.active_account_id = Some(id.clone());
           st.store.last_active_account_id = Some(id.clone());
+          st.notice = None;
           st.active_section = "accounts".into();
           st.notice = Some("已创建独立隔离 Muse 账号容器".into());
           id
@@ -1466,6 +1468,7 @@ impl AppManager {
           }
           st.active_account_id = Some(id.clone());
           st.store.last_active_account_id = Some(id.clone());
+          st.notice = None;
           st.active_section = "accounts".into();
         }
         let _ = self.ensure_account_view(app, &id, true).await;

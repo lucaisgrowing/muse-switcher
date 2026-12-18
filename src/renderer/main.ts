@@ -1950,6 +1950,22 @@ function maskSecretInline(secret: string): string {
   return `${s.slice(0, 4)}••••${s.slice(-4)}`;
 }
 
+function renderSubViewNotice(): string {
+  if (localToast) {
+    return `<div class="notice-bar ${localToast.isError ? "error" : ""}" style="margin:0">
+      <span class="notice-bar-text">${esc(localToast.text)}</span>
+      <button class="notice-bar-close" id="btn-dismiss-notice" title="${bi("关闭提示", "Dismiss")}">${ICO.close}</button>
+    </div>`;
+  }
+  if (snapshot?.notice && snapshot.notice !== dismissedSnapshotNotice) {
+    return `<div class="notice-bar" style="margin:0">
+      <span class="notice-bar-text">${esc(snapshot.notice)}</span>
+      <button class="notice-bar-close" id="btn-dismiss-notice" title="${bi("关闭提示", "Dismiss")}">${ICO.close}</button>
+    </div>`;
+  }
+  return "";
+}
+
 function renderMuseCodeStage(): string {
   if (!snapshot) return `<main class="stage"></main>`;
   const providers = snapshot.museCodeProviders || [];
@@ -1960,11 +1976,7 @@ function renderMuseCodeStage(): string {
     : "curl -fsSL https://dev.meta.ai/install.sh | bash";
   const isOfficialActive = !st?.currentBaseUrl || st.activeProviderId === "official";
   const activeProv = providers.find((p) => p.id === st?.activeProviderId) || null;
-  const noticeHtml = localToast
-    ? `<div class="notice-bar ${localToast.isError ? "error" : ""}" style="margin:0">${esc(localToast.text)}</div>`
-    : snapshot.notice
-      ? `<div class="notice-bar" style="margin:0">${esc(snapshot.notice)}</div>`
-      : "";
+  const noticeHtml = renderSubViewNotice();
 
   const presetCards = MUSE_CODE_PRESETS.map(
     (p) => `
@@ -2201,11 +2213,7 @@ function renderUsageStage(): string {
   if (!snapshot) return `<main class="stage"></main>`;
   const summary = aggregateUsageLedger(snapshot.usageLedger, usageRange);
   const accMap = new Map(snapshot.accounts.map((a) => [a.id, a]));
-  const noticeHtml = localToast
-    ? `<div class="notice-bar ${localToast.isError ? "error" : ""}" style="margin:0">${esc(localToast.text)}</div>`
-    : snapshot.notice
-      ? `<div class="notice-bar" style="margin:0">${esc(snapshot.notice)}</div>`
-      : "";
+  const noticeHtml = renderSubViewNotice();
 
   const ranges: Array<{ id: UsageRange; zh: string; en: string }> = [
     { id: "today", zh: "今日", en: "Today" },
@@ -2415,11 +2423,7 @@ function renderUsageStage(): string {
 function renderSyncStage(): string {
   if (!snapshot) return `<main class="stage"></main>`;
   const wd = snapshot.settings.webdav;
-  const noticeHtml = localToast
-    ? `<div class="notice-bar ${localToast.isError ? "error" : ""}" style="margin:0">${esc(localToast.text)}</div>`
-    : snapshot.notice
-      ? `<div class="notice-bar" style="margin:0">${esc(snapshot.notice)}</div>`
-      : "";
+  const noticeHtml = renderSubViewNotice();
 
   return `
     <main class="stage">
@@ -2493,11 +2497,7 @@ function renderSettingsStage(): string {
   const isUpdating = upd?.status === "downloading" || upd?.status === "installing";
   const pct = Math.round((upd?.progress || 0) * 100);
 
-  const noticeHtml = localToast
-    ? `<div class="notice-bar ${localToast.isError ? "error" : ""}" style="margin:0">${esc(localToast.text)}</div>`
-    : snapshot.notice
-      ? `<div class="notice-bar" style="margin:0">${esc(snapshot.notice)}</div>`
-      : "";
+  const noticeHtml = renderSubViewNotice();
 
   return `
     <main class="stage">

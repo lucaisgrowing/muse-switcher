@@ -433,15 +433,25 @@ func spawnSwapAndRelaunchHelper(scriptArgs: [String]) throws {
   try innerScript.write(to: helperScript, atomically: true, encoding: .utf8)
   try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helperScript.path)
 
+  // Write updater log to user-private ~/Library/Logs/MuseSwitcher instead of world-writable /tmp
+  let logDir = FileManager.default.homeDirectoryForCurrentUser
+    .appendingPathComponent("Library/Logs/MuseSwitcher", isDirectory: true)
+  try? FileManager.default.createDirectory(
+    at: logDir,
+    withIntermediateDirectories: true,
+    attributes: [.posixPermissions: 0o700]
+  )
+  let logFile = logDir.appendingPathComponent("updater.log")
+
   // Launch truly detached via nohup so parent app termination never interrupts the swap/relaunch
   let launcher = Process()
   launcher.executableURL = URL(fileURLWithPath: "/bin/sh")
   launcher.arguments = [
     "-c",
-    "nohup /bin/sh \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" </dev/null >/tmp/muse-switcher-updater.log 2>&1 &",
+    "nohup /bin/sh \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" </dev/null >>\"$6\" 2>&1 &",
     "muse-updater-launcher",
     helperScript.path,
-  ] + scriptArgs
+  ] + scriptArgs + [logFile.path]
   launcher.standardInput = FileHandle.nullDevice
   launcher.standardOutput = FileHandle.nullDevice
   launcher.standardError = FileHandle.nullDevice

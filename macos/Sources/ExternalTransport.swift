@@ -323,22 +323,83 @@ func executeLocalCliTurn(
   }
 }
 
+private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
+  func urlSession(
+    _ session: URLSession,
+    task: URLSessionTask,
+    willPerformHTTPRedirection response: HTTPURLResponse,
+    newRequest request: URLRequest,
+    completionHandler: @escaping (URLRequest?) -> Void
+  ) {
+    completionHandler(nil)
+  }
+}
+
+private func escapeJsonStringInner(_ s: String) -> String {
+  if let data = try? JSONSerialization.data(withJSONObject: [s]),
+     let arr = String(data: data, encoding: .utf8),
+     arr.count >= 4 {
+    return String(arr.dropFirst(2).dropLast(2))
+  }
+  return s
+    .replacingOccurrences(of: "\\", with: "\\\\")
+    .replacingOccurrences(of: "\"", with: "\\\"")
+    .replacingOccurrences(of: "\n", with: "\\n")
+    .replacingOccurrences(of: "\r", with: "\\r")
+}
+
+private func isForbiddenWebhookHost(_ host: String) -> Bool {
+  let h = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]")).trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+  if h.isEmpty || h == "localhost" || h.hasSuffix(".localhost") || h.hasSuffix(".local") || h.hasSuffix(".internal") || h == "::1" || h == "0:0:0:0:0:0:0:1" {
+    return true
+  }
+  let parts = h.split(separator: ".").compactMap { Int($0) }
+  if parts.count == 4 && parts.allSatisfy({ $0 >= 0 && $0 <= 255 }) {
+    let (a, b) = (parts[0], parts[1])
+    if a == 0 || a == 10 || a == 127 { return true }
+    if a == 169 && b == 254 { return true }
+    if a == 172 && (16...31).contains(b) { return true }
+    if a == 192 && b == 168 { return true }
+    if a == 100 && (64...127).contains(b) { return true }
+  }
+  if h.hasPrefix("fc") || h.hasPrefix("fd") || h.hasPrefix("fe80") {
+    return true
+  }
+  return false
+}
+
 func executePluginWebhook(action: PluginWebhookAction, input: String, account: String, url: String) async throws -> String {
   let renderedUrlStr = renderMacroTemplate(action.url, input: input, account: account, url: url)
-  guard let endpoint = URL(string: renderedUrlStr) else { throw AppError("Webhook URL 无效") }
+  guard let endpoint = URL(string: renderedUrlStr),
+        endpoint.scheme?.lowercased() == "https",
+        let host = endpoint.host,
+        !isForbiddenWebhookHost(host) else {
+    throw AppError("出于 SSRF 安全限制，Webhook 仅允许公网 HTTPS 地址")
+  }
   var req = URLRequest(url: endpoint)
   req.httpMethod = action.method
   req.timeoutInterval = 30
   for (k, v) in action.headers { req.setValue(v, forHTTPHeaderField: k) }
-  if action.method == "POST" {
+  if action.method.uppercased() == "POST" {
     if req.value(forHTTPHeaderField: "Content-Type") == nil {
       req.setValue("application/json", forHTTPHeaderField: "Content-Type")
     }
-    let bodyStr = renderMacroTemplate(action.bodyTemplate, input: input, account: account, url: url)
+    let bodyStr = renderMacroTemplate(
+      action.bodyTemplate,
+      input: escapeJsonStringInner(input),
+      account: escapeJsonStringInner(account),
+      url: escapeJsonStringInner(url)
+    )
     req.httpBody = Data(bodyStr.utf8)
   }
-  let (data, resp) = try await URLSession.shared.data(for: req)
+  let noRedirect = NoRedirectDelegate()
+  let session = URLSession(configuration: .ephemeral, delegate: noRedirect, delegateQueue: nil)
+  defer { session.finishTasksAndInvalidate() }
+  let (data, resp) = try await session.data(for: req)
   let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+  if (300...399).contains(code) {
+    throw AppError("Webhook 返回重定向（HTTP \(code)），出于安全策略禁止自动跟随")
+  }
   let text = String(data: data, encoding: .utf8) ?? ""
   guard (200...299).contains(code) else { throw AppError("Webhook HTTP \(code): \(text.prefix(200))") }
   if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {

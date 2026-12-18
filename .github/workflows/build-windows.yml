@@ -94,5 +94,11 @@ jobs:
             exit 0
           }
           $exe = Get-ChildItem -Path "dist-windows" -Filter "*.exe" | Select-Object -First 1
-          gh release upload $tag $exe.FullName --clobber
-          Write-Host "Uploaded $($exe.Name) to GitHub Release $tag"
+          $sha = "$($exe.FullName).sha256"
+          if (Test-Path $sha) {
+            gh release upload $tag $exe.FullName $sha --clobber
+            Write-Host "Uploaded $($exe.Name) + .sha256 to GitHub Release $tag"
+          } else {
+            gh release upload $tag $exe.FullName --clobber
+            Write-Host "Uploaded $($exe.Name) to GitHub Release $tag"
+          }
