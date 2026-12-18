@@ -696,7 +696,7 @@ fn ensure_local_child(root: &Path, components: &[&str], create_parents: bool) ->
     let is_last = idx + 1 == components.len();
     if !is_last {
       if create_parents {
-        if let err = fs::create_dir(&cur).err() {
+        if let Err(err) = fs::create_dir(&cur) {
           if err.kind() != std::io::ErrorKind::AlreadyExists {
             return Err(format!("创建子目录失败：{err}"));
           }
