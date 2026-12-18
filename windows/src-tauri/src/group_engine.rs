@@ -482,7 +482,7 @@ fn is_forbidden_webhook_ip(ip: std::net::IpAddr) -> bool {
   }
 }
 
-async fn validate_webhook_url_safe(raw: &str) -> Result<url::Url, String> {
+async fn validate_webhook_url_safe(raw: &str) -> Result<(url::Url, Option<(String, std::net::SocketAddr)>), String> {
   let parsed = url::Url::parse(raw.trim()).map_err(|_| "Webhook URL 格式无效".to_string())?;
   if parsed.scheme() != "https" {
     return Err("为防止 SSRF，Webhook 仅允许公网 HTTPS 地址".into());
@@ -500,6 +500,7 @@ async fn validate_webhook_url_safe(raw: &str) -> Result<url::Url, String> {
   {
     return Err("禁止访问本机或内网/云元数据 Webhook 地址".into());
   }
+  let mut pinned: Option<(String, std::net::SocketAddr)> = None;
   if let Ok(ip) = host.trim_matches(|c| c == '[' || c == ']').parse::<std::net::IpAddr>() {
     if is_forbidden_webhook_ip(ip) {
       return Err("禁止访问私网、回环或云元数据 IP 地址".into());
@@ -509,18 +510,21 @@ async fn validate_webhook_url_safe(raw: &str) -> Result<url::Url, String> {
     let addrs = tokio::net::lookup_host((host.as_str(), port))
       .await
       .map_err(|e| format!("Webhook 域名解析失败：{e}"))?;
-    let mut resolved_any = false;
+    let mut first_safe: Option<std::net::SocketAddr> = None;
     for sa in addrs {
-      resolved_any = true;
       if is_forbidden_webhook_ip(sa.ip()) {
         return Err("Webhook 域名解析到内网或云元数据地址，已拦截".into());
       }
+      if first_safe.is_none() {
+        first_safe = Some(sa);
+      }
     }
-    if !resolved_any {
+    let Some(sa) = first_safe else {
       return Err("Webhook 域名未解析到有效地址".into());
-    }
+    };
+    pinned = Some((host.clone(), sa));
   }
-  Ok(parsed)
+  Ok((parsed, pinned))
 }
 
 fn escape_json_str_inner(s: &str) -> String {
@@ -536,10 +540,14 @@ pub async fn execute_plugin_webhook(
   account: &str,
   url_str: &str,
 ) -> Result<String, String> {
-  let safe_url = validate_webhook_url_safe(&action.url).await?;
-  let client = reqwest::Client::builder()
+  let (safe_url, pinned) = validate_webhook_url_safe(&action.url).await?;
+  let mut client_builder = reqwest::Client::builder()
     .timeout(Duration::from_secs(20))
-    .redirect(reqwest::redirect::Policy::none())
+    .redirect(reqwest::redirect::Policy::none());
+  if let Some((ref h, sa)) = pinned {
+    client_builder = client_builder.resolve(h, sa);
+  }
+  let client = client_builder
     .build()
     .map_err(|e| e.to_string())?;
   let method = reqwest::Method::from_bytes(action.method.to_uppercase().as_bytes())

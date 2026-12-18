@@ -366,13 +366,19 @@ final class RelayService: @unchecked Sendable {
       if let data, !data.isEmpty {
         buf.append(data)
       }
-      if buf.count > 2 * 1024 * 1024 {
+      let maxRelayHeaderBytes = 64 * 1024
+      let maxRelayBodyBytes = 2 * 1024 * 1024
+      if buf.count > maxRelayHeaderBytes + maxRelayBodyBytes {
         self.sendHttp(conn: conn, status: "413 Payload Too Large", contentType: "text/plain", body: Data("Too large".utf8))
         return
       }
 
       let sep = Data("\r\n\r\n".utf8)
       if let range = buf.range(of: sep) {
+        if range.lowerBound > maxRelayHeaderBytes {
+          self.sendHttp(conn: conn, status: "431 Request Header Fields Too Large", contentType: "text/plain", body: Data("Header too large".utf8))
+          return
+        }
         let headerData = buf.subdata(in: 0..<range.lowerBound)
         let bodyStart = range.upperBound
         let headerStr = String(data: headerData, encoding: .utf8) ?? ""
@@ -384,8 +390,16 @@ final class RelayService: @unchecked Sendable {
             let k = line[..<idx].trimmingCharacters(in: .whitespaces).lowercased()
             let v = line[line.index(after: idx)...].trimmingCharacters(in: .whitespaces)
             headers[k] = v
-            if k == "content-length", let cl = Int(v) {
-              contentLength = max(0, cl)
+            if k == "content-length" {
+              guard let cl = Int(v), cl >= 0 else {
+                self.sendHttp(conn: conn, status: "400 Bad Request", contentType: "text/plain", body: Data("Invalid Content-Length".utf8))
+                return
+              }
+              guard cl <= maxRelayBodyBytes else {
+                self.sendHttp(conn: conn, status: "413 Payload Too Large", contentType: "text/plain", body: Data("Too large".utf8))
+                return
+              }
+              contentLength = cl
             }
           }
         }
@@ -395,11 +409,19 @@ final class RelayService: @unchecked Sendable {
           let method = reqLine.count > 0 ? String(reqLine[0]) : "GET"
           let rawTarget = reqLine.count > 1 ? String(reqLine[1]) : "/"
           let path = rawTarget.split(separator: "?", maxSplits: 1).first.map(String.init) ?? "/"
-          let bodyEnd = min(buf.count, bodyStart + contentLength)
+          let (sum, overflow) = bodyStart.addingReportingOverflow(contentLength)
+          guard !overflow else {
+            self.sendHttp(conn: conn, status: "400 Bad Request", contentType: "text/plain", body: Data("Invalid length".utf8))
+            return
+          }
+          let bodyEnd = min(buf.count, sum)
           let body = contentLength > 0 ? buf.subdata(in: bodyStart..<bodyEnd) : Data()
           self.routeHttpRequest(conn: conn, method: method, path: path, headers: headers, body: body)
           return
         }
+      } else if buf.count > maxRelayHeaderBytes {
+        self.sendHttp(conn: conn, status: "431 Request Header Fields Too Large", contentType: "text/plain", body: Data("Header too large".utf8))
+        return
       }
 
       if isComplete || error != nil {

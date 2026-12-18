@@ -3278,7 +3278,13 @@ impl AppManager {
         if wv_native.set_cookie(ck).is_ok() {
           ok_count += 1;
         } else if !c.http_only {
-          let line = format!("{}={}; path={}; secure", c.name, c.value, if path.is_empty() { "/" } else { path });
+          let mut line = format!("{}={}; path={}", c.name, c.value, if path.is_empty() { "/" } else { path });
+          if !dom.is_empty() {
+            line.push_str(&format!("; domain={dom}"));
+          }
+          if secure {
+            line.push_str("; secure");
+          }
           if let Ok(js_str) = serde_json::to_string(&line) {
             js_fallback.push_str(&format!("try{{document.cookie={js_str};}}catch(_){{}}"));
           }
@@ -3293,7 +3299,16 @@ impl AppManager {
       let _ = wv.eval(&format!("(() => {{{fallback_js}}})();"));
     }
     if injected_count > 0 {
-      let _ = wv.navigate(Url::parse("https://muse.ai/").unwrap());
+      let on_muse = wv
+        .url()
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.eq_ignore_ascii_case("muse.ai") || h.to_ascii_lowercase().ends_with(".muse.ai")))
+        .unwrap_or(false);
+      if on_muse {
+        let _ = wv.eval("location.reload();");
+      } else {
+        let _ = wv.navigate(Url::parse("https://muse.ai/").unwrap());
+      }
     }
     injected_count
   }

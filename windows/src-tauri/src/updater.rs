@@ -88,10 +88,36 @@ fn detect_system_proxy() -> Option<String> {
   None
 }
 
+fn is_trusted_updater_hop(raw: &str) -> bool {
+  let Ok(u) = url::Url::parse(raw) else { return false };
+  if u.scheme() != "https" {
+    return false;
+  }
+  matches!(
+    u.host_str(),
+    Some(
+      "api.github.com"
+        | "github.com"
+        | "objects.githubusercontent.com"
+        | "release-assets.githubusercontent.com"
+    )
+  )
+}
+
 fn build_updater_client(timeout_secs: u64, http1_only: bool, proxy_url: Option<&str>) -> Result<reqwest::Client, reqwest::Error> {
+  let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
+    if attempt.previous().len() >= 5 {
+      return attempt.error("更新跳转次数过多");
+    }
+    if !is_trusted_updater_hop(attempt.url().as_str()) {
+      return attempt.error("拒绝跳转到非受信任域名");
+    }
+    attempt.follow()
+  });
   let mut builder = reqwest::Client::builder()
     .timeout(Duration::from_secs(timeout_secs))
     .connect_timeout(Duration::from_secs(15))
+    .redirect(redirect_policy)
     .user_agent("Muse-Switcher-Windows");
   if http1_only {
     builder = builder.http1_only();

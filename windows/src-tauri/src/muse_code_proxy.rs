@@ -216,6 +216,13 @@ async fn read_http_request(stream: &mut TcpStream) -> Option<ParsedRequest> {
     if n == 0 {
       return None;
     }
+    let has_hdr_sep = buf.windows(4).any(|w| w == b"\r\n\r\n");
+    if !has_hdr_sep && buf.len().saturating_add(n) > MAX_PROXY_HEADER_BYTES + 4 {
+      return None;
+    }
+    if buf.len().saturating_add(n) > MAX_PROXY_HEADER_BYTES + MAX_PROXY_BODY_BYTES + 64 * 1024 {
+      return None;
+    }
     buf.extend_from_slice(&tmp[..n]);
     if let Some(hdr_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
       if hdr_end > MAX_PROXY_HEADER_BYTES {

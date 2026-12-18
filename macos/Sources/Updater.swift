@@ -24,13 +24,37 @@ func compareSemver(_ a: String, _ b: String) -> Int {
   return 0
 }
 
+private final class TrustedMacUpdaterRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+  func urlSession(
+    _ session: URLSession,
+    task: URLSessionTask,
+    willPerformHTTPRedirection response: HTTPURLResponse,
+    newRequest request: URLRequest,
+    completionHandler: @escaping (URLRequest?) -> Void
+  ) {
+    guard let nextUrl = request.url, isTrustedMacUpdaterHop(nextUrl) else {
+      completionHandler(nil)
+      return
+    }
+    completionHandler(request)
+  }
+}
+
+private func isTrustedMacUpdaterHop(_ url: URL) -> Bool {
+  guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return false }
+  return host == "api.github.com"
+    || host == "github.com"
+    || host == "objects.githubusercontent.com"
+    || host == "release-assets.githubusercontent.com"
+}
+
 private func makeUpdaterSession(timeout: TimeInterval) -> URLSession {
   let cfg = URLSessionConfiguration.ephemeral
   cfg.timeoutIntervalForRequest = timeout
   cfg.timeoutIntervalForResource = max(timeout, 180)
   cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
   cfg.urlCache = nil
-  return URLSession(configuration: cfg)
+  return URLSession(configuration: cfg, delegate: TrustedMacUpdaterRedirectDelegate(), delegateQueue: nil)
 }
 
 private func curlFetchData(url: String, headers: [String: String], timeoutSec: Int = 20) throws -> Data {
@@ -295,9 +319,7 @@ private func fetchExpectedZipSha256(downloadUrl: String, currentVersion: String)
   var req = URLRequest(url: shaUrl)
   req.timeoutInterval = 20
   req.setValue("MuseSwitcher/\(currentVersion)", forHTTPHeaderField: "User-Agent")
-  let cfg = URLSessionConfiguration.ephemeral
-  cfg.timeoutIntervalForRequest = 20
-  let session = URLSession(configuration: cfg)
+  let session = makeUpdaterSession(timeout: 20)
   defer { session.finishTasksAndInvalidate() }
   let (data, resp) = try await session.data(for: req)
   let code = (resp as? HTTPURLResponse)?.statusCode ?? 0

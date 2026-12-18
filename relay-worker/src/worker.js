@@ -71,8 +71,21 @@ export class RelayRoom {
     const role = url.searchParams.get("role") === "host" ? "host" : "client";
 
     // Authenticate desktop host registration (persisting SHA-256 hash of host token in DO storage)
+    // Accepts Authorization: Bearer <token>, Sec-WebSocket-Protocol: muse-host.<token>, or legacy ?token=
     if (role === "host") {
-      const token = (url.searchParams.get("token") || "").trim();
+      const authHeader = (request.headers.get("Authorization") || "").trim();
+      const protoHeader = (request.headers.get("Sec-WebSocket-Protocol") || "").trim();
+      let token = "";
+      if (authHeader.toLowerCase().startsWith("bearer ")) {
+        token = authHeader.slice(7).trim();
+      } else if (protoHeader) {
+        const parts = protoHeader.split(",").map((s) => s.trim());
+        const hit = parts.find((p) => p.startsWith("muse-host."));
+        if (hit) token = hit.slice("muse-host.".length).trim();
+      }
+      if (!token) {
+        token = (url.searchParams.get("token") || "").trim();
+      }
       if (token.length < 16 || token.length > 128 || !/^[a-zA-Z0-9_-]+$/.test(token)) {
         return new Response("Forbidden: host token required", { status: 403, headers: CORS_HEADERS });
       }
