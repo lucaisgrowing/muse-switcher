@@ -97,8 +97,17 @@
       display: inline-flex; align-items: center; justify-content: center;
       background: var(--primary-soft); color: var(--primary); flex-shrink: 0;
     }
-    .mk-split-bar { height: 5px; border-radius: 99px; background: var(--surface-subtle); overflow: hidden; margin: 6px 0 6px; display: flex; }
-    .mk-split-bar i { display: block; height: 100%; background: var(--primary); transition: width .4s ease; }
+    .mk-split-bar { height: 7px; border-radius: 99px; background: var(--surface-subtle); overflow: hidden; margin: 8px 0 8px; display: flex; gap: 3px; }
+    .mk-split-bar i { display: block; height: 100%; border-radius: 99px; transition: width .45s ease; }
+    .mk-split-bar i.win { background: var(--primary); }
+    .mk-split-bar i.mac { background: var(--ok); }
+    .mk-split-legend { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .mk-split-item { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; color: var(--text-sub); }
+    .mk-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+    .mk-dot.win { background: var(--primary); }
+    .mk-dot.mac { background: var(--ok); }
+    .mk-win-txt { color: var(--primary); }
+    .mk-mac-txt { color: var(--ok); }
 
     .mk-list { margin: 2px 0 0; padding-left: 18px; color: var(--text-sub); font-size: 13.5px; line-height: 1.75; }
     .mk-list li + li { margin-top: 4px; }
@@ -226,9 +235,9 @@
       </div>
       <div class="mk-stat">
         <div class="k">双端用户结构</div>
-        <div class="v" id="mk-split">65% / 35%</div>
-        <div class="mk-split-bar" aria-hidden="true"><i id="mk-split-bar" style="width:65%"></i></div>
-        <div class="s" id="mk-split-sub">Windows 65% · macOS 35%</div>
+        <div class="v" id="mk-split"><span class="mk-win-txt">68%</span> <span style="opacity:.35;font-weight:400">/</span> <span class="mk-mac-txt">32%</span></div>
+        <div class="mk-split-bar" aria-hidden="true"><i class="win" id="mk-split-bar-win" style="width:68%"></i><i class="mac" id="mk-split-bar-mac" style="width:32%"></i></div>
+        <div class="s mk-split-legend" id="mk-split-sub"><span class="mk-split-item"><i class="mk-dot win"></i>Windows 68%</span><span class="mk-split-item"><i class="mk-dot mac"></i>macOS 32%</span></div>
       </div>
       <div class="mk-stat">
         <div class="k">14 天仓库独立访客</div>
@@ -257,7 +266,7 @@
         <h3>趁早期低门槛，锁定高意向 AI 用户入口</h3>
         <p>项目目前处于快速自然爬坡期，用户全是高客单、强付费意愿的 AI 工具与多账号重度用户。</p>
         <ul class="mk-early-points">
-          <li><strong>100% 自然增长 + 社媒传播力</strong>：依靠 Google 搜索、GitHub 与作者 X（<a href="https://x.com/0xm0reyu" target="_blank" rel="noopener">@0xm0reyu</a>，2,300+ AI 垂直粉丝）口碑扩散，零水分真实安装与日活。</li>
+          <li><strong>100% 自然增长 + 社媒传播力</strong>：依靠 Google 搜索、GitHub 与作者 X（<a href="https://x.com/0xm0reyu" target="_blank" rel="noopener">@0xm0reyu</a>，<span data-x-followers>2,400+</span> AI 垂直粉丝）口碑扩散，零水分真实安装与日活。</li>
           <li><strong>早期轻量合作门槛</strong>：支持按转化分成（CPS/CPA）或小预算早期赞助，即可进入客户端 <code>Muse Code</code> 内置预设与官网推荐位。</li>
           <li><strong>先发复利红利</strong>：随用户规模与 Star 持续起量，后续标准合作报价将同步上调，早期共创伙伴享有优先锁位权。</li>
         </ul>
@@ -329,7 +338,7 @@
           <span class="mk-pill">联合内容与评测</span>
           <h3>深度工作流演示与版本鸣谢</h3>
           <ul class="mk-list">
-            <li>围绕真实场景制作 X（<a href="https://x.com/0xm0reyu" target="_blank" rel="noopener">@0xm0reyu</a>，2,300+ 粉丝）/ B站 / 社区实战教程</li>
+            <li>围绕真实场景制作 X（<a href="https://x.com/0xm0reyu" target="_blank" rel="noopener">@0xm0reyu</a>，<span data-x-followers>2,400+</span> 粉丝）/ B站 / 社区实战教程</li>
             <li>覆盖 AI Agent、API 网关与多号效率用户</li>
             <li>保持透明标注与真实体验反馈</li>
           </ul>
@@ -341,7 +350,7 @@
         <p>欢迎通过 Telegram 官方群联系群主，或在 GitHub Issues 留言（商务咨询请简要说明产品名称与合作方式）。</p>
         <div class="mk-btn-row">
           <a class="btn primary" href="https://t.me/+-8ryRmNiBM9hODNh" target="_blank" rel="noopener">通过 Telegram 群联系</a>
-          <a class="btn" href="https://x.com/0xm0reyu" target="_blank" rel="noopener">X (@0xm0reyu · 2,300+ 粉丝)</a>
+          <a class="btn" href="https://x.com/0xm0reyu" target="_blank" rel="noopener">X (@0xm0reyu · <span data-x-followers>2,400+</span> 粉丝)</a>
           <a class="btn" href="https://github.com/lucaisgrowing/muse-switcher" target="_blank" rel="noopener">查看 GitHub 仓库</a>
           <a class="btn" href="zh.html#community">查看微信交流群</a>
         </div>
@@ -389,16 +398,18 @@
             document.getElementById("mk-downloads").textContent = tot.toLocaleString() + "+";
             const wp = Math.round((win / tot) * 100);
             const mp = 100 - wp;
-            document.getElementById("mk-split").textContent = `${wp}% / ${mp}%`;
-            document.getElementById("mk-split-sub").textContent = `Windows ${wp}% · macOS ${mp}%`;
-            const bar = document.getElementById("mk-split-bar");
-            if (bar) bar.style.width = `${wp}%`;
+            document.getElementById("mk-split").innerHTML = `<span class="mk-win-txt">${wp}%</span> <span style="opacity:.35;font-weight:400">/</span> <span class="mk-mac-txt">${mp}%</span>`;
+            document.getElementById("mk-split-sub").innerHTML = `<span class="mk-split-item"><i class="mk-dot win"></i>Windows ${wp}%</span><span class="mk-split-item"><i class="mk-dot mac"></i>macOS ${mp}%</span>`;
+            const bw = document.getElementById("mk-split-bar-win");
+            const bm = document.getElementById("mk-split-bar-mac");
+            if (bw) bw.style.width = `${wp}%`;
+            if (bm) bm.style.width = `${mp}%`;
           }
         }
       } catch (_) {}
     })();
   </script>
   <!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "7cae2c7281cc42acb8471baa6d31c8e0"}'></script><!-- End Cloudflare Web Analytics -->
-  <script src="motion.js?v=20261218b" defer></script>
+  <script src="motion.js?v=20261218d" defer></script>
 </body>
 </html>

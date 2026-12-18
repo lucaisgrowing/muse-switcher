@@ -97,8 +97,17 @@
       display: inline-flex; align-items: center; justify-content: center;
       background: var(--primary-soft); color: var(--primary); flex-shrink: 0;
     }
-    .mk-split-bar { height: 5px; border-radius: 99px; background: var(--surface-subtle); overflow: hidden; margin: 6px 0 6px; display: flex; }
-    .mk-split-bar i { display: block; height: 100%; background: var(--primary); transition: width .4s ease; }
+    .mk-split-bar { height: 7px; border-radius: 99px; background: var(--surface-subtle); overflow: hidden; margin: 8px 0 8px; display: flex; gap: 3px; }
+    .mk-split-bar i { display: block; height: 100%; border-radius: 99px; transition: width .45s ease; }
+    .mk-split-bar i.win { background: var(--primary); }
+    .mk-split-bar i.mac { background: var(--ok); }
+    .mk-split-legend { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .mk-split-item { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; color: var(--text-sub); }
+    .mk-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+    .mk-dot.win { background: var(--primary); }
+    .mk-dot.mac { background: var(--ok); }
+    .mk-win-txt { color: var(--primary); }
+    .mk-mac-txt { color: var(--ok); }
 
     .mk-list { margin: 2px 0 0; padding-left: 18px; color: var(--text-sub); font-size: 13.5px; line-height: 1.75; }
     .mk-list li + li { margin-top: 4px; }
@@ -226,9 +235,9 @@
       </div>
       <div class="mk-stat">
         <div class="k">Platform Split</div>
-        <div class="v" id="mk-split">65% / 35%</div>
-        <div class="mk-split-bar" aria-hidden="true"><i id="mk-split-bar" style="width:65%"></i></div>
-        <div class="s" id="mk-split-sub">Windows 65% · macOS 35%</div>
+        <div class="v" id="mk-split"><span class="mk-win-txt">68%</span> <span style="opacity:.35;font-weight:400">/</span> <span class="mk-mac-txt">32%</span></div>
+        <div class="mk-split-bar" aria-hidden="true"><i class="win" id="mk-split-bar-win" style="width:68%"></i><i class="mac" id="mk-split-bar-mac" style="width:32%"></i></div>
+        <div class="s mk-split-legend" id="mk-split-sub"><span class="mk-split-item"><i class="mk-dot win"></i>Windows 68%</span><span class="mk-split-item"><i class="mk-dot mac"></i>macOS 32%</span></div>
       </div>
       <div class="mk-stat">
         <div class="k">14-Day Unique Visitors</div>
@@ -257,7 +266,7 @@
         <h3>Lock In High-Intent AI Placement Early</h3>
         <p>Muse Switcher is in rapid organic growth, reaching high-intent AI power users across macOS and Windows.</p>
         <ul class="mk-early-points">
-          <li><strong>100% Organic + Social Reach</strong>: Driven by Google Search, GitHub, and founder X (<a href="https://x.com/0xm0reyu" target="_blank" rel="noopener">@0xm0reyu</a>, 2,300+ AI-focused followers) with real active installs.</li>
+          <li><strong>100% Organic + Social Reach</strong>: Driven by Google Search, GitHub, and founder X (<a href="https://x.com/0xm0reyu" target="_blank" rel="noopener">@0xm0reyu</a>, <span data-x-followers>2,400+</span> AI-focused followers) with real active installs.</li>
           <li><strong>Low Early-Stage Entry</strong>: Start with performance-based CPS/CPA affiliates or lean early sponsorships to claim built-in <code>Muse Code</code> preset &amp; website slots.</li>
           <li><strong>Compounding Upside</strong>: Standard sponsorship rates scale with user volume — founding partners lock in priority placement early.</li>
         </ul>
@@ -329,7 +338,7 @@
           <span class="mk-pill">Co-Marketing</span>
           <h3>Workflow Demos &amp; Release Shoutouts</h3>
           <ul class="mk-list">
-            <li>Hands-on integration demos across X (<a href="https://x.com/0xm0reyu" target="_blank" rel="noopener">@0xm0reyu</a>, 2,300+ followers) &amp; video</li>
+            <li>Hands-on integration demos across X (<a href="https://x.com/0xm0reyu" target="_blank" rel="noopener">@0xm0reyu</a>, <span data-x-followers>2,400+</span> followers) &amp; video</li>
             <li>Reaches active AI Agent &amp; developer audiences</li>
             <li>Honest, clearly disclosed reviews</li>
           </ul>
@@ -341,7 +350,7 @@
         <p>Reach out via our official Telegram group or open a discussion on GitHub.</p>
         <div class="mk-btn-row">
           <a class="btn primary" href="https://t.me/+-8ryRmNiBM9hODNh" target="_blank" rel="noopener">Contact via Telegram</a>
-          <a class="btn" href="https://x.com/0xm0reyu" target="_blank" rel="noopener">X (@0xm0reyu · 2,300+)</a>
+          <a class="btn" href="https://x.com/0xm0reyu" target="_blank" rel="noopener">X (@0xm0reyu · <span data-x-followers>2,400+</span>)</a>
           <a class="btn" href="https://github.com/lucaisgrowing/muse-switcher" target="_blank" rel="noopener">View GitHub Repository</a>
         </div>
       </div>
@@ -388,16 +397,18 @@
             document.getElementById("mk-downloads").textContent = tot.toLocaleString() + "+";
             const wp = Math.round((win / tot) * 100);
             const mp = 100 - wp;
-            document.getElementById("mk-split").textContent = `${wp}% / ${mp}%`;
-            document.getElementById("mk-split-sub").textContent = `Windows ${wp}% · macOS ${mp}%`;
-            const bar = document.getElementById("mk-split-bar");
-            if (bar) bar.style.width = `${wp}%`;
+            document.getElementById("mk-split").innerHTML = `<span class="mk-win-txt">${wp}%</span> <span style="opacity:.35;font-weight:400">/</span> <span class="mk-mac-txt">${mp}%</span>`;
+            document.getElementById("mk-split-sub").innerHTML = `<span class="mk-split-item"><i class="mk-dot win"></i>Windows ${wp}%</span><span class="mk-split-item"><i class="mk-dot mac"></i>macOS ${mp}%</span>`;
+            const bw = document.getElementById("mk-split-bar-win");
+            const bm = document.getElementById("mk-split-bar-mac");
+            if (bw) bw.style.width = `${wp}%`;
+            if (bm) bm.style.width = `${mp}%`;
           }
         }
       } catch (_) {}
     })();
   </script>
   <!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "7cae2c7281cc42acb8471baa6d31c8e0"}'></script><!-- End Cloudflare Web Analytics -->
-  <script src="motion.js?v=20261218b" defer></script>
+  <script src="motion.js?v=20261218d" defer></script>
 </body>
 </html>

@@ -153,4 +153,38 @@
   });
 
   updateScroll();
+
+  // 6. Live X (@0xm0reyu) follower count with 10-min session cache & graceful fallback
+  const xNodes = document.querySelectorAll("[data-x-followers]");
+  if (xNodes.length) {
+    const applyFollowers = (count) => {
+      if (typeof count !== "number" || !Number.isFinite(count) || count < 100) return;
+      const text = count.toLocaleString();
+      xNodes.forEach((el) => { el.textContent = text; });
+    };
+    let cached = null;
+    try {
+      const raw = sessionStorage.getItem("ms_x_followers_v1");
+      if (raw) {
+        const obj = JSON.parse(raw);
+        if (obj && typeof obj.count === "number" && Date.now() - obj.ts < 600000) {
+          cached = obj.count;
+        }
+      }
+    } catch (_) {}
+    if (cached !== null) {
+      applyFollowers(cached);
+    } else {
+      fetch("https://api.fxtwitter.com/0xm0reyu/status/2131949385176990110")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          const n = d && d.tweet && d.tweet.author && d.tweet.author.followers;
+          if (typeof n === "number" && n > 100) {
+            applyFollowers(n);
+            try { sessionStorage.setItem("ms_x_followers_v1", JSON.stringify({ count: n, ts: Date.now() })); } catch (_) {}
+          }
+        })
+        .catch(() => {});
+    }
+  }
 })();
