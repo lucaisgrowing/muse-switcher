@@ -11,7 +11,7 @@ import java.net.URI
 
 /**
  * Origin-checked JS bridge bound as `window.MuseAndroid` inside each account's WebView.
- * Rejects any callback whose WebView URL is not on `https://*.muse.ai`.
+ * Rejects any callback whose WebView URL is not an HTTPS muse.ai origin.
  */
 class MuseJsBridge(
     private val accountId: String,
