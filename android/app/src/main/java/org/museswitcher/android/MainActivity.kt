@@ -165,6 +165,7 @@ class MainActivity : ComponentActivity() {
                     activeAccountId = appState.activeAccountId,
                     pageProgress = pageProgress,
                     multiProfileSupported = webViewPool.isMultiProfileSupported,
+                    systemWebViewVersion = webViewPool.systemWebViewVersion,
                     webViewContainer = webViewPool.containerView(),
                     onOpenDrawer = { scope.launch { drawerState.open() } },
                     onSelectAccount = { acc ->
@@ -202,6 +203,7 @@ class MainActivity : ComponentActivity() {
                 if (showAccountEditor) {
                     AccountEditorDialog(
                         editing = editingAccount,
+                        defaultAlias = "Muse 账号 ${appState.accounts.size + 1}",
                         onDismiss = { showAccountEditor = false },
                         onSave = { alias, note, tz, cookieText ->
                             saveAccount(editingAccount, alias, note, tz, cookieText)

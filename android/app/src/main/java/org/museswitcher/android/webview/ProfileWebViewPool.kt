@@ -54,6 +54,12 @@ class ProfileWebViewPool(
     val isMultiProfileSupported: Boolean =
         WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
 
+    val systemWebViewVersion: String =
+        WebViewCompat.getCurrentWebViewPackage(context)?.versionName ?: "未知"
+
+    // Fallback cookie vault when system WebView < 119 lacks native MULTI_PROFILE
+    private val fallbackCookiesByAccount = HashMap<String, List<CookieSpec>>()
+
     private val hostContainer = FrameLayout(context).apply {
         layoutParams = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -85,6 +91,24 @@ class ProfileWebViewPool(
     }
 
     fun showAccount(account: AccountRecord) {
+        val prevId = activeAccountId
+        if (!isMultiProfileSupported && prevId != null && prevId != account.id) {
+            // Snapshot previous account's cookies and swap global CookieManager for legacy WebViews (< 119)
+            val prevStub = AccountRecord(id = prevId, alias = "")
+            fallbackCookiesByAccount[prevId] = exportCookiesFromProfile(prevStub)
+            val cm = CookieManager.getInstance()
+            cm.removeAllCookies(null)
+            cm.flush()
+            val saved = fallbackCookiesByAccount[account.id].orEmpty()
+            for (c in saved) {
+                val (url, header) = CookieParser.toSetCookiePair(c) ?: continue
+                cm.setCookie(url, header)
+            }
+            cm.flush()
+            destroyWebView(prevId)
+            destroyWebView(account.id)
+        }
+
         activeAccountId = account.id
         val target = warmViews[account.id] ?: createWebViewForAccount(account).also { wv ->
             warmViews[account.id] = wv
@@ -133,6 +157,12 @@ class ProfileWebViewPool(
     fun activeWebView(): WebView? = activeAccountId?.let { warmViews[it] }
 
     fun importCookiesToProfile(account: AccountRecord, cookies: List<CookieSpec>): Int {
+        if (!isMultiProfileSupported) {
+            fallbackCookiesByAccount[account.id] = cookies
+            if (activeAccountId != account.id) {
+                return cookies.count { CookieParser.toSetCookiePair(it) != null }
+            }
+        }
         val cm = cookieManagerFor(account)
         cm.setAcceptCookie(true)
         var written = 0
@@ -147,6 +177,9 @@ class ProfileWebViewPool(
     }
 
     fun exportCookiesFromProfile(account: AccountRecord): List<CookieSpec> {
+        if (!isMultiProfileSupported && activeAccountId != account.id) {
+            return fallbackCookiesByAccount[account.id].orEmpty()
+        }
         val cm = cookieManagerFor(account)
         val dedup = LinkedHashMap<String, CookieSpec>()
         for (url in CookieParser.EXPORT_URLS) {

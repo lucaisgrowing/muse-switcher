@@ -62,6 +62,7 @@ private val COMMON_TIMEZONES = listOf(
 @Composable
 fun AccountEditorDialog(
     editing: AccountRecord?,
+    defaultAlias: String,
     onDismiss: () -> Unit,
     onSave: (alias: String, note: String, timezone: String?, cookieText: String) -> Unit,
 ) {
@@ -142,7 +143,7 @@ fun AccountEditorDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val cleanAlias = alias.trim().ifEmpty { "Muse 账号" }
+                    val cleanAlias = alias.trim().ifEmpty { defaultAlias }
                     onSave(cleanAlias, note.trim(), timezone.trim().ifEmpty { null }, cookieText.trim())
                 }
             ) {

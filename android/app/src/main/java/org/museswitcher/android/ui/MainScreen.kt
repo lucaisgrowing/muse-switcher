@@ -71,6 +71,7 @@ fun MainScreen(
     activeAccountId: String?,
     pageProgress: Int,
     multiProfileSupported: Boolean,
+    systemWebViewVersion: String,
     webViewContainer: FrameLayout,
     onOpenDrawer: () -> Unit,
     onSelectAccount: (AccountRecord) -> Unit,
@@ -254,7 +255,7 @@ fun MainScreen(
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(
-                                    text = "当前系统 WebView 版本偏旧，暂不支持原生多 Profile 隔离；请升级「Android System WebView」至最新版本。",
+                                    text = "系统 WebView 版本偏旧（$systemWebViewVersion），已启用 Cookie 快照隔离模式；建议升级「Android System WebView」至 119+ 以获得完整网页排版与原生多容器秒切。",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = AtelierWarn,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
