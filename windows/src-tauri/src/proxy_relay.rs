@@ -76,7 +76,8 @@ pub fn parse_authenticated_upstream(raw: &str) -> Option<UpstreamProxy> {
     }
     let (h, p) = v.rsplit_once(':')?;
     let p: u16 = p.parse().ok()?;
-    if h.is_empty() {
+    let h = h.trim().trim_start_matches('[').trim_end_matches(']');
+    if h.is_empty() || p == 0 {
       return None;
     }
     Some((h.to_string(), p))
@@ -271,7 +272,7 @@ async fn dial_upstream(up: &UpstreamProxy, target: &Target) -> io::Result<TcpStr
       s.write_all(&req).await?;
       let mut head = [0u8; 4];
       read_exact_timeout(&mut s, &mut head).await?;
-      if head[1] != 0x00 {
+      if head[0] != 0x05 || head[1] != 0x00 {
         return Err(io::Error::new(io::ErrorKind::ConnectionRefused, "front socks: connect to upstream rejected"));
       }
       match head[3] {
@@ -412,6 +413,16 @@ mod tests {
     )
     .unwrap();
     assert_eq!(up.front, Some(("127.0.0.1".to_string(), 10808)));
+    let ipv6 = parse_authenticated_upstream(
+      "socks5://user:pass@proxy.example.com:8001?front=[::1]:10808",
+    )
+    .unwrap();
+    assert_eq!(ipv6.front, Some(("::1".to_string(), 10808)));
+    let zero_port = parse_authenticated_upstream(
+      "socks5://user:pass@proxy.example.com:8001?front=127.0.0.1:0",
+    )
+    .unwrap();
+    assert_eq!(zero_port.front, None);
     let direct = parse_authenticated_upstream("socks5://user:pass@proxy.example.com:8001").unwrap();
     assert_eq!(direct.front, None);
   }
