@@ -105,11 +105,12 @@ export function redactSensitiveText(raw: string): string {
     /\b([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b/g,
     "$1***@$2"
   );
-  // Redact common API keys (sk-..., sk-proj-..., sk-or-v1-..., AIza..., ghp_..., xoxb-...)
+  // Redact common API keys (sk-..., AIza..., ghp_..., github_pat_..., xoxb-..., AWS AKIA...)
   out = out.replace(
-    /\b(sk-(?:proj-|or-v1-|ant-)?|AIza|ghp_|gho_|xox[baprs]-)[A-Za-z0-9_-]{12,}\b/g,
+    /\b(sk-(?:proj-|or-v1-|ant-)?|AIza|ghp_|gho_|github_pat_|xox[baprs]-)[A-Za-z0-9_-]{12,}\b/g,
     "$1••••••••"
   );
+  out = out.replace(/\b(AKIA|ASIA)[0-9A-Z]{16}\b/g, "$1••••••••••••••••");
   // Redact explicit Bearer tokens
   out = out.replace(/(Bearer\s+)[A-Za-z0-9._-]{16,}/gi, "$1••••••••");
   return out;

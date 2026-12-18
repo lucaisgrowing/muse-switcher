@@ -285,6 +285,10 @@ function decodeUtf8Base64(b64: string): string {
 async function compressImageFileToAttachment(file: File): Promise<GroupChatAttachment | null> {
   const allowed = ["image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"];
   const rawType = (file.type || "").toLowerCase();
+  if (rawType && !allowed.includes(rawType)) {
+    showToast(bi("仅支持 PNG / JPG / WebP / GIF 格式图片", "Only PNG / JPG / WebP / GIF images are supported"), true);
+    return null;
+  }
   const mime = allowed.includes(rawType) ? rawType : "image/png";
   const rawDataUrl = await new Promise<string>((resolve) => {
     const reader = new FileReader();
@@ -292,7 +296,10 @@ async function compressImageFileToAttachment(file: File): Promise<GroupChatAttac
     reader.onerror = () => resolve("");
     reader.readAsDataURL(file);
   });
-  if (!rawDataUrl.startsWith("data:image/")) return null;
+  if (!/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(rawDataUrl)) {
+    showToast(bi("仅支持 PNG / JPG / WebP / GIF 格式图片", "Only PNG / JPG / WebP / GIF images are supported"), true);
+    return null;
+  }
 
   // Compress large non-GIF images so store JSON and multimodal API payloads stay fast
   let finalDataUrl = rawDataUrl;
@@ -1824,17 +1831,21 @@ function renderGroupStage(): string {
               })
               .join("")}
             <div class="spacer"></div>
-            <div class="rounds-picker" title="${bi("托管多轮自动讨论：专家将看到上一轮彼此观点并收敛结论", "Auto multi-round discussion: members critique prior replies and converge")}">
-              <span class="rounds-label">${bi("托管轮数", "Rounds")}</span>
-              <div class="seg-group">
-                ${[1, 2, 3, 4, 5]
-                  .map(
-                    (n) =>
-                      `<button class="seg-btn ${activeRounds === n ? "active" : ""}" data-set-rounds="${n}">${n === 1 ? bi("单轮", "1x") : `${n}${bi("轮", "x")}`}</button>`
-                  )
-                  .join("")}
-              </div>
-            </div>
+            ${
+              g.workflowMode !== "a2a_relay"
+                ? `<div class="rounds-picker" title="${bi("托管多轮自动讨论：专家将看到上一轮彼此观点并收敛结论", "Auto multi-round discussion: members critique prior replies and converge")}">
+                     <span class="rounds-label">${bi("托管轮数", "Rounds")}</span>
+                     <div class="seg-group">
+                       ${[1, 2, 3, 4, 5]
+                         .map(
+                           (n) =>
+                             `<button class="seg-btn ${activeRounds === n ? "active" : ""}" data-set-rounds="${n}">${n === 1 ? bi("单轮", "1x") : `${n}${bi("轮", "x")}`}</button>`
+                         )
+                         .join("")}
+                     </div>
+                   </div>`
+                : ""
+            }
           </div>
           ${
             activeQuote
@@ -5002,7 +5013,15 @@ function bindEvents(): void {
   document.querySelectorAll<HTMLElement>("[data-delete-group]").forEach((el) => {
     el.onclick = () => {
       if (!confirm("确定删除该群聊？")) return;
-      void runAction(() => api.deleteGroupChat(el.dataset.deleteGroup!));
+      const gid = el.dataset.deleteGroup!;
+      groupDraftByGroup.delete(gid);
+      groupDraftVersionByGroup.delete(gid);
+      groupAttachmentsByGroup.delete(gid);
+      groupQuoteByGroup.delete(gid);
+      groupRoundsByGroup.delete(gid);
+      selectedGroupTargets = [];
+      selectedAutoChannels = [];
+      void runAction(() => api.deleteGroupChat(gid));
     };
   });
 
@@ -5113,6 +5132,7 @@ function bindEvents(): void {
     const g = getActiveGroup();
     if (!g) return;
     const keep = confirm("开启新话题：点击「确定」保留共享上下文，点击「取消」同时清空共享上下文。");
+    groupQuoteByGroup.delete(g.id);
     void runAction(() => api.startGroupNewTopic(g.id, keep));
   });
 
@@ -5980,6 +6000,8 @@ function bindEvents(): void {
         const tpl = GROUP_SCENARIO_TEMPLATES.find((t) => t.id === el.dataset.modalTpl);
         if (!tpl) return;
         const isEn = resolveLang(languagePref) === "en-US";
+        const curNameInput = (document.getElementById("m-grp-name") as HTMLInputElement | null)?.value;
+        if (typeof curNameInput === "string") m.name = curNameInput;
         m.members = syncCheckedMembers();
         if (m.templateId === tpl.id) {
           m.templateId = null;
@@ -6004,6 +6026,8 @@ function bindEvents(): void {
         if (m.editingId) {
           await api.updateGroupChat(m.editingId, name, members);
         } else {
+          selectedGroupTargets = [];
+          selectedAutoChannels = [];
           const nextSnap = await api.createGroupChat(name, members);
           if (tpl) {
             const newId =

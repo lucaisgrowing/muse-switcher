@@ -1389,16 +1389,18 @@ pub fn build_group_send_js(
           try {
             const dt = new DataTransfer();
             for (let ai = 0; ai < attachments.length && ai < 4; ai++) {
-              const att = attachments[ai];
-              if (!att || typeof att.dataUrl !== 'string' || !att.dataUrl.startsWith('data:image/')) continue;
-              const comma = att.dataUrl.indexOf(',');
-              if (comma < 0) continue;
-              const bstr = atob(att.dataUrl.slice(comma + 1));
-              const u8 = new Uint8Array(bstr.length);
-              for (let bi = 0; bi < bstr.length; bi++) u8[bi] = bstr.charCodeAt(bi);
-              const mime = att.mimeType || 'image/png';
-              const fname = att.name || ('image-' + (ai + 1) + '.png');
-              dt.items.add(new File([u8], fname, { type: mime }));
+              try {
+                const att = attachments[ai];
+                if (!att || typeof att.dataUrl !== 'string' || !/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(att.dataUrl)) continue;
+                const comma = att.dataUrl.indexOf(',');
+                if (comma < 0) continue;
+                const bstr = atob(att.dataUrl.slice(comma + 1));
+                const u8 = new Uint8Array(bstr.length);
+                for (let bi = 0; bi < bstr.length; bi++) u8[bi] = bstr.charCodeAt(bi);
+                const mime = att.mimeType || 'image/png';
+                const fname = att.name || ('image-' + (ai + 1) + '.png');
+                dt.items.add(new File([u8], fname, { type: mime }));
+              } catch (_) {}
             }
             if (dt.files && dt.files.length > 0) {
               attachedImagesCount = dt.files.length;

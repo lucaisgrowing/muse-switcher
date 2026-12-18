@@ -338,7 +338,7 @@ func executeLocalCliTurn(
           lock.unlock()
         }
 
-        if !box.attach(proc) {
+        if box.isCancelled {
           outPipe.fileHandleForReading.readabilityHandler = nil
           errPipe.fileHandleForReading.readabilityHandler = nil
           cont.resume(throwing: CancellationError())
@@ -351,6 +351,14 @@ func executeLocalCliTurn(
           outPipe.fileHandleForReading.readabilityHandler = nil
           errPipe.fileHandleForReading.readabilityHandler = nil
           cont.resume(throwing: AppError("启动本地 CLI「\(agent.command)」失败：\(error.localizedDescription)"))
+          return
+        }
+
+        if !box.attach(proc) {
+          if proc.isRunning { proc.terminate() }
+          outPipe.fileHandleForReading.readabilityHandler = nil
+          errPipe.fileHandleForReading.readabilityHandler = nil
+          cont.resume(throwing: CancellationError())
           return
         }
 

@@ -188,7 +188,7 @@ pub struct GroupChatMessage {
   #[serde(default, deserialize_with = "deserialize_null_default")]
   pub hop_depth: i32,
   pub auto_routed_channel: Option<String>,
-  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  #[serde(default, deserialize_with = "deserialize_null_default", skip_serializing_if = "Vec::is_empty")]
   pub attachments: Vec<GroupChatAttachment>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub quote: Option<GroupQuoteRef>,

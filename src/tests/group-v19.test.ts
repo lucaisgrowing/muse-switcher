@@ -88,13 +88,17 @@ test("4 scenario templates assign roles cleanly to arbitrary member counts", () 
 
 test("redactSensitiveText masks emails, API keys, and Bearer tokens", () => {
   const input =
-    "联系 alice.smith@gmail.com，使用 sk-proj-1234567890abcdef1234 与 AIzaSyA1234567890abcdef 和 Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9";
+    "联系 alice.smith@gmail.com，使用 sk-proj-1234567890abcdef1234、github_pat_11ABCDEF1234567890、AKIAIOSFODNN7EXAMPLE 与 Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9";
   const redacted = redactSensitiveText(input);
   assert.ok(!redacted.includes("alice.smith@gmail.com"));
   assert.ok(redacted.includes("a***@gmail.com"));
   assert.ok(!redacted.includes("1234567890abcdef"));
+  assert.ok(!redacted.includes("11ABCDEF1234567890"));
+  assert.ok(!redacted.includes("AKIAIOSFODNN7EXAMPLE"));
   assert.ok(!redacted.includes("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"));
   assert.ok(redacted.includes("sk-proj-••••••••"));
+  assert.ok(redacted.includes("github_pat_••••••••"));
+  assert.ok(redacted.includes("AKIA••••••••••••••••"));
   assert.ok(redacted.includes("Bearer ••••••••"));
 });
 
@@ -124,25 +128,32 @@ test("renderMermaidToSvg renders flowchart, sequence, state, pie safely with zer
   const pie = renderMermaidToSvg(`pie title Share\n  "Windows" : 68\n  "macOS" : 32`, false);
   assert.equal(pie.ok, true);
   assert.equal(pie.kind, "pie");
+
+  // Two flowchart renders must use distinct marker IDs so hiding one SVG never breaks arrows in the other
+  const flow2 = renderMermaidToSvg(`flowchart LR\n  X --> Y`, false);
+  const id1 = flow.svg.match(/marker id="(m-arrow-\d+)"/)?.[1];
+  const id2 = flow2.svg.match(/marker id="(m-arrow-\d+)"/)?.[1];
+  assert.ok(id1 && id2 && id1 !== id2);
 });
 
-test("renderGroupRichMarkdown escapes XSS, blocks javascript: links, and embeds Mermaid SVG card", () => {
+test("renderGroupRichMarkdown escapes XSS, blocks javascript: links, protects URLs with **, and handles lone surrogates", () => {
   const md = [
     "# 结论 <img src=x onerror=alert(1)>",
-    "访问 [恶意](javascript:alert(1)) 与 [官网](https://museswitcher.org)",
+    "访问 [恶意](javascript:alert(1)) 与 [官网](https://museswitcher.org/a**b**c) 和 **加粗**",
     "```mermaid",
     "flowchart TD",
     "  A[需求] --> B[上线]",
     "```",
     "```ts",
-    "const x = '<script>boom()</script>';",
+    "const x = '<script>boom()</script>\uD800';",
     "```",
   ].join("\n");
   const html = renderGroupRichMarkdown(md, false);
   assert.ok(!html.includes("<img"));
   assert.ok(html.includes("&lt;img src=x onerror=alert(1)&gt;"));
   assert.ok(!html.includes('href="javascript:'));
-  assert.ok(html.includes('data-open-ext-url="https://museswitcher.org"'));
+  assert.ok(html.includes('data-open-ext-url="https://museswitcher.org/a**b**c"'));
+  assert.ok(html.includes("<strong>加粗</strong>"));
   assert.ok(html.includes("gm-mermaid-card"));
   assert.ok(!html.includes("<script>boom()"));
   assert.ok(html.includes("&lt;script&gt;boom()"));

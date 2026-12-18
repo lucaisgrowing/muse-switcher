@@ -15,26 +15,44 @@ function safeHref(raw: string): string | null {
   return null;
 }
 
+function safeUtf8Base64(text: string): string {
+  try {
+    if (typeof TextEncoder === "function" && typeof btoa === "function") {
+      const bytes = new TextEncoder().encode(text);
+      let bin = "";
+      for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin);
+    }
+    if (typeof btoa === "function") return btoa(unescape(encodeURIComponent(text)));
+  } catch {
+    // Fall back safely on malformed surrogate pairs
+  }
+  return "";
+}
+
 function renderInlineMarkdown(raw: string): string {
   // Escape HTML first so zero raw markup can ever slip through
   let out = escHtml(raw);
-  // Inline code: protect content from subsequent bold/link replacements
-  const codeSlots: string[] = [];
-  out = out.replace(/`([^`\n]+)`/g, (_m, code) => {
-    const idx = codeSlots.length;
-    codeSlots.push(`<code class="gm-inline-code">${code}</code>`);
-    return `\u0000CODE${idx}\u0000`;
-  });
+  // Protect inline code and rendered links in placeholder slots before bold parsing
+  const protectedSlots: string[] = [];
+  const stash = (html: string): string => {
+    const idx = protectedSlots.length;
+    protectedSlots.push(html);
+    return `\u0000SLOT${idx}\u0000`;
+  };
+  out = out.replace(/`([^`\n]+)`/g, (_m, code) => stash(`<code class="gm-inline-code">${code}</code>`));
   // Markdown links [label](https://...)
   out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_m, label, url) => {
     const safe = safeHref(url.replace(/&amp;/g, "&"));
     if (!safe) return `${label} (${url})`;
-    return `<a class="gm-link" href="${escHtml(safe)}" data-open-ext-url="${escHtml(safe)}">${label}</a>`;
+    return stash(
+      `<a class="gm-link" href="${escHtml(safe)}" data-open-ext-url="${escHtml(safe)}">${label}</a>`
+    );
   });
   // Bold **text**
   out = out.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
-  // Restore code slots
-  out = out.replace(/\u0000CODE(\d+)\u0000/g, (_m, i) => codeSlots[Number(i)] || "");
+  // Restore protected slots
+  out = out.replace(/\u0000SLOT(\d+)\u0000/g, (_m, i) => protectedSlots[Number(i)] || "");
   return out;
 }
 
@@ -108,7 +126,7 @@ export function renderGroupRichMarkdown(raw: string, dark = false): string {
     if (lang === "mermaid") {
       mermaidCounter += 1;
       const res = renderMermaidToSvg(code, dark);
-      const b64Src = typeof btoa === "function" ? btoa(unescape(encodeURIComponent(code))) : "";
+      const b64Src = safeUtf8Base64(code);
       if (res.ok) {
         segments.push(`
           <div class="gm-mermaid-card" data-mermaid-id="m-${mermaidCounter}">
@@ -135,7 +153,7 @@ export function renderGroupRichMarkdown(raw: string, dark = false): string {
         `);
       }
     } else {
-      const b64Code = typeof btoa === "function" ? btoa(unescape(encodeURIComponent(code))) : "";
+      const b64Code = safeUtf8Base64(code);
       segments.push(`
         <div class="gm-code-wrap">
           <div class="gm-code-head">

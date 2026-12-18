@@ -32,6 +32,11 @@ function workflowModeLabel(mode: string): string {
   return "并行讨论";
 }
 
+function ellipsizeLine(s: string): string {
+  const chars = Array.from(s);
+  return (chars.length > 1 ? chars.slice(0, -1).join("") : s) + "…";
+}
+
 function wrapCanvasText(
   ctx: CanvasRenderingContext2D,
   text: string,
@@ -52,7 +57,7 @@ function wrapCanvasText(
         out.push(cur);
         cur = ch;
         if (out.length >= maxLines) {
-          out[out.length - 1] = out[out.length - 1].slice(0, -1) + "…";
+          out[out.length - 1] = ellipsizeLine(out[out.length - 1]);
           return out;
         }
       } else {
@@ -61,7 +66,7 @@ function wrapCanvasText(
     }
     if (cur) out.push(cur);
     if (out.length >= maxLines) {
-      out[out.length - 1] = out[out.length - 1].slice(0, -1) + "…";
+      out[out.length - 1] = ellipsizeLine(out[out.length - 1]);
       return out;
     }
   }
@@ -142,7 +147,8 @@ export async function renderGroupShareCardPng(opts: ShareCardOptions): Promise<s
   const measureCanvas = document.createElement("canvas");
   measureCanvas.width = W;
   measureCanvas.height = 100;
-  const mctx = measureCanvas.getContext("2d")!;
+  const mctx = measureCanvas.getContext("2d");
+  if (!mctx) throw new Error("当前环境无法初始化画布渲染上下文");
   const bodyFont = '400 14.5px -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif';
   const boldFont = '700 14px -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif';
   const smallFont = '500 12px -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif';
@@ -195,13 +201,15 @@ export async function renderGroupShareCardPng(opts: ShareCardOptions): Promise<s
   const FOOTER_H = 56;
   const GAP = 14;
   const contentH = items.reduce((acc, it) => acc + it.cardH + GAP, 0);
-  const totalH = Math.min(12000, PAD + HEADER_H + contentH + FOOTER_H + PAD);
+  const totalH = Math.min(10000, PAD + HEADER_H + contentH + FOOTER_H + PAD);
+  const effDpr = totalH > 5800 ? 1 : DPR;
 
   const canvas = document.createElement("canvas");
-  canvas.width = W * DPR;
-  canvas.height = totalH * DPR;
-  const ctx = canvas.getContext("2d")!;
-  ctx.scale(DPR, DPR);
+  canvas.width = W * effDpr;
+  canvas.height = totalH * effDpr;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("长图画布超出内存上限，请切换为「仅最后一轮」后重试");
+  ctx.scale(effDpr, effDpr);
 
   // Background
   ctx.fillStyle = pal.bg;
@@ -333,5 +341,9 @@ export async function renderGroupShareCardPng(opts: ShareCardOptions): Promise<s
   ctx.fillStyle = pal.accent;
   ctx.fillText(rightMark, PAD + CARD_W - rw - 6, footY);
 
-  return canvas.toDataURL("image/png");
+  const dataUrl = canvas.toDataURL("image/png");
+  if (!dataUrl.startsWith("data:image/png;base64,") || dataUrl.length <= 64) {
+    throw new Error("长图导出失败（内容过长），请切换为「仅最后一轮」后重试");
+  }
+  return dataUrl;
 }

@@ -136,7 +136,9 @@ function parseNodeToken(token: string): FlowNode | null {
   return null;
 }
 
-function renderFlowchart(lines: string[], header: string, pal: ThemePalette): MermaidRenderResult {
+let mermaidMarkerSeq = 0;
+
+function renderFlowchart(lines: string[], header: string, pal: ThemePalette, markerId: string): MermaidRenderResult {
   const dirMatch = header.match(/^(?:flowchart|graph)\s+(TD|TB|BT|LR|RL)\b/i);
   const dir = (dirMatch ? dirMatch[1].toUpperCase() : "TD") as "TD" | "TB" | "BT" | "LR" | "RL";
   const horizontal = dir === "LR" || dir === "RL";
@@ -330,7 +332,7 @@ function renderFlowchart(lines: string[], header: string, pal: ThemePalette): Me
     const dashAttr = e.dashed ? ` stroke-dasharray="5,4"` : "";
     const sw = e.thick ? "2.4" : "1.6";
     edgeSvgs.push(
-      `<path d="${pathD}" fill="none" stroke="${pal.edge}" stroke-width="${sw}"${dashAttr} marker-end="url(#m-arrow)" />`
+      `<path d="${pathD}" fill="none" stroke="${pal.edge}" stroke-width="${sw}"${dashAttr} marker-end="url(#${markerId})" />`
     );
     if (e.label) {
       const lw = measureTextWidth(e.label, 11) + 12;
@@ -374,7 +376,7 @@ function renderFlowchart(lines: string[], header: string, pal: ThemePalette): Me
 
   const svg =
     `<svg xmlns="http://www.w3.org/2000/svg" width="${totalW}" height="${totalH}" viewBox="0 0 ${totalW} ${totalH}" role="img" aria-label="Mermaid Flowchart">` +
-    `<defs><marker id="m-arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="${pal.edge}" /></marker></defs>` +
+    `<defs><marker id="${markerId}" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="${pal.edge}" /></marker></defs>` +
     `<rect width="${totalW}" height="${totalH}" rx="10" fill="${pal.bg}" />` +
     edgeSvgs.join("") +
     nodeSvgs.join("") +
@@ -382,7 +384,7 @@ function renderFlowchart(lines: string[], header: string, pal: ThemePalette): Me
   return { ok: true, svg, kind: "flowchart" };
 }
 
-function renderSequence(lines: string[], pal: ThemePalette): MermaidRenderResult {
+function renderSequence(lines: string[], pal: ThemePalette, markerId: string): MermaidRenderResult {
   const participants: Array<{ id: string; label: string }> = [];
   const addParticipant = (id: string, label?: string) => {
     const cleanId = id.trim();
@@ -450,13 +452,13 @@ function renderSequence(lines: string[], pal: ThemePalette): MermaidRenderResult
     const dash = m.dashed ? ` stroke-dasharray="5,4"` : "";
     if (x1 === x2) {
       msgsSvg.push(
-        `<path d="M ${x1} ${y - 6} C ${x1 + 42} ${y - 6}, ${x1 + 42} ${y + 12}, ${x1 + 2} ${y + 12}" fill="none" stroke="${pal.edge}" stroke-width="1.5"${dash} marker-end="url(#m-arrow)" />` +
+        `<path d="M ${x1} ${y - 6} C ${x1 + 42} ${y - 6}, ${x1 + 42} ${y + 12}, ${x1 + 2} ${y + 12}" fill="none" stroke="${pal.edge}" stroke-width="1.5"${dash} marker-end="url(#${markerId})" />` +
           `<text x="${x1 + 46}" y="${y + 4}" font-size="11.5" fill="${pal.nodeText}" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif">${xmlEsc(m.text.slice(0, 32))}</text>`
       );
     } else {
       const mx = (x1 + x2) / 2;
       msgsSvg.push(
-        `<line x1="${x1}" y1="${y}" x2="${x2}" y2="${y}" stroke="${pal.edge}" stroke-width="1.6"${dash} marker-end="url(#m-arrow)" />` +
+        `<line x1="${x1}" y1="${y}" x2="${x2}" y2="${y}" stroke="${pal.edge}" stroke-width="1.6"${dash} marker-end="url(#${markerId})" />` +
           `<text x="${mx}" y="${y - 7}" text-anchor="middle" font-size="11.5" fill="${pal.nodeText}" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif">${xmlEsc(m.text.slice(0, 36))}</text>`
       );
     }
@@ -464,7 +466,7 @@ function renderSequence(lines: string[], pal: ThemePalette): MermaidRenderResult
 
   const svg =
     `<svg xmlns="http://www.w3.org/2000/svg" width="${totalW}" height="${totalH}" viewBox="0 0 ${totalW} ${totalH}" role="img" aria-label="Mermaid Sequence Diagram">` +
-    `<defs><marker id="m-arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="${pal.edge}" /></marker></defs>` +
+    `<defs><marker id="${markerId}" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="${pal.edge}" /></marker></defs>` +
     `<rect width="${totalW}" height="${totalH}" rx="10" fill="${pal.bg}" />` +
     partsSvg.join("") +
     msgsSvg.join("") +
@@ -550,12 +552,13 @@ export function renderMermaidToSvg(source: string, dark = false): MermaidRenderR
   const header = allLines[0];
   const body = allLines.slice(1);
   const pal = getPalette(dark);
+  const markerId = `m-arrow-${++mermaidMarkerSeq}`;
 
   if (/^(?:flowchart|graph)\b/i.test(header)) {
-    return renderFlowchart(body, header, pal);
+    return renderFlowchart(body, header, pal, markerId);
   }
   if (/^sequenceDiagram\b/i.test(header)) {
-    return renderSequence(body, pal);
+    return renderSequence(body, pal, markerId);
   }
   if (/^stateDiagram(?:-v2)?\b/i.test(header)) {
     // Convert state transitions `A --> B : label` to flowchart lines
@@ -564,7 +567,7 @@ export function renderMermaidToSvg(source: string, dark = false): MermaidRenderR
         .replace(/\[\*\]/g, "StartEnd((●))")
         .replace(/^(.+?)\s*-->\s*([^:]+?)\s*:\s*(.+)$/, "$1 -->|$3| $2")
     );
-    const res = renderFlowchart(normalized, "flowchart TD", pal);
+    const res = renderFlowchart(normalized, "flowchart TD", pal, markerId);
     return { ...res, kind: "stateDiagram" };
   }
   if (/^pie\b/i.test(header)) {

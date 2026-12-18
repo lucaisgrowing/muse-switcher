@@ -3621,7 +3621,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     if let g = store.groupChats.first(where: { $0.id == groupId }) {
       let museIds = Set(
         g.messages
-          .filter { $0.role == "assistant" && ($0.status == "queued" || $0.status == "sending" || $0.status == "streaming") }
+          .filter { $0.role == "assistant" && ($0.status == "sending" || $0.status == "streaming") }
           .compactMap { $0.sender?.kind == "muse" ? $0.sender?.id : nil }
       )
       for accId in museIds {
@@ -3657,12 +3657,20 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       throw AppError("仅支持保存 PNG 图片")
     }
     let b64 = String(trimmed[trimmed.index(after: comma)...])
-    guard b64.count <= 34_000_000, let pngData = Data(base64Encoded: b64), !pngData.isEmpty else {
-      throw AppError("图片数据无效或超出大小限制")
+    let pngMagic: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+    guard b64.count <= 34_000_000,
+          let pngData = Data(base64Encoded: b64),
+          pngData.count >= 8,
+          pngData.starts(with: pngMagic) else {
+      throw AppError("图片数据无效、非 PNG 格式或超出大小限制")
     }
-    let cleanBase = suggestedName
-      .replacingOccurrences(of: #"[^a-zA-Z0-9_\-\u4e00-\u9fa5\.]+"#, with: "-", options: .regularExpression)
-      .trimmingCharacters(in: CharacterSet(charactersIn: ".-"))
+    let cleanBase = String(
+      suggestedName
+        .replacingOccurrences(of: #"[^a-zA-Z0-9_\-\u4e00-\u9fa5\.]+"#, with: "-", options: .regularExpression)
+        .replacingOccurrences(of: #"\.{2,}"#, with: ".", options: .regularExpression)
+        .trimmingCharacters(in: CharacterSet(charactersIn: ".-"))
+        .prefix(80)
+    )
     let fileName = cleanBase.isEmpty ? "muse-group-share.png" : (cleanBase.lowercased().hasSuffix(".png") ? cleanBase : "\(cleanBase).png")
     let panel = NSSavePanel()
     panel.allowedContentTypes = [.png]
@@ -3721,7 +3729,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     let g = store.groupChats[gIdx]
     let eligible = eligibleMembers(for: g)
     guard !eligible.isEmpty else { throw AppError("当前群聊没有可用的在线成员") }
-    let totalRounds = max(1, min(5, rawRounds))
+    let totalRounds = g.workflowMode == "a2a_relay" ? 1 : max(1, min(5, rawRounds))
     let cleanQuote: GroupQuoteRef? = rawQuote.flatMap { q in
       let snip = String(q.snippet.trimmingCharacters(in: .whitespacesAndNewlines).prefix(320))
       guard !snip.isEmpty else { return nil }
@@ -3894,7 +3902,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     let workerJobs = Array(jobs.dropFirst())
     let rolesMap: [String: String] = {
       guard let g = store.groupChats.first(where: { $0.id == groupId }) else { return [:] }
-      return Dictionary(uniqueKeysWithValues: g.memberRoles.map { ($0.member.keyId, $0.role.trimmingCharacters(in: .whitespacesAndNewlines)) })
+      return Dictionary(
+        g.memberRoles.map { ($0.member.keyId, $0.role.trimmingCharacters(in: .whitespacesAndNewlines)) },
+        uniquingKeysWith: { _, new in new }
+      )
     }()
     let peers = workerJobs.map { (alias: $0.member.alias, role: rolesMap[$0.member.key.keyId] ?? "") }
 
@@ -4070,9 +4081,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     let nextKeys = parsed.keys.filter { !visited.contains($0) }.prefix(2)
     for nk in nextKeys {
       guard !isGroupRunCancelled(groupId, expectedGen: expectedGen) else { return }
+      guard let curIdx = store.groupChats.firstIndex(where: { $0.id == groupId }) else { return }
       guard let nextM = eligible.first(where: { $0.key == nk }) else { continue }
       let nextMsgId = UUID().uuidString.lowercased()
-      store.groupChats[gIdx].messages.append(GroupChatMessage(
+      store.groupChats[curIdx].messages.append(GroupChatMessage(
         id: nextMsgId, role: "assistant", sender: nextM.key, senderName: nextM.alias,
         content: "", createdAtMs: nowMs(), status: "queued", targets: [], error: nil,
         stageLabel: "A2A 接力 #\(hopDepth + 1)", hopDepth: hopDepth + 1, autoRoutedChannel: nil

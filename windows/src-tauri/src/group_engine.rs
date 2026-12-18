@@ -9,7 +9,9 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
+use tokio::sync::Notify;
 
 #[derive(Debug, Clone)]
 pub struct EligibleMember {
@@ -353,6 +355,7 @@ pub async fn execute_openai_api_turn<F>(
   user_prompt: &str,
   attachments: &[GroupChatAttachment],
   cancel: &Arc<AtomicBool>,
+  cancel_notify: &Arc<Notify>,
   mut on_partial: F,
 ) -> Result<(String, crate::usage::ExternalApiUsage), String>
 where
@@ -417,10 +420,13 @@ where
     }
     r
   };
-  let mut resp = build_req(&body)
-    .send()
-    .await
-    .map_err(|e| format!("API 请求失败：{e}"))?;
+  let mut resp = tokio::select! {
+    _ = cancel_notify.notified() => return Err("__CANCELLED__".into()),
+    r = build_req(&body).send() => r.map_err(|e| format!("API 请求失败：{e}"))?,
+  };
+  if cancel.load(Ordering::SeqCst) {
+    return Err("__CANCELLED__".into());
+  }
   if resp.status().as_u16() == 400 {
     let txt = resp.text().await.unwrap_or_default();
     if txt.to_ascii_lowercase().contains("stream_options") {
@@ -429,10 +435,10 @@ where
         "messages": messages,
         "stream": true
       });
-      resp = build_req(&fallback)
-        .send()
-        .await
-        .map_err(|e| format!("API 重试失败：{e}"))?;
+      resp = tokio::select! {
+        _ = cancel_notify.notified() => return Err("__CANCELLED__".into()),
+        r = build_req(&fallback).send() => r.map_err(|e| format!("API 重试失败：{e}"))?,
+      };
     } else {
       return Err(format!(
         "API 返回 HTTP 400：{}",
@@ -456,10 +462,15 @@ where
   let mut exact_tot: u64 = 0;
   let mut saw_exact = false;
   let mut stream = resp.bytes_stream();
-  while let Some(chunk) = stream.next().await {
+  loop {
     if cancel.load(Ordering::SeqCst) {
       return Err("__CANCELLED__".into());
     }
+    let next_chunk = tokio::select! {
+      _ = cancel_notify.notified() => return Err("__CANCELLED__".into()),
+      item = stream.next() => item,
+    };
+    let Some(chunk) = next_chunk else { break; };
     let bytes = chunk.map_err(|e| e.to_string())?;
     buf.push_str(&String::from_utf8_lossy(&bytes));
     while let Some(pos) = buf.find('\n') {
@@ -531,6 +542,7 @@ pub async fn execute_local_cli_turn<F>(
   agent: &ExternalAgentRecord,
   full_prompt: &str,
   cancel: &Arc<AtomicBool>,
+  cancel_notify: &Arc<Notify>,
   mut on_partial: F,
 ) -> Result<String, String>
 where
@@ -578,31 +590,60 @@ where
     .spawn()
     .map_err(|e| format!("启动 CLI 失败：{e}"))?;
 
-  let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
-  loop {
-    if cancel.load(Ordering::SeqCst) {
+  // Drain stdout & stderr concurrently so large CLI output never deadlocks the OS pipe buffer
+  async fn drain_capped<R: tokio::io::AsyncRead + Unpin>(mut reader: R, cap: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+      match reader.read(&mut chunk).await {
+        Ok(0) | Err(_) => break,
+        Ok(n) => {
+          if out.len() < cap {
+            let take = n.min(cap - out.len());
+            out.extend_from_slice(&chunk[..take]);
+          }
+        }
+      }
+    }
+    out
+  }
+
+  let stdout_handle = child.stdout.take().map(|r| tokio::spawn(drain_capped(r, 4 * 1024 * 1024)));
+  let stderr_handle = child.stderr.take().map(|r| tokio::spawn(drain_capped(r, 64 * 1024)));
+
+  let status = tokio::select! {
+    _ = cancel_notify.notified() => {
       let _ = child.kill().await;
+      if let Some(h) = stdout_handle { h.abort(); }
+      if let Some(h) = stderr_handle { h.abort(); }
       return Err("__CANCELLED__".into());
     }
-    if tokio::time::Instant::now() >= deadline {
+    _ = tokio::time::sleep(Duration::from_secs(120)) => {
       let _ = child.kill().await;
+      if let Some(h) = stdout_handle { h.abort(); }
+      if let Some(h) = stderr_handle { h.abort(); }
       return Err("本地 CLI 执行超时".into());
     }
-    match child.try_wait() {
-      Ok(Some(_)) => break,
-      Ok(None) => tokio::time::sleep(Duration::from_millis(120)).await,
-      Err(e) => return Err(format!("等待 CLI 失败：{e}")),
-    }
+    res = child.wait() => res.map_err(|e| format!("等待 CLI 失败：{e}"))?,
+  };
+
+  if cancel.load(Ordering::SeqCst) {
+    return Err("__CANCELLED__".into());
   }
-  let output = child
-    .wait_with_output()
-    .await
-    .map_err(|e| format!("读取 CLI 输出失败：{e}"))?;
-  let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-  let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-  if !output.status.success() && stdout.is_empty() {
+
+  let out_bytes = match stdout_handle {
+    Some(h) => h.await.unwrap_or_default(),
+    None => Vec::new(),
+  };
+  let err_bytes = match stderr_handle {
+    Some(h) => h.await.unwrap_or_default(),
+    None => Vec::new(),
+  };
+  let stdout = String::from_utf8_lossy(&out_bytes).trim().to_string();
+  let stderr = String::from_utf8_lossy(&err_bytes).trim().to_string();
+  if !status.success() && stdout.is_empty() {
     return Err(if stderr.is_empty() {
-      format!("CLI 退出码 {:?}", output.status.code())
+      format!("CLI 退出码 {:?}", status.code())
     } else {
       stderr
     });
