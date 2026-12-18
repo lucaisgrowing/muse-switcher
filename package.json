@@ -5,14 +5,14 @@
   "scripts": {
     "dev:ui": "vite",
     "build:ui": "vite build",
-    "build:mobile": "vite build --config vite.mobile.config.ts && rm -rf docs/mobile && cp -R dist-mobile docs/mobile",
+    "build:mobile": "vite build --config vite.mobile.config.ts && node -e \"const fs=require('node:fs');fs.rmSync('docs/mobile',{recursive:true,force:true});fs.cpSync('dist-mobile','docs/mobile',{recursive:true});\"",
     "audit:gate": "node scripts/audit-gate.mjs",
     "typecheck": "tsc -p tsconfig.renderer.json --noEmit",
     "build:app": "bash scripts/build-app.sh",
     "build:dmg": "bash scripts/build-dmg.sh",
     "build:win": "npm run audit:gate && npm run build:ui && npm run build:mobile && cd windows && npx --yes @tauri-apps/cli@2 build --bundles nsis",
     "start": "npm run build:app && open \"dist/Muse Switcher.app\"",
-    "test": "tsc -p tsconfig.tests.json && node --test dist-tests/tests/*.test.js"
+    "test": "tsc -p tsconfig.tests.json && node -e \"const fs=require('node:fs'),path=require('node:path'),cp=require('node:child_process');const dir=path.join('dist-tests','tests');const files=fs.readdirSync(dir).filter(f=>f.endsWith('.test.js')).sort().map(f=>path.join(dir,f));const r=cp.spawnSync(process.execPath,['--test',...files],{stdio:'inherit'});process.exit(r.status??1);\""
   },
   "keywords": [
     "muse",
