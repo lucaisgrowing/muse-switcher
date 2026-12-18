@@ -3953,7 +3953,7 @@ impl AppManager {
     } else {
       format!("{clean_name}.png")
     };
-    let saved = tokio::task::spawn_blocking(move || {
+    let saved: Option<PathBuf> = tokio::task::spawn_blocking(move || -> Result<Option<PathBuf>, String> {
       let path = rfd::FileDialog::new()
         .add_filter("PNG Image", &["png"])
         .set_file_name(&file_name)
