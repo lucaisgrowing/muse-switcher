@@ -439,6 +439,7 @@ html, body, #app {
 .sidebar-body {
   flex: 1;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 4px 11px 12px;
   display: flex;
   flex-direction: column;
@@ -934,6 +935,11 @@ html, body, #app {
 
 /* ==================== Tactile Stacked Account Cards ==================== */
 .acc-card {
+  /* Flex items default to min-width:auto, so nowrap badges in the name row
+     (warm pill + expiry + kbd) could stretch the card past the 284px
+     sidebar, clipping its right edge under the stage webview. */
+  min-width: 0;
+  max-width: 100%;
   padding: 11px 12px;
   border-radius: 13px;
   border: 1px solid var(--border);
@@ -968,6 +974,7 @@ html, body, #app {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
 }
 
 .acc-avatar-wrap {
@@ -1449,9 +1456,12 @@ html, body, #app {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
 }
 
 .acc-name {
+  flex: 0 1 auto;
+  min-width: 0;
   font-weight: 650;
   font-size: 13px;
   white-space: nowrap;
@@ -1480,6 +1490,7 @@ html, body, #app {
   border: 1px solid var(--border);
   color: var(--text-muted);
   margin-left: auto;
+  white-space: nowrap;
   flex-shrink: 0;
 }
 
