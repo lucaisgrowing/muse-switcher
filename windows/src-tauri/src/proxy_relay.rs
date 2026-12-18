@@ -24,6 +24,11 @@ pub struct UpstreamProxy {
   pub port: u16,
   pub username: String,
   pub password: String,
+  /// Optional front proxy (e.g. a local v2rayN SOCKS5 inbound at
+  /// 127.0.0.1:10808) dialed first, so the path is
+  /// client -> front -> upstream -> target and the exit IP stays
+  /// the upstream's. Set via `?front=host:port` on the proxy URL.
+  pub front: Option<(String, u16)>,
 }
 
 fn pct_decode(s: &str) -> String {
@@ -65,12 +70,24 @@ pub fn parse_authenticated_upstream(raw: &str) -> Option<UpstreamProxy> {
     return None;
   }
   let port = parsed.port().unwrap_or(if scheme == "http" { 8080 } else { 1080 });
+  let front = parsed.query_pairs().find_map(|(k, v)| {
+    if k != "front" {
+      return None;
+    }
+    let (h, p) = v.rsplit_once(':')?;
+    let p: u16 = p.parse().ok()?;
+    if h.is_empty() {
+      return None;
+    }
+    Some((h.to_string(), p))
+  });
   Some(UpstreamProxy {
     scheme: scheme.to_string(),
     host,
     port,
     username,
     password,
+    front,
   })
 }
 
@@ -230,13 +247,63 @@ async fn handle_conn(mut client: TcpStream, upstream: UpstreamProxy) -> io::Resu
 }
 
 async fn dial_upstream(up: &UpstreamProxy, target: &Target) -> io::Result<TcpStream> {
-  let mut stream = tokio::time::timeout(
-    Duration::from_secs(30),
-    TcpStream::connect((up.host.as_str(), up.port)),
-  )
-  .await
-  .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "upstream connect timeout"))??;
-  stream.set_nodelay(true).ok();
+  let mut stream = match &up.front {
+    // Front chain: connect to the front SOCKS5 (no auth, e.g. local
+    // v2rayN inbound) and CONNECT through it to the upstream proxy,
+    // then speak the upstream protocol over that stream as usual.
+    Some((front_host, front_port)) => {
+      let mut s = tokio::time::timeout(
+        Duration::from_secs(15),
+        TcpStream::connect((front_host.as_str(), *front_port)),
+      )
+      .await
+      .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "front connect timeout"))??;
+      s.set_nodelay(true).ok();
+      s.write_all(&[0x05, 0x01, 0x00]).await?;
+      let mut sel = [0u8; 2];
+      read_exact_timeout(&mut s, &mut sel).await?;
+      if sel[0] != 0x05 || sel[1] != 0x00 {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "front socks: no-auth rejected"));
+      }
+      let upstream_target = Target::Domain(up.host.clone(), up.port);
+      let mut req = vec![0x05, 0x01, 0x00];
+      req.extend_from_slice(&upstream_target.socks_addr());
+      s.write_all(&req).await?;
+      let mut head = [0u8; 4];
+      read_exact_timeout(&mut s, &mut head).await?;
+      if head[1] != 0x00 {
+        return Err(io::Error::new(io::ErrorKind::ConnectionRefused, "front socks: connect to upstream rejected"));
+      }
+      match head[3] {
+        0x01 => {
+          let mut b = [0u8; 6];
+          read_exact_timeout(&mut s, &mut b).await?;
+        }
+        0x04 => {
+          let mut b = [0u8; 18];
+          read_exact_timeout(&mut s, &mut b).await?;
+        }
+        0x03 => {
+          let mut len = [0u8; 1];
+          read_exact_timeout(&mut s, &mut len).await?;
+          let mut b = vec![0u8; len[0] as usize + 2];
+          read_exact_timeout(&mut s, &mut b).await?;
+        }
+        _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "front socks: bad bound addr")),
+      }
+      s
+    }
+    None => {
+      let s = tokio::time::timeout(
+        Duration::from_secs(30),
+        TcpStream::connect((up.host.as_str(), up.port)),
+      )
+      .await
+      .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "upstream connect timeout"))??;
+      s.set_nodelay(true).ok();
+      s
+    }
+  };
 
   if up.scheme == "http" {
     let (host, port) = target.host_port();
@@ -336,6 +403,17 @@ mod tests {
     assert_eq!(up.port, 8001);
     assert_eq!(up.username, "user");
     assert_eq!(up.password, "p@ss");
+  }
+
+  #[test]
+  fn parses_front_chain() {
+    let up = parse_authenticated_upstream(
+      "socks5://user:pass@proxy.example.com:8001?front=127.0.0.1:10808",
+    )
+    .unwrap();
+    assert_eq!(up.front, Some(("127.0.0.1".to_string(), 10808)));
+    let direct = parse_authenticated_upstream("socks5://user:pass@proxy.example.com:8001").unwrap();
+    assert_eq!(direct.front, None);
   }
 
   #[test]
