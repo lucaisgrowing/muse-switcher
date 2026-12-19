@@ -688,6 +688,8 @@ pub struct AppSettings {
   #[serde(default)]
   pub skills_watch_dir: String,
   #[serde(default)]
+  pub download_dir: String,
+  #[serde(default)]
   pub webdav: WebDavConfig,
   #[serde(default = "default_true")]
   pub auto_check_updates: bool,
@@ -723,6 +725,7 @@ impl Default for AppSettings {
       desktop_notifications: true,
       silent_sync_interval_mins: 15,
       skills_watch_dir: String::new(),
+      download_dir: String::new(),
       webdav: WebDavConfig::default(),
       auto_check_updates: true,
       relay: RelayConfig::default(),

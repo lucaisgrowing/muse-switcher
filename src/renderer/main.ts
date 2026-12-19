@@ -18,6 +18,13 @@ import {
 } from "../shared/group-ui-helpers";
 import { formatRemainingExpiry } from "../shared/quota";
 import {
+  buildQuotaHoverTooltip,
+  buildRedactedDiagnostics,
+  formatProxyCheckBadge,
+  type DiagnosticsErrorEntry,
+  type ProxyCheckCacheEntry,
+} from "../shared/diagnostics";
+import {
   createDefaultRelayVaultConfig,
   getAccountRemainingPercent,
 } from "../shared/relay-vault";
@@ -511,6 +518,7 @@ type ModalState =
       timezone: string;
       cookieText: string;
       proxyTestMsg: string;
+      pendingProxyCheck?: ProxyCheckCacheEntry | null;
     }
   | {
       kind: "quick_prompts";
@@ -844,6 +852,45 @@ async function toggleSidebar(): Promise<void> {
   render();
 }
 
+const PROXY_CHECKS_STORAGE_KEY = "muse_proxy_checks_v1";
+const recentRuntimeErrors: DiagnosticsErrorEntry[] = [];
+
+function recordRuntimeError(source: string, message: string): void {
+  recentRuntimeErrors.push({ atMs: Date.now(), source, message: String(message || "").slice(0, 500) });
+  if (recentRuntimeErrors.length > 25) recentRuntimeErrors.splice(0, recentRuntimeErrors.length - 25);
+}
+
+window.addEventListener("error", (ev) => {
+  if (ev?.message) recordRuntimeError("window.error", ev.message);
+});
+window.addEventListener("unhandledrejection", (ev) => {
+  const reason = ev?.reason;
+  const msg = reason instanceof Error ? reason.message : String(reason || "Unhandled rejection");
+  recordRuntimeError("unhandledrejection", msg);
+});
+
+function loadProxyChecks(): Record<string, ProxyCheckCacheEntry> {
+  try {
+    const raw = localStorage.getItem(PROXY_CHECKS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, ProxyCheckCacheEntry>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveProxyCheckForAccount(accountId: string, entry: ProxyCheckCacheEntry | null): void {
+  try {
+    const map = loadProxyChecks();
+    if (entry) map[accountId] = entry;
+    else delete map[accountId];
+    localStorage.setItem(PROXY_CHECKS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 async function runAction<T>(fn: () => Promise<T>, successMsg?: string): Promise<T | null> {
   try {
     const res = await fn();
@@ -851,7 +898,9 @@ async function runAction<T>(fn: () => Promise<T>, successMsg?: string): Promise<
     return res;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    showToast(msg.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, ""), true);
+    const cleanMsg = msg.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, "");
+    recordRuntimeError("action", cleanMsg);
+    showToast(cleanMsg, true);
     return null;
   }
 }
@@ -1098,6 +1147,8 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
             ? "ok"
             : "warn";
   const expiry = formatRemainingExpiry(acc.cookieExpiresAtMs, acc.cookieSessionOnly);
+  const isEnUi = resolveLang(languagePref) === "en-US";
+  const quotaHoverTip = buildQuotaHoverTooltip(acc, isEnUi);
   const initial = (acc.alias || "M").slice(0, 1).toUpperCase();
   const grad = avatarGradientFor(acc.id || acc.alias);
 
@@ -1109,7 +1160,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
     const extraPct = typeof d.extraUsedPercent === "number" ? d.extraUsedPercent : null;
     const extraFillCls = extraPct !== null ? (extraPct >= 95 ? "danger" : extraPct >= 80 ? "warn" : "") : "";
     quotaHtml = `
-      <div class="quota-box">
+      <div class="quota-box"${quotaHoverTip ? ` title="${esc(quotaHoverTip)}"` : ""}>
         <div class="quota-row">
           <span class="quota-label">${esc(d.planLabel)}</span>
           <strong class="quota-val">${esc(d.planValue)}</strong>
@@ -1221,7 +1272,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
             ${
               needsAuth
                 ? `<div class="compact-auth-hint">等待确认 / 批准 · 点击前往处理</div>`
-                : `<div class="compact-quota-row">
+                : `<div class="compact-quota-row"${quotaHoverTip ? ` title="${esc(quotaHoverTip)}"` : ""}>
                     ${
                       isSyncing && compactBarPct === null
                         ? `<div class="quota-bar compact"><div class="quota-fill syncing" style="width:45%"></div></div>`
@@ -1263,7 +1314,17 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
 
       <div class="acc-meta-row">
         ${acc.authState !== "logged_out" ? `<span class="badge ${expiry.tone}">${esc(expiry.text)}</span>` : `<span class="badge danger">未登录</span>`}
-        ${acc.proxyUrl ? `<span class="badge muted" title="${esc(maskProxyUrl(acc.proxyUrl))}">独立代理</span>` : ""}
+        ${(() => {
+          if (!acc.proxyUrl) return "";
+          const normKey = normalizeProxyInput(acc.proxyUrl);
+          const cached = loadProxyChecks()[acc.id];
+          const baseBadge = `<span class="badge muted" title="${esc(maskProxyUrl(acc.proxyUrl))}">${bi("独立代理", "Proxy")}</span>`;
+          if (cached && cached.proxyKey === normKey && (cached.exitIp || cached.ok)) {
+            const info = formatProxyCheckBadge(cached, isEnUi);
+            return `${baseBadge}<span class="badge ${info.stale ? "muted proxy-check-badge stale" : "ok proxy-check-badge"}" title="${esc(info.title)}">${esc(info.label)}</span>`;
+          }
+          return baseBadge;
+        })()}
         ${botState === "working" ? `<span class="badge">工作中</span>` : botState === "needs_auth" ? `<span class="badge warn">待授权</span>` : isWarm ? `<span class="badge ok">在线</span>` : ""}
         ${isSyncing ? `<span class="badge muted">同步中</span>` : ""}
         ${(acc.tags || []).map((t) => `<span class="acc-tag-pill">${esc(t)}</span>`).join("")}
@@ -3858,6 +3919,18 @@ function renderSettingsStage(): string {
             </div>
             <div class="toggle-row">
               <div>
+                <strong>${bi("下载保存目录", "Download Folder")}</strong>
+                <small>${bi("留空则使用系统默认「下载」目录；支持自定义绝对路径（Windows 亦支持 UNC 路径）。", "Leave blank to use system Downloads; supports absolute paths (and UNC paths on Windows).")}</small>
+                <div class="field-row" style="margin-top:8px;gap:6px">
+                  <input id="set-download-dir" class="input mono" style="flex:1;min-width:220px" value="${esc(st.downloadDir || "")}" placeholder="${esc(bi("默认系统下载目录", "System Downloads folder"))}" />
+                  ${api.pickDownloadDir ? `<button class="btn sm" id="btn-pick-download-dir">${bi("选择目录", "Browse")}</button>` : ""}
+                  <button class="btn sm primary" id="btn-save-download-dir">${bi("保存", "Save")}</button>
+                  ${st.downloadDir ? `<button class="btn sm ghost" id="btn-reset-download-dir">${bi("恢复默认", "Reset")}</button>` : ""}
+                </div>
+              </div>
+            </div>
+            <div class="toggle-row">
+              <div>
                 <strong>${t("settingsPinTitle", languagePref)}</strong>
                 <small>${t("settingsPinDesc", languagePref)}</small>
               </div>
@@ -3889,6 +3962,7 @@ function renderSettingsStage(): string {
                 <button class="btn sm primary" data-open-url="${GITHUB_REPO_URL}">${ICO.github} Star</button>
                 <button class="btn sm" data-open-url="${resolveLang(languagePref) === "en-US" ? COMMUNITY_URL_EN : COMMUNITY_URL_ZH}">${ICO.accounts} ${bi("交流群", "Community")}</button>
                 <button class="btn sm" data-open-url="${GITHUB_ISSUE_URL}">${ICO.messageCircle} ${bi("提 Issue", "Issue")}</button>
+                <button class="btn sm" id="btn-export-diagnostics" title="${bi("导出脱敏后的版本、缩放、代理结构与近期错误，便于提 Issue 排障", "Export redacted version, scaling, proxy shapes (no credentials), and recent errors")}">${ICO.download} ${bi("导出脱敏诊断", "Export Diagnostics")}</button>
               </div>
             </div>
           </div>
@@ -7246,6 +7320,66 @@ function bindEvents(): void {
       api.updateSettings({ theme: (e.target as HTMLSelectElement).value as "system" | "light" | "dark" })
     );
   });
+  document.getElementById("btn-pick-download-dir")?.addEventListener("click", () => {
+    void runAction(async () => {
+      const picked = await api.pickDownloadDir?.();
+      if (!picked) return;
+      const input = document.getElementById("set-download-dir") as HTMLInputElement | null;
+      if (input) input.value = picked;
+      await api.updateSettings({ downloadDir: picked });
+      showToast(bi("已更新下载保存目录", "Download folder updated"));
+    });
+  });
+  document.getElementById("btn-save-download-dir")?.addEventListener("click", () => {
+    const val = ((document.getElementById("set-download-dir") as HTMLInputElement | null)?.value || "").trim();
+    void runAction(
+      () => api.updateSettings({ downloadDir: val }),
+      val ? bi("已保存下载目录", "Download folder saved") : bi("已恢复系统默认下载目录", "Reset to default Downloads folder")
+    );
+  });
+  document.getElementById("btn-reset-download-dir")?.addEventListener("click", () => {
+    const input = document.getElementById("set-download-dir") as HTMLInputElement | null;
+    if (input) input.value = "";
+    void runAction(
+      () => api.updateSettings({ downloadDir: "" }),
+      bi("已恢复系统默认下载目录", "Reset to default Downloads folder")
+    );
+  });
+  document.getElementById("btn-export-diagnostics")?.addEventListener("click", () => {
+    const rootFs = parseFloat(getComputedStyle(document.documentElement).fontSize || "16") || 16;
+    const report = buildRedactedDiagnostics({
+      snapshot,
+      display: {
+        platform: navigator.platform || "unknown",
+        devicePixelRatio: window.devicePixelRatio || 1,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        rootFontSizePx: rootFs,
+        language: languagePref,
+      },
+      recentErrors: recentRuntimeErrors,
+    });
+    const text = JSON.stringify(report, null, 2);
+    void (async () => {
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch {
+        // clipboard may be unavailable in some contexts; still trigger download below
+      }
+      try {
+        const blob = new Blob([text], { type: "application/json;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `muse-switcher-diagnostics-${new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)}.json`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } catch {
+        // ignore download fallback errors
+      }
+      showToast(bi("已导出并复制脱敏诊断信息（所有代理密码与凭据均已屏蔽）", "Redacted diagnostics exported & copied (all credentials masked)"));
+    })();
+  });
   document.getElementById("btn-save-adapters")?.addEventListener("click", () => {
     const raw = (document.getElementById("site-adapters-json") as HTMLTextAreaElement)?.value || "";
     void runAction(() => api.saveSiteAdapterOverrides(raw));
@@ -7515,6 +7649,14 @@ function bindEvents(): void {
             ? ` · ${bi("出口 IP 查询失败", "Exit IP lookup failed")}：${res.exitIpError}`
             : "";
         m.proxyTestMsg = res.message + exit;
+        m.pendingProxyCheck = {
+          proxyKey: normalizeProxyInput(proxy),
+          ok: Boolean(res.ok),
+          exitIp: res.exitIp ?? null,
+          exitCountry: res.exitCountry ?? null,
+          latencyMs: typeof res.latencyMs === "number" ? res.latencyMs : null,
+          checkedAtMs: Date.now(),
+        };
         render();
       });
     });
@@ -7539,9 +7681,26 @@ function bindEvents(): void {
           : ((document.getElementById("m-acc-tz") as HTMLInputElement)?.value || "").trim();
       const timezone = tzRaw;
       const cookieText = (document.getElementById("m-acc-cookie") as HTMLTextAreaElement)?.value || "";
+      if (proxyUrl && snapshot) {
+        const duplicates = snapshot.accounts.filter(
+          (a) => a.id !== m.editingId && normalizeProxyInput(a.proxyUrl || "") === proxyUrl
+        );
+        if (duplicates.length > 0) {
+          const names = duplicates.map((d) => d.alias).join("、");
+          const okShare = confirm(
+            bi(
+              `账号「${names}」已在使用相同代理。确定要让多个账号共用同一出口吗？`,
+              `Account(s) "${duplicates.map((d) => d.alias).join(", ")}" already use this proxy. Share the same exit anyway?`
+            )
+          );
+          if (!okShare) return;
+        }
+      }
       void runAction(async () => {
+        const prevIds = new Set((snapshot?.accounts || []).map((a) => a.id));
+        let savedSnap: ManagerSnapshot | null = null;
         if (m.editingId) {
-          await api.updateAccount({
+          savedSnap = await api.updateAccount({
             accountId: m.editingId,
             alias,
             email: emailEl ? (email || null) : undefined,
@@ -7552,7 +7711,22 @@ function bindEvents(): void {
             cookieText: cookieText || undefined,
           });
         } else {
-          await api.createAccount({ alias, note, tags, proxyUrl, timezone, cookieText });
+          savedSnap = await api.createAccount({ alias, note, tags, proxyUrl, timezone, cookieText });
+        }
+        const savedId =
+          m.editingId ||
+          savedSnap?.accounts.find((a) => !prevIds.has(a.id))?.id ||
+          savedSnap?.activeAccountId ||
+          null;
+        if (savedId) {
+          if (proxyUrl && m.pendingProxyCheck && m.pendingProxyCheck.proxyKey === proxyUrl && m.pendingProxyCheck.ok) {
+            saveProxyCheckForAccount(savedId, m.pendingProxyCheck);
+          } else {
+            const existing = loadProxyChecks()[savedId];
+            if (!proxyUrl || (existing && existing.proxyKey !== proxyUrl)) {
+              saveProxyCheckForAccount(savedId, null);
+            }
+          }
         }
         await openModal(null);
       });

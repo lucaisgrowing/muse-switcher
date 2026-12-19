@@ -1550,6 +1550,18 @@ html, body, #app {
   word-break: break-word;
 }
 
+.badge.proxy-check-badge {
+  font-variant-numeric: tabular-nums;
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.badge.proxy-check-badge.stale {
+  opacity: 0.52;
+  filter: grayscale(0.45);
+}
+
 .quota-bar {
   height: 5px;
   border-radius: 99px;

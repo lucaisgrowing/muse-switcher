@@ -397,7 +397,8 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
   }
 
   private func uniqueDownloadsDestination(suggestedFilename: String) -> URL {
-    let downloadsDir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+    let downloadsDir = controller?.effectiveDownloadsDir()
+      ?? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
       ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads", isDirectory: true)
     try? FileManager.default.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
 
@@ -1010,6 +1011,45 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
   ) {
     completionHandler([.banner, .sound])
+  }
+
+  func defaultDownloadsDir() -> URL {
+    FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+      ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads", isDirectory: true)
+  }
+
+  func validateDownloadDir(_ raw: String) throws -> String {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty { return "" }
+    if trimmed.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f }) {
+      throw NSError(domain: "MuseSwitcher", code: 400, userInfo: [NSLocalizedDescriptionKey: "下载目录路径包含非法控制字符"])
+    }
+    let expanded = (trimmed as NSString).expandingTildeInPath
+    guard expanded.hasPrefix("/") else {
+      throw NSError(domain: "MuseSwitcher", code: 400, userInfo: [NSLocalizedDescriptionKey: "下载目录必须是绝对路径（例如 /Users/name/Downloads）"])
+    }
+    let standardized = URL(fileURLWithPath: expanded).standardizedFileURL.path
+    var isDir: ObjCBool = false
+    if FileManager.default.fileExists(atPath: standardized, isDirectory: &isDir) {
+      guard isDir.boolValue else {
+        throw NSError(domain: "MuseSwitcher", code: 400, userInfo: [NSLocalizedDescriptionKey: "该路径是一个文件而非文件夹"])
+      }
+    } else {
+      do {
+        try FileManager.default.createDirectory(atPath: standardized, withIntermediateDirectories: true)
+      } catch {
+        throw NSError(domain: "MuseSwitcher", code: 400, userInfo: [NSLocalizedDescriptionKey: "无法创建或访问下载目录：\(error.localizedDescription)"])
+      }
+    }
+    return standardized
+  }
+
+  func effectiveDownloadsDir() -> URL {
+    let custom = store.settings.downloadDir.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !custom.isEmpty, let validated = try? validateDownloadDir(custom), !validated.isEmpty {
+      return URL(fileURLWithPath: validated, isDirectory: true)
+    }
+    return defaultDownloadsDir()
   }
 
   func registerDownload(id: String, download: WKDownload, filename: String, path: String, totalBytes: Int64) {
@@ -2827,11 +2867,22 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       if !p.isEmpty && FileManager.default.fileExists(atPath: p) {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: p)])
       } else {
-        let dlDir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
-          ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads", isDirectory: true)
-        NSWorkspace.shared.open(dlDir)
+        NSWorkspace.shared.open(effectiveDownloadsDir())
       }
       return true
+
+    case "pickDownloadDir":
+      let panel = NSOpenPanel()
+      panel.canChooseFiles = false
+      panel.canChooseDirectories = true
+      panel.allowsMultipleSelection = false
+      panel.canCreateDirectories = true
+      panel.directoryURL = effectiveDownloadsDir()
+      panel.prompt = "选择下载目录"
+      if panel.runModal() == .OK, let dir = panel.url {
+        return dir.path
+      }
+      return NSNull()
 
     case "cancelDownload":
       guard let id = args.first as? String else { return try toJsonObj(makeSnapshot()) }
@@ -3663,6 +3714,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       }
       if let dn = p["desktopNotifications"] as? Bool { store.settings.desktopNotifications = dn }
       if let iv = p["silentSyncIntervalMins"] as? Int { store.settings.silentSyncIntervalMins = max(0, min(120, iv)) }
+      if let dl = p["downloadDir"] as? String {
+        store.settings.downloadDir = try validateDownloadDir(dl)
+      }
       if let acu = p["autoCheckUpdates"] as? Bool { store.settings.autoCheckUpdates = acu }
       restartSilentSyncTimer()
       restartUpdateCheckTimer()

@@ -211,6 +211,7 @@ export interface MuseDesktopApi {
   saveSiteAdapterOverrides: (rawJson: string) => Promise<ManagerSnapshot>;
   resetSiteAdapterOverrides: () => Promise<ManagerSnapshot>;
   updateSettings: (patch: Partial<AppSettings>) => Promise<ManagerSnapshot>;
+  pickDownloadDir?: () => Promise<string | null>;
 
   exportEncryptedBackup: (
     passphrase: string
@@ -412,6 +413,7 @@ export function createNativeMuseApi(): MuseDesktopApi {
     saveSiteAdapterOverrides: (rawJson) => invoke("saveSiteAdapterOverrides", rawJson),
     resetSiteAdapterOverrides: () => invoke("resetSiteAdapterOverrides"),
     updateSettings: (patch) => invoke("updateSettings", patch),
+    pickDownloadDir: () => invoke("pickDownloadDir"),
 
     exportEncryptedBackup: (passphrase) => invoke("exportEncryptedBackup", passphrase),
     importEncryptedBackup: (passphrase) => invoke("importEncryptedBackup", passphrase),

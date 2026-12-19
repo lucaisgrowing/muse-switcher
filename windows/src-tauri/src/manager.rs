@@ -119,6 +119,7 @@ pub struct AppManager {
   usage_tracker: Arc<crate::usage::UsageTracker>,
   muse_code_proxy: Arc<crate::muse_code_proxy::MuseCodeProxyServer>,
   minimize_to_tray_flag: AtomicBool,
+  download_dir_cache: std::sync::RwLock<String>,
 }
 
 fn is_safe_account_id(id: &str) -> bool {
@@ -210,11 +211,13 @@ impl AppManager {
     let active_group_id = store.group_chats.first().map(|g| g.id.clone());
 
     let minimize_to_tray_flag = AtomicBool::new(store.settings.minimize_to_tray);
+    let download_dir_cache = std::sync::RwLock::new(store.settings.download_dir.clone());
     Self {
       relay_vault_sem: Arc::new(tokio::sync::Semaphore::new(1)),
       usage_tracker,
       muse_code_proxy,
       minimize_to_tray_flag,
+      download_dir_cache,
       inner: Mutex::new(InnerState {
         user_data_dir: base,
         store_path,
@@ -518,8 +521,64 @@ impl AppManager {
     serde_json::from_str::<Value>(&raw).ok()
   }
 
-  fn unique_downloads_dest(suggested: &str) -> PathBuf {
-    let dl_dir = dirs::download_dir().unwrap_or_else(|| std::env::temp_dir());
+  fn is_valid_absolute_or_unc_download_path(p: &str) -> bool {
+    let bytes = p.as_bytes();
+    // Windows drive-rooted path: e.g. D:\Downloads or D:/Downloads (rejects drive-relative "D:foo")
+    if bytes.len() >= 3
+      && bytes[0].is_ascii_alphabetic()
+      && bytes[1] == b':'
+      && (bytes[2] == b'\\' || bytes[2] == b'/')
+    {
+      return true;
+    }
+    // Windows UNC path: \\server\share or \\server\share\dir
+    if let Some(rest) = p.strip_prefix("\\\\") {
+      let mut parts = rest.split('\\').filter(|s| !s.is_empty());
+      return parts.next().is_some() && parts.next().is_some();
+    }
+    // POSIX absolute path (for non-Windows hosts / tests)
+    #[cfg(not(windows))]
+    if p.starts_with('/') {
+      return true;
+    }
+    false
+  }
+
+  fn validate_download_dir(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+      return Ok(String::new());
+    }
+    if trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
+      return Err("下载目录路径包含非法控制字符".into());
+    }
+    if !Self::is_valid_absolute_or_unc_download_path(trimmed) {
+      return Err("下载目录必须是绝对路径（例如 D:\\Downloads）或 UNC 路径（例如 \\\\server\\share）".into());
+    }
+    let pb = PathBuf::from(trimmed);
+    if pb.exists() {
+      if !pb.is_dir() {
+        return Err("该路径是一个文件而非文件夹".into());
+      }
+    } else if let Err(e) = fs::create_dir_all(&pb) {
+      return Err(format!("无法创建或访问下载目录：{e}"));
+    }
+    Ok(trimmed.to_string())
+  }
+
+  fn effective_downloads_dir(custom: &str) -> PathBuf {
+    let trimmed = custom.trim();
+    if !trimmed.is_empty() && Self::is_valid_absolute_or_unc_download_path(trimmed) {
+      let pb = PathBuf::from(trimmed);
+      if pb.is_dir() || (!pb.exists() && fs::create_dir_all(&pb).is_ok()) {
+        return pb;
+      }
+    }
+    dirs::download_dir().unwrap_or_else(|| std::env::temp_dir())
+  }
+
+  fn unique_downloads_dest(suggested: &str, custom_dir: &str) -> PathBuf {
+    let dl_dir = Self::effective_downloads_dir(custom_dir);
     let _ = fs::create_dir_all(&dl_dir);
     let base_name = std::path::Path::new(suggested.trim())
       .file_name()
@@ -890,7 +949,13 @@ impl AppManager {
               .map(|s| s.to_string())
           })
           .unwrap_or_else(|| format!("muse-file-{}", now_ms()));
-        let dest = Self::unique_downloads_dest(&suggested);
+        let custom_dir = self
+          .download_dir_cache
+          .read()
+          .ok()
+          .map(|g| g.clone())
+          .unwrap_or_default();
+        let dest = Self::unique_downloads_dest(&suggested, &custom_dir);
         *destination = dest.clone();
         let dl_id = uuid::Uuid::new_v4().to_string();
         let url_key = url.as_str().to_string();
@@ -2227,10 +2292,36 @@ impl AppManager {
             let _ = open::that(PathBuf::from(p).parent().unwrap_or(std::path::Path::new(".")));
           }
         } else {
-          let dl = dirs::download_dir().unwrap_or_else(|| PathBuf::from("."));
+          let custom_dir = self
+            .download_dir_cache
+            .read()
+            .ok()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+          let dl = Self::effective_downloads_dir(&custom_dir);
           let _ = open::that(dl);
         }
         Ok(Value::Bool(true))
+      }
+
+      "pickDownloadDir" => {
+        let cur_dir = self
+          .download_dir_cache
+          .read()
+          .ok()
+          .map(|g| g.clone())
+          .unwrap_or_default();
+        let start_dir = Self::effective_downloads_dir(&cur_dir);
+        let picked = tokio::task::spawn_blocking(move || {
+          rfd::FileDialog::new()
+            .set_directory(&start_dir)
+            .pick_folder()
+            .map(|p| p.to_string_lossy().to_string())
+        })
+        .await
+        .ok()
+        .flatten();
+        Ok(picked.map(Value::String).unwrap_or(Value::Null))
       }
 
       "cancelDownload" => {
@@ -3539,6 +3630,13 @@ impl AppManager {
           }
           if let Some(iv) = arg0.get("silentSyncIntervalMins").and_then(|v| v.as_i64()) {
             st.store.settings.silent_sync_interval_mins = iv.clamp(0, 120) as i32;
+          }
+          if let Some(dl_raw) = arg0.get("downloadDir").and_then(|v| v.as_str()) {
+            let validated = Self::validate_download_dir(dl_raw)?;
+            st.store.settings.download_dir = validated.clone();
+            if let Ok(mut guard) = self.download_dir_cache.write() {
+              *guard = validated;
+            }
           }
           if let Some(acu) = arg0.get("autoCheckUpdates").and_then(|v| v.as_bool()) {
             st.store.settings.auto_check_updates = acu;
@@ -6986,5 +7084,20 @@ mod tests {
     assert_eq!(g.thread_bindings.get("muse:safe-uuid-1").map(String::as_str), Some("https://muse.ai/t/1"));
     assert!(!g.thread_bindings.contains_key("muse:../bad-id"));
     assert_eq!(g.thread_bindings.get("api:ext-1").map(String::as_str), Some("https://muse.ai/t/2"));
+  }
+
+  #[test]
+  fn download_dir_path_validation_accepts_absolute_and_unc_only() {
+    assert!(AccountManager::is_valid_absolute_or_unc_download_path("D:\\Downloads"));
+    assert!(AccountManager::is_valid_absolute_or_unc_download_path("D:/MuseFiles/out"));
+    assert!(AccountManager::is_valid_absolute_or_unc_download_path("\\\\nas01\\share\\muse"));
+    assert!(AccountManager::is_valid_absolute_or_unc_download_path("\\\\192.168.1.10\\public"));
+    assert!(!AccountManager::is_valid_absolute_or_unc_download_path("D:relative\\path"));
+    assert!(!AccountManager::is_valid_absolute_or_unc_download_path("downloads\\muse"));
+    assert!(!AccountManager::is_valid_absolute_or_unc_download_path("\\\\onlyserver"));
+    assert!(!AccountManager::is_valid_absolute_or_unc_download_path("\\\\"));
+    assert!(AccountManager::validate_download_dir("   ").unwrap().is_empty());
+    assert!(AccountManager::validate_download_dir("D:\\bad\npath").is_err());
+    assert!(AccountManager::validate_download_dir("relative/dir").is_err());
   }
 }

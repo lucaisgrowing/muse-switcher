@@ -733,6 +733,7 @@ struct AppSettings: Codable, Equatable {
   var desktopNotifications: Bool = true
   var silentSyncIntervalMins: Int
   var skillsWatchDir: String
+  var downloadDir: String = ""
   var webdav: WebDavConfig
   var autoCheckUpdates: Bool = true
   var relay: RelayConfig = RelayConfig()
@@ -741,7 +742,7 @@ struct AppSettings: Codable, Equatable {
   enum CodingKeys: String, CodingKey {
     case theme, minimizeToTray, globalShortcut, autoApprove, isolateSameProxyKeepAlive
     case sameProxyWarmLimit, pauseBackgroundConnections, desktopNotifications
-    case silentSyncIntervalMins, skillsWatchDir, webdav, autoCheckUpdates, relay, relayVault
+    case silentSyncIntervalMins, skillsWatchDir, downloadDir, webdav, autoCheckUpdates, relay, relayVault
   }
 
   init(
@@ -755,6 +756,7 @@ struct AppSettings: Codable, Equatable {
     desktopNotifications: Bool = true,
     silentSyncIntervalMins: Int,
     skillsWatchDir: String,
+    downloadDir: String = "",
     webdav: WebDavConfig,
     autoCheckUpdates: Bool = true,
     relay: RelayConfig = RelayConfig(),
@@ -770,6 +772,7 @@ struct AppSettings: Codable, Equatable {
     self.desktopNotifications = desktopNotifications
     self.silentSyncIntervalMins = silentSyncIntervalMins
     self.skillsWatchDir = skillsWatchDir
+    self.downloadDir = downloadDir
     self.webdav = webdav
     self.autoCheckUpdates = autoCheckUpdates
     self.relay = relay
@@ -789,6 +792,7 @@ struct AppSettings: Codable, Equatable {
     desktopNotifications = try c.decodeIfPresent(Bool.self, forKey: .desktopNotifications) ?? true
     silentSyncIntervalMins = try c.decodeIfPresent(Int.self, forKey: .silentSyncIntervalMins) ?? 15
     skillsWatchDir = try c.decodeIfPresent(String.self, forKey: .skillsWatchDir) ?? ""
+    downloadDir = try c.decodeIfPresent(String.self, forKey: .downloadDir) ?? ""
     webdav = try c.decodeIfPresent(WebDavConfig.self, forKey: .webdav) ?? WebDavConfig(url: "", username: "", password: "", filename: "muse-switcher-sync.musebackup")
     autoCheckUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? true
     relay = try c.decodeIfPresent(RelayConfig.self, forKey: .relay) ?? RelayConfig()
