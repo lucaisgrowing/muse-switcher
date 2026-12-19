@@ -31,6 +31,13 @@ export interface MuseDesktopApi {
   setSection: (section: AppSection) => Promise<ManagerSnapshot>;
   setModalOpen: (open: boolean) => Promise<void>;
   setSidebarCollapsed: (collapsed: boolean) => Promise<void>;
+  reportStageLayout: (layout: {
+    sidebarWidth: number | null;
+    stageTop: number | null;
+    topBarHeight: number | null;
+    viewportWidth: number;
+    viewportHeight: number;
+  }) => Promise<void>;
   startWindowDrag: () => Promise<void>;
   toggleWindowZoom: () => Promise<void>;
   setMiniMode: (enabled: boolean) => Promise<{ mini: boolean }>;
@@ -315,6 +322,7 @@ export function createNativeMuseApi(): MuseDesktopApi {
     setSection: (section) => invoke("setSection", section),
     setModalOpen: (open) => invoke("setModalOpen", open),
     setSidebarCollapsed: (collapsed) => invoke("setSidebarCollapsed", collapsed),
+    reportStageLayout: (layout) => invoke("reportStageLayout", layout),
     startWindowDrag: () => invoke("startWindowDrag"),
     toggleWindowZoom: () => invoke("toggleWindowZoom"),
     setMiniMode: (enabled) => invoke("setMiniMode", Boolean(enabled)),

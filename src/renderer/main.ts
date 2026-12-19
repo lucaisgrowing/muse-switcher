@@ -5213,6 +5213,46 @@ function renderLockScreen(): string {
   `;
 }
 
+// The native side positions the Muse webview with layout constants, but
+// WebView2 scales this UI for the Windows text-size setting, so the rendered
+// sidebar/topbar can be wider/taller than the constants and the webview
+// covers a strip of the UI. Report what actually rendered (CSS pixels plus
+// the CSS viewport, which lets the native side convert back to window
+// coordinates). Anything the current view can't measure stays null and the
+// native side keeps its last good value.
+let lastReportedStageLayout = "";
+let stageLayoutTimer: number | null = null;
+function scheduleStageLayoutReport(): void {
+  if (stageLayoutTimer !== null) window.clearTimeout(stageLayoutTimer);
+  stageLayoutTimer = window.setTimeout(() => {
+    stageLayoutTimer = null;
+    reportStageLayout();
+  }, 260);
+}
+function reportStageLayout(): void {
+  const sidebar = document.querySelector(".sidebar:not(.collapsed)");
+  const topbar = document.querySelector(".topbar");
+  const promptBar = document.querySelector(".prompt-bar");
+  const rect = (el: Element | null) => (el ? el.getBoundingClientRect() : null);
+  const sidebarRect = rect(sidebar);
+  const topbarRect = rect(topbar);
+  const promptRect = rect(promptBar);
+  const layout = {
+    sidebarWidth: sidebarRect && sidebarRect.width > 40 ? sidebarRect.width : null,
+    stageTop: promptRect && promptRect.bottom > 40 ? promptRect.bottom : null,
+    topBarHeight: topbarRect && topbarRect.height > 10 ? topbarRect.height : null,
+    viewportWidth: window.innerWidth,
+    viewportHeight: window.innerHeight,
+  };
+  if (!layout.viewportWidth || !layout.viewportHeight) return;
+  const key = JSON.stringify(layout);
+  if (key === lastReportedStageLayout) return;
+  lastReportedStageLayout = key;
+  void api.reportStageLayout(layout).catch(() => {
+    lastReportedStageLayout = "";
+  });
+}
+
 function render(): void {
   applyTheme();
   applyDynamicAvatarAccent();
@@ -5391,6 +5431,9 @@ function render(): void {
   }
 
   bindEvents();
+  requestAnimationFrame(reportStageLayout);
+  // The sidebar animates its width; measure again once it has settled.
+  scheduleStageLayoutReport();
 
   const nextSidebar = document.querySelector(".sidebar-body");
   if (nextSidebar && prevSidebarScroll > 0) nextSidebar.scrollTop = prevSidebarScroll;
@@ -8315,6 +8358,7 @@ function playPendingAuthChime(): void {
 
 async function init(): Promise<void> {
   setupNativeWindowInteractions();
+  window.addEventListener("resize", () => requestAnimationFrame(reportStageLayout));
   api.onSnapshot((next) => {
     const nextPendingIds = new Set(
       (next.accountBotStates || []).filter((b) => b.status === "needs_auth").map((b) => b.accountId)
