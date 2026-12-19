@@ -119,8 +119,6 @@ pub struct AppManager {
   usage_tracker: Arc<crate::usage::UsageTracker>,
   muse_code_proxy: Arc<crate::muse_code_proxy::MuseCodeProxyServer>,
   minimize_to_tray_flag: AtomicBool,
-  /// Mirror of settings.download_dir for the synchronous download handler.
-  download_dir_setting: std::sync::Mutex<String>,
 }
 
 fn is_safe_account_id(id: &str) -> bool {
@@ -212,13 +210,11 @@ impl AppManager {
     let active_group_id = store.group_chats.first().map(|g| g.id.clone());
 
     let minimize_to_tray_flag = AtomicBool::new(store.settings.minimize_to_tray);
-    let download_dir_setting = std::sync::Mutex::new(store.settings.download_dir.clone());
     Self {
       relay_vault_sem: Arc::new(tokio::sync::Semaphore::new(1)),
       usage_tracker,
       muse_code_proxy,
       minimize_to_tray_flag,
-      download_dir_setting,
       inner: Mutex::new(InnerState {
         user_data_dir: base,
         store_path,
@@ -522,24 +518,8 @@ impl AppManager {
     serde_json::from_str::<Value>(&raw).ok()
   }
 
-  fn configured_download_dir(&self) -> PathBuf {
-    let configured = self
-      .download_dir_setting
-      .lock()
-      .map(|v| v.trim().to_string())
-      .unwrap_or_default();
-    if !configured.is_empty() {
-      let dir = PathBuf::from(&configured);
-      if fs::create_dir_all(&dir).is_ok() {
-        return dir;
-      }
-      // Unwritable configured folder: fall back rather than lose the file.
-    }
-    dirs::download_dir().unwrap_or_else(std::env::temp_dir)
-  }
-
-  fn unique_downloads_dest(&self, suggested: &str) -> PathBuf {
-    let dl_dir = self.configured_download_dir();
+  fn unique_downloads_dest(suggested: &str) -> PathBuf {
+    let dl_dir = dirs::download_dir().unwrap_or_else(|| std::env::temp_dir());
     let _ = fs::create_dir_all(&dl_dir);
     let base_name = std::path::Path::new(suggested.trim())
       .file_name()
@@ -901,7 +881,7 @@ impl AppManager {
               .map(|s| s.to_string())
           })
           .unwrap_or_else(|| format!("muse-file-{}", now_ms()));
-        let dest = self.unique_downloads_dest(&suggested);
+        let dest = Self::unique_downloads_dest(&suggested);
         *destination = dest.clone();
         let dl_id = uuid::Uuid::new_v4().to_string();
         let url_key = url.as_str().to_string();
@@ -2202,7 +2182,7 @@ impl AppManager {
             let _ = open::that(PathBuf::from(p).parent().unwrap_or(std::path::Path::new(".")));
           }
         } else {
-          let dl = self.configured_download_dir();
+          let dl = dirs::download_dir().unwrap_or_else(|| PathBuf::from("."));
           let _ = open::that(dl);
         }
         Ok(Value::Bool(true))
@@ -3517,12 +3497,6 @@ impl AppManager {
           }
           if let Some(acu) = arg0.get("autoCheckUpdates").and_then(|v| v.as_bool()) {
             st.store.settings.auto_check_updates = acu;
-          }
-          if let Some(dd) = arg0.get("downloadDir").and_then(|v| v.as_str()) {
-            st.store.settings.download_dir = dd.trim().to_string();
-            if let Ok(mut slot) = self.download_dir_setting.lock() {
-              *slot = st.store.settings.download_dir.clone();
-            }
           }
         }
         self.sync_plugins_to_all(app).await;
