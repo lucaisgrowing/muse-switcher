@@ -1,0 +1,14 @@
+name = "muse-switcher-tg-bot"
+main = "src/worker.js"
+compatibility_date = "2025-03-01"
+
+[vars]
+# OpenAI-compatible API endpoint (override via `wrangler secret put LLM_API_BASE` or edit here)
+LLM_API_BASE = "https://api.openai.com/v1"
+LLM_MODEL = "gpt-4o-mini"
+# Optional: your bot's username without leading @ (e.g. "MuseSwitcherBot")
+BOT_USERNAME = ""
+# Anti-spam cooldown (seconds) for proactive group replies
+COOLDOWN_SECONDS = "20"
+# Anti-flood cooldown (seconds) for join welcome messages
+WELCOME_COOLDOWN_SECONDS = "15"
