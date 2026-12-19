@@ -30,6 +30,7 @@ import androidx.compose.material.icons.automirrored.filled.Forward
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -112,6 +113,7 @@ fun MainScreen(
     )
     val activeAccount = sortedAccounts.firstOrNull { it.id == activeAccountId }
     var moreMenuExpanded by remember { mutableStateOf(false) }
+    var legacyBannerDismissed by remember { mutableStateOf(false) }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -420,21 +422,39 @@ fun MainScreen(
                             HorizontalDivider(thickness = 0.5.dp)
                         }
 
-                        if (!multiProfileSupported) {
+                        if (!multiProfileSupported && !legacyBannerDismissed) {
                             Surface(
                                 color = AtelierWarn.copy(alpha = 0.14f),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text(
-                                    text = AppLang.bi(
-                                        isEn,
-                                        "系统 WebView 版本偏旧（$systemWebViewVersion），已启用 Cookie 快照隔离模式；建议升级「Android System WebView」至 119+ 以获得完整网页排版与原生多容器秒切。",
-                                        "Legacy WebView ($systemWebViewVersion) detected; using Cookie snapshot fallback. Update Android System WebView to 119+ for native multi-profile isolation.",
-                                    ),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = AtelierWarn,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = AppLang.bi(
+                                            isEn,
+                                            "兼容模式提示：当前系统 WebView 为 $systemWebViewVersion（如鸿蒙卓易通等环境），已自动启用 Cookie 快照隔离模式，可正常使用；若系统支持升级 Android System WebView 119+ 将自动开启原生多容器秒切。",
+                                            "Compatibility mode: System WebView is $systemWebViewVersion. Cookie snapshot isolation is active and usable; updating Android System WebView to 119+ enables native multi-profile switching.",
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = AtelierWarn,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    IconButton(
+                                        onClick = { legacyBannerDismissed = true },
+                                        modifier = Modifier.size(28.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = AppLang.bi(isEn, "关闭提示", "Dismiss"),
+                                            tint = AtelierWarn,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
