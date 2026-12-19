@@ -67,7 +67,7 @@ jobs:
               f"🎉 Muse Switcher 新版本发布：{title}\n\n"
               f"{body}\n\n"
               f"📥 下载与完整更新日志：\n{html_url}\n"
-              f"🌐 官网文档：https://lucaisgrowing.github.io/muse-switcher/"
+              f"🌐 官网文档：https://museswitcher.org/"
           )
 
           payload = {
