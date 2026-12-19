@@ -7023,7 +7023,15 @@ function bindEvents(): void {
       void runAction(async () => {
         const res = await api.testProxy(proxy);
         if (modal !== m) return;
-        m.proxyTestMsg = res.message;
+        // Exit IP fields are optional: older backends and the no-proxy
+        // case simply omit them, and a failed lookup is reported next to
+        // the connectivity result instead of replacing it.
+        const exit = res.exitIp
+          ? ` · ${bi("出口 IP", "Exit IP")} ${res.exitIp}${res.exitCountry ? ` (${res.exitCountry})` : ""}`
+          : res.exitIpError
+            ? ` · ${bi("出口 IP 查询失败", "Exit IP lookup failed")}：${res.exitIpError}`
+            : "";
+        m.proxyTestMsg = res.message + exit;
         render();
       });
     });

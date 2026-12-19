@@ -857,6 +857,15 @@ struct ProxyTestResult: Codable {
   var targetHost: String
   var usedProxy: Bool
   var message: String
+  // Exit IP seen through the tested proxy. Nil when no proxy was
+  // configured (the lookup doesn't run then) or when it failed; the
+  // failure lands in exitIpError and is never masked by a direct lookup,
+  // which would report the machine's real IP instead. `ok` keeps
+  // describing muse.ai connectivity only.
+  var exitIp: String? = nil
+  // Two-letter country code for the exit IP, when the endpoint gives one.
+  var exitCountry: String? = nil
+  var exitIpError: String? = nil
 }
 
 struct SyncImportSummary: Codable {

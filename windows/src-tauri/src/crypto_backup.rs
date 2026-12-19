@@ -424,18 +424,120 @@ pub fn decrypt_backup_envelope(raw: &[u8], passphrase: &str) -> Result<BackupPay
   serde_json::from_slice::<BackupPayload>(&plain).map_err(|e| format!("解密后内容解析失败: {e}"))
 }
 
+/// Cloudflare's trace endpoint echoes back the address it saw the request
+/// come from (`ip=`) plus that address's country (`loc=`), as a few hundred
+/// bytes of plain `key=value` lines. One HTTPS request, no API key, no new
+/// dependency, and it gives a country for free, which api.ipify.org would
+/// not. `colo=` is deliberately ignored: that is the Cloudflare data centre
+/// that answered, not where the exit is, and showing it would mislead.
+const EXIT_IP_TRACE_URL: &str = "https://www.cloudflare.com/cdn-cgi/trace";
+const EXIT_IP_BODY_LIMIT: usize = 8 * 1024;
+
+fn proxy_test_result(
+  ok: bool,
+  status_code: Option<i32>,
+  latency_ms: i64,
+  message: String,
+) -> ProxyTestResult {
+  ProxyTestResult {
+    ok,
+    status_code,
+    latency_ms,
+    message,
+    exit_ip: None,
+    exit_country: None,
+    exit_ip_error: None,
+  }
+}
+
+/// Proxy credentials must not reach an error string, a log, or the UI.
+/// reqwest does not normally print the proxy URL, but "normally" is not a
+/// guarantee worth relying on, and it may render the URL normalized rather
+/// than verbatim — so scrub the whole URL and then the credential pieces.
+fn redact_proxy_credentials(msg: String, proxy: Option<&str>) -> String {
+  let Some(raw) = proxy.map(str::trim).filter(|s| !s.is_empty()) else {
+    return msg;
+  };
+  let mut out = msg.replace(raw, "<proxy>");
+  if let Ok(u) = url::Url::parse(raw) {
+    for secret in [u.username(), u.password().unwrap_or("")] {
+      if !secret.is_empty() {
+        out = out.replace(secret, "***");
+      }
+    }
+  }
+  out
+}
+
+fn parse_cloudflare_trace(body: &str) -> Result<(String, Option<String>), String> {
+  let mut ip: Option<std::net::IpAddr> = None;
+  let mut country: Option<String> = None;
+  for line in body.lines() {
+    let Some((key, value)) = line.split_once('=') else {
+      continue;
+    };
+    let value = value.trim();
+    match key.trim() {
+      // Parse it as an address rather than trusting the text, so a captive
+      // portal or a hijacked response cannot put arbitrary text in the UI.
+      "ip" => ip = value.parse::<std::net::IpAddr>().ok(),
+      "loc" => {
+        // loc is a country code, but Cloudflare also sends XX (unknown)
+        // and T1 (Tor). Only surface a real two-letter code.
+        if value.len() == 2 && value.bytes().all(|b| b.is_ascii_alphabetic()) {
+          let code = value.to_ascii_uppercase();
+          if code != "XX" {
+            country = Some(code);
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+  match ip {
+    Some(addr) => Ok((addr.to_string(), country)),
+    None => Err("响应里没有有效的出口 IP".to_string()),
+  }
+}
+
+/// Look up the exit IP through the client the caller already built for the
+/// proxy chain. Taking that client is the whole point: there is no second
+/// client and no retry without the proxy, because a direct fallback would
+/// both expose the machine's real IP and report it as if it were the
+/// proxy's. A chain that is down returns Err, and the UI says so.
+async fn lookup_exit_ip(
+  client: &reqwest::Client,
+  proxy: Option<&str>,
+) -> Result<(String, Option<String>), String> {
+  let mut resp = client
+    .get(EXIT_IP_TRACE_URL)
+    .timeout(Duration::from_secs(10))
+    .send()
+    .await
+    .map_err(|e| redact_proxy_credentials(format!("{e}"), proxy))?;
+  let code = resp.status().as_u16();
+  if code != 200 {
+    return Err(format!("查询端点返回 HTTP {code}"));
+  }
+  let mut body: Vec<u8> = Vec::new();
+  while let Some(chunk) = resp
+    .chunk()
+    .await
+    .map_err(|e| redact_proxy_credentials(format!("{e}"), proxy))?
+  {
+    if body.len() + chunk.len() > EXIT_IP_BODY_LIMIT {
+      return Err("查询端点响应过大，已放弃解析".to_string());
+    }
+    body.extend_from_slice(&chunk);
+  }
+  parse_cloudflare_trace(&String::from_utf8_lossy(&body))
+}
+
 pub async fn test_proxy_connection(raw_proxy: &str) -> ProxyTestResult {
   let start = Instant::now();
   let norm = match normalize_account_proxy(Some(raw_proxy)) {
     Ok(v) => v,
-    Err(e) => {
-      return ProxyTestResult {
-        ok: false,
-        status_code: None,
-        latency_ms: 0,
-        message: e,
-      };
-    }
+    Err(e) => return proxy_test_result(false, None, 0, e),
   };
   // Authenticated proxies are
   // tested through a temporary loopback relay so the measurement
@@ -451,12 +553,12 @@ pub async fn test_proxy_connection(raw_proxy: &str) -> ProxyTestResult {
           relay = Some(r);
         }
         Err(e) => {
-          return ProxyTestResult {
-            ok: false,
-            status_code: None,
-            latency_ms: start.elapsed().as_millis() as i64,
-            message: format!("启动本机转发失败：{e}"),
-          };
+          return proxy_test_result(
+            false,
+            None,
+            start.elapsed().as_millis() as i64,
+            format!("启动本机转发失败：{e}"),
+          );
         }
       }
     }
@@ -468,57 +570,65 @@ pub async fn test_proxy_connection(raw_proxy: &str) -> ProxyTestResult {
     match reqwest::Proxy::all(p) {
       Ok(px) => builder = builder.proxy(px),
       Err(e) => {
-        return ProxyTestResult {
-          ok: false,
-          status_code: None,
-          latency_ms: 0,
-          message: format!("代理配置无效: {e}"),
-        };
+        return proxy_test_result(
+          false,
+          None,
+          0,
+          format!(
+            "代理配置无效: {}",
+            redact_proxy_credentials(format!("{e}"), norm.as_deref())
+          ),
+        );
       }
     }
   }
   let Ok(client) = builder.build() else {
-    return ProxyTestResult {
-      ok: false,
-      status_code: None,
-      latency_ms: 0,
-      message: "创建网络客户端失败".into(),
-    };
+    return proxy_test_result(false, None, 0, "创建网络客户端失败".into());
   };
-  let result = match client.get("https://muse.ai/").send().await {
+  let mut result = match client.get("https://muse.ai/").send().await {
     Ok(resp) => {
       let code = resp.status().as_u16() as i32;
       let ms = start.elapsed().as_millis() as i64;
       let ok = code < 500;
-      ProxyTestResult {
+      proxy_test_result(
         ok,
-        status_code: Some(code),
-        latency_ms: ms,
-        message: if ok {
+        Some(code),
+        ms,
+        if ok {
           format!("连接正常（HTTP {code} · {ms} ms）")
         } else {
           format!("服务端返回 HTTP {code}（{ms} ms）")
         },
-      }
+      )
     }
-    Err(e) => {
-      let mut msg = format!("{e}");
-      if let Some(raw_px) = norm.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        if let Ok(mut u) = url::Url::parse(raw_px) {
-          if !u.username().is_empty() || u.password().is_some() {
-            let _ = u.set_password(Some("***"));
-            msg = msg.replace(raw_px, u.as_str());
-          }
-        }
-      }
-      ProxyTestResult {
-        ok: false,
-        status_code: None,
-        latency_ms: start.elapsed().as_millis() as i64,
-        message: format!("连接失败：{msg}"),
-      }
-    }
+    Err(e) => proxy_test_result(
+      false,
+      None,
+      start.elapsed().as_millis() as i64,
+      format!(
+        "连接失败：{}",
+        redact_proxy_credentials(format!("{e}"), norm.as_deref())
+      ),
+    ),
   };
+  // The exit IP lookup runs after the latency above was captured, so the
+  // reported milliseconds still measure muse.ai alone. It runs even when
+  // muse.ai failed, because "chain works, muse.ai doesn't" and "chain is
+  // down" need different fixes — at the cost of up to 10 s on top of a
+  // 20 s timeout when everything hangs.
+  //
+  // Only with a proxy configured, though. Without one there is no proxy
+  // exit to report, and asking anyway would send the machine's real IP to
+  // a third party that the user never asked to involve.
+  if norm.is_some() {
+    match lookup_exit_ip(&client, norm.as_deref()).await {
+      Ok((ip, country)) => {
+        result.exit_ip = Some(ip);
+        result.exit_country = country;
+      }
+      Err(e) => result.exit_ip_error = Some(e),
+    }
+  }
   if let Some(r) = relay {
     r.stop();
   }
@@ -767,5 +877,53 @@ mod tests {
       Some("https://muse.ai/c/abc")
     );
     assert_eq!(payload.group_chats[0].messages[0].hop_depth, 0);
+  }
+
+  #[test]
+  fn parses_cloudflare_trace_exit_ip_and_country() {
+    let body = "fl=123f456\nh=www.cloudflare.com\nip=203.0.113.7\nts=1765000000.0\ncolo=HKG\nloc=HK\ntls=TLSv1.3\n";
+    let (ip, country) = parse_cloudflare_trace(body).expect("parse trace");
+    assert_eq!(ip, "203.0.113.7");
+    assert_eq!(country.as_deref(), Some("HK"));
+
+    // IPv6 exits come back canonicalized, and an unknown country is dropped
+    // rather than shown as if it were one.
+    let (ip, country) = parse_cloudflare_trace("ip=2001:0DB8:0000:0000:0000:0000:0000:0001\nloc=XX\n")
+      .expect("parse v6 trace");
+    assert_eq!(ip, "2001:db8::1");
+    assert_eq!(country, None);
+    assert_eq!(parse_cloudflare_trace("ip=192.0.2.1\nloc=T1\n").unwrap().1, None);
+    assert_eq!(parse_cloudflare_trace("ip=192.0.2.1\n").unwrap().1, None);
+  }
+
+  #[test]
+  fn rejects_trace_without_a_real_ip() {
+    // A captive portal or an error page must not put its own text in the UI.
+    assert!(parse_cloudflare_trace("").is_err());
+    assert!(parse_cloudflare_trace("<html>sign in</html>").is_err());
+    assert!(parse_cloudflare_trace("ip=not-an-ip\nloc=HK\n").is_err());
+    assert!(parse_cloudflare_trace("ip=999.1.1.1\n").is_err());
+  }
+
+  #[test]
+  fn redacts_proxy_credentials_from_errors() {
+    let proxy = "socks5://acct-user:s3cret-pw@proxy.example.com:8001?front=127.0.0.1:10808";
+    let verbatim = redact_proxy_credentials(format!("error sending request via {proxy}"), Some(proxy));
+    assert!(!verbatim.contains("s3cret-pw"));
+    assert!(!verbatim.contains("acct-user"));
+
+    // Normalized rendering, where the URL no longer matches verbatim.
+    let normalized = redact_proxy_credentials(
+      "proxy socks5://acct-user:s3cret-pw@proxy.example.com:8001 refused".to_string(),
+      Some(proxy),
+    );
+    assert!(!normalized.contains("s3cret-pw"));
+    assert!(!normalized.contains("acct-user"));
+
+    assert_eq!(redact_proxy_credentials("plain".to_string(), None), "plain");
+    assert_eq!(
+      redact_proxy_credentials("plain".to_string(), Some("socks5://127.0.0.1:7890")),
+      "plain"
+    );
   }
 }

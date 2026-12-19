@@ -500,6 +500,20 @@ export interface ProxyTestResult {
   targetHost: string;
   usedProxy: boolean;
   message: string;
+  /**
+   * Exit IP observed through the tested proxy chain itself. Absent/null
+   * when no proxy was configured (the lookup is not run at all then) or
+   * when the lookup failed — see exitIpError. Never filled from a direct
+   * connection as a fallback.
+   */
+  exitIp?: string | null;
+  /** Two-letter country code for the exit IP, when the endpoint gives one. */
+  exitCountry?: string | null;
+  /**
+   * Why the exit IP lookup failed, with proxy credentials redacted.
+   * Separate from `ok`, which still describes muse.ai connectivity only.
+   */
+  exitIpError?: string | null;
 }
 
 export interface CookieSpec {
