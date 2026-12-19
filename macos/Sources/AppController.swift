@@ -1749,7 +1749,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     }
 
     if (obj["loggedOut"] as? Bool) == true {
-      let wasAuth = store.accounts[idx].authState == "authenticated"
       if store.accounts[idx].authState != "logged_out" {
         store.accounts[idx].authState = "logged_out"
         store.accounts[idx].quotaText = nil
@@ -1758,9 +1757,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         store.accounts[idx].cookieExpiresAtMs = nil
         store.accounts[idx].cookieSessionOnly = false
         changed = true
-      }
-      if (obj["staleSession"] as? Bool) == true && wasAuth && customWebView == nil {
-        targetWv.load(URLRequest(url: URL(string: "https://muse.ai/api/logout")!))
       }
     } else if (obj["auth"] as? Bool) == true {
       if store.accounts[idx].authState != "authenticated" {

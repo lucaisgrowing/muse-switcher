@@ -224,6 +224,22 @@ assert(
   "Windows relay_vault: anti-loop cooldown, hysteresis latch & RAII semaphore guard present"
 );
 
+// 11. Anti-false-logout invariants (never auto-hit /api/logout or invalidate on transient 403 / arbitrary /api/* 401)
+assert(
+  !macApp.includes("https://muse.ai/api/logout"),
+  "macOS AppController: must never auto-navigate to /api/logout on heuristic staleSession"
+);
+const macScripts = read("macos/Sources/MuseScripts.swift");
+assert(
+  !macScripts.includes("markAuthInvalid('muse_sub_auth')") &&
+    !macScripts.includes("markAuthInvalid('http_401')") &&
+    macScripts.includes("authCheck.failCount >= 2") &&
+    !winScripts.includes("markAuthInvalid('muse_sub_auth')") &&
+    !winScripts.includes("markAuthInvalid('http_401')") &&
+    winScripts.includes("authCheck.failCount >= 2"),
+  "Both platforms: require >=2 core-auth 401 failures and never invalidate on quota action or arbitrary /api/* errors"
+);
+
 console.log(`[audit:gate] ${checks.length} passed, ${errors.length} failed.`);
 if (errors.length > 0) {
   for (const e of errors) console.error("  " + e);

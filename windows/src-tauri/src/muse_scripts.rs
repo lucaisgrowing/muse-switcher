@@ -116,15 +116,22 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
       const initHost = (location.hostname || '').toLowerCase();
       const isMuseHost = initHost === 'muse.ai' || initHost.endsWith('.muse.ai');
       const origFetch = window.fetch;
-      const authCheck = window.__museAuthCheck || { status: 'unknown', reason: '', checkedAt: 0, inflight: false };
+      const authCheck = window.__museAuthCheck || { status: 'unknown', reason: '', checkedAt: 0, inflight: false, failCount: 0 };
       window.__museAuthCheck = authCheck;
 
       const markAuthInvalid = (reason) => {
-        authCheck.status = 'invalid'; authCheck.reason = String(reason || 'unauthorized'); authCheck.checkedAt = Date.now();
-        window.__museQuota = null; window.__museQuotaDetail = null;
-        try { localStorage.removeItem('__muse_cached_quota__'); localStorage.removeItem('__muse_cached_quota_detail_v2__'); } catch (_) {}
+        authCheck.failCount = (authCheck.failCount || 0) + 1;
+        authCheck.reason = String(reason || 'unauthorized');
+        authCheck.checkedAt = Date.now();
+        // Require at least 2 confirmed core-auth 401 failures before flipping to invalid,
+        // preventing transient proxy/WAF/network blips from showing false "logged out".
+        if (authCheck.failCount >= 2) {
+          authCheck.status = 'invalid';
+          window.__museQuota = null; window.__museQuotaDetail = null;
+          try { localStorage.removeItem('__muse_cached_quota__'); localStorage.removeItem('__muse_cached_quota_detail_v2__'); } catch (_) {}
+        }
       };
-      const markAuthOk = () => { authCheck.status = 'ok'; authCheck.reason = ''; authCheck.checkedAt = Date.now(); };
+      const markAuthOk = () => { authCheck.failCount = 0; authCheck.status = 'ok'; authCheck.reason = ''; authCheck.checkedAt = Date.now(); };
 
       const BAD_EMAIL_RE = /^(?:support|privacy|help|legal|press|noreply|no-reply|info|security|contact|abuse|feedback|sales|terms|hello|team|admin|postmaster|notifications)@/i;
       const EMAIL_RE = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
@@ -385,7 +392,7 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
 
         window.__museVerifySession = async (force) => {
           if (authCheck.inflight) return;
-          const cooldown = authCheck.status === 'ok' ? 120000 : 15000;
+          const cooldown = (authCheck.status === 'ok' && !(authCheck.failCount > 0)) ? 120000 : 15000;
           if (!force && authCheck.checkedAt && Date.now() - authCheck.checkedAt < cooldown) return;
           const fetchFn = typeof origFetch === 'function' ? origFetch : window.fetch;
           if (typeof fetchFn !== 'function') return;
@@ -396,7 +403,8 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
             if (r1 && r1.ok) {
               try { r1.clone().text().then(inspectText).catch(() => {}); } catch (_) {}
               const r2 = await fetchFn.call(window, '/api/auth/check', { method: 'POST', credentials: 'include', cache: 'no-store', headers: { Accept: 'application/json' } });
-              if (r2 && (r2.status === 401 || r2.status === 403)) { markAuthInvalid('auth_check_' + r2.status); return; }
+              // Only HTTP 401 confirms an expired session; 403 can be transient WAF/proxy/CSRF and must not log out.
+              if (r2 && r2.status === 401) { markAuthInvalid('auth_check_401'); return; }
               if (r2 && r2.ok) { try { r2.clone().text().then(inspectText).catch(() => {}); } catch (_) {} markAuthOk(); return; }
             }
             authCheck.checkedAt = Date.now();
@@ -455,11 +463,8 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
               const mapped = mapMuseSub(res);
               if (mapped) { markAuthOk(); window.__museQuotaFetchedAt = Date.now(); saveDetail(mapped); }
             }
-          } catch (err) {
-            const msg = String(err && (err.message || err));
-            if (/401|403|unauthenticated|unauthorized|authentication required|checkpoint/i.test(msg)) {
-              markAuthInvalid('muse_sub_auth');
-            }
+          } catch (_) {
+            // Do not invalidate login status when a Turbopack subscription action fails (e.g. rotated action hash or transient network/403 error).
           } finally {
             window.__museQuotaInflight = false;
           }
@@ -529,15 +534,10 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
                 } catch (_) {}
                 const ct = (res.headers && res.headers.get('content-type')) || '';
                 if (reqPath && reqPath !== '/api/logout' && reqPath !== '/api/auth/checkpoint/terminate' && !reqPath.startsWith('/api/falco') && reqPath !== '/api/metaconfig/exposure_sessionless' && !reqPath.startsWith('/api/marketing/')) {
-                  if (res.status === 401) markAuthInvalid('http_401');
-                  else if (res.status === 403) {
-                    if (reqPath === '/api/auth/check') markAuthInvalid('auth_check_403');
-                    else if (ct.includes('json')) {
-                      res.clone().text().then((body) => {
-                        if (/"type"\s*:\s*"checkpointRequired"|"error"\s*:\s*"Authentication required"|"invalidation"/i.test(body)) markAuthInvalid('auth_403');
-                      }).catch(() => {});
-                    }
-                  } else if (res.ok && (reqPath === '/api/client-version' || reqPath === '/api/auth/check' || reqPath.startsWith('/api/messages') || reqPath.startsWith('/api/chat'))) {
+                  // Only core auth endpoints returning 401 may increment auth failure count; never invalidate on arbitrary /api/* connector/widget 401/403s.
+                  if (res.status === 401 && (reqPath === '/api/client-version' || reqPath === '/api/auth/check')) {
+                    markAuthInvalid('core_auth_401');
+                  } else if (res.ok && (reqPath === '/api/client-version' || reqPath === '/api/auth/check' || reqPath.startsWith('/api/messages') || reqPath.startsWith('/api/chat') || reqPath.startsWith('/api/conversations') || reqPath.startsWith('/api/threads'))) {
                     markAuthOk();
                   }
                 }
@@ -865,10 +865,21 @@ pub const IDENTITY_PROBE_JS: &str = r####"  (() => {
       }
       if (!isMuse) return mk({});
 
-      const hasComposer = Array.from(document.querySelectorAll('textarea, [contenteditable="true"]')).some((el) => !el.disabled && el.offsetParent !== null && el.getBoundingClientRect().width > 120);
+      const hasComposer = Array.from(document.querySelectorAll('textarea, [contenteditable="true"]')).some((el) => {
+        if (el.disabled) return false;
+        try { const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden') return false; } catch (_) {}
+        return el.getBoundingClientRect().width > 120 || document.hidden;
+      });
+      const hasAppChrome = !!(document.querySelector('[data-hatch-avatar-host], [data-hatch-media-owner="avatar-layer"], nav a[href*="/settings"], a[href*="/spaces"], button[aria-label*="New chat" i], button[aria-label*="新对话"]'));
       if (/^\/(login|signin|signup|auth)\b/.test(path)) return mk({ loggedOut: true });
       const isSettingsPath = /^\/(settings|profile|account)\b/.test(path);
-      if (!hasComposer && !isSettingsPath && /登录或创建账户|登录\s*Muse|Log in to Muse|Log in or sign up|Continue with email|输入验证码|verification code/i.test(getBodyText())) return mk({ loggedOut: true });
+      const hasLoginForm = !!document.querySelector('input[type="email"], input[name="email"], input[autocomplete="email"], input[autocomplete="username"], input[autocomplete="one-time-code"]');
+      if (!hasComposer && !hasAppChrome && !isSettingsPath && hasLoginForm) {
+        const bt = getBodyText();
+        if (bt.length < 4000 && /登录或创建账户|Log in or create an account|Log in to Muse|Log in or sign up|Continue with email|Continue with Meta/i.test(bt)) {
+          return mk({ loggedOut: true });
+        }
+      }
       if (/^\/blocked\b/.test(path)) return mk({ pageError: '账号需安全验证或受限，请在右侧页面处理' });
 
       const isDegradedSettings = isSettingsPath && (() => {
@@ -885,11 +896,11 @@ pub const IDENTITY_PROBE_JS: &str = r####"  (() => {
 
       if (isDegradedSettings) {
         if (!window.__museAuthCheck || window.__museAuthCheck.inflight || !window.__museAuthCheck.checkedAt) return mk({});
-        if (window.__museAuthCheck.status === 'invalid') return mk({ loggedOut: true, staleSession: true });
+        if (window.__museAuthCheck.status === 'invalid' && (window.__museAuthCheck.failCount || 0) >= 2) return mk({ loggedOut: true, staleSession: true });
         return mk({ pageError: '登录态异常，请退出或清理重登' });
       }
-      if (!hasComposer && window.__museAuthCheck && window.__museAuthCheck.status === 'invalid') return mk({ loggedOut: true, staleSession: true });
-      if (!hasComposer && !/^\/(settings|profile|account)\b/.test(path) && (!window.__museAuthCheck || window.__museAuthCheck.status !== 'ok')) return mk({});
+      if (!hasComposer && !hasAppChrome && window.__museAuthCheck && window.__museAuthCheck.status === 'invalid' && (window.__museAuthCheck.failCount || 0) >= 2) return mk({ loggedOut: true, staleSession: true });
+      if (!hasComposer && !hasAppChrome && !/^\/(settings|profile|account)\b/.test(path) && (!window.__museAuthCheck || window.__museAuthCheck.status !== 'ok')) return mk({});
 
       if (window.__museApiEmail) cands.push(window.__museApiEmail);
 
