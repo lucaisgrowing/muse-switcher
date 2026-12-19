@@ -949,7 +949,8 @@ function sectionHasSidebar(sec: AppSection): boolean {
 
 // ------------------------------------------------------------------ Unified Top Bar
 
-let usageRange: UsageRange = "today";
+let usageRange: UsageRange = "24h";
+let usageDetailTab: "breakdown" | "time" = "breakdown";
 
 function renderTopBar(): string {
   if (!snapshot) return "";
@@ -1286,7 +1287,7 @@ const GITHUB_ISSUE_URL = "https://github.com/lucaisgrowing/muse-switcher/issues/
 const WEBSITE_URL_ZH = "https://museswitcher.org/zh.html";
 const WEBSITE_URL_EN = "https://museswitcher.org/";
 const COMMUNITY_URL_ZH = "https://museswitcher.org/zh.html#community";
-const COMMUNITY_URL_EN = "https://github.com/lucaisgrowing/muse-switcher#community";
+const COMMUNITY_URL_EN = "https://museswitcher.org/#community";
 
 function renderSidebarCommunityBanner(): string {
   const isEn = resolveLang(languagePref) === "en-US";
@@ -2615,67 +2616,298 @@ function renderMuseCodeStage(): string {
   `;
 }
 
+function formatHourAxisLabel(ms: number): string {
+  const d = new Date(ms);
+  const h = d.getHours();
+  if (resolveLang(languagePref) === "en-US") {
+    if (h === 0) return "12 AM";
+    if (h < 12) return `${h} AM`;
+    if (h === 12) return "12 PM";
+    return `${h - 12} PM`;
+  }
+  if (h === 0) return "凌晨0时";
+  if (h < 6) return `凌晨${h}时`;
+  if (h < 12) return `上午${h}时`;
+  if (h === 12) return "中午12时";
+  if (h < 18) return `下午${h - 12}时`;
+  return `晚上${h - 12}时`;
+}
+
+function niceChartMax(rawMax: number): number {
+  if (rawMax <= 0) return 100;
+  const exp = Math.pow(10, Math.floor(Math.log10(rawMax)));
+  const frac = rawMax / exp;
+  let nice = 10;
+  if (frac <= 1.2) nice = 1.2;
+  else if (frac <= 1.5) nice = 1.5;
+  else if (frac <= 2) nice = 2;
+  else if (frac <= 3) nice = 3;
+  else if (frac <= 5) nice = 5;
+  else if (frac <= 6) nice = 6;
+  else if (frac <= 8) nice = 8;
+  return Math.max(10, Math.ceil(nice * exp));
+}
+
+/** Monotone cubic spline (Fritsch-Carlson) so smooth curves never undershoot below y=0. */
+function buildMonotonePath(pts: Array<{ x: number; y: number }>, baseY: number): { line: string; area: string } {
+  if (pts.length === 0) return { line: "", area: "" };
+  if (pts.length === 1) {
+    const p = pts[0];
+    return {
+      line: `M ${p.x.toFixed(1)} ${p.y.toFixed(1)}`,
+      area: `M ${p.x.toFixed(1)} ${baseY.toFixed(1)} L ${p.x.toFixed(1)} ${p.y.toFixed(1)} L ${p.x.toFixed(1)} ${baseY.toFixed(1)} Z`,
+    };
+  }
+  const n = pts.length;
+  const dx: number[] = [];
+  const dy: number[] = [];
+  const m: number[] = [];
+  for (let i = 0; i < n - 1; i++) {
+    dx.push(pts[i + 1].x - pts[i].x || 1);
+    dy.push(pts[i + 1].y - pts[i].y);
+    m.push(dy[i] / dx[i]);
+  }
+  const t: number[] = new Array(n).fill(0);
+  t[0] = m[0];
+  t[n - 1] = m[n - 2];
+  for (let i = 1; i < n - 1; i++) {
+    if (m[i - 1] * m[i] <= 0) {
+      t[i] = 0;
+    } else {
+      const w1 = 2 * dx[i] + dx[i - 1];
+      const w2 = dx[i] + 2 * dx[i - 1];
+      t[i] = (w1 + w2) / (w1 / m[i - 1] + w2 / m[i]);
+    }
+  }
+  let line = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+  for (let i = 0; i < n - 1; i++) {
+    const p0 = pts[i];
+    const p1 = pts[i + 1];
+    const h = dx[i] / 3;
+    const c1x = p0.x + h;
+    const c1y = Math.min(baseY, p0.y + t[i] * h);
+    const c2x = p1.x - h;
+    const c2y = Math.min(baseY, p1.y - t[i + 1] * h);
+    line += ` C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${p1.x.toFixed(1)} ${p1.y.toFixed(1)}`;
+  }
+  const last = pts[n - 1];
+  const area = `${line} L ${last.x.toFixed(1)} ${baseY.toFixed(1)} L ${pts[0].x.toFixed(1)} ${baseY.toFixed(1)} Z`;
+  return { line, area };
+}
+
+function renderSmoothUsageChart(
+  points: Array<{
+    axisLabel: string;
+    tooltip: string;
+    museTokens: number;
+    byokTokens: number;
+  }>,
+  tickIndices: number[]
+): string {
+  const W = 540;
+  const H = 186;
+  const padL = 44;
+  const padR = 14;
+  const padT = 14;
+  const padB = 28;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const baseY = padT + plotH;
+
+  const rawMax = Math.max(0, ...points.map((p) => Math.max(p.museTokens, p.byokTokens)));
+  const maxY = niceChartMax(rawMax);
+  const count = points.length;
+  const xFor = (i: number) => (count <= 1 ? padL + plotW / 2 : padL + (i / (count - 1)) * plotW);
+  const yFor = (v: number) => baseY - Math.max(0, Math.min(1, v / maxY)) * plotH;
+
+  const musePts = points.map((p, i) => ({ x: xFor(i), y: yFor(p.museTokens) }));
+  const byokPts = points.map((p, i) => ({ x: xFor(i), y: yFor(p.byokTokens) }));
+  const hasMuse = points.some((p) => p.museTokens > 0);
+  const hasByok = points.some((p) => p.byokTokens > 0);
+
+  const musePath = buildMonotonePath(musePts, baseY);
+  const byokPath = buildMonotonePath(byokPts, baseY);
+
+  const yTicks = [0, Math.round(maxY / 2), maxY];
+  const gridLines = yTicks
+    .map((val) => {
+      const y = yFor(val);
+      return `
+        <line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" class="${val === 0 ? "usage-axis-base" : "usage-grid-line"}" />
+        <text x="${padL - 8}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" class="usage-axis-label">${esc(formatCompactTokens(val))}</text>
+      `;
+    })
+    .join("");
+
+  const xLabels = tickIndices
+    .filter((idx) => idx >= 0 && idx < count)
+    .map((idx, pos, arr) => {
+      const anchor = pos === 0 ? "start" : pos === arr.length - 1 ? "end" : "middle";
+      return `<text x="${xFor(idx).toFixed(1)}" y="${H - 6}" text-anchor="${anchor}" class="usage-axis-label">${esc(points[idx].axisLabel)}</text>`;
+    })
+    .join("");
+
+  const bandW = count > 1 ? plotW / (count - 1) : plotW;
+  const hitZones = points
+    .map((p, i) => {
+      const cx = xFor(i);
+      const rx = Math.max(padL, cx - bandW / 2);
+      const rw = Math.min(W - padR - rx, i === 0 || i === count - 1 ? bandW / 2 + 2 : bandW);
+      const peakVal = Math.max(p.museTokens, p.byokTokens);
+      const dotY = yFor(peakVal);
+      return `
+        <g class="usage-hit-band">
+          <title>${esc(p.tooltip)}</title>
+          <rect x="${rx.toFixed(1)}" y="${padT}" width="${Math.max(4, rw).toFixed(1)}" height="${plotH}" fill="transparent" />
+          <line x1="${cx.toFixed(1)}" y1="${padT}" x2="${cx.toFixed(1)}" y2="${baseY}" class="usage-hover-guide" />
+          ${peakVal > 0 ? `<circle cx="${cx.toFixed(1)}" cy="${dotY.toFixed(1)}" r="3.6" class="usage-hover-dot" />` : ""}
+        </g>
+      `;
+    })
+    .join("");
+
+  return `
+    <svg class="usage-area-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Token trend chart">
+      <defs>
+        <linearGradient id="usageGradMuse" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#6366f1" stop-opacity="0.26" />
+          <stop offset="100%" stop-color="#6366f1" stop-opacity="0.01" />
+        </linearGradient>
+        <linearGradient id="usageGradByok" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#10b981" stop-opacity="0.26" />
+          <stop offset="100%" stop-color="#10b981" stop-opacity="0.01" />
+        </linearGradient>
+      </defs>
+      ${gridLines}
+      ${
+        hasMuse
+          ? `<path d="${musePath.area}" fill="url(#usageGradMuse)" />
+             <path d="${musePath.line}" fill="none" stroke="#6366f1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />`
+          : ""
+      }
+      ${
+        hasByok
+          ? `<path d="${byokPath.area}" fill="url(#usageGradByok)" />
+             <path d="${byokPath.line}" fill="none" stroke="#10b981" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />`
+          : ""
+      }
+      ${
+        !hasMuse && !hasByok
+          ? `<line x1="${padL}" y1="${baseY}" x2="${W - padR}" y2="${baseY}" stroke="#6366f1" stroke-width="1.5" stroke-opacity="0.35" />`
+          : ""
+      }
+      ${xLabels}
+      ${hitZones}
+    </svg>
+  `;
+}
+
 function renderUsageStage(): string {
   if (!snapshot) return `<main class="stage"></main>`;
   const summary = aggregateUsageLedger(snapshot.usageLedger, usageRange);
   const accMap = new Map(snapshot.accounts.map((a) => [a.id, a]));
   const noticeHtml = renderSubViewNotice();
+  const is24h = usageRange === "24h" || usageRange === "today";
 
   const ranges: Array<{ id: UsageRange; zh: string; en: string }> = [
-    { id: "today", zh: "今日", en: "Today" },
-    { id: "7d", zh: "近 7 天", en: "7 Days" },
-    { id: "30d", zh: "近 30 天", en: "30 Days" },
-    { id: "all", zh: "全部累计", en: "All Time" },
+    { id: "24h", zh: "过去 24 小时", en: "24 Hours" },
+    { id: "7d", zh: "7 天", en: "7 Days" },
+    { id: "30d", zh: "30 天", en: "30 Days" },
+    { id: "all", zh: "全部", en: "All Time" },
   ];
   const rangeBtns = ranges
     .map(
       (r) =>
-        `<button class="btn xs ${usageRange === r.id ? "primary" : ""}" data-usage-range="${r.id}">${bi(r.zh, r.en)}</button>`
+        `<button class="btn xs ${usageRange === r.id || (usageRange === "today" && r.id === "24h") ? "primary" : ""}" data-usage-range="${r.id}">${bi(r.zh, r.en)}</button>`
     )
     .join("");
 
-  const maxDailyTok = Math.max(
-    1,
-    ...summary.dailySeries.map((d) => d.museEstimatedTokens + d.byokTokens)
-  );
-  const seriesBars =
-    summary.dailySeries.length > 0
-      ? summary.dailySeries
-          .slice(-14)
-          .map((d) => {
-            const total = d.museEstimatedTokens + d.byokTokens;
-            const byokH = Math.round((d.byokTokens / maxDailyTok) * 76);
-            const museH = Math.round((d.museEstimatedTokens / maxDailyTok) * 76);
-            const shortDate = d.date.slice(5);
-            return `
-              <div style="display:flex;flex-direction:column;align-items:center;gap:4px;flex:1;min-width:26px" title="${esc(d.date)} · BYOK: ${formatCompactTokens(d.byokTokens)} · Muse ≈ ${formatCompactTokens(d.museEstimatedTokens)}">
-                <div style="height:80px;display:flex;flex-direction:column;justify-content:flex-end;width:100%;max-width:26px;gap:1px">
-                  ${byokH > 0 ? `<div style="height:${Math.max(3, byokH)}px;background:var(--accent);border-radius:3px 3px 0 0"></div>` : ""}
-                  ${museH > 0 ? `<div style="height:${Math.max(3, museH)}px;background:rgba(16,185,129,0.75);border-radius:${byokH > 0 ? "0 0 3px 3px" : "3px"}"></div>` : ""}
-                  ${total === 0 ? `<div style="height:2px;background:var(--border);border-radius:2px"></div>` : ""}
-                </div>
-                <span style="font-size:10px;color:var(--text-muted);font-family:var(--mono)">${esc(shortDate)}</span>
-              </div>
-            `;
+  const grandTotal = summary.museEstimatedTotalTokens + summary.byokTotalTokens;
+  const museShare = grandTotal > 0 ? Math.round((summary.museEstimatedTotalTokens / grandTotal) * 1000) / 10 : 0;
+  const byokShare = grandTotal > 0 ? Math.round((summary.byokTotalTokens / grandTotal) * 1000) / 10 : 0;
+
+  let chartHtml = "";
+  if (is24h) {
+    const pts = summary.hourlySeries.map((h) => {
+      const endD = new Date(h.hourStartMs + 3_600_000);
+      const endLabel = `${String(endD.getHours()).padStart(2, "0")}:${String(endD.getMinutes()).padStart(2, "0")}`;
+      const span = `${h.label}–${endLabel}`;
+      return {
+        axisLabel: formatHourAxisLabel(h.hourStartMs),
+        tooltip: `${span} · Muse ≈ ${formatCompactTokens(h.museEstimatedTokens)} (${h.museTurns}${bi("轮", "t")}) · BYOK ${formatCompactTokens(h.byokTokens)} (${h.byokRequests}${bi("次", " req")})`,
+        museTokens: h.museEstimatedTokens,
+        byokTokens: h.byokTokens,
+      };
+    });
+    chartHtml = renderSmoothUsageChart(pts, [0, 6, 12, 18, 23]);
+  } else {
+    const days = summary.dailySeries.slice(-30);
+    if (days.length >= 2) {
+      const pts = days.map((d) => ({
+        axisLabel: d.date.slice(5),
+        tooltip: `${d.date} · Muse ≈ ${formatCompactTokens(d.museEstimatedTokens)} (${d.museTurns}${bi("轮", "t")}) · BYOK ${formatCompactTokens(d.byokTokens)} (${d.byokRequests}${bi("次", " req")})`,
+        museTokens: d.museEstimatedTokens,
+        byokTokens: d.byokTokens,
+      }));
+      const mid = Math.floor((pts.length - 1) / 2);
+      chartHtml = renderSmoothUsageChart(pts, [0, mid, pts.length - 1]);
+    } else if (days.length === 1) {
+      const d = days[0];
+      const pts = [
+        { axisLabel: "", tooltip: "", museTokens: 0, byokTokens: 0 },
+        {
+          axisLabel: d.date.slice(5),
+          tooltip: `${d.date} · Muse ≈ ${formatCompactTokens(d.museEstimatedTokens)} · BYOK ${formatCompactTokens(d.byokTokens)}`,
+          museTokens: d.museEstimatedTokens,
+          byokTokens: d.byokTokens,
+        },
+        { axisLabel: "", tooltip: "", museTokens: 0, byokTokens: 0 },
+      ];
+      chartHtml = renderSmoothUsageChart(pts, [1]);
+    } else {
+      chartHtml = `<div class="hint-text" style="padding:48px 0;text-align:center">${bi("当前时间范围内暂无用量记录", "No usage recorded in this period yet")}</div>`;
+    }
+  }
+
+  // Proportional token-type bar (Muse In / Muse Out / BYOK In / BYOK Out)
+  const typeParts = [
+    { label: bi("Muse 输入", "Muse In"), value: summary.museEstimatedInputTokens, color: "#6366f1" },
+    { label: bi("Muse 输出", "Muse Out"), value: summary.museEstimatedOutputTokens, color: "#a5b4fc" },
+    { label: bi("BYOK 输入", "BYOK In"), value: summary.byokInputTokens, color: "#10b981" },
+    { label: bi("BYOK 输出", "BYOK Out"), value: summary.byokOutputTokens, color: "#6ee7b7" },
+  ];
+  const typeBarHtml =
+    grandTotal > 0
+      ? typeParts
+          .filter((p) => p.value > 0)
+          .map((p) => {
+            const pct = Math.max(1.5, (p.value / grandTotal) * 100);
+            return `<div style="width:${pct.toFixed(2)}%;background:${p.color}" title="${esc(p.label)}: ${formatCompactTokens(p.value)}"></div>`;
           })
           .join("")
-      : `<div class="hint-text" style="padding:18px 0;text-align:center">${bi("当前时间范围内暂无用量记录", "No usage recorded in this period yet")}</div>`;
+      : `<div style="width:100%;background:var(--border)"></div>`;
 
+  const maxMuseTok = Math.max(1, ...summary.museRows.map((r) => r.estimatedTotalTokens));
   const museRowsHtml =
     summary.museRows.length > 0
       ? summary.museRows
-          .map((row) => {
+          .map((row, idx) => {
             const acc = accMap.get(row.accountId);
             const curQuota = acc?.quotaDetail?.planValue || acc?.quotaText || "";
             const usedPct = acc?.quotaDetail?.planUsedPercent ?? null;
+            const sharePct = grandTotal > 0 ? ((row.estimatedTotalTokens / grandTotal) * 100).toFixed(1) : "0.0";
+            const barW = Math.max(3, Math.round((row.estimatedTotalTokens / maxMuseTok) * 100));
             return `
-              <div class="row" style="justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid var(--border);gap:12px;flex-wrap:wrap">
+              <div class="usage-detail-row">
+                <div class="usage-detail-rank">${idx + 1}</div>
                 <div style="min-width:160px;flex:1">
-                  <div style="font-weight:650;font-size:13.5px">${esc(acc?.alias || row.alias)}</div>
-                  <div class="hint-text" style="font-size:11.5px;margin-top:2px">
-                    ${curQuota ? `${bi("当前额度：", "Quota: ")}${esc(curQuota)}` : bi("站内账号", "Muse Account")}
-                    ${usedPct !== null ? ` (${usedPct}%)` : ""}
+                  <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
+                    <strong style="font-size:13.5px">${esc(acc?.alias || row.alias)}</strong>
+                    <span class="hint-text" style="font-size:11.5px">
+                      ${curQuota ? esc(curQuota) : bi("站内账号", "Muse Account")}${usedPct !== null ? ` (${usedPct}%)` : ""}
+                    </span>
                   </div>
+                  <div class="usage-mini-track"><div class="usage-mini-fill muse" style="width:${barW}%"></div></div>
                 </div>
                 <div class="row" style="gap:16px;align-items:center;flex-wrap:wrap;font-size:12.5px">
                   <div style="text-align:right">
@@ -2686,8 +2918,12 @@ function renderUsageStage(): string {
                     <div class="hint-text" style="font-size:11px">${bi("对话轮次", "Turns")}</div>
                     <strong style="font-family:var(--mono)">${row.turns}</strong>
                   </div>
-                  <div style="text-align:right;min-width:120px">
-                    <div class="hint-text" style="font-size:11px">${bi("估算 Token（输入/输出）", "Est. Tokens (In/Out)")}</div>
+                  <div style="text-align:right;min-width:44px">
+                    <div class="hint-text" style="font-size:11px">${bi("占比", "Share")}</div>
+                    <span style="font-family:var(--mono)">${sharePct}%</span>
+                  </div>
+                  <div style="text-align:right;min-width:124px">
+                    <div class="hint-text" style="font-size:11px">${bi("估算 Token", "Est. Tokens")}</div>
                     <strong style="font-family:var(--mono)">≈ ${formatCompactTokens(row.estimatedTotalTokens)}</strong>
                     <span class="hint-text" style="font-family:var(--mono);font-size:11px"> (${formatCompactTokens(row.estimatedInputTokens)}/${formatCompactTokens(row.estimatedOutputTokens)})</span>
                   </div>
@@ -2698,10 +2934,11 @@ function renderUsageStage(): string {
           .join("")
       : `<div class="hint-text" style="padding:14px 0">${bi("暂无 Muse 站内用量记录。在工作台对话、群聊室或额度变化时会自动记录。", "No Muse account usage recorded yet. Chatting, group turns, and quota updates are tracked automatically.")}</div>`;
 
+  const maxByokTok = Math.max(1, ...summary.byokRows.map((r) => r.totalTokens));
   const byokRowsHtml =
     summary.byokRows.length > 0
       ? summary.byokRows
-          .map((row) => {
+          .map((row, idx) => {
             const accBadge =
               row.exactRequests === row.requests
                 ? `<span class="pill ok">${bi("精确", "Exact")}</span>`
@@ -2712,15 +2949,19 @@ function renderUsageStage(): string {
               row.source === "muse_code"
                 ? `<span class="pill">Muse Code</span>`
                 : `<span class="pill">${bi("群聊室", "Group Chat")}</span>`;
+            const sharePct = grandTotal > 0 ? ((row.totalTokens / grandTotal) * 100).toFixed(1) : "0.0";
+            const barW = Math.max(3, Math.round((row.totalTokens / maxByokTok) * 100));
             return `
-              <div class="row" style="justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid var(--border);gap:12px;flex-wrap:wrap">
+              <div class="usage-detail-row">
+                <div class="usage-detail-rank">${idx + 1}</div>
                 <div style="min-width:180px;flex:1">
                   <div class="row" style="gap:6px;align-items:center;flex-wrap:wrap">
                     <strong style="font-size:13.5px">${esc(row.providerName)}</strong>
+                    <span class="hint-text" style="font-family:var(--mono);font-size:11.5px">${esc(row.model)}</span>
                     ${srcBadge}
                     ${accBadge}
                   </div>
-                  <div class="hint-text" style="font-family:var(--mono);font-size:11.5px;margin-top:2px">${esc(row.model)}</div>
+                  <div class="usage-mini-track"><div class="usage-mini-fill byok" style="width:${barW}%"></div></div>
                 </div>
                 <div class="row" style="gap:16px;align-items:center;flex-wrap:wrap;font-size:12.5px">
                   <div style="text-align:right">
@@ -2730,6 +2971,10 @@ function renderUsageStage(): string {
                   <div style="text-align:right">
                     <div class="hint-text" style="font-size:11px">${bi("输入 / 输出", "In / Out")}</div>
                     <span style="font-family:var(--mono)">${formatCompactTokens(row.inputTokens)} / ${formatCompactTokens(row.outputTokens)}</span>
+                  </div>
+                  <div style="text-align:right;min-width:44px">
+                    <div class="hint-text" style="font-size:11px">${bi("占比", "Share")}</div>
+                    <span style="font-family:var(--mono)">${sharePct}%</span>
                   </div>
                   <div style="text-align:right;min-width:78px">
                     <div class="hint-text" style="font-size:11px">${bi("总 Token", "Total")}</div>
@@ -2742,6 +2987,109 @@ function renderUsageStage(): string {
           .join("")
       : `<div class="hint-text" style="padding:14px 0">${bi("暂无站外 BYOK 用量记录。开启 Muse Code 本机回环代理或在群聊室调用外部 API 后会自动统计精确 Token。", "No external BYOK usage yet. Enable the Muse Code loopback proxy or use Group Chat API agents to track exact tokens.")}</div>`;
 
+  // Time breakdown table (Hourly when in 24h mode, Daily when in 7d/30d/all)
+  let timeRowsHtml = "";
+  if (is24h) {
+    const activeHours = summary.hourlySeries
+      .slice()
+      .reverse()
+      .filter((h) => h.totalTokens > 0 || h.museTurns > 0 || h.byokRequests > 0 || h.museQuotaDeltaPercent > 0);
+    const maxHourTok = Math.max(1, ...activeHours.map((h) => h.totalTokens));
+    timeRowsHtml =
+      activeHours.length > 0
+        ? activeHours
+            .map((h, idx) => {
+              const d = new Date(h.hourStartMs);
+              const endD = new Date(h.hourStartMs + 3_600_000);
+              const dateTag = `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+              const endLabel = `${String(endD.getHours()).padStart(2, "0")}:${String(endD.getMinutes()).padStart(2, "0")}`;
+              const span = `${dateTag} ${h.label}–${endLabel}`;
+              const sharePct = grandTotal > 0 ? ((h.totalTokens / grandTotal) * 100).toFixed(1) : "0.0";
+              const barW = Math.max(3, Math.round((h.totalTokens / maxHourTok) * 100));
+              return `
+                <div class="usage-detail-row">
+                  <div class="usage-detail-rank">${idx + 1}</div>
+                  <div style="min-width:165px;flex:1">
+                    <div class="row" style="gap:8px;align-items:center">
+                      <strong style="font-family:var(--mono);font-size:13px">${esc(span)}</strong>
+                      <span class="hint-text" style="font-size:11.5px">${esc(formatHourAxisLabel(h.hourStartMs))}</span>
+                    </div>
+                    <div class="usage-mini-track"><div class="usage-mini-fill muse" style="width:${barW}%"></div></div>
+                  </div>
+                  <div class="row" style="gap:16px;align-items:center;flex-wrap:wrap;font-size:12.5px">
+                    <div style="text-align:right">
+                      <div class="hint-text" style="font-size:11px">${bi("轮次 / 请求", "Turns / Reqs")}</div>
+                      <strong style="font-family:var(--mono)">${h.museTurns} / ${h.byokRequests}</strong>
+                    </div>
+                    <div style="text-align:right">
+                      <div class="hint-text" style="font-size:11px">${bi("额度增量", "Quota Δ")}</div>
+                      <strong style="font-family:var(--mono)">${h.museQuotaDeltaPercent > 0 ? `+${h.museQuotaDeltaPercent}%` : "0%"}</strong>
+                    </div>
+                    <div style="text-align:right;min-width:44px">
+                      <div class="hint-text" style="font-size:11px">${bi("占比", "Share")}</div>
+                      <span style="font-family:var(--mono)">${sharePct}%</span>
+                    </div>
+                    <div style="text-align:right;min-width:110px">
+                      <div class="hint-text" style="font-size:11px">${bi("总 Token", "Total")}</div>
+                      <strong style="font-family:var(--mono)">${formatCompactTokens(h.totalTokens)}</strong>
+                      <span class="hint-text" style="font-family:var(--mono);font-size:11px"> (${formatCompactTokens(h.museInputTokens + h.byokInputTokens)}/${formatCompactTokens(h.museOutputTokens + h.byokOutputTokens)})</span>
+                    </div>
+                  </div>
+                </div>
+              `;
+            })
+            .join("")
+        : `<div class="hint-text" style="padding:16px 0;text-align:center">${
+            summary.hourlyFallbackUsed
+              ? bi("当前仅含升级前的当日汇总记录，新产生的对话与 BYOK 请求将自动按小时细分展示。", "Only pre-upgrade daily totals exist so far; new conversations and BYOK requests will be tracked hourly.")
+              : bi("过去 24 小时暂无活跃小时记录。", "No hourly activity recorded in the last 24 hours yet.")
+          }</div>`;
+  } else {
+    const revDays = summary.dailySeries.slice().reverse();
+    const maxDayTok = Math.max(1, ...revDays.map((d) => d.museEstimatedTokens + d.byokTokens));
+    timeRowsHtml =
+      revDays.length > 0
+        ? revDays
+            .map((d, idx) => {
+              const tot = d.museEstimatedTokens + d.byokTokens;
+              const sharePct = grandTotal > 0 ? ((tot / grandTotal) * 100).toFixed(1) : "0.0";
+              const barW = Math.max(3, Math.round((tot / maxDayTok) * 100));
+              return `
+                <div class="usage-detail-row">
+                  <div class="usage-detail-rank">${idx + 1}</div>
+                  <div style="min-width:150px;flex:1">
+                    <strong style="font-family:var(--mono);font-size:13px">${esc(d.date)}</strong>
+                    <div class="usage-mini-track"><div class="usage-mini-fill muse" style="width:${barW}%"></div></div>
+                  </div>
+                  <div class="row" style="gap:16px;align-items:center;flex-wrap:wrap;font-size:12.5px">
+                    <div style="text-align:right">
+                      <div class="hint-text" style="font-size:11px">${bi("对话 / 请求", "Turns / Reqs")}</div>
+                      <strong style="font-family:var(--mono)">${d.museTurns} / ${d.byokRequests}</strong>
+                    </div>
+                    <div style="text-align:right">
+                      <div class="hint-text" style="font-size:11px">${bi("Muse 估算", "Muse Est.")}</div>
+                      <span style="font-family:var(--mono)">≈ ${formatCompactTokens(d.museEstimatedTokens)}</span>
+                    </div>
+                    <div style="text-align:right">
+                      <div class="hint-text" style="font-size:11px">BYOK</div>
+                      <span style="font-family:var(--mono)">${formatCompactTokens(d.byokTokens)}</span>
+                    </div>
+                    <div style="text-align:right;min-width:44px">
+                      <div class="hint-text" style="font-size:11px">${bi("占比", "Share")}</div>
+                      <span style="font-family:var(--mono)">${sharePct}%</span>
+                    </div>
+                    <div style="text-align:right;min-width:78px">
+                      <div class="hint-text" style="font-size:11px">${bi("总 Token", "Total")}</div>
+                      <strong style="font-family:var(--mono)">${formatCompactTokens(tot)}</strong>
+                    </div>
+                  </div>
+                </div>
+              `;
+            })
+            .join("")
+        : `<div class="hint-text" style="padding:16px 0;text-align:center">${bi("当前时间范围内暂无用量记录。", "No usage recorded in this period yet.")}</div>`;
+  }
+
   return `
     <main class="stage">
       <div class="stage-body">
@@ -2749,7 +3097,7 @@ function renderUsageStage(): string {
           <div class="canvas-header">
             <div>
               <h1>${ICO.chart} ${bi("用量统计看板", "Usage & Token Analytics")}</h1>
-              <p class="hint-text" style="margin:4px 0 0">${bi("一屏掌握所有 Muse 账号的额度消耗与对话轮次，以及 Muse Code / 群聊室调用第三方 API 的精确 Token 用量。", "Monitor per-account Muse quota & conversation turns alongside exact external API token usage from Muse Code and Group Chat.")}</p>
+              <p class="hint-text" style="margin:4px 0 0">${bi("按小时或按天查看多账号 Muse 额度消耗、对话轮次以及 Muse Code / 群聊室的精确 BYOK Token。", "Track hourly and daily Muse account turns & quota alongside exact BYOK API tokens.")}</p>
             </div>
           </div>
 
@@ -2764,61 +3112,122 @@ function renderUsageStage(): string {
 
           ${noticeHtml}
 
-          <div class="section-grid" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr))">
-            <div class="card">
-              <div class="hint-text">${bi("站外 BYOK 总 Token", "External BYOK Tokens")}</div>
-              <div style="font-size:24px;font-weight:800;font-family:var(--mono);margin:4px 0;color:var(--accent)">${formatCompactTokens(summary.byokTotalTokens)}</div>
-              <div class="hint-text" style="font-size:11.5px">
-                ${bi("输入", "In")} ${formatCompactTokens(summary.byokInputTokens)} · ${bi("输出", "Out")} ${formatCompactTokens(summary.byokOutputTokens)} · ${summary.byokTotalRequests} ${bi("次请求", "reqs")}
+          <div class="card usage-hero-card">
+            <div class="usage-hero-left">
+              <div class="usage-hero-total">${formatCompactTokens(grandTotal)}</div>
+              <div class="hint-text" style="font-size:12px;margin-top:2px">
+                ${summary.museTotalTurns} ${bi("轮站内对话", "Muse turns")} · ${summary.byokTotalRequests} ${bi("次 BYOK 请求", "BYOK reqs")}
+              </div>
+              <div class="usage-source-list">
+                <div class="usage-source-item">
+                  <div class="usage-source-head">
+                    <span class="usage-dot muse"></span>
+                    <strong>${bi("Muse 站内（估算）", "Muse Web (Est.)")}</strong>
+                    <span class="usage-source-val">≈ ${formatCompactTokens(summary.museEstimatedTotalTokens)}</span>
+                  </div>
+                  <div class="hint-text" style="font-size:11.5px;padding-left:16px">
+                    ${bi(`占 Token 的 ${museShare}% · ${summary.museRows.length} 个账号 · 额度增量 +${summary.museTotalQuotaDeltaPercent}%`, `${museShare}% of tokens · ${summary.museRows.length} accounts · Quota +${summary.museTotalQuotaDeltaPercent}%`)}
+                  </div>
+                </div>
+                <div class="usage-source-item">
+                  <div class="usage-source-head">
+                    <span class="usage-dot byok"></span>
+                    <strong>${bi("站外 BYOK", "External BYOK")}</strong>
+                    <span class="usage-source-val">${formatCompactTokens(summary.byokTotalTokens)}</span>
+                  </div>
+                  <div class="hint-text" style="font-size:11.5px;padding-left:16px">
+                    ${bi(`占 Token 的 ${byokShare}% · ${summary.byokExactRequests}/${summary.byokTotalRequests} 次精确`, `${byokShare}% of tokens · ${summary.byokExactRequests}/${summary.byokTotalRequests} exact`)}
+                  </div>
+                </div>
               </div>
             </div>
-            <div class="card">
-              <div class="hint-text">${bi("Muse 站内估算 Token", "Muse Est. Tokens")}</div>
-              <div style="font-size:24px;font-weight:800;font-family:var(--mono);margin:4px 0">≈ ${formatCompactTokens(summary.museEstimatedTotalTokens)}</div>
-              <div class="hint-text" style="font-size:11.5px">
-                ${bi("输入", "In")} ${formatCompactTokens(summary.museEstimatedInputTokens)} · ${bi("输出", "Out")} ${formatCompactTokens(summary.museEstimatedOutputTokens)}
+            <div class="usage-hero-chart">
+              <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px;flex-wrap:wrap">
+                <div style="font-weight:650;font-size:13px">
+                  ${is24h ? bi("每小时处理的 Token（过去 24 小时）", "Hourly Tokens (Last 24 Hours)") : bi("每日处理的 Token 趋势", "Daily Token Trend")}
+                </div>
+                <div class="row" style="gap:10px;font-size:11px;color:var(--text-muted)">
+                  <span><span class="usage-dot muse" style="display:inline-block;margin-right:4px"></span>${bi("Muse 估算", "Muse Est.")}</span>
+                  <span><span class="usage-dot byok" style="display:inline-block;margin-right:4px"></span>BYOK</span>
+                </div>
               </div>
-            </div>
-            <div class="card">
-              <div class="hint-text">${bi("Muse 站内对话轮次", "Muse Web Turns")}</div>
-              <div style="font-size:24px;font-weight:800;font-family:var(--mono);margin:4px 0">${summary.museTotalTurns}</div>
-              <div class="hint-text" style="font-size:11.5px">${summary.museRows.length} ${bi("个活跃账号", "active accounts")}</div>
-            </div>
-            <div class="card">
-              <div class="hint-text">${bi("Muse 额度消耗增量", "Muse Quota Delta")}</div>
-              <div style="font-size:24px;font-weight:800;font-family:var(--mono);margin:4px 0">+${summary.museTotalQuotaDeltaPercent}%</div>
-              <div class="hint-text" style="font-size:11.5px">${bi("基于官方接口实测统计", "Measured from official quota")}</div>
+              ${chartHtml}
+              ${
+                summary.hourlyFallbackUsed
+                  ? `<div class="hint-text" style="font-size:11px;margin-top:4px">${bi("当前显示升级前的今日累计数据；接下来新产生的对话与 API 请求将按小时实时绘制曲线。", "Showing today's pre-upgrade total; new activity will populate the hourly curve automatically.")}</div>`
+                  : ""
+              }
             </div>
           </div>
 
           <div class="card">
-            <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px">
-              <div style="font-weight:650;font-size:13.5px">${bi("每日 Token 趋势（最近 14 天）", "Daily Token Trend (Last 14 Days)")}</div>
-              <div class="row" style="gap:12px;font-size:11.5px;color:var(--text-muted)">
-                <span><span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:var(--accent);margin-right:4px"></span>${bi("站外 BYOK", "BYOK")}</span>
-                <span><span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:rgba(16,185,129,0.75);margin-right:4px"></span>${bi("Muse 站内（估算）", "Muse (Est.)")}</span>
+            <div class="usage-kpi-strip">
+              <div>
+                <div class="hint-text" style="font-size:11.5px">${bi("总处理 Token", "Total Tokens")}</div>
+                <div class="usage-kpi-val">${formatCompactTokens(grandTotal)}</div>
+              </div>
+              <div>
+                <div class="hint-text" style="font-size:11.5px">${bi("Muse 估算输入", "Muse Est. In")}</div>
+                <div class="usage-kpi-val">${formatCompactTokens(summary.museEstimatedInputTokens)}</div>
+              </div>
+              <div>
+                <div class="hint-text" style="font-size:11.5px">${bi("Muse 估算输出", "Muse Est. Out")}</div>
+                <div class="usage-kpi-val">${formatCompactTokens(summary.museEstimatedOutputTokens)}</div>
+              </div>
+              <div>
+                <div class="hint-text" style="font-size:11.5px">${bi("BYOK 输入 / 输出", "BYOK In / Out")}</div>
+                <div class="usage-kpi-val">${formatCompactTokens(summary.byokInputTokens)} / ${formatCompactTokens(summary.byokOutputTokens)}</div>
+              </div>
+              <div>
+                <div class="hint-text" style="font-size:11.5px">${bi("Muse 额度增量", "Quota Delta")}</div>
+                <div class="usage-kpi-val">+${summary.museTotalQuotaDeltaPercent}%</div>
               </div>
             </div>
-            <div class="row" style="align-items:flex-end;gap:6px">${seriesBars}</div>
+            <div style="margin-top:14px">
+              <div class="hint-text" style="font-size:11.5px;margin-bottom:6px">${bi("按类型统计的 Token", "Tokens by Type")}</div>
+              <div class="usage-type-bar">${typeBarHtml}</div>
+              <div class="row" style="gap:14px;flex-wrap:wrap;margin-top:8px;font-size:11.5px;color:var(--text-muted)">
+                ${typeParts
+                  .map(
+                    (p) =>
+                      `<span><span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${p.color};margin-right:5px"></span>${esc(p.label)} <strong style="color:var(--text-main);font-family:var(--mono)">${formatCompactTokens(p.value)}</strong></span>`
+                  )
+                  .join("")}
+              </div>
+            </div>
           </div>
 
           <div class="card">
-            <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:4px">
-              <div style="font-weight:700;font-size:14px">${bi("Muse 站内分账号统计", "Muse Per-Account Usage")}</div>
-              <span class="pill">${summary.museRows.length} ${bi("个账号", "accounts")}</span>
+            <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px;gap:10px;flex-wrap:wrap">
+              <div style="font-weight:700;font-size:14px">${bi("用量明细", "Breakdown")}</div>
+              <div class="usage-range-seg">
+                <button class="btn xs ${usageDetailTab === "breakdown" ? "primary" : ""}" data-usage-detail-tab="breakdown">${bi("账号 / 模型", "Accounts & Models")}</button>
+                <button class="btn xs ${usageDetailTab === "time" ? "primary" : ""}" data-usage-detail-tab="time">${is24h ? bi("小时", "Hourly") : bi("每日", "Daily")}</button>
+              </div>
             </div>
-            <div class="hint-text" style="font-size:11.5px;margin-bottom:6px">
-              ${bi("注：Meta 官方网页端仅返回额度百分比，不公开单次推理 Token；此处额度增量与对话轮次为实测值，Token 数为基于对话文本长度的近似估算。", "Note: Meta web only exposes quota %, not raw inference tokens. Quota delta and turns are exact; Muse token counts are text-based estimates.")}
-            </div>
-            ${museRowsHtml}
-          </div>
-
-          <div class="card">
-            <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:4px">
-              <div style="font-weight:700;font-size:14px">${bi("站外 BYOK 用量（按供应商 / 模型）", "External BYOK Usage (By Provider & Model)")}</div>
-              <span class="pill ok">${summary.byokExactRequests}/${summary.byokTotalRequests} ${bi("精确", "exact")}</span>
-            </div>
-            ${byokRowsHtml}
+            ${
+              usageDetailTab === "time"
+                ? timeRowsHtml
+                : `
+                  <div style="margin-bottom:14px">
+                    <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:4px">
+                      <div style="font-weight:650;font-size:13px">${bi("Muse 站内分账号统计", "Muse Per-Account Usage")}</div>
+                      <span class="pill">${summary.museRows.length} ${bi("个账号", "accounts")}</span>
+                    </div>
+                    <div class="hint-text" style="font-size:11.5px;margin-bottom:6px">
+                      ${bi("注：Meta 官方网页端仅返回额度百分比，不公开单次推理 Token；此处额度增量与对话轮次为实测值，Token 数为基于对话文本长度的近似估算。", "Note: Meta web only exposes quota %, not raw inference tokens. Quota delta and turns are exact; Muse token counts are text-based estimates.")}
+                    </div>
+                    ${museRowsHtml}
+                  </div>
+                  <div>
+                    <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:4px">
+                      <div style="font-weight:650;font-size:13px">${bi("站外 BYOK 用量（按供应商 / 模型）", "External BYOK Usage (By Provider & Model)")}</div>
+                      <span class="pill ok">${summary.byokExactRequests}/${summary.byokTotalRequests} ${bi("精确", "exact")}</span>
+                    </div>
+                    ${byokRowsHtml}
+                  </div>
+                `
+            }
           </div>
         </div>
       </div>
@@ -3478,7 +3887,8 @@ function renderSettingsStage(): string {
               </div>
               <div class="field-row">
                 <button class="btn sm primary" data-open-url="${GITHUB_REPO_URL}">${ICO.github} Star</button>
-                <button class="btn sm" data-open-url="${GITHUB_ISSUE_URL}">${ICO.messageCircle} 提 Issue</button>
+                <button class="btn sm" data-open-url="${resolveLang(languagePref) === "en-US" ? COMMUNITY_URL_EN : COMMUNITY_URL_ZH}">${ICO.accounts} ${bi("交流群", "Community")}</button>
+                <button class="btn sm" data-open-url="${GITHUB_ISSUE_URL}">${ICO.messageCircle} ${bi("提 Issue", "Issue")}</button>
               </div>
             </div>
           </div>
@@ -4507,37 +4917,67 @@ function renderModal(): string {
   }
 
   if (modal.kind === "tasks") {
+    const warmSet = new Set(snapshot.warmAccountIds || []);
+    const warmAccounts = snapshot.accounts.filter((a) => warmSet.has(a.id) || a.id === snapshot?.activeAccountId);
+    const coldAccounts = snapshot.accounts.filter((a) => !warmSet.has(a.id) && a.id !== snapshot?.activeAccountId);
     const rows = modal.items
-      .map(
-        (it) => `
-          <div class="panel-card" style="padding:10px 12px">
-            <div class="panel-card-head" style="margin-bottom:0">
-              <div style="min-width:0">
-                <div class="panel-card-title" style="font-size:13px">
+      .map((it) => {
+        const paused = /暂停|paused|disabled|inactive/i.test(it.status || "");
+        const statusCls = paused ? "pill" : "pill ok";
+        const nextRunHtml = it.nextRun ? ` · ${bi("下次", "Next")} ${esc(it.nextRun)}` : "";
+        return `
+          <div class="panel-card" style="padding:10px 12px;margin-bottom:8px">
+            <div class="panel-card-head" style="margin-bottom:0;gap:10px">
+              <div style="min-width:0;flex:1">
+                <div class="panel-card-title" style="font-size:13px;gap:6px">
                   <span class="badge">${esc(it.accountAlias)}</span>
-                  <span>${esc(it.title)}</span>
+                  <span style="word-break:break-word">${esc(it.title)}</span>
                 </div>
-                <div class="panel-card-desc">${esc(it.schedule)} · ${esc(it.status)}</div>
+                <div class="panel-card-desc" style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                  <span>${esc(it.schedule)}${nextRunHtml}</span>
+                  <span class="${statusCls}" style="font-size:10.5px;padding:1px 6px">${esc(it.status || bi("已启用", "Active"))}</span>
+                </div>
               </div>
               <button class="btn xs" data-task-open-acc="${esc(it.accountId)}">${t("tasksOpenAccount", languagePref)}</button>
             </div>
           </div>
-        `
-      )
+        `;
+      })
       .join("");
+    const coldBarHtml =
+      coldAccounts.length > 0
+        ? `
+          <div class="hint-text" style="margin-top:10px;padding:8px 10px;border-radius:8px;background:var(--seg-track);font-size:11.5px">
+            <div style="margin-bottom:6px">${bi(`还有 ${coldAccounts.length} 个账号尚未打开，打开后即可纳入扫描：`, `${coldAccounts.length} account(s) not opened yet — open to include in scans:`)}</div>
+            <div class="row" style="gap:6px;flex-wrap:wrap">
+              ${coldAccounts
+                .map((a) => `<button class="btn xs" data-task-open-acc="${esc(a.id)}">${esc(a.alias)}</button>`)
+                .join("")}
+            </div>
+          </div>
+        `
+        : "";
     return `
       <div class="${modalBackdropCls}" id="modal-backdrop">
-        <div class="modal-box" style="max-width:560px">
+        <div class="modal-box" style="max-width:600px">
           <div class="modal-head">
             <span>${ICO.calendar} ${t("tasksTitle", languagePref)}</span>
             <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
           </div>
-          <div class="modal-body" style="max-height:420px;overflow-y:auto">
+          <div class="modal-body" style="max-height:440px;overflow-y:auto">
+            <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px;font-size:12px;color:var(--text-muted)">
+              <span>${bi(`已扫描 ${warmAccounts.length} / ${snapshot.accounts.length} 个账号`, `Scanned ${warmAccounts.length} / ${snapshot.accounts.length} accounts`)}</span>
+              <span>${bi(`检测到 ${modal.items.length} 条定时任务`, `${modal.items.length} task(s) detected`)}</span>
+            </div>
             ${
               modal.loading
-                ? `<div class="hint-text" style="padding:20px 0;text-align:center">${bi("正在扫描已预热账号的定时任务…", "Scanning warm accounts for scheduled tasks…")}</div>`
-                : rows || `<div class="hint-text" style="padding:20px 0;text-align:center">${t("tasksEmpty", languagePref)}</div>`
+                ? `<div class="hint-text" style="padding:20px 0;text-align:center">${bi("正在扫描已打开账号的定时任务（网络缓存 / 页面状态 / 面板）…", "Scanning open accounts for scheduled tasks…")}</div>`
+                : rows ||
+                  `<div class="hint-text" style="padding:18px 8px;text-align:center;line-height:1.6">
+                    ${bi("暂未在已打开账号中检测到定时/预定任务。<br>如果该账号里建有定时任务，请在 Muse 侧栏点开一次「即将执行 / Scheduled Tasks」面板后再点「重新扫描」，之后会自动实时缓存同步。", "No scheduled tasks detected yet.<br>If this account has scheduled tasks, open Muse's Upcoming / Scheduled Tasks panel once and click Rescan — tasks will sync and cache automatically thereafter.")}
+                  </div>`
             }
+            ${coldBarHtml}
           </div>
           <div class="modal-foot">
             <button class="btn" id="btn-tasks-rescan" ${modal.loading ? "disabled" : ""}>${ICO.refresh} ${t("tasksRefresh", languagePref)}</button>
@@ -7522,7 +7962,13 @@ function bindEvents(): void {
   if (snapshot?.activeSection === "usage") {
     document.querySelectorAll<HTMLElement>("[data-usage-range]").forEach((el) => {
       el.onclick = () => {
-        usageRange = (el.dataset.usageRange as UsageRange) || "today";
+        usageRange = (el.dataset.usageRange as UsageRange) || "24h";
+        render();
+      };
+    });
+    document.querySelectorAll<HTMLElement>("[data-usage-detail-tab]").forEach((el) => {
+      el.onclick = () => {
+        usageDetailTab = el.dataset.usageDetailTab === "time" ? "time" : "breakdown";
         render();
       };
     });

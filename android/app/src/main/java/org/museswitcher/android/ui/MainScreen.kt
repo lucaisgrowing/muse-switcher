@@ -26,17 +26,23 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Forward
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.DrawerState
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -51,6 +57,10 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,6 +73,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import org.museswitcher.android.R
 import org.museswitcher.android.data.AccountRecord
+import org.museswitcher.android.data.AccountRouting
+import org.museswitcher.android.data.ReleaseUpdateInfo
 import org.museswitcher.android.ui.theme.AtelierDanger
 import org.museswitcher.android.ui.theme.AtelierOnline
 import org.museswitcher.android.ui.theme.AtelierPrimaryLight
@@ -77,6 +89,8 @@ fun MainScreen(
     pageProgress: Int,
     multiProfileSupported: Boolean,
     systemWebViewVersion: String,
+    isEn: Boolean,
+    updateInfo: ReleaseUpdateInfo?,
     webViewContainer: FrameLayout,
     onOpenDrawer: () -> Unit,
     onSelectAccount: (AccountRecord) -> Unit,
@@ -84,6 +98,10 @@ fun MainScreen(
     onEditAccount: (AccountRecord) -> Unit,
     onTogglePin: (AccountRecord) -> Unit,
     onDeleteAccount: (AccountRecord) -> Unit,
+    onSwitchBestQuota: () -> Unit,
+    onContinueHandoff: () -> Unit,
+    onOpenQuickPrompts: () -> Unit,
+    onOpenUpdateDialog: () -> Unit,
     onReload: () -> Unit,
     onGoHome: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -93,6 +111,7 @@ fun MainScreen(
         compareByDescending<AccountRecord> { it.pinned }.thenBy { it.createdAtMs }
     )
     val activeAccount = sortedAccounts.firstOrNull { it.id == activeAccountId }
+    var moreMenuExpanded by remember { mutableStateOf(false) }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -121,13 +140,43 @@ fun MainScreen(
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                text = "${accounts.size} 个独立容器账号",
+                                text = AppLang.bi(
+                                    isEn,
+                                    "${accounts.size} 个独立容器账号",
+                                    "${accounts.size} isolated containers",
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         IconButton(onClick = onOpenSettings) {
-                            Icon(Icons.Default.Settings, contentDescription = "设置")
+                            Icon(
+                                Icons.Default.Settings,
+                                contentDescription = AppLang.bi(isEn, "设置", "Settings"),
+                            )
+                        }
+                    }
+
+                    if (updateInfo?.hasUpdate == true) {
+                        Spacer(Modifier.height(8.dp))
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenUpdateDialog() },
+                        ) {
+                            Text(
+                                text = AppLang.bi(
+                                    isEn,
+                                    "新版本 ${updateInfo.tagName} 可用 · 点击更新",
+                                    "Update ${updateInfo.tagName} available · Tap to install",
+                                ),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            )
                         }
                     }
 
@@ -140,12 +189,12 @@ fun MainScreen(
                         Button(onClick = onAddAccount, modifier = Modifier.weight(1f)) {
                             Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("新增账号")
+                            Text(AppLang.bi(isEn, "新增账号", "Add"))
                         }
                         OutlinedButton(onClick = onQuickImportBackup) {
                             Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("导入")
+                            Text(AppLang.bi(isEn, "导入", "Import"))
                         }
                     }
 
@@ -161,6 +210,7 @@ fun MainScreen(
                             DrawerAccountCard(
                                 account = acc,
                                 isActive = acc.id == activeAccountId,
+                                isEn = isEn,
                                 onSelect = { onSelectAccount(acc) },
                                 onEdit = { onEditAccount(acc) },
                                 onTogglePin = { onTogglePin(acc) },
@@ -192,7 +242,10 @@ fun MainScreen(
                                 onClick = onOpenDrawer,
                                 modifier = Modifier.size(36.dp),
                             ) {
-                                Icon(Icons.Default.Menu, contentDescription = "账号列表")
+                                Icon(
+                                    Icons.Default.Menu,
+                                    contentDescription = AppLang.bi(isEn, "账号列表", "Accounts"),
+                                )
                             }
 
                             Box(
@@ -227,14 +280,14 @@ fun MainScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 if (activeAccount != null) {
-                                    val sub = buildAccountSubtitle(activeAccount)
+                                    val sub = buildAccountSubtitle(activeAccount, isEn)
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     ) {
                                         Row(
                                             modifier = Modifier
-                                                .widthIn(max = if (sub.isNotEmpty()) 120.dp else 200.dp)
+                                                .widthIn(max = if (sub.isNotEmpty()) 116.dp else 190.dp)
                                                 .clip(RoundedCornerShape(99.dp))
                                                 .background(MaterialTheme.colorScheme.primaryContainer)
                                                 .padding(horizontal = 6.dp, vertical = 1.dp),
@@ -270,14 +323,89 @@ fun MainScreen(
                                 }
                             }
 
-                            IconButton(onClick = onGoHome, modifier = Modifier.size(36.dp)) {
-                                Icon(Icons.Default.Home, contentDescription = "主页", modifier = Modifier.size(20.dp))
+                            if (sortedAccounts.size >= 2) {
+                                IconButton(
+                                    onClick = onSwitchBestQuota,
+                                    modifier = Modifier.size(34.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.Bolt,
+                                        contentDescription = AppLang.bi(isEn, "最充裕号", "Best Quota"),
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
                             }
-                            IconButton(onClick = onReload, modifier = Modifier.size(36.dp)) {
-                                Icon(Icons.Default.Refresh, contentDescription = "刷新", modifier = Modifier.size(20.dp))
+                            if (activeAccount != null) {
+                                IconButton(
+                                    onClick = onOpenQuickPrompts,
+                                    modifier = Modifier.size(34.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.AutoAwesome,
+                                        contentDescription = AppLang.bi(isEn, "快捷指令", "Quick Prompts"),
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                }
                             }
-                            IconButton(onClick = onOpenSettings, modifier = Modifier.size(36.dp)) {
-                                Icon(Icons.Default.Settings, contentDescription = "设置", modifier = Modifier.size(20.dp))
+                            Box {
+                                IconButton(
+                                    onClick = { moreMenuExpanded = true },
+                                    modifier = Modifier.size(34.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.MoreVert,
+                                        contentDescription = AppLang.bi(isEn, "更多", "More"),
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = moreMenuExpanded,
+                                    onDismissRequest = { moreMenuExpanded = false },
+                                ) {
+                                    if (sortedAccounts.size >= 2 && activeAccount != null) {
+                                        DropdownMenuItem(
+                                            leadingIcon = {
+                                                Icon(Icons.AutoMirrored.Filled.Forward, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            },
+                                            text = { Text(AppLang.bi(isEn, "跨号续聊（Continue）", "Continue on Best Account")) },
+                                            onClick = {
+                                                moreMenuExpanded = false
+                                                onContinueHandoff()
+                                            },
+                                        )
+                                    }
+                                    DropdownMenuItem(
+                                        leadingIcon = {
+                                            Icon(Icons.Default.Home, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        },
+                                        text = { Text(AppLang.bi(isEn, "返回 muse.ai 主页", "Muse Home")) },
+                                        onClick = {
+                                            moreMenuExpanded = false
+                                            onGoHome()
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        leadingIcon = {
+                                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        },
+                                        text = { Text(AppLang.bi(isEn, "刷新当前页面", "Reload Page")) },
+                                        onClick = {
+                                            moreMenuExpanded = false
+                                            onReload()
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        leadingIcon = {
+                                            Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        },
+                                        text = { Text(AppLang.bi(isEn, "设置与跨端同步", "Settings & Sync")) },
+                                        onClick = {
+                                            moreMenuExpanded = false
+                                            onOpenSettings()
+                                        },
+                                    )
+                                }
                             }
                         }
 
@@ -298,7 +426,11 @@ fun MainScreen(
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(
-                                    text = "系统 WebView 版本偏旧（$systemWebViewVersion），已启用 Cookie 快照隔离模式；建议升级「Android System WebView」至 119+ 以获得完整网页排版与原生多容器秒切。",
+                                    text = AppLang.bi(
+                                        isEn,
+                                        "系统 WebView 版本偏旧（$systemWebViewVersion），已启用 Cookie 快照隔离模式；建议升级「Android System WebView」至 119+ 以获得完整网页排版与原生多容器秒切。",
+                                        "Legacy WebView ($systemWebViewVersion) detected; using Cookie snapshot fallback. Update Android System WebView to 119+ for native multi-profile isolation.",
+                                    ),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = AtelierWarn,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -363,12 +495,17 @@ fun MainScreen(
                                             },
                                             maxLines = 1,
                                         )
-                                        acc.quota?.remainingPercent?.let { rem ->
+                                        AccountRouting.remainingQuotaPercent(acc)?.let { rem ->
                                             Spacer(Modifier.width(5.dp))
                                             Text(
                                                 text = "$rem%",
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = if (rem <= 15) AtelierDanger else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = when {
+                                                    rem <= 15 -> AtelierDanger
+                                                    rem >= 60 -> AtelierOnline
+                                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
                                             )
                                         }
                                     }
@@ -386,6 +523,7 @@ fun MainScreen(
             ) {
                 if (activeAccount == null) {
                     EmptyAccountsView(
+                        isEn = isEn,
                         onAddAccount = onAddAccount,
                         onImportBackup = onQuickImportBackup,
                     )
@@ -407,6 +545,7 @@ fun MainScreen(
 private fun DrawerAccountCard(
     account: AccountRecord,
     isActive: Boolean,
+    isEn: Boolean,
     onSelect: () -> Unit,
     onEdit: () -> Unit,
     onTogglePin: () -> Unit,
@@ -439,7 +578,8 @@ private fun DrawerAccountCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val sub = buildAccountSubtitle(account).ifEmpty { account.email ?: "点击进入登录" }
+                val sub = buildAccountSubtitle(account, isEn)
+                    .ifEmpty { account.email ?: AppLang.bi(isEn, "点击进入登录", "Tap to sign in") }
                 Text(
                     text = sub,
                     style = MaterialTheme.typography.labelSmall,
@@ -460,18 +600,22 @@ private fun DrawerAccountCard(
                 IconButton(onClick = onTogglePin, modifier = Modifier.size(32.dp)) {
                     Icon(
                         Icons.Default.PushPin,
-                        contentDescription = "置顶",
+                        contentDescription = AppLang.bi(isEn, "置顶", "Pin"),
                         tint = if (account.pinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(16.dp),
                     )
                 }
                 IconButton(onClick = onEdit, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Default.Edit, contentDescription = "编辑", modifier = Modifier.size(16.dp))
+                    Icon(
+                        Icons.Default.Edit,
+                        contentDescription = AppLang.bi(isEn, "编辑", "Edit"),
+                        modifier = Modifier.size(16.dp),
+                    )
                 }
                 IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
                     Icon(
                         Icons.Default.Delete,
-                        contentDescription = "删除",
+                        contentDescription = AppLang.bi(isEn, "删除", "Delete"),
                         tint = AtelierDanger,
                         modifier = Modifier.size(16.dp),
                     )
@@ -521,6 +665,7 @@ private fun AccountAvatar(
 
 @Composable
 private fun EmptyAccountsView(
+    isEn: Boolean,
     onAddAccount: () -> Unit,
     onImportBackup: () -> Unit,
 ) {
@@ -538,7 +683,11 @@ private fun EmptyAccountsView(
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "每个账号独立系统级 WebView 容器，零串号秒切；也可直接导入电脑端导出的 .musebackup 加密备份，5 秒迁移全部账号。",
+            text = AppLang.bi(
+                isEn,
+                "每个账号独立系统级 WebView 容器，零串号秒切；也可直接导入电脑端导出的 .musebackup 加密备份，5 秒迁移全部账号。",
+                "OS-level isolated WebView container per Muse account. Import an encrypted .musebackup from macOS/Windows to migrate all sessions in seconds.",
+            ),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -546,13 +695,13 @@ private fun EmptyAccountsView(
         Button(onClick = onAddAccount, modifier = Modifier.fillMaxWidth()) {
             Icon(Icons.Default.Add, contentDescription = null)
             Spacer(Modifier.width(6.dp))
-            Text("新建第一个 Muse 账号")
+            Text(AppLang.bi(isEn, "新建第一个 Muse 账号", "Add First Muse Account"))
         }
         Spacer(Modifier.height(10.dp))
         OutlinedButton(onClick = onImportBackup, modifier = Modifier.fillMaxWidth()) {
             Icon(Icons.Default.CloudDownload, contentDescription = null)
             Spacer(Modifier.width(6.dp))
-            Text("导入桌面端 .musebackup 加密备份")
+            Text(AppLang.bi(isEn, "导入桌面端 .musebackup 加密备份", "Import Desktop .musebackup"))
         }
     }
 }
@@ -565,16 +714,18 @@ private fun statusDotColor(acc: AccountRecord): Color = when {
     else -> Color(0xFF94A3B8)
 }
 
-private fun buildAccountSubtitle(acc: AccountRecord): String {
+private fun buildAccountSubtitle(acc: AccountRecord, isEn: Boolean): String {
     val parts = mutableListOf<String>()
     if (acc.authState == "logged_out") {
-        parts.add("需登录")
+        parts.add(AppLang.bi(isEn, "需登录", "Sign in"))
     } else if (acc.botState == "needs_auth") {
-        parts.add("待批准权限")
+        parts.add(AppLang.bi(isEn, "待批准权限", "Approval needed"))
     } else if (acc.botState == "working") {
-        parts.add("回复中…")
+        parts.add(AppLang.bi(isEn, "回复中…", "Replying…"))
     }
-    acc.quota?.remainingPercent?.let { parts.add("剩余 $it%") }
+    AccountRouting.remainingQuotaPercent(acc)?.let {
+        parts.add(AppLang.bi(isEn, "剩余 $it%", "$it% left"))
+    }
     if (parts.isEmpty() && !acc.email.isNullOrBlank()) {
         parts.add(acc.email)
     }

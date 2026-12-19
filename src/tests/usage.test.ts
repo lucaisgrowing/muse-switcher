@@ -111,3 +111,88 @@ test("aggregateUsageLedger filters date ranges and merges Muse + BYOK rows", () 
   assert.equal(formatCompactTokens(1_250_000), "1.25M");
   assert.equal(formatCompactTokens(12_340), "12.3K");
 });
+
+test("aggregateUsageLedger builds 24-hour rolling hourly series and filters expired hours", () => {
+  const now = new Date(2026, 11, 19, 16, 20, 0);
+  const currentHour = Math.floor(now.getTime() / 3_600_000) * 3_600_000;
+  const twoHoursAgo = currentHour - 2 * 3_600_000;
+  const expiredHour = currentHour - 26 * 3_600_000;
+
+  const ledger: UsageLedger = {
+    version: 1,
+    updatedAtMs: now.getTime(),
+    days: [],
+    hours: [
+      {
+        hourStartMs: expiredHour,
+        museAccounts: {
+          acc1: {
+            accountId: "acc1",
+            alias: "Jenny",
+            turns: 99,
+            estimatedInputTokens: 9999,
+            estimatedOutputTokens: 9999,
+            quotaDeltaPercent: 50,
+            lastSeenUsedPercent: 50,
+          },
+        },
+        byokModels: {},
+      },
+      {
+        hourStartMs: twoHoursAgo,
+        museAccounts: {
+          acc1: {
+            accountId: "acc1",
+            alias: "Jenny",
+            turns: 3,
+            estimatedInputTokens: 600,
+            estimatedOutputTokens: 400,
+            quotaDeltaPercent: 4,
+            lastSeenUsedPercent: 60,
+          },
+        },
+        byokModels: {},
+      },
+      {
+        hourStartMs: currentHour,
+        museAccounts: {
+          acc2: {
+            accountId: "acc2",
+            alias: "Misa",
+            turns: 2,
+            estimatedInputTokens: 300,
+            estimatedOutputTokens: 200,
+            quotaDeltaPercent: 2,
+            lastSeenUsedPercent: 40,
+          },
+        },
+        byokModels: {
+          "muse_code::p1::claude-sonnet": {
+            source: "muse_code",
+            providerId: "p1",
+            providerName: "Anthropic",
+            model: "claude-sonnet",
+            requests: 1,
+            inputTokens: 1200,
+            outputTokens: 800,
+            totalTokens: 2000,
+            exactRequests: 1,
+          },
+        },
+      },
+    ],
+  };
+
+  const s24 = aggregateUsageLedger(ledger, "24h", now);
+  assert.equal(s24.hasHourlyData, true);
+  assert.equal(s24.hourlyFallbackUsed, false);
+  assert.equal(s24.hourlySeries.length, 24);
+  assert.equal(s24.museTotalTurns, 5);
+  assert.equal(s24.museEstimatedTotalTokens, 1500);
+  assert.equal(s24.museTotalQuotaDeltaPercent, 6);
+  assert.equal(s24.byokTotalTokens, 2000);
+  assert.equal(s24.hourlySeries[21].museEstimatedTokens, 1000);
+  assert.equal(s24.hourlySeries[23].museEstimatedTokens, 500);
+  assert.equal(s24.hourlySeries[23].byokTokens, 2000);
+  assert.equal(s24.hourlySeries[23].totalTokens, 2500);
+});

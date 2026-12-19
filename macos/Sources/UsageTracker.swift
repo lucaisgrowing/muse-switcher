@@ -52,6 +52,11 @@ final class UsageTracker: @unchecked Sendable {
     return fmt.string(from: Date())
   }
 
+  private static func currentHourStartMs() -> Int64 {
+    let ms = nowMs()
+    return (ms / 3_600_000) * 3_600_000
+  }
+
   private func ensureTodayIndexLocked() -> Int {
     let key = Self.todayDateKey()
     if let idx = ledger.days.firstIndex(where: { $0.date == key }) {
@@ -62,7 +67,23 @@ final class UsageTracker: @unchecked Sendable {
       ledger.days.sort { $0.date < $1.date }
       ledger.days.removeFirst(ledger.days.count - 365)
     }
-    return ledger.days.firstIndex(where: { $0.date == key })!
+    return ledger.days.firstIndex(where: { $0.date == key }) ?? max(0, ledger.days.count - 1)
+  }
+
+  private func ensureCurrentHourIndexLocked() -> Int {
+    let hourStart = Self.currentHourStartMs()
+    var hours = ledger.hours ?? []
+    if let idx = hours.firstIndex(where: { $0.hourStartMs == hourStart }) {
+      ledger.hours = hours
+      return idx
+    }
+    hours.append(UsageHourBucket(hourStartMs: hourStart, museAccounts: [:], byokModels: [:]))
+    if hours.count > 168 {
+      hours.sort { $0.hourStartMs < $1.hourStartMs }
+      hours.removeFirst(hours.count - 168)
+    }
+    ledger.hours = hours
+    return hours.firstIndex(where: { $0.hourStartMs == hourStart }) ?? max(0, hours.count - 1)
   }
 
   private func scheduleSaveLocked() {
@@ -103,9 +124,11 @@ final class UsageTracker: @unchecked Sendable {
     )
     if !alias.isEmpty { rec.alias = alias }
     var changed = false
+    var quotaDelta = 0
     if let prev = rec.lastSeenUsedPercent {
       if clamped > prev {
-        rec.quotaDeltaPercent += (clamped - prev)
+        quotaDelta = clamped - prev
+        rec.quotaDeltaPercent += quotaDelta
         changed = true
       }
       if clamped != prev {
@@ -117,6 +140,22 @@ final class UsageTracker: @unchecked Sendable {
       changed = true
     }
     ledger.days[idx].museAccounts[accountId] = rec
+    if quotaDelta > 0 {
+      let hIdx = ensureCurrentHourIndexLocked()
+      var hRec = ledger.hours?[hIdx].museAccounts[accountId] ?? MuseAccountDayUsage(
+        accountId: accountId,
+        alias: alias,
+        turns: 0,
+        estimatedInputTokens: 0,
+        estimatedOutputTokens: 0,
+        quotaDeltaPercent: 0,
+        lastSeenUsedPercent: clamped
+      )
+      if !alias.isEmpty { hRec.alias = alias }
+      hRec.quotaDeltaPercent += quotaDelta
+      hRec.lastSeenUsedPercent = clamped
+      ledger.hours?[hIdx].museAccounts[accountId] = hRec
+    }
     if changed { scheduleSaveLocked() }
     return changed
   }
@@ -142,6 +181,22 @@ final class UsageTracker: @unchecked Sendable {
     rec.estimatedInputTokens += inTok
     rec.estimatedOutputTokens += outTok
     ledger.days[idx].museAccounts[accountId] = rec
+
+    let hIdx = ensureCurrentHourIndexLocked()
+    var hRec = ledger.hours?[hIdx].museAccounts[accountId] ?? MuseAccountDayUsage(
+      accountId: accountId,
+      alias: alias,
+      turns: 0,
+      estimatedInputTokens: 0,
+      estimatedOutputTokens: 0,
+      quotaDeltaPercent: 0,
+      lastSeenUsedPercent: rec.lastSeenUsedPercent
+    )
+    if !alias.isEmpty { hRec.alias = alias }
+    hRec.turns += 1
+    hRec.estimatedInputTokens += inTok
+    hRec.estimatedOutputTokens += outTok
+    ledger.hours?[hIdx].museAccounts[accountId] = hRec
     scheduleSaveLocked()
   }
 
@@ -181,6 +236,26 @@ final class UsageTracker: @unchecked Sendable {
     rec.totalTokens += tot
     if exact { rec.exactRequests += 1 }
     ledger.days[idx].byokModels[key] = rec
+
+    let hIdx = ensureCurrentHourIndexLocked()
+    var hRec = ledger.hours?[hIdx].byokModels[key] ?? ByokModelDayUsage(
+      source: source,
+      providerId: providerId,
+      providerName: providerName.isEmpty ? providerId : providerName,
+      model: cleanModel,
+      requests: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+      exactRequests: 0
+    )
+    if !providerName.isEmpty { hRec.providerName = providerName }
+    hRec.requests += 1
+    hRec.inputTokens += inp
+    hRec.outputTokens += out
+    hRec.totalTokens += tot
+    if exact { hRec.exactRequests += 1 }
+    ledger.hours?[hIdx].byokModels[key] = hRec
     scheduleSaveLocked()
   }
 
@@ -193,13 +268,24 @@ final class UsageTracker: @unchecked Sendable {
         ledger.days[i].museAccounts = [:]
       }
       ledger.days.removeAll { $0.museAccounts.isEmpty && $0.byokModels.isEmpty }
+      if var hours = ledger.hours {
+        for i in hours.indices { hours[i].museAccounts = [:] }
+        hours.removeAll { $0.museAccounts.isEmpty && $0.byokModels.isEmpty }
+        ledger.hours = hours
+      }
     case "byok":
       for i in ledger.days.indices {
         ledger.days[i].byokModels = [:]
       }
       ledger.days.removeAll { $0.museAccounts.isEmpty && $0.byokModels.isEmpty }
+      if var hours = ledger.hours {
+        for i in hours.indices { hours[i].byokModels = [:] }
+        hours.removeAll { $0.museAccounts.isEmpty && $0.byokModels.isEmpty }
+        ledger.hours = hours
+      }
     default:
       ledger.days = []
+      ledger.hours = []
     }
     scheduleSaveLocked()
   }

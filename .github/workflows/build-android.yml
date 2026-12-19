@@ -103,8 +103,8 @@ jobs:
             echo "Release $TAG does not exist yet (not even as draft); skipping release upload."
             exit 0
           fi
-          echo "Found release $TAG (id=$REL_ID), uploading Android assets..."
-          for FILE in dist-android/*.apk dist-android/*.sha256; do
+          echo "Found release $TAG (id=$REL_ID), uploading Android APK (GitHub computes native sha256 digest automatically)..."
+          for FILE in dist-android/*.apk; do
             NAME=$(basename "$FILE")
             ENC_NAME=$(node -e "console.log(encodeURIComponent(process.argv[1]))" "$NAME")
             OLD_ID=$(gh api "repos/${{ github.repository }}/releases/$REL_ID/assets" --jq ".[] | select(.name == \"$NAME\") | .id" | head -n 1)

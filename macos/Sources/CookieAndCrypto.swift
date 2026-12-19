@@ -547,6 +547,7 @@ struct BackupPayload: Codable {
   var groupChats: [GroupChatRecord]
   var externalAgents: [ExternalAgentRecord]
   var museCodeProviders: [MuseCodeProviderRecord]?
+  var quickPrompts: [QuickPromptRecord]? = nil
   var skills: [SkillRecord]
   var plugins: [PluginRecord]
   var siteAdapterOverrides: [SiteAdapterConfig]

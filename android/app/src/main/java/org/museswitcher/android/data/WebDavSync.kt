@@ -41,7 +41,14 @@ object WebDavSync {
             val n = stream.read(buf)
             if (n <= 0) break
             total += n
-            require(total <= maxBytes) { "备份文件过大（超过 ${maxBytes / (1024 * 1024)}MB 安全上限）" }
+            require(total <= maxBytes) {
+                val limitLabel = if (maxBytes >= 1024 * 1024) {
+                    "${maxBytes / (1024 * 1024)}MB"
+                } else {
+                    "${(maxBytes / 1024).coerceAtLeast(1)}KB"
+                }
+                "文件过大（超过 $limitLabel 安全上限）"
+            }
             out.write(buf, 0, n)
         }
         return out.toByteArray()
@@ -165,16 +172,21 @@ object WebDavSync {
 
         httpClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {
-                throw IllegalStateException("检查更新失败（HTTP ${resp.code}）")
+                throw IllegalStateException("检查更新失败 / Update check failed (HTTP ${resp.code})")
             }
             val text = resp.body?.string().orEmpty()
             val dto = MuseJson.decodeFromString(GitHubReleaseDto.serializer(), text)
             val remoteVer = dto.tagName.trimStart('v', 'V')
             val apkAsset = dto.assets.firstOrNull {
-                it.name.endsWith(".apk", ignoreCase = true) && isTrustedUrl(it.browserDownloadUrl)
+                it.name.endsWith(".apk", ignoreCase = true) && isTrustedReleaseDownloadUrl(it.browserDownloadUrl)
             }
+            val exactShaName = apkAsset?.name?.let { "$it.sha256" }
             val shaAsset = dto.assets.firstOrNull {
-                it.name.endsWith(".apk.sha256", ignoreCase = true) && isTrustedUrl(it.browserDownloadUrl)
+                exactShaName != null &&
+                    it.name.equals(exactShaName, ignoreCase = true) &&
+                    isTrustedReleaseDownloadUrl(it.browserDownloadUrl)
+            } ?: dto.assets.firstOrNull {
+                it.name.endsWith(".apk.sha256", ignoreCase = true) && isTrustedReleaseDownloadUrl(it.browserDownloadUrl)
             }
             val safeHtmlUrl = if (isTrustedUrl(dto.htmlUrl)) {
                 dto.htmlUrl
@@ -184,18 +196,46 @@ object WebDavSync {
             ReleaseUpdateInfo(
                 tagName = dto.tagName,
                 version = remoteVer,
-                releaseNotes = extractChineseNotes(dto.body),
+                releaseNotesZh = extractSectionNotes(dto.body, "中文"),
+                releaseNotesEn = extractSectionNotes(dto.body, "English"),
                 htmlUrl = safeHtmlUrl,
                 apkDownloadUrl = apkAsset?.browserDownloadUrl,
+                apkSha256 = parseGithubSha256Digest(apkAsset?.digest),
                 apkSha256Url = shaAsset?.browserDownloadUrl,
+                apkSizeBytes = apkAsset?.size ?: 0L,
                 hasUpdate = compareSemver(remoteVer, currentVersion) > 0,
             )
         }
     }
 
+    fun parseGithubSha256Digest(raw: String?): String? {
+        val trimmed = raw?.trim()?.lowercase() ?: return null
+        val hex = if (trimmed.startsWith("sha256:")) trimmed.removePrefix("sha256:") else trimmed
+        return if (hex.length == 64 && hex.all { it in '0'..'9' || it in 'a'..'f' }) hex else null
+    }
+
     fun isTrustedUrl(raw: String): Boolean {
         val u = raw.toHttpUrlOrNull() ?: return false
-        return u.scheme == "https" && TRUSTED_RELEASE_HOSTS.contains(u.host.lowercase())
+        if (u.scheme != "https") return false
+        val host = u.host.lowercase()
+        if (!TRUSTED_RELEASE_HOSTS.contains(host)) return false
+        val p = u.encodedPath
+        return when (host) {
+            "github.com" -> p == "/lucaisgrowing/muse-switcher" || p.startsWith("/lucaisgrowing/muse-switcher/")
+            "api.github.com" -> p.startsWith("/repos/lucaisgrowing/muse-switcher/")
+            else -> true
+        }
+    }
+
+    fun isTrustedReleaseDownloadUrl(raw: String): Boolean {
+        val u = raw.toHttpUrlOrNull() ?: return false
+        if (u.scheme != "https") return false
+        val host = u.host.lowercase()
+        return when (host) {
+            "github.com" -> u.encodedPath.startsWith("/lucaisgrowing/muse-switcher/releases/download/")
+            "objects.githubusercontent.com", "release-assets.githubusercontent.com" -> true
+            else -> false
+        }
     }
 
     fun compareSemver(a: String, b: String): Int {
@@ -209,8 +249,9 @@ object WebDavSync {
         return 0
     }
 
-    private fun extractChineseNotes(body: String): String {
-        val regex = Regex("""(?:^|\n)#{1,3}\s*中文\s*\n([\s\S]*?)(?=\n#{1,3}\s|$)""")
+    private fun extractSectionNotes(body: String, heading: String): String {
+        val escaped = Regex.escape(heading)
+        val regex = Regex("""(?:^|\n)#{1,3}\s*$escaped\s*\n([\s\S]*?)(?=\n#{1,3}\s|$)""")
         return regex.find(body)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
             ?: body.trim()
     }

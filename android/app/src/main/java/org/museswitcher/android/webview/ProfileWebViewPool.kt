@@ -8,6 +8,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.Message
 import android.view.View
 import android.view.ViewGroup
@@ -25,10 +27,13 @@ import androidx.webkit.Profile
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonPrimitive
 import org.museswitcher.android.data.AccountRecord
 import org.museswitcher.android.data.AppSettings
 import org.museswitcher.android.data.CookieParser
 import org.museswitcher.android.data.CookieSpec
+import org.museswitcher.android.data.MuseJson
 import org.museswitcher.android.data.QuotaInfo
 
 /**
@@ -64,6 +69,8 @@ class ProfileWebViewPool(
     private val fallbackCookiesByAccount = HashMap<String, List<CookieSpec>>()
     private val activePopupDialogs = LinkedHashSet<Dialog>()
     private var switchGeneration = 0L
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var injectGeneration = 0L
 
     private val hostContainer = FrameLayout(context).apply {
         layoutParams = FrameLayout.LayoutParams(
@@ -97,6 +104,9 @@ class ProfileWebViewPool(
 
     fun showAccount(account: AccountRecord) {
         val prevId = activeAccountId
+        if (prevId != account.id) {
+            ++injectGeneration
+        }
         if (!isMultiProfileSupported && prevId != account.id) {
             // Snapshot previous account's cookies (if any) and swap global CookieManager asynchronously
             // INSIDE removeAllCookies callback (also handles prevId == null on fresh import/delete).
@@ -145,12 +155,114 @@ class ProfileWebViewPool(
                 wv.visibility = View.VISIBLE
                 wv.onResume()
             } else {
-                wv.visibility = View.GONE
-                wv.onPause()
+                val bgAcc = getLatestAccount(id)
+                // Keep JS timers and layout metrics alive for background accounts actively generating
+                // so completion/approval notifications fire; pause immediately once idle.
+                if (bgAcc?.botState == "working") {
+                    wv.visibility = View.INVISIBLE
+                } else {
+                    wv.visibility = View.GONE
+                    wv.onPause()
+                }
             }
         }
         evictExcessWarmViews()
         pushAutoApproveFlags(target)
+    }
+
+    fun pauseIfBackgroundIdle(accountId: String) {
+        if (accountId == activeAccountId) return
+        val wv = warmViews[accountId] ?: return
+        wv.visibility = View.GONE
+        wv.onPause()
+    }
+
+    private fun isMuseOrigin(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val uri = try {
+            Uri.parse(url)
+        } catch (_: Exception) {
+            return false
+        }
+        val host = uri.host?.lowercase() ?: ""
+        return uri.scheme == "https" && (host == "muse.ai" || host.endsWith(".muse.ai"))
+    }
+
+    /**
+     * Extracts recent visible chat messages from the currently active Muse WebView
+     * for Cross-Account Continue Handoff (strictly origin-locked to HTTPS muse.ai).
+     */
+    fun extractActiveTranscript(onResult: (String) -> Unit) {
+        val wv = activeWebView()
+        if (wv == null || !isMuseOrigin(wv.url)) {
+            onResult("")
+            return
+        }
+        wv.evaluateJavascript(
+            "(function(){ try { return typeof window.__museExtractTranscript === 'function' ? window.__museExtractTranscript() : ''; } catch(_) { return ''; } })()"
+        ) { raw ->
+            val decoded = decodeJsStringResult(raw)
+            onResult(decoded)
+        }
+    }
+
+    /**
+     * Inserts prompt text into the specified account's Muse composer (switching to it if needed),
+     * retrying briefly while a freshly loaded WebView finishes hydrating. Strictly origin-locked to HTTPS muse.ai.
+     */
+    fun injectTextToAccount(account: AccountRecord, text: String, onDone: (Boolean) -> Unit) {
+        if (activeAccountId != account.id) {
+            showAccount(account)
+        }
+        val gen = ++injectGeneration
+        val encodedArg = JsonPrimitive(text)
+            .toString()
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
+        val js = "(function(){ try { return typeof window.__museFillComposer === 'function' ? window.__museFillComposer($encodedArg) : false; } catch(_) { return false; } })()"
+
+        fun attempt(remaining: Int) {
+            if (gen != injectGeneration) return
+            val wv = warmViews[account.id]
+            if (wv == null) {
+                if (remaining > 0) {
+                    mainHandler.postDelayed({ attempt(remaining - 1) }, 450L)
+                } else {
+                    onDone(false)
+                }
+                return
+            }
+            if (!isMuseOrigin(wv.url)) {
+                val curUrl = wv.url
+                if (remaining > 0 && (curUrl.isNullOrBlank() || curUrl == "about:blank")) {
+                    mainHandler.postDelayed({ attempt(remaining - 1) }, 450L)
+                } else {
+                    onDone(false)
+                }
+                return
+            }
+            wv.evaluateJavascript(js) { res ->
+                if (gen != injectGeneration) return@evaluateJavascript
+                if (res?.trim() == "true") {
+                    onDone(true)
+                } else if (remaining > 0) {
+                    mainHandler.postDelayed({ attempt(remaining - 1) }, 500L)
+                } else {
+                    onDone(false)
+                }
+            }
+        }
+
+        mainHandler.postDelayed({ attempt(10) }, if (warmViews.containsKey(account.id)) 120L else 850L)
+    }
+
+    private fun decodeJsStringResult(raw: String?): String {
+        if (raw.isNullOrBlank() || raw == "null") return ""
+        return try {
+            MuseJson.parseToJsonElement(raw).jsonPrimitive.content
+        } catch (_: Exception) {
+            raw.trim('"')
+        }
     }
 
     fun reloadActive() {
@@ -265,6 +377,8 @@ class ProfileWebViewPool(
     }
 
     fun destroyAll() {
+        injectGeneration += 1
+        mainHandler.removeCallbacksAndMessages(null)
         for (dlg in activePopupDialogs.toList()) {
             try {
                 dlg.dismiss()

@@ -202,16 +202,36 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
 
   func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
     let url = navigationAction.request.url
+    let urlStr = url?.absoluteString ?? ""
     let host = (url?.host ?? "").lowercased()
-    let isMuseOrAuth = url == nil
-      || url?.absoluteString == "about:blank"
-      || host == "muse.ai" || host.hasSuffix(".muse.ai")
-      || host == "meta.com" || host.hasSuffix(".meta.com")
-      || host == "facebook.com" || host.hasSuffix(".facebook.com")
-      || host == "google.com" || host.hasSuffix(".google.com")
-      || host == "accounts.google.com"
-      || host == "apple.com" || host.hasSuffix(".apple.com")
-      || host == "appleid.apple.com"
+    let scheme = (url?.scheme ?? "").lowercased()
+    let hasExplicitPopupFeatures = windowFeatures.width != nil || windowFeatures.height != nil
+    let isOAuthFlowUrl = urlStr.range(
+      of: #"(?i)(/oauth|/authorize|/auth/|/login|/signin|/connect|[?&](client_id|redirect_uri|response_type|oauth_token|scope)=)"#,
+      options: .regularExpression
+    ) != nil
+    let matchesDomain: (String) -> Bool = { domain in
+      host == domain || host.hasSuffix(".\(domain)")
+    }
+    let oauthDomains = [
+      "muse.ai", "meta.com", "facebook.com",
+      "google.com", "googleapis.com", "googleusercontent.com",
+      "apple.com", "icloud.com",
+      "microsoft.com", "microsoftonline.com", "live.com", "onedrive.com", "sharepoint.com",
+      "dropbox.com", "box.com", "notion.so", "notion.com",
+      "github.com", "gitlab.com", "slack.com", "atlassian.com",
+      "linear.app", "figma.com", "zoom.us", "discord.com",
+      "x.com", "twitter.com", "spotify.com", "airtable.com",
+      "calendly.com", "hubspot.com", "salesforce.com", "stripe.com"
+    ]
+    let isSafePopupScheme = url == nil || urlStr == "about:blank" || scheme == "https" || scheme == "http"
+    let isMuseOrAuth = isSafePopupScheme && (
+      url == nil
+      || urlStr == "about:blank"
+      || hasExplicitPopupFeatures
+      || isOAuthFlowUrl
+      || oauthDomains.contains(where: matchesDomain)
+    )
 
     if !isMuseOrAuth, let externalUrl = url {
       if isSafeExternalHttpUrl(externalUrl) {
@@ -219,19 +239,22 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
       }
       return nil
     }
+    guard isSafePopupScheme else { return nil }
 
-    // Open Muse cloud browser / OAuth / sub-window in a real isolated popup window sharing this account's dataStore & proxy
+    // Open Muse cloud browser / OAuth / cloud-drive connector / sub-window in a real isolated popup window
+    // sharing this account's WKWebsiteDataStore, proxy, and window.opener / postMessage channel.
     configuration.mediaTypesRequiringUserActionForPlayback = []
     configuration.preferences.isElementFullscreenEnabled = true
-    let w = max(640, CGFloat(windowFeatures.width?.doubleValue ?? 1080))
-    let h = max(520, CGFloat(windowFeatures.height?.doubleValue ?? 740))
+    configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
+    let w = max(520, CGFloat(windowFeatures.width?.doubleValue ?? 960))
+    let h = max(480, CGFloat(windowFeatures.height?.doubleValue ?? 720))
     let popWin = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: w, height: h),
       styleMask: [.titled, .closable, .miniaturizable, .resizable],
       backing: .buffered,
       defer: false
     )
-    popWin.title = "Muse · 独立窗口"
+    popWin.title = "Muse · 授权 / 独立窗口"
     popWin.center()
     popWin.isReleasedWhenClosed = false
     let popWv = WKWebView(frame: popWin.contentView?.bounds ?? NSRect(x: 0, y: 0, width: w, height: h), configuration: configuration)
@@ -239,23 +262,28 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
     popWv.customUserAgent = webView.customUserAgent
     popWv.navigationDelegate = self
     popWv.uiDelegate = self
-    // Keep popup hidden until didCommit proves it's a real webpage (not a target="_blank" file download!)
-    // so downloading files NEVER flashes or leaves behind a blank white "Muse · 独立窗口"!
     popWin.contentView = popWv
     popupWindows.removeAll { !$0.isVisible && !pendingPopupWindows.contains(ObjectIdentifier($0)) }
     popupWindows.append(popWin)
-    pendingPopupWindows.insert(ObjectIdentifier(popWin))
-    // If opened with about:blank or JS window.open() without an immediate URL, reveal after a brief check
-    // only if it wasn't immediately converted into a download.
-    if url == nil || url?.absoluteString == "about:blank" {
-      Task { @MainActor [weak self, weak popWin, weak popWv] in
-        try? await Task.sleep(nanoseconds: 450_000_000)
-        guard let self, let popWin, let popWv else { return }
-        if self.pendingPopupWindows.contains(ObjectIdentifier(popWin)) && !popWv.isLoading {
-          let cur = popWv.url?.absoluteString ?? ""
-          if !cur.isEmpty && cur != "about:blank" {
-            self.pendingPopupWindows.remove(ObjectIdentifier(popWin))
-            popWin.makeKeyAndOrderFront(nil)
+
+    // Explicit JS popups (e.g. Google Drive / OneDrive / Dropbox OAuth window.open with width/height or OAuth URL)
+    // reveal immediately so connectors never think popups are blocked or stall on about:blank redirect chains.
+    // Plain target="_blank" links stay hidden until didCommit so file downloads never flash a blank white window.
+    if hasExplicitPopupFeatures || isOAuthFlowUrl {
+      popWin.makeKeyAndOrderFront(nil)
+      NSApp.activate(ignoringOtherApps: true)
+    } else {
+      pendingPopupWindows.insert(ObjectIdentifier(popWin))
+      if url == nil || urlStr == "about:blank" {
+        Task { @MainActor [weak self, weak popWin, weak popWv] in
+          try? await Task.sleep(nanoseconds: 450_000_000)
+          guard let self, let popWin, let popWv else { return }
+          if self.pendingPopupWindows.contains(ObjectIdentifier(popWin)) {
+            let cur = popWv.url?.absoluteString ?? ""
+            if !cur.isEmpty && cur != "about:blank" {
+              self.pendingPopupWindows.remove(ObjectIdentifier(popWin))
+              popWin.makeKeyAndOrderFront(nil)
+            }
           }
         }
       }
@@ -813,6 +841,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
     let ver = currentAppVersion()
     let expectedSize = updateState.assetSize
+    let expectedSha = updateState.assetSha256
     updateState.status = "downloading"
     updateState.progress = 0.02
     updateState.message = "准备下载更新包…"
@@ -822,6 +851,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let prepared = try await downloadAndPrepareAutoUpdate(
         downloadUrl: dlUrl,
         expectedSize: expectedSize,
+        expectedSha256: expectedSha,
         currentVersion: ver
       ) { [weak self] status, progress, msg in
         Task { @MainActor [weak self] in
@@ -2363,11 +2393,19 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
     case "scanScheduledTasks":
       var results: [[String: Any]] = []
+      var retryAccounts: [(MuseAccountRecord, WKWebView)] = []
+      var seenAccounts: Set<String> = []
       for acc in store.accounts {
-        guard let entry = warmPool[acc.id], entry.ready else { continue }
+        guard let entry = warmPool[acc.id], (entry.ready || acc.id == activeAccountId) else { continue }
         let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.scanScheduledTasksJs)) as? String ?? "{}"
-        guard let obj = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
-              let list = obj["tasks"] as? [[String: Any]] else { continue }
+        let obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: Any]
+        let list = (obj?["tasks"] as? [[String: Any]]) ?? []
+        let hasRefreshable = (obj?["hasRefreshableActions"] as? Bool) ?? false
+        if list.isEmpty && hasRefreshable {
+          retryAccounts.append((acc, entry.webView))
+          continue
+        }
+        seenAccounts.insert(acc.id)
         for (idx, item) in list.enumerated() {
           results.append([
             "id": "\(acc.id)_\(idx)",
@@ -2376,7 +2414,29 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
             "title": (item["title"] as? String) ?? "",
             "schedule": (item["schedule"] as? String) ?? "",
             "status": (item["status"] as? String) ?? "",
+            "nextRun": (item["nextRun"] as? String) ?? "",
+            "source": (item["source"] as? String) ?? "dom",
           ])
+        }
+      }
+      if !retryAccounts.isEmpty {
+        try? await Task.sleep(nanoseconds: 650_000_000)
+        for (acc, webView) in retryAccounts where !seenAccounts.contains(acc.id) {
+          let raw = (try? await webView.evaluateJavaScript(MuseScripts.scanScheduledTasksRetryJs)) as? String ?? "{}"
+          guard let obj = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
+                let list = obj["tasks"] as? [[String: Any]] else { continue }
+          for (idx, item) in list.enumerated() {
+            results.append([
+              "id": "\(acc.id)_\(idx)",
+              "accountId": acc.id,
+              "accountAlias": acc.alias,
+              "title": (item["title"] as? String) ?? "",
+              "schedule": (item["schedule"] as? String) ?? "",
+              "status": (item["status"] as? String) ?? "",
+              "nextRun": (item["nextRun"] as? String) ?? "",
+              "source": (item["source"] as? String) ?? "action",
+            ])
+          }
         }
       }
       return results
@@ -4511,6 +4571,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       version: 1, exportedAtMs: nowMs(), accounts: store.accounts, accountCookies: ckMap,
       groupChats: store.groupChats, externalAgents: store.externalAgents,
       museCodeProviders: store.museCodeProviders,
+      quickPrompts: store.quickPrompts,
       skills: store.skills, plugins: store.plugins, siteAdapterOverrides: store.siteAdapterOverrides
     )
   }
@@ -4537,6 +4598,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     }
     for mp in payload.museCodeProviders ?? [] where !store.museCodeProviders.contains(where: { $0.id == mp.id }) {
       store.museCodeProviders.append(mp)
+    }
+    for qp in payload.quickPrompts ?? [] where !store.quickPrompts.contains(where: { $0.id == qp.id }) {
+      store.quickPrompts.append(qp)
     }
     for g in payload.groupChats where !store.groupChats.contains(where: { $0.id == g.id }) {
       store.groupChats.append(g); s.mergedGroups += 1

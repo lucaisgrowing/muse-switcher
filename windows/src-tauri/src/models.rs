@@ -744,6 +744,8 @@ pub struct UpdateState {
   pub download_url: Option<String>,
   pub asset_name: Option<String>,
   pub asset_size: Option<i64>,
+  #[serde(default)]
+  pub asset_sha256: Option<String>,
   pub published_at: Option<String>,
   pub checked_at_ms: Option<i64>,
   pub progress: f64,
@@ -763,6 +765,7 @@ impl UpdateState {
       download_url: None,
       asset_name: None,
       asset_size: None,
+      asset_sha256: None,
       published_at: None,
       checked_at_ms: None,
       progress: 0.0,
@@ -937,6 +940,16 @@ pub struct UsageDayBucket {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UsageHourBucket {
+  pub hour_start_ms: i64,
+  #[serde(default)]
+  pub muse_accounts: HashMap<String, MuseAccountDayUsage>,
+  #[serde(default)]
+  pub byok_models: HashMap<String, ByokModelDayUsage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UsageLedger {
   #[serde(default = "default_backup_version")]
   pub version: i32,
@@ -944,6 +957,8 @@ pub struct UsageLedger {
   pub updated_at_ms: i64,
   #[serde(default)]
   pub days: Vec<UsageDayBucket>,
+  #[serde(default)]
+  pub hours: Vec<UsageHourBucket>,
 }
 
 impl Default for UsageLedger {
@@ -952,6 +967,7 @@ impl Default for UsageLedger {
       version: 1,
       updated_at_ms: now_ms(),
       days: Vec::new(),
+      hours: Vec::new(),
     }
   }
 }
@@ -1088,6 +1104,8 @@ pub struct BackupPayload {
   pub external_agents: Vec<ExternalAgentRecord>,
   #[serde(default)]
   pub muse_code_providers: Vec<MuseCodeProviderRecord>,
+  #[serde(default)]
+  pub quick_prompts: Vec<QuickPromptRecord>,
   #[serde(default)]
   pub skills: Vec<SkillRecord>,
   #[serde(default)]

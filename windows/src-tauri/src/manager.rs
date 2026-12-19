@@ -696,6 +696,15 @@ impl AppManager {
     )
     .data_directory(profile_dir)
     .focused(foreground)
+    .additional_browser_args("--disable-popup-blocking --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection")
+    .on_new_window(|url, _features| {
+      let scheme = url.scheme();
+      if scheme == "https" || scheme == "http" || scheme == "about" {
+        tauri::webview::NewWindowResponse::Allow
+      } else {
+        tauri::webview::NewWindowResponse::Deny
+      }
+    })
     .initialization_script(muse_scripts::BACKGROUND_RAF_INIT_JS)
     .initialization_script(muse_scripts::BACKGROUND_SUSPEND_INIT_JS)
     .initialization_script(muse_scripts::NET_HOOK_INIT_JS)
@@ -1481,12 +1490,13 @@ impl AppManager {
       "scanScheduledTasks" => {
         let targets: Vec<(String, String, String)> = {
           let st = self.inner.lock().await;
+          let active_id = st.active_account_id.clone();
           st.store
             .accounts
             .iter()
             .filter_map(|acc| {
               let entry = st.warm_pool.get(&acc.id)?;
-              if !entry.ready {
+              if !entry.ready && active_id.as_deref() != Some(acc.id.as_str()) {
                 return None;
               }
               Some((acc.id.clone(), acc.alias.clone(), entry.webview_label.clone()))
@@ -1494,12 +1504,22 @@ impl AppManager {
             .collect()
         };
         let mut results: Vec<Value> = Vec::new();
+        let mut retry_targets: Vec<(String, String, String)> = Vec::new();
+        let scan_js = muse_scripts::scan_scheduled_tasks_js(false);
         for (acc_id, alias, label) in targets {
           let Some(wv) = app.get_webview(&label) else { continue };
-          let val = Self::eval_json(&wv, muse_scripts::SCAN_SCHEDULED_TASKS_JS)
+          let val = Self::eval_json(&wv, &scan_js)
             .await
             .unwrap_or(Value::Null);
-          let Some(arr) = val.get("tasks").and_then(|v| v.as_array()) else { continue };
+          let arr = val.get("tasks").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+          let has_refreshable = val
+            .get("hasRefreshableActions")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+          if arr.is_empty() && has_refreshable {
+            retry_targets.push((acc_id, alias, label));
+            continue;
+          }
           for (idx, item) in arr.iter().enumerate() {
             results.push(json!({
               "id": format!("{acc_id}_{idx}"),
@@ -1508,7 +1528,32 @@ impl AppManager {
               "title": item.get("title").and_then(|v| v.as_str()).unwrap_or(""),
               "schedule": item.get("schedule").and_then(|v| v.as_str()).unwrap_or(""),
               "status": item.get("status").and_then(|v| v.as_str()).unwrap_or(""),
+              "nextRun": item.get("nextRun").and_then(|v| v.as_str()).unwrap_or(""),
+              "source": item.get("source").and_then(|v| v.as_str()).unwrap_or("dom"),
             }));
+          }
+        }
+        if !retry_targets.is_empty() {
+          tokio::time::sleep(Duration::from_millis(650)).await;
+          let retry_js = muse_scripts::scan_scheduled_tasks_js(true);
+          for (acc_id, alias, label) in retry_targets {
+            let Some(wv) = app.get_webview(&label) else { continue };
+            let val = Self::eval_json(&wv, &retry_js)
+              .await
+              .unwrap_or(Value::Null);
+            let Some(arr) = val.get("tasks").and_then(|v| v.as_array()) else { continue };
+            for (idx, item) in arr.iter().enumerate() {
+              results.push(json!({
+                "id": format!("{acc_id}_{idx}"),
+                "accountId": acc_id,
+                "accountAlias": alias,
+                "title": item.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+                "schedule": item.get("schedule").and_then(|v| v.as_str()).unwrap_or(""),
+                "status": item.get("status").and_then(|v| v.as_str()).unwrap_or(""),
+                "nextRun": item.get("nextRun").and_then(|v| v.as_str()).unwrap_or(""),
+                "source": item.get("source").and_then(|v| v.as_str()).unwrap_or("action"),
+              }));
+            }
           }
         }
         Ok(Value::Array(results))
@@ -3431,7 +3476,7 @@ impl AppManager {
       }
 
       "installUpdate" => {
-        let (dl_url, exp_size) = {
+        let (dl_url, exp_size, exp_sha) = {
           let mut st = self.inner.lock().await;
           let url = st
             .update_state
@@ -3440,15 +3485,16 @@ impl AppManager {
             .filter(|u| !u.is_empty())
             .ok_or("当前 Release 暂未包含 Windows 安装包，请点「前往 GitHub」手动下载")?;
           let sz = st.update_state.asset_size;
+          let sha = st.update_state.asset_sha256.clone();
           st.update_state.status = "downloading".into();
           st.update_state.progress = 0.05;
           st.update_state.message = Some("正在下载 Windows 安装包…".into());
-          (url, sz)
+          (url, sz, sha)
         };
         self.emit_snapshot(app).await;
         let mgr_prog = Arc::clone(self);
         let app_prog = app.clone();
-        let res = download_and_launch_windows_installer(&dl_url, exp_size, move |prog, msg| {
+        let res = download_and_launch_windows_installer(&dl_url, exp_size, exp_sha.as_deref(), move |prog, msg| {
           let m = Arc::clone(&mgr_prog);
           let a = app_prog.clone();
           tauri::async_runtime::spawn(async move {
@@ -3825,6 +3871,7 @@ impl AppManager {
       group_chats: st.store.group_chats.clone(),
       external_agents: st.store.external_agents.clone(),
       muse_code_providers: st.store.muse_code_providers.clone(),
+      quick_prompts: st.store.quick_prompts.clone(),
       skills: st.store.skills.clone(),
       plugins: st.store.plugins.clone(),
       site_adapter_overrides: st.store.site_adapter_overrides.clone(),
@@ -3870,6 +3917,11 @@ impl AppManager {
       for mp in payload.muse_code_providers {
         if !st.store.muse_code_providers.iter().any(|x| x.id == mp.id) {
           st.store.muse_code_providers.push(mp);
+        }
+      }
+      for qp in payload.quick_prompts {
+        if !st.store.quick_prompts.iter().any(|x| x.id == qp.id) {
+          st.store.quick_prompts.push(qp);
         }
       }
       for mut g in payload.group_chats {

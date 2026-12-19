@@ -127,8 +127,12 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
         // preventing transient proxy/WAF/network blips from showing false "logged out".
         if (authCheck.failCount >= 2) {
           authCheck.status = 'invalid';
-          window.__museQuota = null; window.__museQuotaDetail = null;
-          try { localStorage.removeItem('__muse_cached_quota__'); localStorage.removeItem('__muse_cached_quota_detail_v2__'); } catch (_) {}
+          window.__museQuota = null; window.__museQuotaDetail = null; window.__museScheduledTasks = [];
+          try {
+            localStorage.removeItem('__muse_cached_quota__');
+            localStorage.removeItem('__muse_cached_quota_detail_v2__');
+            localStorage.removeItem('__muse_cached_scheduled_tasks_v1__');
+          } catch (_) {}
         }
       };
       const markAuthOk = () => { authCheck.failCount = 0; authCheck.status = 'ok'; authCheck.reason = ''; authCheck.checkedAt = Date.now(); };
@@ -179,6 +183,246 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
         setQuota(detail.planValue || detail.planLabel, rem);
       };
       window.__museSaveDetail = saveDetail;
+
+      const SCHED_CACHE_KEY = '__muse_cached_scheduled_tasks_v1__';
+      const SCHED_SIGNAL_RE = /scheduled_task|scheduledTask|ScheduledTask|upcoming_task|upcomingTask|UpcomingTask|recurring_task|recurringTask|goal_scheduled_task|GoalScheduledTask|cron_expression|cronExpression|recurrence_rule|recurrenceRule|next_run_at|nextRunAt|next_execution_at|nextExecutionAt|schedule_description|scheduleDescription|schedule_text|scheduleText|human_agent_tasks|humanAgentTasks/i;
+      const SCHED_SKIP_KEYS = new Set([
+        'messages', 'message', 'conversation', 'conversations', 'turns', 'history',
+        'tool_calls', 'toolCalls', 'deltas', 'delta', 'chunks', 'embeddings', 'style', 'styles',
+        '_owner', '_store', 'return', 'sibling', 'child', 'alternate', 'stateNode'
+      ]);
+      const SCHED_CONTAINER_KEY_RE = /(?:scheduled_?tasks?|upcoming_?tasks?|recurring_?tasks?|goal_?scheduled_?tasks?|cron_?jobs?|automations?|routines?|reminders?|human_?agent_?tasks?)/i;
+      const SCHED_TYPE_RE = /(?:scheduled_?task|upcoming_?task|recurring_?task|goal_?scheduled_?task|cron_?job|automation|routine)/i;
+      const UUID_ONLY_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+      const fmtSchedTime = (raw) => {
+        if (raw == null || raw === '') return '';
+        let d = null;
+        if (typeof raw === 'number' && Number.isFinite(raw) && raw > 1000000000) {
+          d = new Date(raw > 100000000000 ? raw : raw * 1000);
+        } else if (typeof raw === 'string') {
+          const s = raw.trim();
+          if (/^\d{10,13}$/.test(s)) {
+            const n = Number(s);
+            d = new Date(n > 100000000000 ? n : n * 1000);
+          } else if (/^\d{4}-\d{2}-\d{2}/.test(s)) {
+            d = new Date(s);
+          } else {
+            return s.slice(0, 40);
+          }
+        }
+        if (!d || Number.isNaN(d.getTime())) return '';
+        const mm = String(d.getMonth() + 1).padStart(2, '0');
+        const dd = String(d.getDate()).padStart(2, '0');
+        const hh = String(d.getHours()).padStart(2, '0');
+        const mi = String(d.getMinutes()).padStart(2, '0');
+        return `${mm}-${dd} ${hh}:${mi}`;
+      };
+
+      const fmtSchedSpec = (val) => {
+        if (!val) return '';
+        if (typeof val === 'string') return val.replace(/\s+/g, ' ').trim().slice(0, 64);
+        if (typeof val === 'object' && !Array.isArray(val)) {
+          const parts = [];
+          for (const k of ['description', 'label', 'text', 'human', 'summary', 'cron', 'cron_expression', 'cronExpression', 'rrule', 'frequency', 'cadence', 'interval', 'time', 'timeOfDay', 'time_of_day']) {
+            if (typeof val[k] === 'string' && val[k].trim()) parts.push(val[k].trim());
+          }
+          if (parts.length) return parts.slice(0, 2).join(' · ').slice(0, 64);
+        }
+        return '';
+      };
+
+      const normalizeSchedStatus = (node) => {
+        const raw = node.status ?? node.state ?? node.task_status ?? node.taskStatus;
+        if (typeof raw === 'string' && raw.trim()) {
+          const low = raw.trim().toLowerCase();
+          if (low === 'deleted' || low === 'cancelled' || low === 'canceled' || low === 'archived') return '__drop__';
+          if (low === 'active' || low === 'enabled' || low === 'scheduled' || low === 'running' || low === 'pending' || low === 'upcoming') return '已启用';
+          if (low === 'paused' || low === 'disabled' || low === 'inactive') return '已暂停';
+          if (low === 'completed' || low === 'done' || low === 'finished') return '已完成';
+          return raw.trim().slice(0, 24);
+        }
+        if (node.is_deleted === true || node.deleted === true) return '__drop__';
+        if (node.paused === true || node.is_paused === true || node.isPaused === true) return '已暂停';
+        if (node.enabled === false || node.is_enabled === false || node.isEnabled === false || node.active === false || node.is_active === false || node.isActive === false) return '已暂停';
+        return '已启用';
+      };
+
+      const extractScheduledTasksFromNode = (root, out, seen, sourceLabel) => {
+        if (!root || typeof root !== 'object') return;
+        const visited = new WeakSet();
+        let steps = 0;
+        const isBillingOrPlanObj = (node) => {
+          try {
+            if ('subscription' in node || 'subscriptionType' in node || 'subscription_type' in node ||
+                'price' in node || 'currency' in node || 'billing_cycle' in node || 'billingCycle' in node ||
+                'plan_id' in node || 'planId' in node || 'quotaStatus' in node || 'quota_status' in node ||
+                'percentUsed' in node || 'percent_used' in node || 'topupBalance' in node || 'topup_balance' in node) return true;
+            const tn = String(node.__typename || node.type || '');
+            if (/subscription|billing|plan|tier|price|invoice|quota|usage/i.test(tn)) return true;
+          } catch (_) { return true; }
+          return false;
+        };
+        const walk = (node, depth, inTaskContainer) => {
+          if (!node || typeof node !== 'object' || depth > 10 || steps > 1200 || out.length >= 30) return;
+          try {
+            if (typeof Node !== 'undefined' && node instanceof Node) return;
+            if (typeof Window !== 'undefined' && node instanceof Window) return;
+            if (node === window || node === document) return;
+          } catch (_) { return; }
+          try {
+            if (visited.has(node)) return;
+            visited.add(node);
+          } catch (_) { return; }
+          steps++;
+          if (Array.isArray(node)) {
+            for (let i = 0; i < node.length && i < 60 && out.length < 30; i++) {
+              try { walk(node[i], depth + 1, inTaskContainer); } catch (_) {}
+            }
+            return;
+          }
+          try {
+            if (isBillingOrPlanObj(node)) return;
+            const typeStr = String(node.__typename || node.type || node.kind || '');
+            const isExplicitType = SCHED_TYPE_RE.test(typeStr);
+            const hasStrongScheduleField = Boolean(
+              node.cron != null || node.cron_expression != null || node.cronExpression != null ||
+              node.rrule != null || node.recurrence != null || node.recurrence_rule != null || node.recurrenceRule != null ||
+              node.schedule_text != null || node.scheduleText != null ||
+              node.schedule_description != null || node.scheduleDescription != null ||
+              node.schedule_label != null || node.scheduleLabel != null ||
+              node.next_run_at != null || node.nextRunAt != null ||
+              node.next_execution_at != null || node.nextExecutionAt != null ||
+              node.scheduled_at != null || node.scheduledAt != null ||
+              node.scheduled_for != null || node.scheduledFor != null ||
+              node.trigger_at != null || node.triggerAt != null ||
+              node.is_recurring === true || node.isRecurring === true
+            );
+            const hasContextScheduleField = (isExplicitType || inTaskContainer) && Boolean(
+              node.schedule != null || node.cadence != null || node.frequency != null
+            );
+            if (hasStrongScheduleField || hasContextScheduleField || isExplicitType || inTaskContainer) {
+              let title = '';
+              for (const tk of ['title', 'name', 'label', 'summary', 'task_name', 'taskName', 'goal_title', 'goalTitle', 'subject', 'prompt', 'instruction', 'instructions', 'description']) {
+                const tv = node[tk];
+                if (typeof tv === 'string' && tv.trim().length >= 2) {
+                  const cand = tv.replace(/\s+/g, ' ').trim();
+                  if (!/^https?:\/\//i.test(cand) && !UUID_ONLY_RE.test(cand)) {
+                    title = cand.slice(0, 90);
+                    break;
+                  }
+                }
+              }
+              const nextRun = fmtSchedTime(
+                node.next_run_at ?? node.nextRunAt ?? node.next_execution_at ?? node.nextExecutionAt ??
+                node.scheduled_at ?? node.scheduledAt ?? node.scheduled_for ?? node.scheduledFor ??
+                node.trigger_at ?? node.triggerAt ?? node.run_at ?? node.runAt
+              );
+              let schedule =
+                fmtSchedSpec(node.schedule_description ?? node.scheduleDescription) ||
+                fmtSchedSpec(node.schedule_text ?? node.scheduleText) ||
+                fmtSchedSpec(node.schedule_label ?? node.scheduleLabel) ||
+                fmtSchedSpec(node.recurrence_description ?? node.recurrenceDescription) ||
+                fmtSchedSpec(node.schedule) ||
+                fmtSchedSpec(node.recurrence_rule ?? node.recurrenceRule ?? node.recurrence) ||
+                fmtSchedSpec(node.rrule) ||
+                fmtSchedSpec(node.cron_expression ?? node.cronExpression ?? node.cron) ||
+                fmtSchedSpec(node.cadence ?? node.frequency ?? node.interval);
+              if (!schedule && nextRun) schedule = '下次 ' + nextRun;
+              if (title && (schedule || isExplicitType || inTaskContainer)) {
+                const status = normalizeSchedStatus(node);
+                if (status !== '__drop__') {
+                  const key = title.toLowerCase();
+                  if (!seen.has(key)) {
+                    seen.add(key);
+                    out.push({
+                      title,
+                      schedule: schedule || '定时执行',
+                      status,
+                      nextRun: nextRun || '',
+                      source: sourceLabel || 'live',
+                    });
+                  }
+                }
+              }
+            }
+            const keys = Object.keys(node);
+            for (let i = 0; i < keys.length && i < 48 && out.length < 30; i++) {
+              const k = keys[i];
+              if (SCHED_SKIP_KEYS.has(k)) continue;
+              let v;
+              try { v = node[k]; } catch (_) { continue; }
+              if (v && typeof v === 'object') {
+                walk(v, depth + 1, inTaskContainer || SCHED_CONTAINER_KEY_RE.test(k));
+              }
+            }
+          } catch (_) {}
+        };
+        walk(root, 0, false);
+      };
+
+      const SCHED_CACHE_TTL_MS = 10 * 60 * 1000;
+      const mergeScheduledTasksCache = (found, sourceLabel, replaceSource) => {
+        if (!Array.isArray(found)) return;
+        if (found.length === 0 && !replaceSource) return;
+        const existing = Array.isArray(window.__museScheduledTasks) ? window.__museScheduledTasks : [];
+        const byKey = new Map();
+        for (const item of existing) {
+          if (!item || !item.title) continue;
+          if (replaceSource && item.source === sourceLabel) continue;
+          byKey.set(String(item.title).toLowerCase(), item);
+        }
+        for (const item of found) {
+          if (!item || !item.title) continue;
+          byKey.set(String(item.title).toLowerCase(), {
+            title: String(item.title).slice(0, 90),
+            schedule: String(item.schedule || '定时执行').slice(0, 64),
+            status: String(item.status || '已启用').slice(0, 24),
+            nextRun: String(item.nextRun || '').slice(0, 40),
+            source: sourceLabel || item.source || 'live',
+          });
+        }
+        const merged = Array.from(byKey.values()).slice(0, 40);
+        window.__museScheduledTasks = merged;
+        try {
+          localStorage.setItem(SCHED_CACHE_KEY, JSON.stringify({ updatedAtMs: Date.now(), tasks: merged }));
+        } catch (_) {}
+      };
+
+      const inspectScheduledText = (txt, sourceLabel) => {
+        if (typeof txt !== 'string' || txt.length < 16 || txt.length > 260000) return 0;
+        if (!SCHED_SIGNAL_RE.test(txt)) return 0;
+        const out = [];
+        const seen = new Set();
+        try {
+          extractScheduledTasksFromNode(JSON.parse(txt), out, seen, sourceLabel);
+        } catch (_) {
+          const lines = txt.split('\n');
+          for (let i = 0; i < lines.length && i < 500 && out.length < 30; i++) {
+            const line = lines[i];
+            if (!line || !SCHED_SIGNAL_RE.test(line)) continue;
+            const idx = line.indexOf(':');
+            const rest = (idx > 0 && idx < 16) ? line.slice(idx + 1).trim() : line.trim();
+            if (rest.startsWith('{') || rest.startsWith('[')) {
+              try { extractScheduledTasksFromNode(JSON.parse(rest), out, seen, sourceLabel); } catch (_) {}
+            }
+          }
+        }
+        if (out.length > 0) mergeScheduledTasksCache(out, sourceLabel);
+        return out.length;
+      };
+
+      window.__museExtractScheduledTasksFromNode = extractScheduledTasksFromNode;
+      window.__museMergeScheduledTasks = mergeScheduledTasksCache;
+      try {
+        const cachedRaw = localStorage.getItem(SCHED_CACHE_KEY);
+        if (cachedRaw) {
+          const parsed = JSON.parse(cachedRaw);
+          if (parsed && Array.isArray(parsed.tasks) && parsed.tasks.length > 0 && (!parsed.updatedAtMs || (Date.now() - parsed.updatedAtMs) < SCHED_CACHE_TTL_MS)) {
+            window.__museScheduledTasks = parsed.tasks.slice(0, 40);
+          }
+        }
+      } catch (_) {}
 
       const mapMuseSub = (node) => {
         if (!node || typeof node !== 'object') return null;
@@ -319,7 +563,6 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
 
       const scanTpChunk = (chunk) => {
         if (!Array.isArray(chunk)) return;
-        if (window.__museSubActionId && window.__musePreloadModId && window.__museSubModId) return;
         for (let i = 0; i < chunk.length; i++) {
           const item = chunk[i];
           if (Array.isArray(item)) { scanTpChunk(item); continue; }
@@ -341,6 +584,18 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
                 if (!Array.isArray(window.__museProfileActions)) window.__museProfileActions = [];
                 if (!window.__museProfileActions.includes(mp[1]) && window.__museProfileActions.length < 6) {
                   window.__museProfileActions.push(mp[1]);
+                }
+              }
+              const reSched = /createServerReference\)\("([0-9a-f]{32,64})"[^)]*"((?:fetch|get|list|load)[A-Za-z0-9_]*(?:Scheduled|Upcoming|Recurring|Cron|GoalScheduled|Automation)[A-Za-z0-9_]*Action)"\)/g;
+              let ms;
+              while ((ms = reSched.exec(src)) !== null) {
+                if (!Array.isArray(window.__museScheduledActions)) window.__museScheduledActions = [];
+                if (!window.__museScheduledActions.some((x) => x.id === ms[1]) && window.__museScheduledActions.length < 8) {
+                  window.__museScheduledActions.push({
+                    id: ms[1],
+                    name: ms[2],
+                    modId: (i > 0 && typeof chunk[i - 1] === 'number') ? chunk[i - 1] : null
+                  });
                 }
               }
             }
@@ -381,6 +636,7 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
                   setTimeout(() => {
                     if (typeof window.__museRefreshBackendQuota === 'function') window.__museRefreshBackendQuota(false);
                     if (typeof window.__museRefreshIdentity === 'function') window.__museRefreshIdentity();
+                    if (typeof window.__museRefreshScheduledTasks === 'function') window.__museRefreshScheduledTasks(false);
                   }, 1200);
                 } else {
                   tpRuntime = val;
@@ -520,6 +776,72 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
           }
         };
 
+        window.__museRefreshScheduledTasks = async (force) => {
+          if (window.__museSchedInflight) return;
+          if (!force && window.__museSchedFetchedAt && Date.now() - window.__museSchedFetchedAt < 45000) return;
+          window.__museSchedInflight = true;
+          try {
+            const tpGlobal = globalThis.TURBOPACK;
+            if (!tpGlobal || Array.isArray(tpGlobal) || typeof tpGlobal.push !== 'function') return;
+            if (!window.__museTp) {
+              tpGlobal.push(['__muse_init__', 999999991, (ctx) => { window.__museTp = ctx; }]);
+              tpGlobal.push(['__muse_run__', { otherChunks: [], runtimeModuleIds: [999999991] }]);
+            }
+            const tp = window.__museTp;
+            if (!tp) return;
+            if ((!Array.isArray(window.__museScheduledActions) || window.__museScheduledActions.length === 0) && !window.__museSchedScriptsScanned) {
+              window.__museSchedScriptsScanned = true;
+              const reSched = /createServerReference\)\("([0-9a-f]{32,64})"[^)]*"((?:fetch|get|list|load)[A-Za-z0-9_]*(?:Scheduled|Upcoming|Recurring|Cron|GoalScheduled|Automation)[A-Za-z0-9_]*Action)"\)/g;
+              for (const sc of Array.from(document.querySelectorAll('script[src*="/_next/static/"]'))) {
+                if (!sc.src) continue;
+                try {
+                  const txt = await origFetch.call(window, sc.src, { cache: 'force-cache' }).then((r) => r.text());
+                  if (!txt.includes('createServerReference')) continue;
+                  let m;
+                  while ((m = reSched.exec(txt)) !== null) {
+                    if (!Array.isArray(window.__museScheduledActions)) window.__museScheduledActions = [];
+                    if (!window.__museScheduledActions.some((x) => x.id === m[1]) && window.__museScheduledActions.length < 8) {
+                      window.__museScheduledActions.push({ id: m[1], name: m[2], modId: null });
+                    }
+                  }
+                } catch (_) {}
+              }
+            }
+            const actions = Array.isArray(window.__museScheduledActions) ? window.__museScheduledActions : [];
+            if (actions.length === 0) return;
+            let callServerFn = null;
+            if (tp.c && typeof tp.c.values === 'function') {
+              for (const m of tp.c.values()) {
+                if (m && m.exports && typeof m.exports.callServer === 'function') { callServerFn = m.exports.callServer; break; }
+              }
+            }
+            const found = [];
+            const seen = new Set();
+            let succeededCount = 0;
+            for (const act of actions) {
+              try {
+                let res = null;
+                if (act.modId != null && typeof tp.i === 'function') {
+                  const mod = tp.i(act.modId);
+                  const fn = mod && (mod[act.name] || mod.default || Object.values(mod).find((x) => typeof x === 'function'));
+                  if (typeof fn === 'function') res = await fn();
+                } else if (callServerFn) {
+                  res = await callServerFn(act.id, []);
+                }
+                if (res != null) {
+                  succeededCount++;
+                  extractScheduledTasksFromNode(res, found, seen, 'action');
+                }
+              } catch (_) {}
+            }
+            window.__museSchedFetchedAt = Date.now();
+            if (succeededCount > 0) mergeScheduledTasksCache(found, 'action', true);
+          } catch (_) {}
+          finally {
+            window.__museSchedInflight = false;
+          }
+        };
+
         if (typeof origFetch === 'function') {
           const prevFetch = window.fetch;
           window.fetch = function(...args) {
@@ -528,9 +850,13 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
             p.then((res) => {
               try {
                 let reqPath = null;
+                let sameOriginPath = null;
                 try {
                   const parsedUrl = new URL(reqUrl || '', location.origin);
-                  if (parsedUrl.origin === location.origin && parsedUrl.pathname.startsWith('/api/')) reqPath = parsedUrl.pathname;
+                  if (parsedUrl.origin === location.origin) {
+                    sameOriginPath = parsedUrl.pathname;
+                    if (parsedUrl.pathname.startsWith('/api/')) reqPath = parsedUrl.pathname;
+                  }
                 } catch (_) {}
                 const ct = (res.headers && res.headers.get('content-type')) || '';
                 if (reqPath && reqPath !== '/api/logout' && reqPath !== '/api/auth/checkpoint/terminate' && !reqPath.startsWith('/api/falco') && reqPath !== '/api/metaconfig/exposure_sessionless' && !reqPath.startsWith('/api/marketing/')) {
@@ -545,6 +871,10 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
                 const isAccountMetaPath = !!(reqPath && /auth|account|profile|user|viewer|me\b|settings|billing|subscription|quota|usage|credit|client-version/i.test(reqPath));
                 if (reqPath && !isChatTraffic && isAccountMetaPath && res.status !== 204 && !ct.includes('event-stream') && !ct.includes('ndjson') && !ct.includes('text/x-component') && (ct.includes('json') || ct.includes('text/plain'))) {
                   res.clone().text().then(inspectText).catch(() => {});
+                }
+                const isNoisyPath = !!(sameOriginPath && (sameOriginPath.startsWith('/_next/static/') || sameOriginPath.startsWith('/api/falco') || sameOriginPath.startsWith('/api/marketing/') || sameOriginPath === '/api/logout'));
+                if (sameOriginPath && !isNoisyPath && res.ok && res.status !== 204 && !ct.includes('event-stream') && !ct.includes('ndjson') && (ct.includes('json') || ct.includes('text/x-component') || ct.includes('text/plain'))) {
+                  res.clone().text().then((body) => { inspectScheduledText(body, 'fetch'); }).catch(() => {});
                 }
                 if (reqUrl.includes('/api/chat') || reqUrl.includes('/api/messages')) {
                   clearTimeout(window.__musePostChatTimer);
@@ -562,17 +892,21 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
         if (typeof OrigWS === 'function') {
           const WS_QUOTA_RE = /percent_used|percentUsed|quota_status|quotaStatus|usage_row_value_label|usageRowValueLabel|topup_balance|topupBalance|remaining_credits|credit_balance|out_of_credits/;
           let lastWsInspectAt = 0;
+          let lastWsSchedAt = 0;
           window.WebSocket = new Proxy(OrigWS, {
             construct(target, args, newTarget) {
               const ws = Reflect.construct(target, args, newTarget);
               ws.addEventListener('message', (ev) => {
                 const data = ev.data;
-                if (typeof data !== 'string' || data.length < 16 || data.length > 120000) return;
+                if (typeof data !== 'string' || data.length < 16 || data.length > 260000) return;
                 const now = Date.now();
-                if (now - lastWsInspectAt < 3000) return;
-                if (WS_QUOTA_RE.test(data)) {
+                if (data.length <= 120000 && now - lastWsInspectAt >= 3000 && WS_QUOTA_RE.test(data)) {
                   lastWsInspectAt = now;
                   inspectText(data);
+                }
+                if (now - lastWsSchedAt >= 1500 && SCHED_SIGNAL_RE.test(data)) {
+                  lastWsSchedAt = now;
+                  inspectScheduledText(data, 'ws');
                 }
               });
               return ws;
@@ -3802,59 +4136,187 @@ pub fn build_relay_click_act_js(act_id: &str, label: &str) -> String {
   )
 }
 
-pub const SCAN_SCHEDULED_TASKS_JS: &str = r####"(() => {
-  try {
+pub fn scan_scheduled_tasks_js(skip_refresh: bool) -> String {
+  let skip_flag = if skip_refresh { "true" } else { "false" };
+  format!(
+    r####"(() => {{
+  try {{
+    const SKIP_REFRESH = {skip_flag};
+    const CACHE_TTL_MS = 10 * 60 * 1000;
     const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
     const tasks = [];
     const seen = new Set();
-    const SCHED_RE = /(?:每天|每日|每周|每月|每小时|每隔|定时|预定任务|计划任务|每日同步|心跳|cron|daily|weekly|monthly|hourly|every\s+\d+\s*(?:min|hour|day)|scheduled\s+task|recurring|at\s+\d{1,2}:\d{2}|\d{1,2}:\d{2}\s*(?:AM|PM)?)/i;
-    const STATUS_RE = /(?:已启用|运行中|启用|active|enabled|paused|已暂停|暂停|disabled|已完成|completed|待执行|upcoming)/i;
-    const pushTask = (title, schedule, status) => {
-      const t = clean(title).slice(0, 80);
-      if (!t || t.length < 2) return;
+    const STRONG_SCHED_RE = /(?:每天|每日|每周|每月|每小时|每隔|工作日|定时任务|预定任务|计划任务|每日同步|心跳|下次执行|即将执行|cron|daily|weekly|monthly|hourly|every\s+(?:\d+\s*)?(?:min|minute|hour|day|week|month|weekday|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|scheduled\s+task|recurring|next\s+run|upcoming\s+task)/i;
+    const PANEL_SCHED_RE = /(?:每天|每日|每周|每月|每小时|每隔|工作日|明天|下周|定时|预定|计划|下次|即将|cron|daily|weekly|monthly|hourly|every\s+|tomorrow|next\s+week|scheduled|recurring|upcoming|at\s+\d{{1,2}}:\d{{2}}|\d{{1,2}}:\d{{2}}\s*(?:AM|PM)?)/i;
+    const SECTION_HEAD_RE = /(?:定时任务|预定任务|计划任务|即将执行|计划中|scheduled\s+tasks?|upcoming(?:\s+tasks?)?|automations?|routines?)/i;
+    const STATUS_RE = /(?:已启用|运行中|启用|active|enabled|paused|已暂停|暂停|disabled|已完成|completed|待执行|upcoming|scheduled)/i;
+    const UI_CHROME_RE = /^(?:定时任务|预定任务|计划任务|即将执行|全部|刷新|新建|添加|创建|编辑|删除|查看全部|展开|收起|scheduled\s*tasks?|upcoming|all|new|add|create|edit|delete|refresh|view\s*all|more)$/i;
+
+    const pushTask = (title, schedule, status, nextRun, source) => {{
+      const t = clean(title).slice(0, 90);
+      if (!t || t.length < 2 || UI_CHROME_RE.test(t)) return;
       const key = t.toLowerCase();
       if (seen.has(key)) return;
       seen.add(key);
-      tasks.push({
+      tasks.push({{
         title: t,
-        schedule: clean(schedule).slice(0, 60) || '定时执行',
+        schedule: clean(schedule).slice(0, 64) || '定时执行',
         status: clean(status).slice(0, 24) || '已启用',
-      });
-    };
-    const containers = Array.from(document.querySelectorAll('[data-testid*="schedule" i], [data-testid*="task" i], [class*="schedule" i], [class*="reminder" i], [class*="cron" i], aside, [role="complementary"], [role="dialog"]'));
-    for (const box of containers) {
-      const rows = Array.from(box.querySelectorAll('li, [role="listitem"], article, button, div'));
-      for (const row of rows) {
+        nextRun: clean(nextRun).slice(0, 40) || '',
+        source: clean(source) || 'dom',
+      }});
+    }};
+
+    let hasRefreshableActions = false;
+    try {{
+      const knownActions = Array.isArray(window.__museScheduledActions) ? window.__museScheduledActions : [];
+      const canRefresh = !SKIP_REFRESH && typeof window.__museRefreshScheduledTasks === 'function' && (knownActions.length > 0 || !window.__museSchedScriptsScanned);
+      if (canRefresh) {{
+        window.__museRefreshScheduledTasks(true);
+        hasRefreshableActions = true;
+      }}
+    }} catch (_) {{}}
+
+    try {{
+      let cached = Array.isArray(window.__museScheduledTasks) ? window.__museScheduledTasks : [];
+      if (cached.length === 0) {{
+        const raw = localStorage.getItem('__muse_cached_scheduled_tasks_v1__');
+        if (raw) {{
+          const parsed = JSON.parse(raw);
+          if (parsed && Array.isArray(parsed.tasks) && (!parsed.updatedAtMs || (Date.now() - parsed.updatedAtMs) < CACHE_TTL_MS)) {{
+            cached = parsed.tasks;
+          }}
+        }}
+      }}
+      for (const item of cached) {{
+        if (item && item.title) pushTask(item.title, item.schedule, item.status, item.nextRun, item.source || 'cache');
+      }}
+    }} catch (_) {{}}
+
+    if (tasks.length < 20 && typeof window.__museExtractScheduledTasksFromNode === 'function') {{
+      try {{
+        const candidates = [document, document.documentElement, document.body, document.getElementById('__next')];
+        if (document.body) {{
+          for (const ch of Array.from(document.body.children).slice(0, 6)) candidates.push(ch);
+        }}
+        let startFiber = null;
+        for (const node of candidates) {{
+          if (!node) continue;
+          let fKey = null;
+          try {{ fKey = Object.keys(node).find((k) => k.startsWith('__reactContainer$') || k.startsWith('__reactFiber$')); }} catch (_) {{}}
+          if (fKey) {{
+            let f = node[fKey];
+            if (f && f.stateNode && f.stateNode.current) f = f.stateNode.current;
+            let climb = 0;
+            while (f && f.return && climb < 40) {{ f = f.return; climb++; }}
+            if (f && typeof f === 'object') {{ startFiber = f; break; }}
+          }}
+        }}
+        if (startFiber) {{
+          const queue = [startFiber];
+          let visited = 0;
+          const fiberFound = [];
+          const fiberSeen = new Set();
+          while (queue.length > 0 && visited < 1800 && fiberFound.length < 25) {{
+            const f = queue.shift();
+            if (!f || typeof f !== 'object') continue;
+            visited++;
+            try {{
+              if (f.memoizedProps && typeof f.memoizedProps === 'object') {{
+                window.__museExtractScheduledTasksFromNode(f.memoizedProps, fiberFound, fiberSeen, 'react');
+              }}
+              let st = f.memoizedState;
+              let stSteps = 0;
+              while (st && typeof st === 'object' && stSteps < 16 && fiberFound.length < 25) {{
+                if (st.memoizedState && typeof st.memoizedState === 'object') {{
+                  window.__museExtractScheduledTasksFromNode(st.memoizedState, fiberFound, fiberSeen, 'react');
+                }}
+                st = st.next;
+                stSteps++;
+              }}
+            }} catch (_) {{}}
+            if (f.child) queue.push(f.child);
+            if (f.sibling) queue.push(f.sibling);
+          }}
+          if (fiberFound.length > 0) {{
+            for (const item of fiberFound) pushTask(item.title, item.schedule, item.status, item.nextRun, 'react');
+            if (typeof window.__museMergeScheduledTasks === 'function') window.__museMergeScheduledTasks(fiberFound, 'react', true);
+          }}
+        }}
+      }} catch (_) {{}}
+    }}
+
+    const isInChatBubble = (el) => Boolean(el.closest && el.closest('pre, code, [data-message-author-role], [data-role], [data-testid*="message" i], [data-testid*="turn" i], [data-testid*="assistant" i], [data-testid*="response" i], [class*="markdown" i], [class*="prose" i], [contenteditable="true"], textarea'));
+    const scanBox = (box, loosePattern) => {{
+      if (!box || tasks.length >= 25) return;
+      const rows = box.querySelectorAll('li, [role="listitem"], [role="button"], article, button, a, div');
+      const limit = Math.min(rows.length, 260);
+      for (let i = 0; i < limit; i++) {{
+        if (tasks.length >= 25) break;
+        const row = rows[i];
+        if (isInChatBubble(row)) continue;
         const r = row.getBoundingClientRect();
-        if (r.width < 100 || r.height < 24 || r.height > 180) continue;
+        if (r.width < 110 || r.height < 24 || r.height > 190) continue;
+        if (row.querySelectorAll('li, [role="listitem"]').length > 2) continue;
         const lines = (row.innerText || '').split(/\r?\n/).map(clean).filter(Boolean);
         if (lines.length === 0 || lines.length > 6) continue;
         const joined = lines.join(' ');
-        if (joined.length > 260 || !SCHED_RE.test(joined)) continue;
-        const schedLine = lines.find((l) => SCHED_RE.test(l) && l !== lines[0]) || (joined.match(SCHED_RE)?.[0] || '');
+        if (joined.length > 260) continue;
+        const re = loosePattern ? PANEL_SCHED_RE : STRONG_SCHED_RE;
+        if (!re.test(joined)) continue;
+        const schedLine = lines.find((l) => re.test(l) && l !== lines[0]) || (joined.match(re)?.[0] || '');
         const statusLine = lines.find((l) => STATUS_RE.test(l)) || '';
-        pushTask(lines[0], schedLine, statusLine);
+        const titleLine = lines.find((l) => !UI_CHROME_RE.test(l) && l !== statusLine) || lines[0];
+        pushTask(titleLine, schedLine, statusLine, '', 'dom');
+      }}
+    }};
+
+    const headings = Array.from(document.querySelectorAll('h1, h2, h3, h4, [role="heading"], [aria-label]'));
+    const seenBoxes = new Set();
+    for (const h of headings) {{
+      const label = clean((h.getAttribute && h.getAttribute('aria-label')) || h.textContent || '');
+      if (!label || label.length > 60 || !SECTION_HEAD_RE.test(label)) continue;
+      let box = h.closest('section, aside, [role="dialog"], [role="complementary"], [role="region"], [role="tabpanel"]') || h.parentElement?.parentElement || h.parentElement;
+      if (box && !seenBoxes.has(box)) {{
+        seenBoxes.add(box);
+        scanBox(box, true);
+      }}
+    }}
+
+    if (tasks.length < 20) {{
+      const isTaskRoute = /\/(?:tasks|scheduled|schedules|upcoming|goals|automations|routines)/i.test(location.pathname || '');
+      const sel = isTaskRoute
+        ? '[data-testid*="schedule" i], [data-testid*="upcoming" i], [data-testid*="task" i], [class*="schedule" i], [class*="reminder" i], [class*="cron" i], aside, main, [role="complementary"], [role="dialog"], [role="region"], [role="tabpanel"]'
+        : '[data-testid*="schedule" i], [data-testid*="upcoming" i], [data-testid*="task" i], [class*="schedule" i], [class*="reminder" i], [class*="cron" i], aside, [role="complementary"], [role="dialog"], [role="tabpanel"]';
+      const containers = Array.from(document.querySelectorAll(sel));
+      for (const box of containers) {{
+        if (seenBoxes.has(box)) continue;
+        seenBoxes.add(box);
+        scanBox(box, false);
         if (tasks.length >= 20) break;
-      }
-      if (tasks.length >= 20) break;
-    }
-    if (tasks.length === 0 && Array.isArray(self.__next_f)) {
-      const objRe = /\{[^{}]{10,400}"(?:cron|schedule|recurrence|scheduled_at|next_run_at|frequency)"\s*:\s*"([^"]+)"[^{}]{0,300}\}/g;
-      for (let i = 0; i < self.__next_f.length && tasks.length < 20; i++) {
+      }}
+    }}
+
+    if (tasks.length < 20 && Array.isArray(self.__next_f)) {{
+      const objRe = /\{{[^{{}}]{{10,500}}"(?:cron|cron_expression|cronExpression|rrule|schedule_description|scheduleDescription|schedule_text|scheduleText|recurrence|recurrence_rule|recurrenceRule|scheduled_at|scheduledAt|next_run_at|nextRunAt)"\s*:\s*"([^"]+)"[^{{}}]{{0,400}}\}}/g;
+      for (let i = 0; i < self.__next_f.length && tasks.length < 25; i++) {{
         const entry = self.__next_f[i];
         const s = Array.isArray(entry) && typeof entry[1] === 'string' ? entry[1] : '';
-        if (!s || s.length > 200000 || !/(?:schedule|cron|recurrence|scheduled_at)/i.test(s)) continue;
+        if (!s || s.length > 260000 || !/(?:schedule_description|scheduleDescription|schedule_text|scheduleText|cron|rrule|recurrence|scheduled_at|next_run_at|nextRunAt)/i.test(s)) continue;
         let m;
-        while ((m = objRe.exec(s)) !== null && tasks.length < 20) {
+        while ((m = objRe.exec(s)) !== null && tasks.length < 25) {{
           const raw = m[0];
-          const titleM = raw.match(/"(?:title|name|label|prompt|description)"\s*:\s*"([^"]{2,80})"/);
-          const stM = raw.match(/"(?:status|state)"\s*:\s*"([^"]{2,24})"/);
-          if (titleM) pushTask(titleM[1], m[1], stM ? stM[1] : '已启用');
-        }
-      }
-    }
-    return JSON.stringify({ ok: true, tasks });
-  } catch (err) {
-    return JSON.stringify({ ok: false, tasks: [], error: String(err && (err.message || err)) });
-  }
-})();"####;
+          const titleM = raw.match(/"(?:title|name|label|summary|prompt|description)"\s*:\s*"([^"]{{2,90}})"/);
+          const stM = raw.match(/"(?:status|state)"\s*:\s*"([^"]{{2,24}})"/);
+          if (titleM) pushTask(titleM[1], m[1], stM ? stM[1] : '已启用', '', 'next_f');
+        }}
+      }}
+    }}
+
+    return JSON.stringify({{ ok: true, tasks, hasRefreshableActions }});
+  }} catch (err) {{
+    return JSON.stringify({{ ok: false, tasks: [], hasRefreshableActions: false, error: String(err && (err.message || err)) }});
+  }}
+}})();"####
+  )
+}

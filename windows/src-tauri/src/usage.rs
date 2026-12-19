@@ -1,5 +1,5 @@
 use crate::models::{
-  now_ms, ByokModelDayUsage, MuseAccountDayUsage, UsageDayBucket, UsageLedger,
+  now_ms, ByokModelDayUsage, MuseAccountDayUsage, UsageDayBucket, UsageHourBucket, UsageLedger,
 };
 use std::collections::HashMap;
 use std::fs;
@@ -62,6 +62,11 @@ fn today_date_key() -> String {
   date_key_from_unix_secs(secs)
 }
 
+fn current_hour_start_ms() -> i64 {
+  let ms = now_ms();
+  (ms / 3_600_000) * 3_600_000
+}
+
 pub struct UsageTracker {
   file_path: PathBuf,
   ledger: Mutex<UsageLedger>,
@@ -98,6 +103,28 @@ impl UsageTracker {
     ledger.days.iter().position(|d| d.date == key).unwrap_or(0)
   }
 
+  fn ensure_current_hour_idx(ledger: &mut UsageLedger) -> usize {
+    let hour_start = current_hour_start_ms();
+    if let Some(pos) = ledger.hours.iter().position(|h| h.hour_start_ms == hour_start) {
+      return pos;
+    }
+    ledger.hours.push(UsageHourBucket {
+      hour_start_ms: hour_start,
+      muse_accounts: HashMap::new(),
+      byok_models: HashMap::new(),
+    });
+    if ledger.hours.len() > 168 {
+      ledger.hours.sort_by_key(|h| h.hour_start_ms);
+      let drain = ledger.hours.len() - 168;
+      ledger.hours.drain(0..drain);
+    }
+    ledger
+      .hours
+      .iter()
+      .position(|h| h.hour_start_ms == hour_start)
+      .unwrap_or(0)
+  }
+
   fn persist(&self, ledger: &mut UsageLedger) {
     ledger.updated_at_ms = now_ms();
     if let Ok(raw) = serde_json::to_string_pretty(ledger) {
@@ -128,34 +155,58 @@ impl UsageTracker {
       return false;
     };
     let idx = Self::ensure_today_idx(&mut ledger);
-    let rec = ledger.days[idx]
-      .muse_accounts
-      .entry(account_id.to_string())
-      .or_insert_with(|| MuseAccountDayUsage {
-        account_id: account_id.to_string(),
-        alias: alias.to_string(),
-        turns: 0,
-        estimated_input_tokens: 0,
-        estimated_output_tokens: 0,
-        quota_delta_percent: 0,
-        last_seen_used_percent: None,
-      });
-    if !alias.is_empty() {
-      rec.alias = alias.to_string();
-    }
     let mut changed = false;
-    if let Some(prev) = rec.last_seen_used_percent {
-      if clamped > prev {
-        rec.quota_delta_percent += clamped - prev;
-        changed = true;
+    let mut quota_delta: i64 = 0;
+    {
+      let rec = ledger.days[idx]
+        .muse_accounts
+        .entry(account_id.to_string())
+        .or_insert_with(|| MuseAccountDayUsage {
+          account_id: account_id.to_string(),
+          alias: alias.to_string(),
+          turns: 0,
+          estimated_input_tokens: 0,
+          estimated_output_tokens: 0,
+          quota_delta_percent: 0,
+          last_seen_used_percent: None,
+        });
+      if !alias.is_empty() {
+        rec.alias = alias.to_string();
       }
-      if clamped != prev {
+      if let Some(prev) = rec.last_seen_used_percent {
+        if clamped > prev {
+          quota_delta = clamped - prev;
+          rec.quota_delta_percent += quota_delta;
+          changed = true;
+        }
+        if clamped != prev {
+          rec.last_seen_used_percent = Some(clamped);
+          changed = true;
+        }
+      } else {
         rec.last_seen_used_percent = Some(clamped);
         changed = true;
       }
-    } else {
-      rec.last_seen_used_percent = Some(clamped);
-      changed = true;
+    }
+    if quota_delta > 0 {
+      let h_idx = Self::ensure_current_hour_idx(&mut ledger);
+      let h_rec = ledger.hours[h_idx]
+        .muse_accounts
+        .entry(account_id.to_string())
+        .or_insert_with(|| MuseAccountDayUsage {
+          account_id: account_id.to_string(),
+          alias: alias.to_string(),
+          turns: 0,
+          estimated_input_tokens: 0,
+          estimated_output_tokens: 0,
+          quota_delta_percent: 0,
+          last_seen_used_percent: Some(clamped),
+        });
+      if !alias.is_empty() {
+        h_rec.alias = alias.to_string();
+      }
+      h_rec.quota_delta_percent += quota_delta;
+      h_rec.last_seen_used_percent = Some(clamped);
     }
     if changed {
       self.persist(&mut ledger);
@@ -179,7 +230,29 @@ impl UsageTracker {
       return;
     };
     let idx = Self::ensure_today_idx(&mut ledger);
-    let rec = ledger.days[idx]
+    let last_seen = {
+      let rec = ledger.days[idx]
+        .muse_accounts
+        .entry(account_id.to_string())
+        .or_insert_with(|| MuseAccountDayUsage {
+          account_id: account_id.to_string(),
+          alias: alias.to_string(),
+          turns: 0,
+          estimated_input_tokens: 0,
+          estimated_output_tokens: 0,
+          quota_delta_percent: 0,
+          last_seen_used_percent: None,
+        });
+      if !alias.is_empty() {
+        rec.alias = alias.to_string();
+      }
+      rec.turns += 1;
+      rec.estimated_input_tokens += in_tok;
+      rec.estimated_output_tokens += out_tok;
+      rec.last_seen_used_percent
+    };
+    let h_idx = Self::ensure_current_hour_idx(&mut ledger);
+    let h_rec = ledger.hours[h_idx]
       .muse_accounts
       .entry(account_id.to_string())
       .or_insert_with(|| MuseAccountDayUsage {
@@ -189,14 +262,14 @@ impl UsageTracker {
         estimated_input_tokens: 0,
         estimated_output_tokens: 0,
         quota_delta_percent: 0,
-        last_seen_used_percent: None,
+        last_seen_used_percent: last_seen,
       });
     if !alias.is_empty() {
-      rec.alias = alias.to_string();
+      h_rec.alias = alias.to_string();
     }
-    rec.turns += 1;
-    rec.estimated_input_tokens += in_tok;
-    rec.estimated_output_tokens += out_tok;
+    h_rec.turns += 1;
+    h_rec.estimated_input_tokens += in_tok;
+    h_rec.estimated_output_tokens += out_tok;
     self.persist(&mut ledger);
   }
 
@@ -219,7 +292,38 @@ impl UsageTracker {
       return;
     };
     let idx = Self::ensure_today_idx(&mut ledger);
-    let rec = ledger.days[idx]
+    {
+      let rec = ledger.days[idx]
+        .byok_models
+        .entry(key.clone())
+        .or_insert_with(|| ByokModelDayUsage {
+          source: source.to_string(),
+          provider_id: provider_id.to_string(),
+          provider_name: if provider_name.is_empty() {
+            provider_id.to_string()
+          } else {
+            provider_name.to_string()
+          },
+          model: clean_model.clone(),
+          requests: 0,
+          input_tokens: 0,
+          output_tokens: 0,
+          total_tokens: 0,
+          exact_requests: 0,
+        });
+      if !provider_name.is_empty() {
+        rec.provider_name = provider_name.to_string();
+      }
+      rec.requests += 1;
+      rec.input_tokens += usage.input_tokens;
+      rec.output_tokens += usage.output_tokens;
+      rec.total_tokens += tot;
+      if usage.exact {
+        rec.exact_requests += 1;
+      }
+    }
+    let h_idx = Self::ensure_current_hour_idx(&mut ledger);
+    let h_rec = ledger.hours[h_idx]
       .byok_models
       .entry(key)
       .or_insert_with(|| ByokModelDayUsage {
@@ -230,7 +334,7 @@ impl UsageTracker {
         } else {
           provider_name.to_string()
         },
-        model: clean_model.clone(),
+        model: clean_model,
         requests: 0,
         input_tokens: 0,
         output_tokens: 0,
@@ -238,14 +342,14 @@ impl UsageTracker {
         exact_requests: 0,
       });
     if !provider_name.is_empty() {
-      rec.provider_name = provider_name.to_string();
+      h_rec.provider_name = provider_name.to_string();
     }
-    rec.requests += 1;
-    rec.input_tokens += usage.input_tokens;
-    rec.output_tokens += usage.output_tokens;
-    rec.total_tokens += tot;
+    h_rec.requests += 1;
+    h_rec.input_tokens += usage.input_tokens;
+    h_rec.output_tokens += usage.output_tokens;
+    h_rec.total_tokens += tot;
     if usage.exact {
-      rec.exact_requests += 1;
+      h_rec.exact_requests += 1;
     }
     self.persist(&mut ledger);
   }
@@ -262,6 +366,12 @@ impl UsageTracker {
         ledger
           .days
           .retain(|d| !d.muse_accounts.is_empty() || !d.byok_models.is_empty());
+        for h in &mut ledger.hours {
+          h.muse_accounts.clear();
+        }
+        ledger
+          .hours
+          .retain(|h| !h.muse_accounts.is_empty() || !h.byok_models.is_empty());
       }
       "byok" => {
         for d in &mut ledger.days {
@@ -270,9 +380,16 @@ impl UsageTracker {
         ledger
           .days
           .retain(|d| !d.muse_accounts.is_empty() || !d.byok_models.is_empty());
+        for h in &mut ledger.hours {
+          h.byok_models.clear();
+        }
+        ledger
+          .hours
+          .retain(|h| !h.muse_accounts.is_empty() || !h.byok_models.is_empty());
       }
       _ => {
         ledger.days.clear();
+        ledger.hours.clear();
       }
     }
     self.persist(&mut ledger);
@@ -294,5 +411,40 @@ mod tests {
   fn date_key_formats_known_epoch() {
     assert_eq!(date_key_from_unix_secs(0), "1970-01-01");
     assert_eq!(date_key_from_unix_secs(1_734_393_600), "2024-12-17");
+  }
+
+  #[test]
+  fn records_hourly_buckets_alongside_daily() {
+    let dir = std::env::temp_dir().join(format!("muse-usage-test-{}", now_ms()));
+    let _ = fs::create_dir_all(&dir);
+    let tracker = UsageTracker::new(&dir);
+    tracker.record_muse_turn("acc1", "Alpha", "hello world", "你好世界");
+    tracker.record_muse_quota("acc1", "Alpha", 10);
+    tracker.record_muse_quota("acc1", "Alpha", 18);
+    tracker.record_byok(
+      "muse_code",
+      "p1",
+      "OpenRouter",
+      "gpt-5",
+      ExternalApiUsage {
+        input_tokens: 120,
+        output_tokens: 80,
+        total_tokens: 200,
+        exact: true,
+      },
+    );
+    let snap = tracker.snapshot();
+    assert_eq!(snap.hours.len(), 1);
+    let h = &snap.hours[0];
+    let acc = h.muse_accounts.get("acc1").unwrap();
+    assert_eq!(acc.turns, 1);
+    assert_eq!(acc.quota_delta_percent, 8);
+    assert_eq!(acc.estimated_input_tokens, 3);
+    assert_eq!(acc.estimated_output_tokens, 3);
+    let byok = h.byok_models.get("muse_code::p1::gpt-5").unwrap();
+    assert_eq!(byok.total_tokens, 200);
+    tracker.reset("all");
+    assert!(tracker.snapshot().hours.is_empty());
+    let _ = fs::remove_dir_all(&dir);
   }
 }

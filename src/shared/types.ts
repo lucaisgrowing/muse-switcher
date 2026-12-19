@@ -11,6 +11,8 @@ export interface ScheduledTaskItem {
   title: string;
   schedule: string;
   status: string;
+  nextRun?: string | null;
+  source?: string | null;
 }
 
 export interface SharedCapabilityItem {
@@ -190,10 +192,18 @@ export interface UsageDayBucket {
   byokModels: Record<string, ByokModelDayUsage>;
 }
 
+export interface UsageHourBucket {
+  /** UTC epoch hour start in ms (Math.floor(nowMs / 3_600_000) * 3_600_000) */
+  hourStartMs: number;
+  museAccounts: Record<string, MuseAccountDayUsage>;
+  byokModels: Record<string, ByokModelDayUsage>;
+}
+
 export interface UsageLedger {
   version: number;
   updatedAtMs: number;
   days: UsageDayBucket[];
+  hours?: UsageHourBucket[];
 }
 
 export interface MuseCodeTestResult {
@@ -487,6 +497,7 @@ export interface UpdateState {
   downloadUrl: string | null;
   assetName: string | null;
   assetSize: number | null;
+  assetSha256?: string | null;
   publishedAt: string | null;
   checkedAtMs: number | null;
   progress: number;

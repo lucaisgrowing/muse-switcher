@@ -807,6 +807,7 @@ struct UpdateState: Codable, Equatable {
   var downloadUrl: String?
   var assetName: String?
   var assetSize: Int64?
+  var assetSha256: String? = nil
   var publishedAt: String?
   var checkedAtMs: Int64?
   var progress: Double
@@ -989,13 +990,20 @@ struct UsageDayBucket: Codable, Equatable {
   var byokModels: [String: ByokModelDayUsage]
 }
 
+struct UsageHourBucket: Codable, Equatable {
+  var hourStartMs: Int64
+  var museAccounts: [String: MuseAccountDayUsage]
+  var byokModels: [String: ByokModelDayUsage]
+}
+
 struct UsageLedger: Codable, Equatable {
   var version: Int
   var updatedAtMs: Int64
   var days: [UsageDayBucket]
+  var hours: [UsageHourBucket]?
 
   static func empty() -> UsageLedger {
-    UsageLedger(version: 1, updatedAtMs: nowMs(), days: [])
+    UsageLedger(version: 1, updatedAtMs: nowMs(), days: [], hours: [])
   }
 }
 

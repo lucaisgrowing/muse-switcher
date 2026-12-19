@@ -167,6 +167,7 @@ func fetchLatestGithubRelease(currentVersion: String) async -> UpdateState {
     var downloadUrl: String? = nil
     var assetName: String? = nil
     var assetSize: Int64? = nil
+    var assetSha256: String? = nil
 
     if let assets = obj["assets"] as? [[String: Any]] {
       // Prefer macOS arm64 .zip for seamless in-place ditto auto-update
@@ -186,6 +187,7 @@ func fetchLatestGithubRelease(currentVersion: String) async -> UpdateState {
         assetName = c["name"] as? String
         if let sz = c["size"] as? Int64 { assetSize = sz }
         else if let sz = c["size"] as? Int { assetSize = Int64(sz) }
+        assetSha256 = parseGithubSha256Digest(c["digest"] as? String)
       }
     }
 
@@ -198,6 +200,7 @@ func fetchLatestGithubRelease(currentVersion: String) async -> UpdateState {
     state.downloadUrl = downloadUrl
     state.assetName = assetName
     state.assetSize = assetSize
+    state.assetSha256 = assetSha256
     state.publishedAt = publishedAt
     state.status = hasUpdate ? "available" : "up_to_date"
     state.message = hasUpdate ? "发现新版本 v\(latest)" : "当前已是最新版本（v\(currentVersion)）"
@@ -320,6 +323,14 @@ private func downloadViaCurlFallback(
   }.value
 }
 
+private func parseGithubSha256Digest(_ raw: String?) -> String? {
+  guard let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !s.isEmpty else { return nil }
+  let hex = s.hasPrefix("sha256:") ? String(s.dropFirst("sha256:".count)) : s
+  let hexSet = CharacterSet(charactersIn: "0123456789abcdef")
+  guard hex.count == 64 && hex.unicodeScalars.allSatisfy({ hexSet.contains($0) }) else { return nil }
+  return hex
+}
+
 private func isTrustedMacReleaseUrl(_ url: URL) -> Bool {
   guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return false }
   if host == "github.com" {
@@ -355,6 +366,7 @@ private func fetchExpectedZipSha256(downloadUrl: String, currentVersion: String)
 func downloadAndPrepareAutoUpdate(
   downloadUrl: String,
   expectedSize: Int64?,
+  expectedSha256 expectedSha256Hint: String? = nil,
   currentVersion: String,
   onProgress: @escaping @Sendable (String, Double, String) -> Void
 ) async throws -> (scriptArgs: [String], targetAppPath: String) {
@@ -365,8 +377,13 @@ func downloadAndPrepareAutoUpdate(
     throw AppError("当前 Release 仅提供非 ZIP 安装包，请点击「前往 GitHub 下载」手动安装")
   }
 
-  onProgress("downloading", 0.03, "正在获取官方 SHA-256 校验指纹…")
-  let expectedSha256 = try await fetchExpectedZipSha256(downloadUrl: downloadUrl, currentVersion: currentVersion)
+  let expectedSha256: String
+  if let validHint = parseGithubSha256Digest(expectedSha256Hint) {
+    expectedSha256 = validHint
+  } else {
+    onProgress("downloading", 0.03, "正在获取官方 SHA-256 校验指纹…")
+    expectedSha256 = try await fetchExpectedZipSha256(downloadUrl: downloadUrl, currentVersion: currentVersion)
+  }
 
   let workDir = FileManager.default.temporaryDirectory
     .appendingPathComponent("muse-switcher-update-\(UUID().uuidString.prefix(8))", isDirectory: true)

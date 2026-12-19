@@ -1,9 +1,11 @@
 package org.museswitcher.android.data
 
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNames
 
 val MuseJson = Json {
     ignoreUnknownKeys = true
@@ -34,7 +36,7 @@ data class AccountRecord(
     val proxyUrl: String? = null,
     val avatarColor: String = "#0064E0",
     val createdAtMs: Long = System.currentTimeMillis(),
-    val authState: String = "unknown", // "ok" | "logged_out" | "unknown"
+    val authState: String = "unknown", // "authenticated" | "ok" | "logged_out" | "unknown"
     val botState: String = "idle", // "idle" | "working" | "needs_auth"
     val quota: QuotaInfo? = null,
     val cookieExpiryMs: Long? = null,
@@ -45,6 +47,37 @@ data class AccountRecord(
         return "muse_acc_$clean"
     }
 }
+
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+data class QuickPromptRecord(
+    val id: String,
+    val label: String,
+    @JsonNames("text") val content: String = "",
+)
+
+val DEFAULT_QUICK_PROMPTS = listOf(
+    QuickPromptRecord(
+        id = "qp-summary",
+        label = "总结要点 / Summarize",
+        content = "请把以上内容提炼成 3-5 条核心结论和下一步行动项。",
+    ),
+    QuickPromptRecord(
+        id = "qp-polish",
+        label = "润色表达 / Polish",
+        content = "请帮我把下面这段文字改写得更清晰、自然、简洁：",
+    ),
+    QuickPromptRecord(
+        id = "qp-translate",
+        label = "中英互译 / Translate",
+        content = "请将以下内容自然地道地翻译成英文（若为英文则译为简体中文）：",
+    ),
+    QuickPromptRecord(
+        id = "qp-review",
+        label = "代码审查 / Code Review",
+        content = "请以资深工程师视角审查以下方案或代码，只列出高优先级风险和最小改动建议：",
+    ),
+)
 
 @Serializable
 data class CookieSpec(
@@ -95,6 +128,7 @@ data class BackupPayload(
     val exportedAtMs: Long = System.currentTimeMillis(),
     val accounts: List<BackupAccountDto> = emptyList(),
     val accountCookies: Map<String, List<CookieSpec>> = emptyMap(),
+    val quickPrompts: List<QuickPromptRecord> = emptyList(),
     val groupChats: List<JsonElement> = emptyList(),
     val externalAgents: List<JsonElement> = emptyList(),
     val museCodeProviders: List<JsonElement> = emptyList(),
@@ -133,6 +167,10 @@ data class AppSettings(
     val maxWarmWebViews: Int = 4,
     val desktopUserAgent: Boolean = false,
     val darkMode: String = "system", // "system" | "light" | "dark"
+    val language: String = "system", // "system" | "zh-CN" | "en-US"
+    val notificationsEnabled: Boolean = true,
+    val autoCheckUpdates: Boolean = true,
+    val quickPrompts: List<QuickPromptRecord> = DEFAULT_QUICK_PROMPTS,
     val webDav: WebDavConfig = WebDavConfig(),
 )
 
@@ -157,12 +195,18 @@ data class PersistedAppState(
 data class ReleaseUpdateInfo(
     val tagName: String,
     val version: String,
-    val releaseNotes: String,
+    val releaseNotesZh: String,
+    val releaseNotesEn: String,
     val htmlUrl: String,
     val apkDownloadUrl: String?,
+    val apkSha256: String?,
     val apkSha256Url: String?,
+    val apkSizeBytes: Long = 0L,
     val hasUpdate: Boolean,
-)
+) {
+    fun notesFor(isEn: Boolean): String =
+        if (isEn) releaseNotesEn.ifBlank { releaseNotesZh } else releaseNotesZh.ifBlank { releaseNotesEn }
+}
 
 @Serializable
 internal data class GitHubReleaseDto(
@@ -175,5 +219,7 @@ internal data class GitHubReleaseDto(
 @Serializable
 internal data class GitHubAssetDto(
     val name: String = "",
+    val size: Long = 0L,
+    val digest: String? = null,
     @SerialName("browser_download_url") val browserDownloadUrl: String = "",
 )

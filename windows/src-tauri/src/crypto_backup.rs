@@ -771,6 +771,7 @@ mod tests {
       group_chats: vec![],
       external_agents: vec![],
       muse_code_providers: vec![],
+      quick_prompts: vec![],
       skills: vec![],
       plugins: vec![],
       site_adapter_overrides: vec![],
