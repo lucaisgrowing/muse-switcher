@@ -46,6 +46,20 @@ const ACCOUNT_SUBBAR_HEIGHT: f64 = 78.0;
 const SPLIT_HEADER_HEIGHT: f64 = 32.0;
 const SPLIT_DIVIDER_WIDTH: f64 = 6.0;
 const MAX_WARM_VIEWS: usize = 8;
+
+/// Stage insets measured by the manager webview, in CSS pixels, together
+/// with the CSS viewport they were measured in. WebView2 scales the manager
+/// UI for the Windows text-size setting (and page zoom), which shrinks the
+/// CSS viewport without changing the window's logical size, so CSS values
+/// convert back with window_size / viewport_size.
+#[derive(Debug, Clone, Copy)]
+struct MeasuredStageLayout {
+  sidebar_width: Option<f64>,
+  stage_top: Option<f64>,
+  top_bar_height: Option<f64>,
+  viewport_width: f64,
+  viewport_height: f64,
+}
 const AUTO_ROUTE_COOLDOWN_MS: i64 = 45_000;
 
 struct WarmEntry {
@@ -67,6 +81,7 @@ struct InnerState {
   modal_open: bool,
   sidebar_collapsed: bool,
   mini_mode: bool,
+  measured_layout: Option<MeasuredStageLayout>,
   pre_mini_size: Option<(f64, f64)>,
   split_secondary_account_id: Option<String>,
   split_ratio: f64,
@@ -104,6 +119,8 @@ pub struct AppManager {
   usage_tracker: Arc<crate::usage::UsageTracker>,
   muse_code_proxy: Arc<crate::muse_code_proxy::MuseCodeProxyServer>,
   minimize_to_tray_flag: AtomicBool,
+  /// Mirror of settings.download_dir for the synchronous download handler.
+  download_dir_setting: std::sync::Mutex<String>,
 }
 
 fn is_safe_account_id(id: &str) -> bool {
@@ -195,11 +212,13 @@ impl AppManager {
     let active_group_id = store.group_chats.first().map(|g| g.id.clone());
 
     let minimize_to_tray_flag = AtomicBool::new(store.settings.minimize_to_tray);
+    let download_dir_setting = std::sync::Mutex::new(store.settings.download_dir.clone());
     Self {
       relay_vault_sem: Arc::new(tokio::sync::Semaphore::new(1)),
       usage_tracker,
       muse_code_proxy,
       minimize_to_tray_flag,
+      download_dir_setting,
       inner: Mutex::new(InnerState {
         user_data_dir: base,
         store_path,
@@ -211,6 +230,7 @@ impl AppManager {
         modal_open: false,
         sidebar_collapsed: false,
         mini_mode: false,
+        measured_layout: None,
         pre_mini_size: None,
         split_secondary_account_id: None,
         split_ratio: 0.5,
@@ -346,7 +366,12 @@ impl AppManager {
     snap
   }
 
-  fn stage_bounds_for_window(app: &AppHandle, sidebar_collapsed: bool, mini_mode: bool) -> (f64, f64, f64, f64) {
+  fn stage_bounds_for_window(
+    app: &AppHandle,
+    sidebar_collapsed: bool,
+    mini_mode: bool,
+    measured: Option<MeasuredStageLayout>,
+  ) -> (f64, f64, f64, f64) {
     let (win_w, win_h) = app
       .get_window("main")
       .and_then(|w| {
@@ -355,8 +380,37 @@ impl AppManager {
         Some(((sz.width as f64) / sf, (sz.height as f64) / sf))
       })
       .unwrap_or((1360.0, 880.0));
-    let left_w = if sidebar_collapsed || mini_mode { 0.0 } else { SIDEBAR_WIDTH };
-    let top_inset = if mini_mode { TOP_BAR_HEIGHT } else { TOP_BAR_HEIGHT + ACCOUNT_SUBBAR_HEIGHT };
+    // Prefer what the manager UI actually rendered; the constants are only
+    // right at 100% text size with no page zoom. Measured CSS values convert
+    // through the viewport they came from, clamped so a bogus report can't
+    // push the stage off-window.
+    let (fx, fy) = measured
+      .map(|m| {
+        (
+          (win_w / m.viewport_width).clamp(0.5, 2.5),
+          (win_h / m.viewport_height).clamp(0.5, 2.5),
+        )
+      })
+      .unwrap_or((1.0, 1.0));
+    let left_w = if sidebar_collapsed || mini_mode {
+      0.0
+    } else {
+      measured
+        .and_then(|m| m.sidebar_width)
+        .map(|v| (v * fx).clamp(120.0, (win_w - 200.0).max(120.0)))
+        .unwrap_or(SIDEBAR_WIDTH)
+    };
+    let top_inset = if mini_mode {
+      measured
+        .and_then(|m| m.top_bar_height)
+        .map(|v| (v * fy).clamp(20.0, 160.0))
+        .unwrap_or(TOP_BAR_HEIGHT)
+    } else {
+      measured
+        .and_then(|m| m.stage_top)
+        .map(|v| (v * fy).clamp(40.0, (win_h - 200.0).max(40.0)))
+        .unwrap_or(TOP_BAR_HEIGHT + ACCOUNT_SUBBAR_HEIGHT)
+    };
     let w = (win_w - left_w).max(200.0);
     let h = (win_h - top_inset).max(200.0);
     (left_w, top_inset, w, h)
@@ -382,7 +436,7 @@ impl AppManager {
     let show_stage =
       st.active_section == "accounts" && !st.modal_open && st.active_account_id.is_some();
     let (left_w, top_inset, stage_w, stage_h) =
-      Self::stage_bounds_for_window(app, st.sidebar_collapsed, st.mini_mode);
+      Self::stage_bounds_for_window(app, st.sidebar_collapsed, st.mini_mode, st.measured_layout);
     let split_active = show_stage
       && !st.mini_mode
       && st.split_secondary_account_id.as_deref().is_some_and(|sid| {
@@ -391,8 +445,12 @@ impl AppManager {
       });
 
     let (pane_top, pane_h, left_pane_w, right_pane_x, right_pane_w) = if split_active {
-      let pt = top_inset + SPLIT_HEADER_HEIGHT;
-      let ph = (stage_h - SPLIT_HEADER_HEIGHT).max(160.0);
+      // The split header renders in the same scaled UI; scale its height by
+      // the same factor the measured top inset implies.
+      let split_header_h =
+        SPLIT_HEADER_HEIGHT * (top_inset / (TOP_BAR_HEIGHT + ACCOUNT_SUBBAR_HEIGHT)).clamp(0.5, 2.5);
+      let pt = top_inset + split_header_h;
+      let ph = (stage_h - split_header_h).max(160.0);
       let usable_w = (stage_w - SPLIT_DIVIDER_WIDTH).max(240.0);
       let lw = (usable_w * st.split_ratio.clamp(0.28, 0.72)).round();
       let rw = (usable_w - lw).max(120.0);
@@ -464,8 +522,24 @@ impl AppManager {
     serde_json::from_str::<Value>(&raw).ok()
   }
 
-  fn unique_downloads_dest(suggested: &str) -> PathBuf {
-    let dl_dir = dirs::download_dir().unwrap_or_else(|| std::env::temp_dir());
+  fn configured_download_dir(&self) -> PathBuf {
+    let configured = self
+      .download_dir_setting
+      .lock()
+      .map(|v| v.trim().to_string())
+      .unwrap_or_default();
+    if !configured.is_empty() {
+      let dir = PathBuf::from(&configured);
+      if fs::create_dir_all(&dir).is_ok() {
+        return dir;
+      }
+      // Unwritable configured folder: fall back rather than lose the file.
+    }
+    dirs::download_dir().unwrap_or_else(std::env::temp_dir)
+  }
+
+  fn unique_downloads_dest(&self, suggested: &str) -> PathBuf {
+    let dl_dir = self.configured_download_dir();
     let _ = fs::create_dir_all(&dl_dir);
     let base_name = std::path::Path::new(suggested.trim())
       .file_name()
@@ -639,7 +713,7 @@ impl AppManager {
     account_id: &str,
     foreground: bool,
   ) -> Result<String, String> {
-    let (existing_label, acc, profile_dir, sidebar_collapsed, mini_mode) = {
+    let (existing_label, acc, profile_dir, sidebar_collapsed, mini_mode, measured_layout) = {
       let mut st = self.inner.lock().await;
       let acc = st
         .store
@@ -678,7 +752,7 @@ impl AppManager {
       }
       let prof = safe_profile_dir(&st.user_data_dir, &acc.id)?;
       let _ = fs::create_dir_all(&prof);
-      (None::<String>, acc, prof, st.sidebar_collapsed, st.mini_mode)
+      (None::<String>, acc, prof, st.sidebar_collapsed, st.mini_mode, st.measured_layout)
     };
     let _ = existing_label;
 
@@ -687,7 +761,7 @@ impl AppManager {
       .get_window("main")
       .ok_or_else(|| "主窗口不存在".to_string())?;
     let (left_w, top_inset, stage_w, stage_h) =
-      Self::stage_bounds_for_window(app, sidebar_collapsed, mini_mode);
+      Self::stage_bounds_for_window(app, sidebar_collapsed, mini_mode, measured_layout);
 
     let url = Url::parse("https://muse.ai/").unwrap();
     let mut builder = tauri::webview::WebviewBuilder::new(
@@ -827,7 +901,7 @@ impl AppManager {
               .map(|s| s.to_string())
           })
           .unwrap_or_else(|| format!("muse-file-{}", now_ms()));
-        let dest = Self::unique_downloads_dest(&suggested);
+        let dest = self.unique_downloads_dest(&suggested);
         *destination = dest.clone();
         let dl_id = uuid::Uuid::new_v4().to_string();
         let url_key = url.as_str().to_string();
@@ -1366,6 +1440,30 @@ impl AppManager {
         {
           let mut st = self.inner.lock().await;
           st.sidebar_collapsed = collapsed;
+          Self::apply_layout_locked(app, &mut st);
+        }
+        Ok(Value::Bool(true))
+      }
+
+      "reportStageLayout" => {
+        let num = |k: &str| {
+          arg0
+            .get(k)
+            .and_then(|v| v.as_f64())
+            .filter(|v| v.is_finite() && *v > 0.0)
+        };
+        if let (Some(vw), Some(vh)) = (num("viewportWidth"), num("viewportHeight")) {
+          let mut st = self.inner.lock().await;
+          let prev = st.measured_layout;
+          // Keep the last good value for anything the current view can't
+          // measure (collapsed sidebar, mini mode, non-account section).
+          st.measured_layout = Some(MeasuredStageLayout {
+            sidebar_width: num("sidebarWidth").or(prev.and_then(|p| p.sidebar_width)),
+            stage_top: num("stageTop").or(prev.and_then(|p| p.stage_top)),
+            top_bar_height: num("topBarHeight").or(prev.and_then(|p| p.top_bar_height)),
+            viewport_width: vw,
+            viewport_height: vh,
+          });
           Self::apply_layout_locked(app, &mut st);
         }
         Ok(Value::Bool(true))
@@ -2104,7 +2202,7 @@ impl AppManager {
             let _ = open::that(PathBuf::from(p).parent().unwrap_or(std::path::Path::new(".")));
           }
         } else {
-          let dl = dirs::download_dir().unwrap_or_else(|| PathBuf::from("."));
+          let dl = self.configured_download_dir();
           let _ = open::that(dl);
         }
         Ok(Value::Bool(true))
@@ -3419,6 +3517,12 @@ impl AppManager {
           }
           if let Some(acu) = arg0.get("autoCheckUpdates").and_then(|v| v.as_bool()) {
             st.store.settings.auto_check_updates = acu;
+          }
+          if let Some(dd) = arg0.get("downloadDir").and_then(|v| v.as_str()) {
+            st.store.settings.download_dir = dd.trim().to_string();
+            if let Ok(mut slot) = self.download_dir_setting.lock() {
+              *slot = st.store.settings.download_dir.clone();
+            }
           }
         }
         self.sync_plugins_to_all(app).await;

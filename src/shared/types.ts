@@ -461,6 +461,7 @@ export interface AppSettings {
   desktopNotifications?: boolean;
   silentSyncIntervalMins: number;
   skillsWatchDir: string;
+  downloadDir?: string;
   webdav: WebDavConfig;
   autoCheckUpdates?: boolean;
   relay?: RelayConfig;

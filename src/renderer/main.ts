@@ -3406,6 +3406,16 @@ function renderSettingsStage(): string {
             </div>
             <div class="toggle-row">
               <div>
+                <strong>${bi("下载目录", "Download Folder")}</strong>
+                <small>${bi("Muse 里下载的图片、视频和文件保存到这里；留空使用系统下载目录。", "Images, videos and files downloaded from Muse are saved here; leave empty for the system Downloads folder.")}</small>
+              </div>
+              <div class="field-row" style="gap:6px">
+                <input class="input" id="set-download-dir" style="width:230px" placeholder="${bi("系统下载目录", "System Downloads")}" value="${esc(st.downloadDir || "")}" />
+                <button class="btn sm" id="btn-save-download-dir">${bi("保存", "Save")}</button>
+              </div>
+            </div>
+            <div class="toggle-row">
+              <div>
                 <strong>后台静默保活 / 额度巡检间隔</strong>
                 <small>设为 0 表示仅手动刷新。</small>
               </div>
@@ -4773,6 +4783,38 @@ function renderLockScreen(): string {
   `;
 }
 
+// The native side positions the Muse webview with layout constants, but
+// WebView2 scales this UI for the Windows text-size setting, so the rendered
+// sidebar/topbar can be wider/taller than the constants and the webview
+// covers a strip of the UI. Report what actually rendered (CSS pixels plus
+// the CSS viewport, which lets the native side convert back to window
+// coordinates). Anything the current view can't measure stays null and the
+// native side keeps its last good value.
+let lastReportedStageLayout = "";
+function reportStageLayout(): void {
+  const sidebar = document.querySelector(".sidebar:not(.collapsed)");
+  const topbar = document.querySelector(".topbar");
+  const promptBar = document.querySelector(".prompt-bar");
+  const rect = (el: Element | null) => (el ? el.getBoundingClientRect() : null);
+  const sidebarRect = rect(sidebar);
+  const topbarRect = rect(topbar);
+  const promptRect = rect(promptBar);
+  const layout = {
+    sidebarWidth: sidebarRect && sidebarRect.width > 40 ? sidebarRect.width : null,
+    stageTop: promptRect && promptRect.bottom > 40 ? promptRect.bottom : null,
+    topBarHeight: topbarRect && topbarRect.height > 10 ? topbarRect.height : null,
+    viewportWidth: window.innerWidth,
+    viewportHeight: window.innerHeight,
+  };
+  if (!layout.viewportWidth || !layout.viewportHeight) return;
+  const key = JSON.stringify(layout);
+  if (key === lastReportedStageLayout) return;
+  lastReportedStageLayout = key;
+  void api.reportStageLayout(layout).catch(() => {
+    lastReportedStageLayout = "";
+  });
+}
+
 function render(): void {
   applyTheme();
   applyDynamicAvatarAccent();
@@ -4951,6 +4993,9 @@ function render(): void {
   }
 
   bindEvents();
+  requestAnimationFrame(reportStageLayout);
+  // The sidebar animates its width; measure again once it has settled.
+  window.setTimeout(reportStageLayout, 260);
 
   const nextSidebar = document.querySelector(".sidebar-body");
   if (nextSidebar && prevSidebarScroll > 0) nextSidebar.scrollTop = prevSidebarScroll;
@@ -6747,6 +6792,14 @@ function bindEvents(): void {
   document.getElementById("set-tray")?.addEventListener("change", (e) => {
     void runAction(() => api.updateSettings({ minimizeToTray: (e.target as HTMLInputElement).checked }));
   });
+  document.getElementById("btn-save-download-dir")?.addEventListener("click", () => {
+    const value = (document.getElementById("set-download-dir") as HTMLInputElement)?.value.trim() || "";
+    void runAction(async () => {
+      const snap = await api.updateSettings({ downloadDir: value });
+      showToast(bi("下载目录已保存", "Download folder saved"));
+      return snap;
+    });
+  });
   document.getElementById("set-sync-interval")?.addEventListener("change", (e) => {
     void runAction(() =>
       api.updateSettings({ silentSyncIntervalMins: Number((e.target as HTMLSelectElement).value) })
@@ -7861,6 +7914,7 @@ function playPendingAuthChime(): void {
 
 async function init(): Promise<void> {
   setupNativeWindowInteractions();
+  window.addEventListener("resize", () => requestAnimationFrame(reportStageLayout));
   api.onSnapshot((next) => {
     const nextPendingIds = new Set(
       (next.accountBotStates || []).filter((b) => b.status === "needs_auth").map((b) => b.accountId)

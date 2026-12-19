@@ -2294,6 +2294,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       layoutWebViews()
       return true
 
+    case "reportStageLayout":
+      // WKWebView layout already follows the window; nothing to reconcile.
+      return true
+
     case "startWindowDrag":
       let ev = lastWindowMouseDown ?? uiWebView.lastMouseDownEvent ?? NSApp.currentEvent
       if let ev, (NSEvent.pressedMouseButtons & 1) != 0 {
