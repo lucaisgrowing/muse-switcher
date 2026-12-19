@@ -51,37 +51,118 @@ func testAccountProxy(_ rawProxy: String?) async throws -> ProxyTestResult {
   let cfg = URLSessionConfiguration.ephemeral
   cfg.timeoutIntervalForRequest = 8
   cfg.timeoutIntervalForResource = 10
-  if let p = proxyUrl, let u = URL(string: p), let host = u.host, let port = u.port {
-    if u.scheme?.lowercased() == "socks5" {
-      cfg.connectionProxyDictionary = [
-        kCFNetworkProxiesSOCKSEnable as String: 1,
-        kCFNetworkProxiesSOCKSProxy as String: host,
-        kCFNetworkProxiesSOCKSPort as String: port,
-      ]
-    } else {
-      cfg.connectionProxyDictionary = [
-        kCFNetworkProxiesHTTPEnable as String: 1,
-        kCFNetworkProxiesHTTPProxy as String: host,
-        kCFNetworkProxiesHTTPPort as String: port,
-        kCFNetworkProxiesHTTPSEnable as String: 1,
-        kCFNetworkProxiesHTTPSProxy as String: host,
-        kCFNetworkProxiesHTTPSPort as String: port,
-      ]
-    }
+  // Fail closed: if the proxy somehow can't be turned into a proxy
+  // dictionary, don't quietly test over a direct session and call the
+  // result the proxy's. normalizeAccountProxy already guarantees a host
+  // and port, so this is a guard rather than an expected path.
+  guard let p = proxyUrl, let u = URL(string: p), let host = u.host, let port = u.port else {
+    return ProxyTestResult(ok: false, latencyMs: 0, statusCode: nil, targetHost: targetHost, usedProxy: true, message: "代理配置无效，未发起连接")
+  }
+  if u.scheme?.lowercased() == "socks5" {
+    cfg.connectionProxyDictionary = [
+      kCFNetworkProxiesSOCKSEnable as String: 1,
+      kCFNetworkProxiesSOCKSProxy as String: host,
+      kCFNetworkProxiesSOCKSPort as String: port,
+    ]
+  } else {
+    cfg.connectionProxyDictionary = [
+      kCFNetworkProxiesHTTPEnable as String: 1,
+      kCFNetworkProxiesHTTPProxy as String: host,
+      kCFNetworkProxiesHTTPPort as String: port,
+      kCFNetworkProxiesHTTPSEnable as String: 1,
+      kCFNetworkProxiesHTTPSProxy as String: host,
+      kCFNetworkProxiesHTTPSPort as String: port,
+    ]
   }
 
   let session = URLSession(configuration: cfg)
   defer { session.invalidateAndCancel() }
   var req = URLRequest(url: URL(string: "https://muse.ai/")!)
   req.httpMethod = "HEAD"
+  var result: ProxyTestResult
   do {
     let (_, resp) = try await session.data(for: req)
     let ms = Int(Date().timeIntervalSince(start) * 1000)
     let code = (resp as? HTTPURLResponse)?.statusCode
-    return ProxyTestResult(ok: true, latencyMs: ms, statusCode: code, targetHost: targetHost, usedProxy: true, message: "代理连通 · \(ms) ms (HTTP \(code ?? 200))")
+    result = ProxyTestResult(ok: true, latencyMs: ms, statusCode: code, targetHost: targetHost, usedProxy: true, message: "代理连通 · \(ms) ms (HTTP \(code ?? 200))")
   } catch {
     let ms = Int(Date().timeIntervalSince(start) * 1000)
-    return ProxyTestResult(ok: false, latencyMs: ms, statusCode: nil, targetHost: targetHost, usedProxy: true, message: "代理不可用（\(error.localizedDescription)，耗时 \(ms) ms）")
+    result = ProxyTestResult(ok: false, latencyMs: ms, statusCode: nil, targetHost: targetHost, usedProxy: true, message: "代理不可用（\(error.localizedDescription)，耗时 \(ms) ms）")
+  }
+  // Same session, so the same proxy — see lookupExitIp. Runs after the
+  // latency above was captured and even when muse.ai failed, since
+  // "proxy works, muse.ai doesn't" needs a different fix than "proxy is
+  // down". normalizeAccountProxy has already dropped any credentials and
+  // ?front= chain by this point, so this is the exit of the host:port the
+  // test actually used; that limitation predates this lookup.
+  let exit = await lookupExitIp(session: session)
+  result.exitIp = exit.ip
+  result.exitCountry = exit.country
+  result.exitIpError = exit.error
+  return result
+}
+
+/// Cloudflare's trace endpoint echoes back the address it saw the request
+/// come from (`ip=`) plus that address's country (`loc=`), as plain
+/// `key=value` lines. One HTTPS request, no API key, no new dependency.
+/// `colo=` is ignored on purpose: it's the Cloudflare data centre that
+/// answered, not where the exit is.
+private let exitIpTraceUrl = URL(string: "https://www.cloudflare.com/cdn-cgi/trace")!
+
+private func parseCloudflareTrace(_ body: String) -> (ip: String, country: String?)? {
+  var ip: String?
+  var country: String?
+  for line in body.split(separator: "\n") {
+    guard let eq = line.firstIndex(of: "=") else { continue }
+    let key = line[line.startIndex..<eq].trimmingCharacters(in: .whitespacesAndNewlines)
+    let value = line[line.index(after: eq)...].trimmingCharacters(in: .whitespacesAndNewlines)
+    switch key {
+    case "ip":
+      // Validate it as an address rather than trusting the text, so a
+      // captive portal or a hijacked response can't put its own text in
+      // the UI as if it were an IP.
+      var v4 = in_addr()
+      var v6 = in6_addr()
+      if inet_pton(AF_INET, value, &v4) == 1 || inet_pton(AF_INET6, value, &v6) == 1 {
+        ip = value
+      }
+    case "loc":
+      // loc is a country code, but Cloudflare also sends XX (unknown) and
+      // T1 (Tor). Only surface a real two-letter code.
+      if value.count == 2, value.allSatisfy({ $0.isASCII && $0.isLetter }) {
+        let code = value.uppercased()
+        if code != "XX" { country = code }
+      }
+    default:
+      break
+    }
+  }
+  guard let ip else { return nil }
+  return (ip, country)
+}
+
+/// Look up the exit IP through the session the caller configured for the
+/// proxy. Taking that session is the whole point: there is no second
+/// session and no retry without the proxy, because a direct fallback would
+/// both expose the machine's real IP and report it as if it were the
+/// proxy's. The no-proxy case never calls this at all.
+private func lookupExitIp(session: URLSession) async -> (ip: String?, country: String?, error: String?) {
+  var req = URLRequest(url: exitIpTraceUrl)
+  req.httpMethod = "GET"
+  req.timeoutInterval = 10
+  do {
+    let (data, resp) = try await session.data(for: req)
+    let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+    guard code == 200 else { return (nil, nil, "查询端点返回 HTTP \(code)") }
+    guard data.count <= 8 * 1024 else { return (nil, nil, "查询端点响应过大，已放弃解析") }
+    guard let parsed = parseCloudflareTrace(String(decoding: data, as: UTF8.self)) else {
+      return (nil, nil, "响应里没有有效的出口 IP")
+    }
+    return (parsed.ip, parsed.country, nil)
+  } catch {
+    // No credentials to redact here: normalizeAccountProxy strips them
+    // before the session is built, so the session never held any.
+    return (nil, nil, error.localizedDescription)
   }
 }
 

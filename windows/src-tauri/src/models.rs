@@ -1043,6 +1043,19 @@ pub struct ProxyTestResult {
   pub status_code: Option<i32>,
   pub latency_ms: i64,
   pub message: String,
+  /// Exit IP seen through the tested proxy chain. None when no proxy was
+  /// configured (the lookup does not run then) or when it failed; the
+  /// failure lands in `exit_ip_error` and is never masked by a direct
+  /// lookup, which would report the machine's real IP instead.
+  #[serde(default)]
+  pub exit_ip: Option<String>,
+  /// Two-letter country code for the exit IP, when the endpoint gives one.
+  #[serde(default)]
+  pub exit_country: Option<String>,
+  /// Why the exit IP lookup failed, with proxy credentials redacted.
+  /// `ok` keeps describing muse.ai connectivity only.
+  #[serde(default)]
+  pub exit_ip_error: Option<String>,
 }
 
 fn default_backup_version() -> i32 {
