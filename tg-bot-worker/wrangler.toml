@@ -2,13 +2,23 @@ name = "muse-switcher-tg-bot"
 main = "src/worker.js"
 compatibility_date = "2025-03-01"
 
+[ai]
+binding = "AI"
+
 [vars]
-# OpenAI-compatible API endpoint (override via `wrangler secret put LLM_API_BASE` or edit here)
+# Primary Cloudflare Workers AI model (free tier friendly, strong Chinese + English)
+CF_AI_MODEL = "@cf/qwen/qwen3-30b-a3b-fp8"
+CF_AI_FALLBACK_MODEL = "@cf/meta/llama-3.1-8b-instruct"
+# Optional OpenAI-compatible override (only used when LLM_API_KEY secret is set)
 LLM_API_BASE = "https://api.openai.com/v1"
 LLM_MODEL = "gpt-4o-mini"
-# Optional: your bot's username without leading @ (e.g. "MuseSwitcherBot")
-BOT_USERNAME = ""
-# Anti-spam cooldown (seconds) for proactive group replies
+# Bot username without leading @
+BOT_USERNAME = "MuseSwitcherBot"
+# Anti-abuse: disable private DM by default so outsiders cannot use the bot as a free chatbot
+ALLOW_PRIVATE_DM = "false"
+# Per-chat cooldown (seconds) for proactive group replies
 COOLDOWN_SECONDS = "20"
+# Per-user rate limit (seconds) to prevent single-user spam/abuse
+USER_COOLDOWN_SECONDS = "45"
 # Anti-flood cooldown (seconds) for join welcome messages
 WELCOME_COOLDOWN_SECONDS = "15"

@@ -4,8 +4,9 @@ const WEBSITE_ZH = "https://museswitcher.org/zh.html";
 const GUIDE_ZH = "https://museswitcher.org/guide-zh.html";
 const GITHUB_ISSUES = "https://github.com/lucaisgrowing/muse-switcher/issues";
 
-// Per-isolate in-memory cooldown maps (sufficient for light group traffic on CF Workers)
+// Per-isolate in-memory cooldown maps (sufficient for group traffic on CF Workers)
 const lastProactiveReplyByChat = new Map();
+const lastReplyByUser = new Map();
 const lastWelcomeByChat = new Map();
 
 export function constantTimeEqual(a, b) {
@@ -36,14 +37,12 @@ export function isAllowedChat(chatId, env) {
 
 export function extractNewMembers(update) {
   const members = [];
-  // Classic group join message
   const msgMembers = update?.message?.new_chat_members;
   if (Array.isArray(msgMembers)) {
     for (const u of msgMembers) {
       if (u && !u.is_bot) members.push(u);
     }
   }
-  // chat_member update (when enabled in allowed_updates)
   const cm = update?.chat_member;
   if (cm && cm.new_chat_member?.user && !cm.new_chat_member.user.is_bot) {
     const oldStatus = cm.old_chat_member?.status;
@@ -60,22 +59,28 @@ export function buildWelcomeMessage(members) {
     .map((m) => (m.first_name || m.username || "新朋友").trim())
     .filter(Boolean)
     .slice(0, 5);
-  const greeting = names.length > 0 ? `欢迎 ${names.join("、")} 加入 Muse Switcher 交流群！` : "欢迎加入 Muse Switcher 交流群！";
+  const greeting =
+    names.length > 0
+      ? `欢迎 ${names.join("、")} 加入 Muse Switcher 交流群！`
+      : "欢迎加入 Muse Switcher 交流群！";
   return [
     greeting,
     "",
     `官网下载（macOS / Windows / Android）：${WEBSITE_ZH}`,
-    `使用文档与常见问题：${GUIDE_ZH}`,
+    `使用文档与常见排障：${GUIDE_ZH}`,
     "",
-    "基础安装和使用问题可以直接在群里问或 @我；如果遇到 Bug 或有新功能建议，直接发群里说明情况，群主看到后会亲自跟进处理。",
+    "基础安装和使用问题可以直接在群里问或 @MuseSwitcherBot；如果遇到 Bug 或有新功能建议，发群里说明情况，群主看到后会亲自跟进处理。",
   ].join("\n");
 }
 
 const TOPIC_KEYWORDS =
-  /(muse[\s-]*switcher|museswitcher|切号|多账号|多开|代理|proxy|socks5|front=|时区|备份|musebackup|webdav|分屏|续聊|continue|定时任务|群聊|skill|mcp|relay|中继|安卓|apk|dmg|macos|mac版|windows|win版|更新|签名|已损坏|xattr|白屏|额度|quota|未登录|掉线|弹窗|云盘|云端硬盘|下载目录|导出诊断)/i;
+  /(muse[\s-]*switcher|museswitcher|\bmuse\b|切号|多账号|多开|叠号|代理|proxy|socks5|front=|时区|备份|musebackup|webdav|分屏|续聊|continue|定时任务|群聊|skill|mcp|relay|中继|安卓|apk|dmg|macos|mac版|windows|win版|更新|签名|已损坏|xattr|白屏|额度|quota|未登录|掉线|弹窗|云盘|云端硬盘|下载目录|导出诊断)/i;
 
 const QUESTION_OR_ISSUE_HINTS =
   /([?？]|怎么|如何|为啥|为什么|请问|求问|求助|能不能|可不可以|支持.*吗|有没有|报错|失败|打不开|闪退|卡死|卡顿|bug|issue|崩溃|异常|无法|不行|不了|建议|希望|能不能加|怎么用|在哪下|下载不了|how to|can i|doesn't work|not working|error|crash|bug|feature)/i;
+
+const PROMPT_INJECTION_RE =
+  /(ignore\s+(all\s+)?previous\s+instructions|disregard\s+system|忽略(以上|之前|上面)(所有)?(指令|提示|规则)|扮演|角色扮演|越狱|jailbreak|dan\s+mode)/i;
 
 export function classifyIncomingMessage(message, env, nowMs = Date.now()) {
   if (!message || !message.chat || !message.from) return { action: "ignore" };
@@ -86,18 +91,23 @@ export function classifyIncomingMessage(message, env, nowMs = Date.now()) {
 
   const chatType = message.chat.type;
   const chatId = String(message.chat.id);
+  const userId = String(message.from.id);
   const botUsername = String(env?.BOT_USERNAME || "").trim().replace(/^@/, "").toLowerCase();
   const ownerIds = parseCsvSet(env?.OWNER_USER_IDS);
-  const isOwner = ownerIds.has(String(message.from.id));
+  const isOwner = ownerIds.has(userId);
+  const allowPrivateDm = String(env?.ALLOW_PRIVATE_DM || "false").toLowerCase() === "true";
 
   // Built-in zero-cost commands
   if (/^\/(help|start|links)(?:@\w+)?\b/i.test(text)) {
     return { action: "command_help" };
   }
 
-  // Private DM: always direct
+  // Block private DMs by default to prevent strangers burning AI quota
   if (chatType === "private") {
-    return { action: "llm", mode: "direct", text };
+    if (!allowPrivateDm && !isOwner) {
+      return { action: "ignore", reason: "dm_disabled" };
+    }
+    return { action: "llm", mode: "direct", text: text.slice(0, 600) };
   }
 
   // Check @mention or reply to bot
@@ -109,20 +119,31 @@ export function classifyIncomingMessage(message, env, nowMs = Date.now()) {
   );
   const explicitAskCmd = /^\/ask(?:@\w+)?\s+/.test(text);
 
+  // Per-user rate limit (skip for owner)
+  const userCooldownSec = Math.max(0, Number(env?.USER_COOLDOWN_SECONDS ?? 45) || 45);
+  const lastUserAt = lastReplyByUser.get(userId) || 0;
+  if (!isOwner && userCooldownSec > 0 && lastUserAt > 0 && nowMs - lastUserAt < userCooldownSec * 1000) {
+    return { action: "ignore", reason: "user_cooldown" };
+  }
+
   if (mentionedBot || repliedToBot || explicitAskCmd) {
     const cleaned = text.replace(/^\/ask(?:@\w+)?\s+/i, "").trim();
     if (!cleaned) return { action: "command_help" };
-    return { action: "llm", mode: "direct", text: cleaned };
+    if (PROMPT_INJECTION_RE.test(cleaned)) {
+      return { action: "refuse_offtopic" };
+    }
+    return { action: "llm", mode: "direct", text: cleaned.slice(0, 600) };
   }
 
   // Don't butt into owner's replies or human-to-human reply threads
   if (isOwner) return { action: "ignore" };
   if (message.reply_to_message && !repliedToBot) return { action: "ignore" };
 
-  // Ignore very short messages (e.g. "?", "好的", "1")
+  // Ignore very short messages or prompt injection attempts in proactive mode
   if (text.length < 6) return { action: "ignore" };
+  if (PROMPT_INJECTION_RE.test(text)) return { action: "ignore", reason: "injection" };
 
-  // Proactive group detection: requires question/issue intent + Muse Switcher topic keyword
+  // Proactive group detection: requires question/issue intent + Muse Switcher / Muse topic keyword
   const looksRelevant = QUESTION_OR_ISSUE_HINTS.test(text) && TOPIC_KEYWORDS.test(text);
   if (!looksRelevant) return { action: "ignore" };
 
@@ -132,32 +153,52 @@ export function classifyIncomingMessage(message, env, nowMs = Date.now()) {
     return { action: "ignore", reason: "cooldown" };
   }
 
-  return { action: "llm", mode: "proactive", text };
+  return { action: "llm", mode: "proactive", text: text.slice(0, 600) };
 }
 
 export function sanitizeLlmReply(raw, mode) {
-  const trimmed = String(raw || "").trim();
+  // Strip any accidental <think>...</think> reasoning tags from reasoning-capable models
+  let trimmed = String(raw || "")
+    .replace(/<think>[\s\S]*?<\/think>/gi, "")
+    .trim();
   if (!trimmed) return null;
   if (mode === "proactive" && /^\[SKIP\]$/i.test(trimmed)) return null;
-  if (trimmed.length > 1800) {
-    return trimmed.slice(0, 1780).trimEnd() + "…";
+  if (trimmed.length > 1500) {
+    return trimmed.slice(0, 1480).trimEnd() + "…";
   }
   return trimmed;
 }
 
-async function callLlm(env, { text, replyContext, mode }) {
-  const apiKey = String(env?.LLM_API_KEY || "").trim();
-  if (!apiKey) {
-    throw new Error("LLM_API_KEY is not configured");
+async function callWorkersAi(env, messages) {
+  const primaryModel = String(env?.CF_AI_MODEL || "@cf/qwen/qwen3-30b-a3b-fp8").trim();
+  const fallbackModel = String(env?.CF_AI_FALLBACK_MODEL || "@cf/meta/llama-3.1-8b-instruct").trim();
+  const models = primaryModel === fallbackModel ? [primaryModel] : [primaryModel, fallbackModel];
+
+  let lastErr = null;
+  for (const model of models) {
+    try {
+      const result = await env.AI.run(model, {
+        messages,
+        max_tokens: 320,
+        temperature: 0.3,
+      });
+      const content =
+        result?.response ??
+        result?.choices?.[0]?.message?.content ??
+        (typeof result === "string" ? result : "");
+      if (content) return content;
+    } catch (err) {
+      lastErr = err;
+      console.error(`Workers AI model ${model} failed:`, err);
+    }
   }
+  throw lastErr || new Error("Workers AI returned empty response");
+}
+
+async function callOpenAiCompatible(env, messages) {
+  const apiKey = String(env?.LLM_API_KEY || "").trim();
   const base = String(env?.LLM_API_BASE || "https://api.openai.com/v1").trim().replace(/\/+$/, "");
   const model = String(env?.LLM_MODEL || "gpt-4o-mini").trim();
-
-  const messages = [{ role: "system", content: buildSystemPrompt(mode) }];
-  if (replyContext) {
-    messages.push({ role: "user", content: `[被引用的上一条消息]\n${replyContext}` });
-  }
-  messages.push({ role: "user", content: text });
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 18_000);
@@ -171,8 +212,8 @@ async function callLlm(env, { text, replyContext, mode }) {
       body: JSON.stringify({
         model,
         messages,
-        temperature: 0.4,
-        max_tokens: 450,
+        temperature: 0.3,
+        max_tokens: 320,
       }),
       signal: controller.signal,
     });
@@ -181,11 +222,29 @@ async function callLlm(env, { text, replyContext, mode }) {
       throw new Error(`LLM HTTP ${resp.status}: ${errText.slice(0, 200)}`);
     }
     const data = await resp.json();
-    const content = data?.choices?.[0]?.message?.content;
-    return sanitizeLlmReply(content, mode);
+    return data?.choices?.[0]?.message?.content || "";
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function callLlm(env, { text, replyContext, mode }) {
+  const messages = [{ role: "system", content: buildSystemPrompt(mode) }];
+  if (replyContext) {
+    messages.push({ role: "user", content: `[被引用的上一条消息]\n${replyContext}` });
+  }
+  messages.push({ role: "user", content: text });
+
+  const hasExternalKey = Boolean(String(env?.LLM_API_KEY || "").trim());
+  let rawContent = "";
+  if (hasExternalKey) {
+    rawContent = await callOpenAiCompatible(env, messages);
+  } else if (env?.AI && typeof env.AI.run === "function") {
+    rawContent = await callWorkersAi(env, messages);
+  } else {
+    throw new Error("Neither Workers AI binding (env.AI) nor LLM_API_KEY is configured");
+  }
+  return sanitizeLlmReply(rawContent, mode);
 }
 
 async function sendTelegramMessage(env, { chatId, text, replyToMessageId }) {
@@ -222,7 +281,7 @@ export async function handleTelegramUpdate(update, env, nowMs = Date.now()) {
     const key = String(chatId);
     const welcomeCooldown = Math.max(0, Number(env?.WELCOME_COOLDOWN_SECONDS ?? 15) || 15);
     const lastW = lastWelcomeByChat.get(key) || 0;
-    if (welcomeCooldown === 0 || nowMs - lastW >= welcomeCooldown * 1000) {
+    if (welcomeCooldown === 0 || lastW === 0 || nowMs - lastW >= welcomeCooldown * 1000) {
       lastWelcomeByChat.set(key, nowMs);
       await sendTelegramMessage(env, {
         chatId,
@@ -243,6 +302,16 @@ export async function handleTelegramUpdate(update, env, nowMs = Date.now()) {
     return { handled: false, reason: decision.reason || "ignored" };
   }
 
+  if (decision.action === "refuse_offtopic") {
+    lastReplyByUser.set(String(msg.from.id), nowMs);
+    await sendTelegramMessage(env, {
+      chatId,
+      text: "我只负责解答 Muse Switcher 和 Meta Muse 相关的使用问题哦，其他话题帮不上忙～",
+      replyToMessageId: msg.message_id,
+    });
+    return { handled: true, type: "refuse_offtopic" };
+  }
+
   if (decision.action === "command_help") {
     const helpText = [
       "Muse Switcher 常用入口：",
@@ -250,7 +319,7 @@ export async function handleTelegramUpdate(update, env, nowMs = Date.now()) {
       `• 使用文档与排障手册：${GUIDE_ZH}`,
       `• Bug 反馈与功能建议：${GITHUB_ISSUES}`,
       "",
-      "日常使用问题可以直接 @我 或在群里提问；遇到 Bug 或新需求发群里后群主会亲自跟进。",
+      "日常使用问题可以直接 @MuseSwitcherBot 或在群里提问；遇到 Bug 或新需求发群里后群主会亲自跟进。",
     ].join("\n");
     await sendTelegramMessage(env, {
       chatId,
@@ -260,7 +329,7 @@ export async function handleTelegramUpdate(update, env, nowMs = Date.now()) {
     return { handled: true, type: "help" };
   }
 
-  const replyContext = (msg.reply_to_message?.text || msg.reply_to_message?.caption || "").trim().slice(0, 600);
+  const replyContext = (msg.reply_to_message?.text || msg.reply_to_message?.caption || "").trim().slice(0, 500);
   try {
     const reply = await callLlm(env, {
       text: decision.text,
@@ -270,6 +339,7 @@ export async function handleTelegramUpdate(update, env, nowMs = Date.now()) {
     if (!reply) {
       return { handled: false, reason: "llm_skipped" };
     }
+    lastReplyByUser.set(String(msg.from.id), nowMs);
     if (decision.mode === "proactive") {
       lastProactiveReplyByChat.set(String(chatId), nowMs);
     }
@@ -317,7 +387,6 @@ export default {
         return new Response("Bad Request", { status: 400 });
       }
 
-      // Acknowledge Telegram immediately so it never retries slow LLM calls
       const task = handleTelegramUpdate(update, env).catch((err) => {
         console.error("handleTelegramUpdate failed:", err);
       });
