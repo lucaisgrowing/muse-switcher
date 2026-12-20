@@ -1476,9 +1476,10 @@ enum MuseScripts {
       if (!detail) { try { const c = localStorage.getItem('__muse_cached_quota_detail_v2__'); if (c) detail = JSON.parse(c); } catch (_) {} }
       const quotaText = detail ? (detail.planValue || detail.planLabel) : ((window.__museQuota && window.__museQuota.text) || '');
       const quotaPct = detail && typeof detail.planUsedPercent === 'number' ? Math.max(0, Math.min(100, 100 - detail.planUsedPercent)) : (window.__museQuota ? window.__museQuota.pct : null);
-      return mk({ auth: true, email: foundEmail, displayName: window.__museApiName || '', avatar, botStatus, quotaText, quotaPct, quotaDetail: detail });
+      const autoApproveCount = Math.max(0, Math.floor(Number(window.__museAutoApproveCount) || 0));
+      return mk({ auth: true, email: foundEmail, displayName: window.__museApiName || '', avatar, botStatus, autoApproveCount, quotaText, quotaPct, quotaDetail: detail });
     } catch (_) {
-      return JSON.stringify({ auth: false, loggedOut: false, staleSession: false, pageError: '', email: '', emailAuthoritative: false, typed: '', displayName: '', avatar: '', botStatus: 'idle', quotaText: '', quotaPct: null, quotaDetail: null });
+      return JSON.stringify({ auth: false, loggedOut: false, staleSession: false, pageError: '', email: '', emailAuthoritative: false, typed: '', displayName: '', avatar: '', botStatus: 'idle', autoApproveCount: 0, quotaText: '', quotaPct: null, quotaDetail: null });
     }
   })();
   """#
@@ -1487,21 +1488,28 @@ enum MuseScripts {
   static let lightBotStatusProbeJs: String = #"""
   (() => {
     try {
+      const cnt = Math.max(0, Math.floor(Number(window.__museAutoApproveCount) || 0));
+      let status = 'idle';
       if ((typeof window.__museHasPendingApproval === 'function' && window.__museHasPendingApproval())
           || (typeof window.__museFindAuthPrompt === 'function' && window.__museFindAuthPrompt())) {
-        return 'needs_auth';
+        status = 'needs_auth';
+      } else {
+        const stopBtn = Array.from(document.querySelectorAll('button[aria-label*="停止"], button[aria-label*="Stop" i], button[data-testid*="stop" i], [aria-busy="true"]'))
+          .some((el) => { try { const st = getComputedStyle(el); return st.display !== 'none' && st.visibility !== 'hidden'; } catch (_) { return false; } });
+        if (stopBtn) {
+          status = 'working';
+        } else {
+          const hatchBusy = Array.from(document.querySelectorAll('[data-hatch-status], [data-agent-status], [class*="thinking" i], [class*="working" i]'))
+            .some((el) => {
+              const st = ((el.getAttribute('data-hatch-status') || el.getAttribute('data-agent-status') || el.textContent || '') + '').toLowerCase();
+              return /work|think|search|run|generat|stream|busy|思考|工作中|搜索中|生成中|处理中/.test(st);
+            });
+          if (hatchBusy) status = 'working';
+        }
       }
-      const stopBtn = Array.from(document.querySelectorAll('button[aria-label*="停止"], button[aria-label*="Stop" i], button[data-testid*="stop" i], [aria-busy="true"]'))
-        .some((el) => { try { const st = getComputedStyle(el); return st.display !== 'none' && st.visibility !== 'hidden'; } catch (_) { return false; } });
-      if (stopBtn) return 'working';
-      const hatchBusy = Array.from(document.querySelectorAll('[data-hatch-status], [data-agent-status], [class*="thinking" i], [class*="working" i]'))
-        .some((el) => {
-          const st = ((el.getAttribute('data-hatch-status') || el.getAttribute('data-agent-status') || el.textContent || '') + '').toLowerCase();
-          return /work|think|search|run|generat|stream|busy|思考|工作中|搜索中|生成中|处理中/.test(st);
-        });
-      return hatchBusy ? 'working' : 'idle';
+      return JSON.stringify({ status, autoApproveCount: cnt });
     } catch (_) {
-      return 'idle';
+      return JSON.stringify({ status: 'idle', autoApproveCount: 0 });
     }
   })();
   """#

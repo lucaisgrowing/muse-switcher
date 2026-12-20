@@ -3995,3 +3995,83 @@ code {
     grid-template-columns: 1fr;
   }
 }
+
+/* Group Chat 5-in-1 Upgrades: Compare View, Live Badges, Search */
+.group-turn-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.group-compare-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 10px;
+  align-items: stretch;
+}
+.group-compare-grid .msg-card.compare-item {
+  margin: 0;
+  max-width: none;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.group-compare-grid .msg-card.compare-item .msg-body {
+  flex: 1;
+  max-height: 460px;
+  overflow-y: auto;
+}
+.msg-card.adopted {
+  border-color: var(--online);
+  box-shadow: 0 0 0 1px rgba(22, 163, 74, 0.25);
+}
+.badge.clickable {
+  cursor: pointer;
+  border: 0;
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.3;
+  transition: opacity 0.15s ease, transform 0.1s ease;
+}
+.badge.clickable:hover {
+  opacity: 0.88;
+  transform: translateY(-0.5px);
+}
+.live-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 99px;
+  background: currentColor;
+  margin-right: 4px;
+  vertical-align: middle;
+  animation: statusPulse 1.4s ease-in-out infinite;
+}
+.group-search-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.group-search-input {
+  width: 148px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--card-bg);
+  color: var(--text-main);
+  font-size: 12px;
+  outline: none;
+  transition: border-color 0.15s ease, width 0.15s ease;
+}
+.group-search-input:focus {
+  border-color: var(--primary);
+  width: 196px;
+}
+.group-search-input::placeholder {
+  color: var(--text-sub);
+}
+.group-search-banner {
+  display: flex;
+  align-items: center;
+  margin-bottom: 6px;
+}

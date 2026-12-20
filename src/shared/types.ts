@@ -82,6 +82,7 @@ export interface AccountPageError {
 export interface AccountBotState {
   accountId: string;
   status: "idle" | "working" | "needs_auth";
+  autoApproveCount?: number;
 }
 
 export interface DownloadItemRecord {

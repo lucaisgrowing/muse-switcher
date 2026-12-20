@@ -155,6 +155,7 @@ export interface AutoRouteContext {
   group: GroupChatRecord;
   busyMemberIds: Set<string>;
   cooldownUntilMs: Map<string, number>;
+  videoCooldownUntilMs?: Record<string, number>;
   lastAssignedMs: Map<string, number>;
   stickyChannelAccount: Map<string, MemberKey>;
   nowMs?: number;
@@ -213,7 +214,8 @@ export function selectAutoChannelAccount(
           memberKeysEqual(msg.sender, m.key) &&
           (msg.status === "queued" || msg.status === "sending" || msg.status === "streaming")
       );
-    const inCooldown = (ctx.cooldownUntilMs.get(keyStr) ?? 0) > now;
+    const videoCdUntil = m.key.kind === "muse" ? Number(ctx.videoCooldownUntilMs?.[m.key.id] ?? 0) : 0;
+    const inCooldown = (ctx.cooldownUntilMs.get(keyStr) ?? 0) > now || (Number.isFinite(videoCdUntil) && videoCdUntil > now);
     const lastAssigned = ctx.lastAssignedMs.get(keyStr) ?? 0;
 
     usable.push({

@@ -91,6 +91,7 @@ struct InnerState {
   warm_pool: HashMap<String, WarmEntry>,
   account_errors: HashMap<String, String>,
   account_bot_states: HashMap<String, String>,
+  account_auto_approve_counts: HashMap<String, u32>,
   syncing_account_ids: HashSet<String>,
   typed_email_hints: HashMap<String, String>,
   busy_members: HashSet<String>,
@@ -99,6 +100,8 @@ struct InnerState {
   group_run_gen: HashMap<String, u64>,
   group_cancel_flags: HashMap<String, (Arc<AtomicBool>, Arc<Notify>)>,
   cooldown_until_ms: HashMap<String, i64>,
+  video_cooldown_until_ms: HashMap<String, i64>,
+  message_turn_gen: HashMap<String, u64>,
   last_assigned_ms: HashMap<String, i64>,
   sticky_channel_account: HashMap<String, MemberKey>,
   group_context_synced: HashMap<String, String>,
@@ -239,6 +242,7 @@ impl AppManager {
         warm_pool: HashMap::new(),
         account_errors: HashMap::new(),
         account_bot_states: HashMap::new(),
+        account_auto_approve_counts: HashMap::new(),
         syncing_account_ids: HashSet::new(),
         typed_email_hints: HashMap::new(),
         busy_members: HashSet::new(),
@@ -247,6 +251,8 @@ impl AppManager {
         group_run_gen: HashMap::new(),
         group_cancel_flags: HashMap::new(),
         cooldown_until_ms: HashMap::new(),
+        video_cooldown_until_ms: HashMap::new(),
+        message_turn_gen: HashMap::new(),
         last_assigned_ms: HashMap::new(),
         sticky_channel_account: HashMap::new(),
         group_context_synced: HashMap::new(),
@@ -297,14 +303,20 @@ impl AppManager {
           message: v.clone(),
         })
         .collect(),
-      account_bot_states: st
-        .account_bot_states
-        .iter()
-        .map(|(k, v)| AccountBotState {
-          account_id: k.clone(),
-          status: v.clone(),
-        })
-        .collect(),
+      account_bot_states: {
+        let mut all_ids: HashSet<String> = st.account_bot_states.keys().cloned().collect();
+        for k in st.account_auto_approve_counts.keys() {
+          all_ids.insert(k.clone());
+        }
+        all_ids
+          .into_iter()
+          .map(|k| AccountBotState {
+            status: st.account_bot_states.get(&k).cloned().unwrap_or_else(|| "idle".into()),
+            auto_approve_count: st.account_auto_approve_counts.get(&k).copied(),
+            account_id: k,
+          })
+          .collect()
+      },
       syncing_account_ids: st.syncing_account_ids.iter().cloned().collect(),
       group_chats: st.store.group_chats.clone(),
       active_group_id: st.active_group_id.clone(),
@@ -1192,6 +1204,12 @@ impl AppManager {
         st.account_bot_states.insert(account_id.into(), bot_status.into());
         changed = true;
       }
+      if let Some(cnt) = obj.get("autoApproveCount").and_then(|v| v.as_u64()).map(|n| n as u32) {
+        if st.account_auto_approve_counts.get(account_id).copied() != Some(cnt) {
+          st.account_auto_approve_counts.insert(account_id.into(), cnt);
+          changed = true;
+        }
+      }
 
       if obj.get("loggedOut").and_then(|v| v.as_bool()) == Some(true) {
         if st.store.accounts[idx].auth_state != "logged_out" {
@@ -1296,15 +1314,43 @@ impl AppManager {
     let Some(val) = Self::eval_json(&wv, muse_scripts::LIGHT_BOT_STATUS_PROBE_JS).await else {
       return;
     };
-    let Some(status) = val.as_str() else { return };
+    let (status_owned, cnt_opt): (String, Option<u32>) = if let Some(s) = val.as_str() {
+      let trimmed = s.trim();
+      if trimmed.starts_with('{') {
+        if let Ok(obj) = serde_json::from_str::<Value>(trimmed) {
+          (
+            obj.get("status").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            obj.get("autoApproveCount").and_then(|v| v.as_u64()).map(|n| n as u32),
+          )
+        } else {
+          (String::new(), None)
+        }
+      } else {
+        (trimmed.to_string(), None)
+      }
+    } else if let Some(obj) = val.as_object() {
+      (
+        obj.get("status").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        obj.get("autoApproveCount").and_then(|v| v.as_u64()).map(|n| n as u32),
+      )
+    } else {
+      return;
+    };
+    let valid_status = matches!(status_owned.as_str(), "idle" | "working" | "needs_auth");
     let changed = {
       let mut st = self.inner.lock().await;
-      if st.account_bot_states.get(account_id).map(String::as_str) != Some(status) {
-        st.account_bot_states.insert(account_id.into(), status.into());
-        true
-      } else {
-        false
+      let mut c = false;
+      if valid_status && st.account_bot_states.get(account_id).map(String::as_str) != Some(status_owned.as_str()) {
+        st.account_bot_states.insert(account_id.into(), status_owned);
+        c = true;
       }
+      if let Some(cnt) = cnt_opt {
+        if st.account_auto_approve_counts.get(account_id).copied() != Some(cnt) {
+          st.account_auto_approve_counts.insert(account_id.into(), cnt);
+          c = true;
+        }
+      }
+      c
     };
     if changed {
       self.emit_snapshot(app).await;
@@ -1915,6 +1961,8 @@ impl AppManager {
             }
           }
           st.store.accounts.retain(|a| a.id != id);
+          st.account_auto_approve_counts.remove(&id);
+          st.video_cooldown_until_ms.remove(&id);
           for g in &mut st.store.group_chats {
             g.members.retain(|m| !(m.kind == "muse" && m.id == id));
           }
@@ -2004,6 +2052,7 @@ impl AppManager {
             a.cookie_expires_at_ms = None;
             a.cookie_session_only = false;
           }
+          st.account_auto_approve_counts.remove(&id);
           st.notice = Some("已清理该账号会话，请重新登录".into());
           safe_profile_dir(&st.user_data_dir, &id)?
         };
@@ -2824,6 +2873,12 @@ impl AppManager {
         let stop_targets = {
           let mut st = self.inner.lock().await;
           let targets = Self::cancel_group_tasks_locked(&mut st, gid);
+          if let Some(g) = st.store.group_chats.iter().find(|g| g.id == gid) {
+            let ids: Vec<String> = g.messages.iter().map(|m| m.id.clone()).collect();
+            for mid in ids {
+              st.message_turn_gen.remove(&mid);
+            }
+          }
           st.store.group_chats.retain(|g| g.id != gid);
           if st.active_group_id.as_deref() == Some(gid) {
             st.active_group_id = st.store.group_chats.first().map(|g| g.id.clone());
@@ -2903,10 +2958,14 @@ impl AppManager {
           let mut st = self.inner.lock().await;
           let targets = Self::cancel_group_tasks_locked(&mut st, gid);
           let g = st.store.group_chats.iter_mut().find(|x| x.id == gid).ok_or("群聊不存在")?;
+          let cleared_ids: Vec<String> = g.messages.iter().map(|m| m.id.clone()).collect();
           g.messages.clear();
           g.thread_bindings.clear();
           if !keep_ctx {
             g.shared_context.clear();
+          }
+          for mid in cleared_ids {
+            st.message_turn_gen.remove(&mid);
           }
           st.group_context_synced.retain(|k, _| !k.starts_with(&format!("{gid}|")));
           targets
@@ -2932,6 +2991,17 @@ impl AppManager {
           .and_then(|v| v.as_u64())
           .unwrap_or(1)
           .clamp(1, 5) as usize;
+        if let Some(arr) = arg0.get("cooldownAccountIds").and_then(|v| v.as_array()) {
+          let mut st = self.inner.lock().await;
+          let now = now_ms();
+          let ttl: i64 = 15 * 60 * 1000;
+          st.video_cooldown_until_ms.retain(|_, &mut exp| exp > now);
+          for item in arr {
+            if let Some(id) = item.as_str() {
+              st.video_cooldown_until_ms.insert(id.to_string(), now + ttl);
+            }
+          }
+        }
         let snap = self
           .send_group_message(app, gid, content, targets, auto_ch, attachments, quote, discussion_rounds)
           .await?;
@@ -2950,10 +3020,31 @@ impl AppManager {
         self.save_group_share_image(app, data_url, suggested).await
       }
 
+      "saveGroupMarkdown" => {
+        let md_content = arg0.as_str().ok_or("缺少 Markdown 内容")?;
+        let suggested = arg1.as_str().unwrap_or("muse-group-chat.md");
+        self.save_group_markdown(app, md_content, suggested).await
+      }
+
       "retryGroupMessage" => {
         let gid = arg0.as_str().ok_or("缺少 groupId")?.to_string();
         let mid = arg1.as_str().ok_or("缺少 messageId")?.to_string();
         let snap = self.retry_group_message(app, gid, mid).await?;
+        Ok(serde_json::to_value(snap).unwrap())
+      }
+
+      "skipGroupMessage" => {
+        let gid = arg0.as_str().ok_or("缺少 groupId")?.to_string();
+        let mid = arg1.as_str().ok_or("缺少 messageId")?.to_string();
+        let snap = self.skip_group_message(app, gid, mid).await?;
+        Ok(serde_json::to_value(snap).unwrap())
+      }
+
+      "rerouteGroupMessage" => {
+        let gid = arg0.as_str().ok_or("缺少 groupId")?.to_string();
+        let mid = arg1.as_str().ok_or("缺少 messageId")?.to_string();
+        let target_acc_id = arg2.as_str().ok_or("缺少 targetAccountId")?.to_string();
+        let snap = self.reroute_group_message(app, gid, mid, target_acc_id).await?;
         Ok(serde_json::to_value(snap).unwrap())
       }
 
@@ -4196,9 +4287,11 @@ impl AppManager {
       };
       if ev.depleted { continue; }
       let k = m.key.key_id();
+      let in_cd = st.cooldown_until_ms.get(&k).copied().unwrap_or(0) > now
+        || (m.key.kind == "muse" && st.video_cooldown_until_ms.get(&m.key.id).copied().unwrap_or(0) > now);
       usable.push((
         m.clone(),
-        st.cooldown_until_ms.get(&k).copied().unwrap_or(0) > now,
+        in_cd,
         st.busy_members.contains(&k),
         ev,
         st.last_assigned_ms.get(&k).copied().unwrap_or(0),
@@ -4361,6 +4454,22 @@ impl AppManager {
     st.group_run_gen.get(group_id).copied().unwrap_or(0) != expected_gen
   }
 
+  async fn is_message_turn_cancelled(
+    &self,
+    group_id: &str,
+    msg_id: &str,
+    expected_gen: u64,
+    expected_msg_gen: u64,
+    cancel: &Arc<AtomicBool>,
+  ) -> bool {
+    if cancel.load(Ordering::SeqCst) {
+      return true;
+    }
+    let st = self.inner.lock().await;
+    st.group_run_gen.get(group_id).copied().unwrap_or(0) != expected_gen
+      || st.message_turn_gen.get(msg_id).copied().unwrap_or(0) != expected_msg_gen
+  }
+
   async fn stop_group_generation(
     self: &Arc<Self>,
     app: &AppHandle,
@@ -4466,6 +4575,79 @@ impl AppManager {
         .to_string();
       {
         self.inner.lock().await.notice = Some(format!("长图已保存至 {fname}"));
+      }
+      self.emit_snapshot(app).await;
+      Ok(json!({ "savedPath": path.to_string_lossy().to_string() }))
+    } else {
+      Ok(json!({ "canceled": true }))
+    }
+  }
+
+  async fn save_group_markdown(
+    &self,
+    app: &AppHandle,
+    content: &str,
+    suggested_name: &str,
+  ) -> Result<Value, String> {
+    let clean_raw: String = suggested_name
+      .chars()
+      .map(|c| {
+        if c.is_alphanumeric() || c == '-' || c == '_' || c == '.' {
+          c
+        } else {
+          '-'
+        }
+      })
+      .collect();
+    let mut clean_name = clean_raw
+      .trim_matches(|c| c == '.' || c == '-')
+      .chars()
+      .take(80)
+      .collect::<String>();
+    while clean_name.contains("..") {
+      clean_name = clean_name.replace("..", ".");
+    }
+    let stem_upper = clean_name
+      .strip_suffix(".md")
+      .or_else(|| clean_name.strip_suffix(".MD"))
+      .unwrap_or(&clean_name)
+      .to_ascii_uppercase();
+    let is_win_reserved = matches!(
+      stem_upper.as_str(),
+      "CON" | "PRN" | "AUX" | "NUL"
+        | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
+        | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+    );
+    let file_name = if clean_name.is_empty() || is_win_reserved {
+      "muse-group-chat.md".to_string()
+    } else if clean_name.to_ascii_lowercase().ends_with(".md") {
+      clean_name
+    } else {
+      format!("{clean_name}.md")
+    };
+    let md_bytes = content.as_bytes().to_vec();
+    let saved: Option<PathBuf> = tokio::task::spawn_blocking(move || -> Result<Option<PathBuf>, String> {
+      let path = rfd::FileDialog::new()
+        .add_filter("Markdown", &["md"])
+        .set_file_name(&file_name)
+        .save_file();
+      if let Some(p) = path {
+        fs::write(&p, &md_bytes).map_err(|e| format!("保存 Markdown 失败：{e}"))?;
+        Ok(Some(p))
+      } else {
+        Ok(None)
+      }
+    })
+    .await
+    .map_err(|e| format!("打开保存对话框失败：{e}"))??;
+    if let Some(path) = saved {
+      let fname = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("muse-group-chat.md")
+        .to_string();
+      {
+        self.inner.lock().await.notice = Some(format!("Markdown 已保存至 {fname}"));
       }
       self.emit_snapshot(app).await;
       Ok(json!({ "savedPath": path.to_string_lossy().to_string() }))
@@ -4703,7 +4885,7 @@ impl AppManager {
     group_id: String,
     message_id: String,
   ) -> Result<ManagerSnapshot, String> {
-    let (member, raw_content, auto_ch, attachments, run_gen, cancel_flag, cancel_notify) = {
+    let (member, raw_content, auto_ch, attachments, run_gen, next_msg_gen, cancel_flag, cancel_notify) = {
       let mut st = self.inner.lock().await;
       let g_idx = st.store.group_chats.iter().position(|g| g.id == group_id).ok_or("未找到群聊")?;
       let m_idx = st.store.group_chats[g_idx]
@@ -4726,23 +4908,123 @@ impl AppManager {
         return Err("缺少原始提问".into());
       }
       let prompt_text = Self::effective_group_prompt(&user_content, user_quote.as_ref(), !user_atts.is_empty());
+      let next_msg_gen = st.message_turn_gen.get(&message_id).copied().unwrap_or(0).saturating_add(1);
+      st.message_turn_gen.insert(message_id.clone(), next_msg_gen);
       st.store.group_chats[g_idx].messages[m_idx].status = "queued".into();
       st.store.group_chats[g_idx].messages[m_idx].content.clear();
       st.store.group_chats[g_idx].messages[m_idx].error = None;
       let (gen, flag, notify) = Self::get_group_cancel_token_locked(&mut st, &group_id);
-      (EligibleMember { key: sender, alias }, prompt_text, auto_ch, user_atts, gen, flag, notify)
+      (EligibleMember { key: sender, alias }, prompt_text, auto_ch, user_atts, gen, next_msg_gen, flag, notify)
     };
     let snap = self.persist_and_emit(app).await;
     let mgr = Arc::clone(self);
     let app_c = app.clone();
     tauri::async_runtime::spawn(async move {
       let _ = mgr
-        .run_member_turn_with_failover(&app_c, &group_id, member, &message_id, &raw_content, None, 0, auto_ch, &attachments, run_gen, &cancel_flag, &cancel_notify)
+        .run_member_turn_with_failover_gen(&app_c, &group_id, member, &message_id, &raw_content, None, 0, auto_ch, &attachments, run_gen, next_msg_gen, &cancel_flag, &cancel_notify)
         .await;
     });
     Ok(snap)
   }
 
+  async fn skip_group_message(
+    &self,
+    app: &AppHandle,
+    group_id: String,
+    message_id: String,
+  ) -> Result<ManagerSnapshot, String> {
+    let stop_targets = {
+      let mut st = self.inner.lock().await;
+      let g_idx = st.store.group_chats.iter().position(|g| g.id == group_id).ok_or("未找到群聊")?;
+      let m_idx = st.store.group_chats[g_idx]
+        .messages
+        .iter()
+        .position(|m| m.id == message_id && m.role == "assistant")
+        .ok_or("未找到该消息")?;
+      let next_msg_gen = st.message_turn_gen.get(&message_id).copied().unwrap_or(0).saturating_add(1);
+      st.message_turn_gen.insert(message_id.clone(), next_msg_gen);
+      let mut targets = Vec::new();
+      if let Some(sender) = st.store.group_chats[g_idx].messages[m_idx].sender.as_ref() {
+        if sender.kind == "muse" {
+          if let Some(entry) = st.warm_pool.get(&sender.id) {
+            targets.push((entry.webview_label.clone(), st.store.site_adapter_overrides.clone()));
+          }
+        }
+      }
+      st.store.group_chats[g_idx].messages[m_idx].status = "stopped".into();
+      st.store.group_chats[g_idx].messages[m_idx].error = Some("已跳过该成员".into());
+      targets
+    };
+    Self::dispatch_stop_to_webviews(app, stop_targets);
+    Ok(self.persist_and_emit(app).await)
+  }
+
+  async fn reroute_group_message(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    group_id: String,
+    message_id: String,
+    target_account_id: String,
+  ) -> Result<ManagerSnapshot, String> {
+    let (member, raw_content, attachments, run_gen, next_msg_gen, cancel_flag, cancel_notify, stop_targets) = {
+      let mut st = self.inner.lock().await;
+      let g_idx = st.store.group_chats.iter().position(|g| g.id == group_id).ok_or("未找到群聊")?;
+      let m_idx = st.store.group_chats[g_idx]
+        .messages
+        .iter()
+        .position(|m| m.id == message_id && m.role == "assistant")
+        .ok_or("未找到可换号补发的消息")?;
+      let target_alias = st
+        .store
+        .accounts
+        .iter()
+        .find(|a| a.id == target_account_id)
+        .map(|a| a.alias.clone())
+        .ok_or("目标 Muse 账号不存在")?;
+      let orig_user = st.store.group_chats[g_idx].messages[..m_idx]
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .cloned();
+      let user_content = orig_user.as_ref().map(|m| m.content.clone()).unwrap_or_default();
+      let user_atts = orig_user.as_ref().map(|m| m.attachments.clone()).unwrap_or_default();
+      let user_quote = orig_user.as_ref().and_then(|m| m.quote.clone());
+      if user_content.is_empty() && user_atts.is_empty() {
+        return Err("缺少原始提问".into());
+      }
+      let prompt_text = Self::effective_group_prompt(&user_content, user_quote.as_ref(), !user_atts.is_empty());
+      let next_msg_gen = st.message_turn_gen.get(&message_id).copied().unwrap_or(0).saturating_add(1);
+      st.message_turn_gen.insert(message_id.clone(), next_msg_gen);
+      let mut stop_targets = Vec::new();
+      if let Some(prev_sender) = st.store.group_chats[g_idx].messages[m_idx].sender.as_ref() {
+        if prev_sender.kind == "muse" {
+          if let Some(entry) = st.warm_pool.get(&prev_sender.id) {
+            stop_targets.push((entry.webview_label.clone(), st.store.site_adapter_overrides.clone()));
+          }
+        }
+      }
+      let new_key = MemberKey { kind: "muse".into(), id: target_account_id };
+      st.store.group_chats[g_idx].messages[m_idx].sender = Some(new_key.clone());
+      st.store.group_chats[g_idx].messages[m_idx].sender_name = target_alias.clone();
+      st.store.group_chats[g_idx].messages[m_idx].status = "queued".into();
+      st.store.group_chats[g_idx].messages[m_idx].content.clear();
+      st.store.group_chats[g_idx].messages[m_idx].error = None;
+      let (gen, flag, notify) = Self::get_group_cancel_token_locked(&mut st, &group_id);
+      (EligibleMember { key: new_key, alias: target_alias }, prompt_text, user_atts, gen, next_msg_gen, flag, notify, stop_targets)
+    };
+    Self::dispatch_stop_to_webviews(app, stop_targets);
+    let snap = self.persist_and_emit(app).await;
+    let mgr = Arc::clone(self);
+    let app_c = app.clone();
+    tauri::async_runtime::spawn(async move {
+      let _ = mgr
+        .run_member_turn_with_failover_gen(&app_c, &group_id, member, &message_id, &raw_content, None, 0, Some("muse".into()), &attachments, run_gen, next_msg_gen, &cancel_flag, &cancel_notify)
+        .await;
+    });
+    Ok(snap)
+  }
+
+  #[allow(clippy::too_many_arguments)]
   async fn update_msg(
     &self,
     app: &AppHandle,
@@ -4753,8 +5035,27 @@ impl AppManager {
     error: Option<Option<String>>,
     persist: bool,
   ) {
+    let cur_gen = self.inner.lock().await.message_turn_gen.get(msg_id).copied().unwrap_or(0);
+    self.update_msg_checked(app, group_id, msg_id, cur_gen, status, content, error, persist).await;
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  async fn update_msg_checked(
+    &self,
+    app: &AppHandle,
+    group_id: &str,
+    msg_id: &str,
+    expected_msg_gen: u64,
+    status: Option<&str>,
+    content: Option<String>,
+    error: Option<Option<String>>,
+    persist: bool,
+  ) {
     {
       let mut st = self.inner.lock().await;
+      if st.message_turn_gen.get(msg_id).copied().unwrap_or(0) != expected_msg_gen {
+        return;
+      }
       if let Some(g) = st.store.group_chats.iter_mut().find(|g| g.id == group_id) {
         if let Some(m) = g.messages.iter_mut().find(|m| m.id == msg_id) {
           if let Some(s) = status { m.status = s.into(); }
@@ -5223,19 +5524,58 @@ impl AppManager {
     cancel: &Arc<AtomicBool>,
     cancel_notify: &Arc<Notify>,
   ) -> Option<(EligibleMember, String)> {
-    if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+    self
+      .run_member_turn_with_failover_gen(
+        app,
+        group_id,
+        member,
+        msg_id,
+        raw_content,
+        stage_instr,
+        hop_depth,
+        auto_ch,
+        attachments,
+        run_gen,
+        0,
+        cancel,
+        cancel_notify,
+      )
+      .await
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  async fn run_member_turn_with_failover_gen(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    group_id: &str,
+    member: EligibleMember,
+    msg_id: &str,
+    raw_content: &str,
+    stage_instr: Option<&str>,
+    hop_depth: i32,
+    auto_ch: Option<String>,
+    attachments: &[GroupChatAttachment],
+    run_gen: u64,
+    expected_msg_gen: u64,
+    cancel: &Arc<AtomicBool>,
+    cancel_notify: &Arc<Notify>,
+  ) -> Option<(EligibleMember, String)> {
+    if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
       return None;
     }
     if let Some(reply) = self
-      .run_single_member_turn(app, group_id, &member, msg_id, raw_content, stage_instr, hop_depth, attachments, run_gen, cancel, cancel_notify)
+      .run_single_member_turn(app, group_id, &member, msg_id, raw_content, stage_instr, hop_depth, attachments, run_gen, expected_msg_gen, cancel, cancel_notify)
       .await
     {
+      if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
+        return None;
+      }
       let mut st = self.inner.lock().await;
       st.sticky_channel_account.insert(format!("{group_id}:{}", member.key.kind), member.key.clone());
       st.cooldown_until_ms.remove(&member.key.key_id());
       return Some((member, reply));
     }
-    if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+    if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
       return None;
     }
     {
@@ -5245,6 +5585,12 @@ impl AppManager {
     let ch = auto_ch?;
     let next_m = {
       let mut st = self.inner.lock().await;
+      if cancel.load(Ordering::SeqCst)
+        || st.group_run_gen.get(group_id).copied().unwrap_or(0) != run_gen
+        || st.message_turn_gen.get(msg_id).copied().unwrap_or(0) != expected_msg_gen
+      {
+        return None;
+      }
       let g = st.store.group_chats.iter().find(|g| g.id == group_id)?.clone();
       let eligible = Self::eligible_members_locked(&st, &g);
       let picked = Self::pick_auto_channel_locked(&st, &g, &ch, &eligible, &[member.key.clone()]).ok()?;
@@ -5262,9 +5608,12 @@ impl AppManager {
     };
     self.persist_and_emit(app).await;
     if let Some(reply2) = self
-      .run_single_member_turn(app, group_id, &next_m, msg_id, raw_content, stage_instr, hop_depth, attachments, run_gen, cancel, cancel_notify)
+      .run_single_member_turn(app, group_id, &next_m, msg_id, raw_content, stage_instr, hop_depth, attachments, run_gen, expected_msg_gen, cancel, cancel_notify)
       .await
     {
+      if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
+        return None;
+      }
       return Some((next_m, reply2));
     }
     None
@@ -5282,10 +5631,11 @@ impl AppManager {
     hop_depth: i32,
     attachments: &[GroupChatAttachment],
     run_gen: u64,
+    expected_msg_gen: u64,
     cancel: &Arc<AtomicBool>,
     cancel_notify: &Arc<Notify>,
   ) -> Option<String> {
-    if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+    if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
       return None;
     }
     let busy_key = member.key.key_id();
@@ -5296,7 +5646,7 @@ impl AppManager {
     }
     let mut acquired_active = false;
     loop {
-      if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+      if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
         break;
       }
       let acquired = {
@@ -5318,9 +5668,9 @@ impl AppManager {
       }
     }
 
-    let result = if acquired_active && !self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+    let result = if acquired_active && !self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
       self
-        .execute_member_turn_inner(app, group_id, member, msg_id, raw_content, stage_instr, hop_depth, attachments, run_gen, cancel, cancel_notify)
+        .execute_member_turn_inner(app, group_id, member, msg_id, raw_content, stage_instr, hop_depth, attachments, run_gen, expected_msg_gen, cancel, cancel_notify)
         .await
     } else {
       None
@@ -5355,10 +5705,11 @@ impl AppManager {
     hop_depth: i32,
     attachments: &[GroupChatAttachment],
     run_gen: u64,
+    expected_msg_gen: u64,
     cancel: &Arc<AtomicBool>,
     cancel_notify: &Arc<Notify>,
   ) -> Option<String> {
-    if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+    if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
       return None;
     }
     let (prompts, fp, sync_key, ext_agent, adapter_overrides) = {
@@ -5375,11 +5726,11 @@ impl AppManager {
       (prompts, fp, sync_key, ext, st.store.site_adapter_overrides.clone())
     };
 
-    self.update_msg(app, group_id, msg_id, Some("sending"), None, Some(None), false).await;
+    self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some("sending"), None, Some(None), false).await;
 
     if member.key.kind == "api" || member.key.kind == "cli" {
       let Some(ext) = ext_agent else {
-        self.update_msg(app, group_id, msg_id, Some("error"), None, Some(Some("外部成员已被删除".into())), true).await;
+        self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some("error"), None, Some(Some("外部成员已被删除".into())), true).await;
         return None;
       };
       let (tx_partial, mut rx_partial) = tokio::sync::mpsc::unbounded_channel::<String>();
@@ -5400,7 +5751,7 @@ impl AppManager {
           if last_sent.elapsed() >= Duration::from_millis(160) {
             last_sent = std::time::Instant::now();
             mgr_stream
-              .update_msg(&app_stream, &gid_stream, &mid_stream, Some("streaming"), Some(latest), None, false)
+              .update_msg_checked(&app_stream, &gid_stream, &mid_stream, expected_msg_gen, Some("streaming"), Some(latest), None, false)
               .await;
           }
         }
@@ -5434,25 +5785,25 @@ impl AppManager {
       drop(tx_partial);
       let _ = stream_emitter.await;
 
-      if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+      if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
         if !last_partial.trim().is_empty() {
-          self.update_msg(app, group_id, msg_id, Some("stopped"), Some(last_partial), Some(None), true).await;
+          self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some("stopped"), Some(last_partial), Some(None), true).await;
         }
         return None;
       }
       match res {
         Ok(reply) => {
-          self.update_msg(app, group_id, msg_id, Some("done"), Some(reply.clone()), Some(None), true).await;
+          self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some("done"), Some(reply.clone()), Some(None), true).await;
           return Some(reply);
         }
         Err(e) if e == "__CANCELLED__" => {
           if !last_partial.trim().is_empty() {
-            self.update_msg(app, group_id, msg_id, Some("stopped"), Some(last_partial), Some(None), true).await;
+            self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some("stopped"), Some(last_partial), Some(None), true).await;
           }
           return None;
         }
         Err(e) => {
-          self.update_msg(app, group_id, msg_id, Some("error"), None, Some(Some(e)), true).await;
+          self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some("error"), None, Some(Some(e)), true).await;
           return None;
         }
       }
@@ -5461,8 +5812,8 @@ impl AppManager {
     let label = match self.ensure_account_view(app, &member.key.id, false).await {
       Ok(l) => l,
       Err(e) => {
-        if !self.is_group_run_cancelled(group_id, run_gen, cancel).await {
-          self.update_msg(app, group_id, msg_id, Some("error"), None, Some(Some(e)), true).await;
+        if !self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
+          self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some("error"), None, Some(Some(e)), true).await;
         }
         return None;
       }
@@ -5470,7 +5821,7 @@ impl AppManager {
     let Some(wv) = app.get_webview(&label) else { return None };
     let _ = wv.eval("window.__museSetBgSuspended && window.__museSetBgSuspended(false);");
     for _ in 0..40 {
-      if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+      if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
         return None;
       }
       if self.inner.lock().await.warm_pool.get(&member.key.id).map(|e| e.ready).unwrap_or(false) {
@@ -5478,13 +5829,13 @@ impl AppManager {
       }
       tokio::time::sleep(Duration::from_millis(350)).await;
     }
-    if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+    if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
       return None;
     }
 
     let _ = Self::eval_json(&wv, muse_scripts::WAKE_GROUP_WEBVIEW_JS).await;
     tokio::time::sleep(Duration::from_millis(380)).await;
-    if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+    if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
       return None;
     }
     let host = wv.url().ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_else(|| "muse.ai".into());
@@ -5494,7 +5845,7 @@ impl AppManager {
 
     let mut send_obj = Value::Null;
     for attempt in 0..20 {
-      if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+      if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
         return None;
       }
       if let Some(v) = Self::eval_json(&wv, &send_js).await {
@@ -5508,35 +5859,35 @@ impl AppManager {
       tokio::time::sleep(Duration::from_millis(500)).await;
     }
 
-    if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+    if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
       return None;
     }
     if send_obj.get("ok").and_then(|b| b.as_bool()) != Some(true) {
       let st = send_obj.get("status").and_then(|s| s.as_str()).unwrap_or("error");
       let final_st = if st == "needs_auth" || st == "logged_out" { "needs_auth" } else { "error" };
       let err = send_obj.get("error").and_then(|s| s.as_str()).unwrap_or("发送失败").to_string();
-      self.update_msg(app, group_id, msg_id, Some(final_st), None, Some(Some(err)), true).await;
+      self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some(final_st), None, Some(Some(err)), true).await;
       return None;
     }
 
     {
       self.inner.lock().await.group_context_synced.insert(sync_key, fp);
     }
-    self.update_msg(app, group_id, msg_id, Some("streaming"), Some(String::new()), Some(None), false).await;
+    self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some("streaming"), Some(String::new()), Some(None), false).await;
 
     let poll_js = muse_scripts::build_group_poll_js(&adapter, &job_id, &member.alias);
     let mut last_real = String::new();
     let mut last_disp = String::new();
     for _ in 0..400 {
       tokio::time::sleep(Duration::from_millis(450)).await;
-      if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+      if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
         if !last_real.is_empty() {
-          self.update_msg(app, group_id, msg_id, Some("stopped"), Some(last_real), Some(None), true).await;
+          self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some("stopped"), Some(last_real), Some(None), true).await;
         }
         return None;
       }
       let Some(p) = Self::eval_json(&wv, &poll_js).await else { continue };
-      if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+      if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
         return None;
       }
       let state = p.get("state").and_then(|s| s.as_str()).unwrap_or("streaming");
@@ -5547,11 +5898,11 @@ impl AppManager {
           last_real = txt.clone();
           if txt != last_disp {
             last_disp = txt.clone();
-            self.update_msg(app, group_id, msg_id, Some("streaming"), Some(txt), None, false).await;
+            self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some("streaming"), Some(txt), None, false).await;
           }
         } else if transient && last_real.is_empty() && !txt.is_empty() && txt != last_disp {
           last_disp = txt.clone();
-          self.update_msg(app, group_id, msg_id, Some("streaming"), Some(txt), None, false).await;
+          self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some("streaming"), Some(txt), None, false).await;
         }
       } else if state == "done" {
         let final_txt = if !txt.is_empty() { txt } else { last_real };
@@ -5561,23 +5912,23 @@ impl AppManager {
           &prompts.combined_web_prompt,
           &final_txt,
         );
-        self.update_msg(app, group_id, msg_id, Some("done"), Some(final_txt.clone()), Some(None), true).await;
+        self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some("done"), Some(final_txt.clone()), Some(None), true).await;
         return Some(final_txt);
       } else {
         let final_st = if state == "needs_auth" { "needs_auth" } else { "error" };
         let err = p.get("error").and_then(|s| s.as_str()).unwrap_or("回复异常").to_string();
-        self.update_msg(app, group_id, msg_id, Some(final_st), Some(last_real), Some(Some(err)), true).await;
+        self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some(final_st), Some(last_real), Some(Some(err)), true).await;
         return None;
       }
     }
-    if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
+    if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
       return None;
     }
     if !last_real.is_empty() {
-      self.update_msg(app, group_id, msg_id, Some("done"), Some(last_real.clone()), Some(None), true).await;
+      self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some("done"), Some(last_real.clone()), Some(None), true).await;
       return Some(last_real);
     }
-    self.update_msg(app, group_id, msg_id, Some("error"), Some(String::new()), Some(Some("等待回复超时".into())), true).await;
+    self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some("error"), Some(String::new()), Some(Some("等待回复超时".into())), true).await;
     None
   }
 

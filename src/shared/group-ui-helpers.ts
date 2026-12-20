@@ -1,4 +1,12 @@
-import type { GroupChatAttachment, MemberKey } from "./types";
+import type {
+  GroupChatAttachment,
+  GroupChatMessage,
+  GroupChatRecord,
+  MemberKey,
+  MuseAccountRecord,
+} from "./types";
+import { evaluateAccountQuota } from "./quota";
+import { redactSensitiveText } from "./group-templates";
 
 function keyOf(m: MemberKey): string {
   return `${m.kind}:${m.id}`;
@@ -156,4 +164,272 @@ export function computeShareCardFit(
     totalHeight,
     hasBottomNotice: omittedOverflowCount > 0,
   };
+}
+
+export interface GroupTurn {
+  userMessage: GroupChatMessage | null;
+  replies: GroupChatMessage[];
+}
+
+/**
+ * Groups flat chat messages into logical turns (each user prompt + its assistant replies)
+ * so side-by-side Compare View can align parallel replies cleanly.
+ */
+export function groupMessagesIntoTurns(messages: readonly GroupChatMessage[]): GroupTurn[] {
+  const turns: GroupTurn[] = [];
+  let current: GroupTurn | null = null;
+  for (const msg of messages) {
+    if (msg.role === "user") {
+      current = { userMessage: msg, replies: [] };
+      turns.push(current);
+    } else {
+      if (!current) {
+        current = { userMessage: null, replies: [] };
+        turns.push(current);
+      }
+      current.replies.push(msg);
+    }
+  }
+  return turns;
+}
+
+/**
+ * Picks the healthiest alternative Muse account for one-click single-message rerouting,
+ * skipping logged-out, depleted, current sender, and (when possible) video-cooled or busy accounts.
+ */
+export function pickRerouteMuseAccount(params: {
+  accounts: readonly MuseAccountRecord[];
+  currentAccountId: string | null;
+  videoCooldownUntilMs?: Readonly<Record<string, number>>;
+  busyAccountIds?: ReadonlySet<string>;
+  preferredMemberIds?: ReadonlySet<string>;
+  nowMs?: number;
+}): MuseAccountRecord | null {
+  const {
+    accounts,
+    currentAccountId,
+    videoCooldownUntilMs = {},
+    busyAccountIds = new Set<string>(),
+    preferredMemberIds,
+    nowMs = Date.now(),
+  } = params;
+
+  const candidates = accounts
+    .filter((a) => a.id !== currentAccountId && a.authState !== "logged_out")
+    .map((a) => {
+      const q = evaluateAccountQuota(a);
+      const cdUntil = Number(videoCooldownUntilMs[a.id] ?? 0);
+      const inVideoCooldown = Number.isFinite(cdUntil) && cdUntil > nowMs;
+      const isBusy = busyAccountIds.has(a.id);
+      const inGroup = preferredMemberIds ? preferredMemberIds.has(a.id) : false;
+      return { account: a, q, inVideoCooldown, isBusy, inGroup };
+    })
+    .filter((c) => !c.q.depleted);
+
+  if (candidates.length === 0) return null;
+
+  candidates.sort((a, b) => {
+    if (a.inVideoCooldown !== b.inVideoCooldown) return a.inVideoCooldown ? 1 : -1;
+    if (a.isBusy !== b.isBusy) return a.isBusy ? 1 : -1;
+    if (a.q.tier !== b.q.tier) return a.q.tier - b.q.tier;
+    if (a.q.effectiveUsedPercent !== b.q.effectiveUsedPercent) {
+      return a.q.effectiveUsedPercent - b.q.effectiveUsedPercent;
+    }
+    if (a.inGroup !== b.inGroup) return a.inGroup ? -1 : 1;
+    return a.account.createdAtMs - b.account.createdAtMs;
+  });
+
+  return candidates[0].account;
+}
+
+/**
+ * Extracts clean prompt items from a group assistant reply so users can send
+ * brainstormed storyboard prompts / script variants directly into the Batch Production Pipeline.
+ */
+export function extractPromptsFromGroupReply(content: string, maxItems = 200): string[] {
+  const raw = String(content || "").replace(/\r\n/g, "\n").trim();
+  if (!raw) return [];
+  const cap = Math.max(1, Math.min(200, Math.floor(maxItems)));
+
+  // 1. Check fenced code blocks labeled prompt/text (if >= 2 blocks)
+  const fenceRe = /```(?:prompt|text|txt)?\s*\n([\s\S]*?)```/gi;
+  const fenced: string[] = [];
+  let fm: RegExpExecArray | null;
+  while ((fm = fenceRe.exec(raw)) !== null) {
+    const body = fm[1].trim();
+    if (body.length >= 6) fenced.push(body);
+  }
+  if (fenced.length >= 2) {
+    return fenced.slice(0, cap);
+  }
+
+  // 2. Parse numbered or bulleted list items (ignoring code fences; stopping at headings/HRs)
+  const lines = raw.split("\n");
+  const listMarkerRe = /^\s*(?:(?:\d{1,3}|[一二三四五六七八九十]+)[.)、:：]|[-*•])\s+(.*)$/;
+  const headingOrHrRe = /^\s*(?:#{1,6}\s+\S|[-*_]{3,}\s*$)/;
+  const items: string[] = [];
+  let currentItem: string[] | null = null;
+  let listCount = 0;
+  let inFence = false;
+
+  const flushCurrent = () => {
+    if (!currentItem) return;
+    const joined = currentItem.join("\n").trim();
+    if (joined) items.push(joined);
+    currentItem = null;
+  };
+
+  for (const line of lines) {
+    if (/^\s*```/.test(line)) {
+      inFence = !inFence;
+      if (inFence) flushCurrent();
+      continue;
+    }
+    if (inFence) continue;
+    if (headingOrHrRe.test(line)) {
+      flushCurrent();
+      continue;
+    }
+    const m = line.match(listMarkerRe);
+    if (m) {
+      flushCurrent();
+      listCount += 1;
+      const body = m[1].trim();
+      const boldMatch = body.match(/^\*\*(.+?)\*\*\s*[:：]?\s*(.*)$/);
+      let cleaned = body;
+      if (boldMatch) {
+        const title = boldMatch[1].replace(/[:：]\s*$/, "").trim();
+        const rest = boldMatch[2].trim();
+        cleaned = rest ? (title ? `${title}: ${rest}` : rest) : title;
+      }
+      currentItem = cleaned ? [cleaned] : [];
+    } else if (currentItem) {
+      if (!line.trim()) {
+        flushCurrent();
+      } else {
+        currentItem.push(line.trim());
+      }
+    }
+  }
+  flushCurrent();
+
+  if (listCount >= 2 && items.length >= 2) {
+    return items.slice(0, cap);
+  }
+
+  // 3. Fallback: single prompt from the full reply
+  return [raw];
+}
+
+/**
+ * Case-insensitive filter over group messages matching content, senderName, or stageLabel.
+ */
+export function filterGroupMessagesByQuery(
+  messages: readonly GroupChatMessage[],
+  query: string
+): GroupChatMessage[] {
+  const q = String(query || "").trim().toLowerCase();
+  if (!q) return [...messages];
+  return messages.filter((m) => {
+    const hay = `${m.senderName || ""}\n${m.stageLabel || ""}\n${m.content || ""}\n${m.error || ""}`.toLowerCase();
+    return hay.includes(q);
+  });
+}
+
+/**
+ * Exports a group chat conversation to clean, portable Markdown.
+ */
+export function exportGroupChatToMarkdown(
+  group: GroupChatRecord,
+  opts?: { redact?: boolean }
+): string {
+  const redact = opts?.redact === true;
+  const clean = (s: string) => (redact ? redactSensitiveText(s) : s);
+  const lines: string[] = [];
+  lines.push(`# ${clean(group.name)}`);
+  lines.push("");
+  lines.push(`- **Workflow Mode**: \`${group.workflowMode}\``);
+  lines.push(`- **Members**: ${group.members.length}`);
+  lines.push(`- **Messages**: ${group.messages.length}`);
+  lines.push("");
+
+  if (group.sharedContext && group.sharedContext.trim()) {
+    lines.push("## Shared Context");
+    lines.push("");
+    lines.push(clean(group.sharedContext.trim()));
+    lines.push("");
+  }
+
+  lines.push("## Conversation");
+  lines.push("");
+  for (const m of group.messages) {
+    const ts =
+      typeof m.createdAtMs === "number" && Number.isFinite(m.createdAtMs)
+        ? new Date(m.createdAtMs).toISOString().replace("T", " ").slice(0, 19)
+        : "unknown time";
+    const roleTag = m.role === "user" ? "User" : clean(m.senderName || "Assistant");
+    const stage = m.stageLabel ? ` · ${m.stageLabel}` : "";
+    const status = m.status && m.status !== "done" ? ` [${m.status}]` : "";
+    lines.push(`### ${roleTag}${stage}${status} (${ts})`);
+    lines.push("");
+    if (m.quote?.snippet) {
+      const qLines = clean(m.quote.snippet).replace(/\r\n/g, "\n").split("\n");
+      lines.push(`> Replying to ${clean(m.quote.senderName)}: ${qLines[0]}`);
+      for (let qi = 1; qi < qLines.length; qi++) {
+        lines.push(`> ${qLines[qi]}`);
+      }
+      lines.push("");
+    }
+    if (m.content && m.content.trim()) {
+      lines.push(clean(m.content.trim()));
+      lines.push("");
+    }
+    if (m.error) {
+      lines.push(`> Error: ${clean(m.error)}`);
+      lines.push("");
+    }
+  }
+  return lines.join("\n").trim() + "\n";
+}
+
+/**
+ * Compacts prior group messages into a bounded summary block suitable for appending
+ * to sharedContext before clearing the message feed (preventing context bloat).
+ */
+export function buildCompactHistorySummary(
+  messages: readonly GroupChatMessage[],
+  maxChars = 2400
+): string {
+  const turns = groupMessagesIntoTurns(messages);
+  if (turns.length === 0) return "";
+
+  const header = `【历史轮次压缩摘要 · 共 ${turns.length} 轮】`;
+  const parts: string[] = [header];
+  let budget = Math.max(400, maxChars) - header.length - 2;
+
+  for (let i = 0; i < turns.length; i++) {
+    const turn = turns[i];
+    const turnLines: string[] = [];
+    if (turn.userMessage?.content?.trim()) {
+      const q = turn.userMessage.content.replace(/\s+/g, " ").trim().slice(0, 160);
+      turnLines.push(`Q${i + 1}: ${q}`);
+    }
+    for (const r of turn.replies) {
+      if (!r.content || !r.content.trim()) continue;
+      const snippet = r.content.replace(/\s+/g, " ").trim().slice(0, 220);
+      turnLines.push(`- ${r.senderName}: ${snippet}`);
+    }
+    if (turnLines.length === 0) continue;
+    const block = turnLines.join("\n");
+    if (block.length + 2 > budget) {
+      if (budget > 80) {
+        parts.push(block.slice(0, budget - 3) + "...");
+      }
+      break;
+    }
+    parts.push(block);
+    budget -= block.length + 2;
+  }
+
+  return parts.length > 1 ? parts.join("\n\n") : "";
 }
