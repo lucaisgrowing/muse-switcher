@@ -497,10 +497,24 @@ impl AppManager {
         }
       } else {
         entry.is_foreground = false;
-        let _ = wv.hide();
         let is_group_working = st.busy_members.contains(&format!("muse:{acc_id}"));
-        if !is_group_working && st.store.settings.pause_background_connections {
-          let _ = wv.eval("window.__museSetBgSuspended && window.__museSetBgSuspended(true);");
+        if is_group_working {
+          // Keep WebView2 visible offscreen at full stage dimensions so Chromium
+          // does not throttle React rendering, timers, or DOM events for background
+          // group-chat workers (including Commander sub-tasks).
+          let offscreen_w = stage_w.max(800.0);
+          let offscreen_h = pane_h.max(600.0);
+          let _ = wv.set_bounds(tauri::Rect {
+            position: LogicalPosition::new(-(offscreen_w + 100.0), pane_top).into(),
+            size: LogicalSize::new(offscreen_w, offscreen_h).into(),
+          });
+          let _ = wv.show();
+          let _ = wv.eval("window.__museSetBgSuspended && window.__museSetBgSuspended(false);");
+        } else {
+          let _ = wv.hide();
+          if st.store.settings.pause_background_connections {
+            let _ = wv.eval("window.__museSetBgSuspended && window.__museSetBgSuspended(true);");
+          }
         }
       }
     }
@@ -4377,11 +4391,15 @@ impl AppManager {
     (gen, flag, notify)
   }
 
-  fn retain_group_members_locked(st: &mut InnerState, keys: &[String]) {
+  fn retain_group_members_locked(app: &AppHandle, st: &mut InnerState, keys: &[String]) {
+    if keys.is_empty() {
+      return;
+    }
     for k in keys {
       *st.in_flight_group_counts.entry(k.clone()).or_insert(0) += 1;
       st.busy_members.insert(k.clone());
     }
+    Self::apply_layout_locked(app, st);
   }
 
   fn release_group_members_locked(app: &AppHandle, st: &mut InnerState, keys: &[String]) {
@@ -4789,7 +4807,7 @@ impl AppManager {
           .filter(|(m, _, _)| m.key.kind == "muse")
           .map(|(m, _, _)| m.key.key_id())
           .collect();
-        Self::retain_group_members_locked(&mut st, &ks);
+        Self::retain_group_members_locked(app, &mut st, &ks);
         ks
       } else {
         Vec::new()
@@ -5147,7 +5165,7 @@ impl AppManager {
       .collect();
     if !worker_muse_keys.is_empty() {
       let mut st = self.inner.lock().await;
-      Self::retain_group_members_locked(&mut st, &worker_muse_keys);
+      Self::retain_group_members_locked(app, &mut st, &worker_muse_keys);
     }
 
     let mut handles = Vec::new();
@@ -5302,7 +5320,7 @@ impl AppManager {
           .filter(|(m, _, _)| m.key.kind == "muse")
           .map(|(m, _, _)| m.key.key_id())
           .collect();
-        Self::retain_group_members_locked(&mut st, &mkeys);
+        Self::retain_group_members_locked(app, &mut st, &mkeys);
         (rj, mkeys)
       };
       self.persist_and_emit(app).await;
@@ -5643,6 +5661,7 @@ impl AppManager {
       let mut st = self.inner.lock().await;
       *st.in_flight_group_counts.entry(busy_key.clone()).or_insert(0) += 1;
       st.busy_members.insert(busy_key.clone());
+      Self::apply_layout_locked(app, &mut st);
     }
     let mut acquired_active = false;
     loop {
@@ -5818,6 +5837,7 @@ impl AppManager {
         return None;
       }
     };
+    self.recompute_bounds(app).await;
     let Some(wv) = app.get_webview(&label) else { return None };
     let _ = wv.eval("window.__museSetBgSuspended && window.__museSetBgSuspended(false);");
     for _ in 0..40 {
