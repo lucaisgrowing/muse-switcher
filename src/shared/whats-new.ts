@@ -1,0 +1,95 @@
+export type WhatsNewActionKind = "open_pipeline" | "open_groups" | "open_settings";
+
+export interface WhatsNewItem {
+  id: string;
+  badgeZh: string;
+  badgeEn: string;
+  titleZh: string;
+  titleEn: string;
+  descZh: string;
+  descEn: string;
+  action?: WhatsNewActionKind;
+  actionLabelZh?: string;
+  actionLabelEn?: string;
+}
+
+export interface WhatsNewRelease {
+  version: string;
+  headlineZh: string;
+  headlineEn: string;
+  items: WhatsNewItem[];
+}
+
+/**
+ * Append new release entries at the top whenever shipping notable user-facing features.
+ * Users upgrading to a matching version see this lightweight spotlight modal once.
+ */
+export const WHATS_NEW_RELEASES: readonly WhatsNewRelease[] = [
+  {
+    version: "1.9.3",
+    headlineZh: "v1.9.3 新功能速览",
+    headlineEn: "What's New in v1.9.3",
+    items: [
+      {
+        id: "batch-pipeline",
+        badgeZh: "新功能",
+        badgeEn: "NEW",
+        titleZh: "多号生产线（批量队列 + 7 天视频冷却）",
+        titleEn: "Batch Production Pipeline & 7-Day Video Cooldown",
+        descZh: "支持批量导入 Prompt 错峰并发派发，撞视频/周限额自动标记冷却并换号接力。入口就在顶部子栏「生产线」按钮。",
+        descEn: "Queue prompts with staggered multi-account dispatch, automatic cooldown & requeue on limits. Open it anytime from the topbar Pipeline button.",
+        action: "open_pipeline",
+        actionLabelZh: "打开生产线 →",
+        actionLabelEn: "Open Pipeline →",
+      },
+      {
+        id: "group-chat-upgrades",
+        badgeZh: "群聊升级",
+        badgeEn: "GROUPS",
+        titleZh: "并排对比、跳过/换号补发 & 联动生产线",
+        titleEn: "Compare View, Skip/Reroute & Send to Pipeline",
+        descZh: "同轮多号回复可切换并排对比与一键采纳，支持单成员跳过/换号、一键提取 Prompt 送入生产线、群内搜索与脱敏导出 .md。",
+        descEn: "Compare parallel replies side by side, adopt the best answer, skip/reroute stuck accounts, send prompts to Pipeline, search, and export redacted .md.",
+        action: "open_groups",
+        actionLabelZh: "去群聊室 →",
+        actionLabelEn: "Open Groups →",
+      },
+      {
+        id: "auto-approve-qol",
+        badgeZh: "体验优化",
+        badgeEn: "POLISH",
+        titleZh: "自动审批 v2.1 重构 & 自定义下载目录",
+        titleEn: "Auto-Approve v2.1 & Custom Download Folder",
+        descZh: "自动审批改用即时 DOM 监听与完整点击链，减少漏点与误杀；设置页新增自定义下载目录与一键脱敏诊断导出。",
+        descEn: "Rebuilt auto-approve with instant observer & full click dispatch, plus custom download folder and redacted diagnostics in Settings.",
+        action: "open_settings",
+        actionLabelZh: "查看设置 →",
+        actionLabelEn: "Open Settings →",
+      },
+    ],
+  },
+];
+
+export function normalizeVersionTag(raw: string | null | undefined): string {
+  return String(raw || "").trim().replace(/^v/i, "");
+}
+
+export function getWhatsNewForVersion(version: string | null | undefined): WhatsNewRelease | null {
+  const norm = normalizeVersionTag(version);
+  if (!norm) return null;
+  return WHATS_NEW_RELEASES.find((r) => normalizeVersionTag(r.version) === norm) ?? null;
+}
+
+export function getLatestWhatsNew(): WhatsNewRelease {
+  return WHATS_NEW_RELEASES[0];
+}
+
+export function shouldAutoShowWhatsNew(
+  currentVersion: string | null | undefined,
+  lastSeenVersion: string | null | undefined
+): boolean {
+  const cur = normalizeVersionTag(currentVersion);
+  if (!cur) return false;
+  if (!getWhatsNewForVersion(cur)) return false;
+  return normalizeVersionTag(lastSeenVersion) !== cur;
+}

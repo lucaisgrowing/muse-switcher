@@ -52,6 +52,13 @@ import {
 } from "../shared/relay-vault";
 import { BUILTIN_SKILL_PRESETS, SAMPLE_CUSTOM_PLUGIN_MANIFEST } from "../shared/skills-plugins";
 import {
+  getLatestWhatsNew,
+  getWhatsNewForVersion,
+  normalizeVersionTag,
+  shouldAutoShowWhatsNew,
+  type WhatsNewActionKind,
+} from "../shared/whats-new";
+import {
   aggregateUsageLedger,
   formatCompactTokens,
   usageSummaryToCsv,
@@ -559,6 +566,10 @@ type ModalState =
       content: string;
     }
   | {
+      kind: "whats_new";
+      version: string;
+    }
+  | {
       kind: "pipeline";
     }
   | {
@@ -1005,7 +1016,7 @@ function ensurePipelineTimer(): void {
 function renderPipelineTaskListHtml(): string {
   const totalTasks = pipelineState.tasks.length;
   if (totalTasks === 0) {
-    return `<div class="hint-text" style="padding:18px;text-align:center">${bi("暂无任务。在上方输入视频脚本或 Prompt 列表后点击「开始生产」。", "No tasks yet. Paste prompts above and click Start Pipeline.")}</div>`;
+    return `<div class="hint-text" style="padding:18px;text-align:center">${bi("暂无任务。在上方输入视频脚本或 Prompt 列表后点击「加入队列并生产」。", "No tasks yet. Paste prompts above and click Enqueue & Start.")}</div>`;
   }
   const taskStatusBadge = (t: PipelineTask) => {
     if (t.status === "done") return `<span class="badge ok">${bi("已完成", "Done")}</span>`;
@@ -1072,7 +1083,7 @@ function refreshPipelineUi(): void {
         const totalTasks = pipelineState.tasks.length;
         const doneTasks = pipelineState.tasks.filter((t) => t.status === "done").length;
         const runningTasks = pipelineState.tasks.filter((t) => t.status === "running" || t.status === "dispatching").length;
-        sumEl.textContent = bi(`完成 ${doneTasks}/${totalTasks} · 跑中 ${runningTasks}`, `${doneTasks}/${totalTasks} done · ${runningTasks} active`);
+        sumEl.textContent = bi(`完成 ${doneTasks}/${totalTasks} · 进行中 ${runningTasks}`, `${doneTasks}/${totalTasks} done · ${runningTasks} active`);
       }
       return;
     }
@@ -1333,7 +1344,7 @@ function renderSidebarPipelinePill(): string {
   if (isActive && pipelineState.paused) {
     label = bi(`生产线已暂停 · ${doneCount}/${total} 完成`, `Pipeline paused · ${doneCount}/${total} done`);
   } else if (isActive) {
-    label = bi(`生产线运行中 · ${doneCount}/${total} 完成（${runningCount} 跑中）`, `Pipeline running · ${doneCount}/${total} done (${runningCount} active)`);
+    label = bi(`生产线运行中 · ${doneCount}/${total} 完成（${runningCount} 进行中）`, `Pipeline running · ${doneCount}/${total} done (${runningCount} active)`);
   } else if (canceledCount > 0 && doneCount === 0) {
     label = bi(`生产线已停止 · ${canceledCount} 条已取消`, `Pipeline stopped · ${canceledCount} canceled`);
   } else if (failedCount > 0) {
@@ -2191,6 +2202,14 @@ function renderAccountsStage(): string {
         <span class="subbar-title">${esc(acc.alias)}</span>
         ${acc.proxyUrl ? `<span class="badge muted">${esc(maskProxyUrl(acc.proxyUrl))}</span>` : ""}
         <div class="spacer"></div>
+        <button class="btn sm ${pipelineState.running ? "primary" : ""}" id="btn-open-pipeline-subbar" title="${bi("打开多号生产线（批量视频/内容队列派发）", "Open Batch Production Pipeline")}">${ICO.layers} ${
+          pipelineState.tasks.length > 0
+            ? bi(
+                `生产线 ${pipelineState.tasks.filter((t) => t.status === "done").length}/${pipelineState.tasks.length}`,
+                `Pipeline ${pipelineState.tasks.filter((t) => t.status === "done").length}/${pipelineState.tasks.length}`
+              )
+            : bi("生产线", "Pipeline")
+        }</button>
         ${
           hasMultipleAccounts
             ? `<button class="btn sm ${isQuotaTight ? "warn-soft" : ""}" id="btn-switch-best-quota" title="自动切换到剩余额度最充裕的账号">${ICO.zap} ${isQuotaTight ? "额度将满 · 切充裕号" : "最充裕号"}</button>
@@ -4367,6 +4386,7 @@ function renderSettingsStage(): string {
               </div>
               <div class="field-row">
                 <button class="btn sm" id="btn-check-updates" ${isChecking || isUpdating ? "disabled" : ""}>${ICO.refresh} ${isChecking ? "检查中…" : "检查更新"}</button>
+                <button class="btn sm ghost" id="btn-open-whats-new">${ICO.sparkles} ${bi("查看本版新功能", "What's New")}</button>
                 ${
                   upd?.hasUpdate
                     ? `<button class="btn sm primary" id="btn-open-update-modal-settings" ${isUpdating ? "disabled" : ""}>${ICO.download} ${isUpdating ? `更新中 ${pct}%` : "立即自动更新"}</button>`
@@ -5842,32 +5862,32 @@ function renderModal(): string {
             </div>
 
             <div class="field-row" style="gap:10px;flex-wrap:wrap;align-items:center">
-              <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin:0">
-                <span>${bi("派发策略", "Strategy")}</span>
+              <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin:0;white-space:nowrap">
+                <span style="white-space:nowrap">${bi("派发策略", "Strategy")}</span>
                 <select id="pipe-strategy" class="select" style="height:28px;font-size:12px">
                   <option value="best_quota" ${pipelineState.strategy === "best_quota" ? "selected" : ""}>${bi("最优额度优先", "Best Quota First")}</option>
                   <option value="round_robin" ${pipelineState.strategy === "round_robin" ? "selected" : ""}>${bi("轮询均摊", "Round Robin")}</option>
                 </select>
               </label>
-              <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin:0">
-                <span>${bi("最大并发", "Concurrency")}</span>
+              <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin:0;white-space:nowrap">
+                <span style="white-space:nowrap">${bi("最大并发", "Concurrency")}</span>
                 <select id="pipe-concurrency" class="select" style="height:28px;font-size:12px">
                   ${[1, 2, 3, 4].map((n) => `<option value="${n}" ${pipelineState.maxConcurrency === n ? "selected" : ""}>${n} ${bi("个号同时跑", "parallel")}</option>`).join("")}
                 </select>
               </label>
-              <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin:0">
-                <span>${bi("错峰间隔", "Stagger")}</span>
+              <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin:0;white-space:nowrap">
+                <span style="white-space:nowrap">${bi("错峰间隔", "Stagger")}</span>
                 <select id="pipe-stagger" class="select" style="height:28px;font-size:12px">
                   <option value="balanced" ${pipelineState.staggerPreset === "balanced" ? "selected" : ""}>${bi("3-8s 均衡（推荐）", "3-8s Balanced")}</option>
                   <option value="safe" ${pipelineState.staggerPreset === "safe" ? "selected" : ""}>${bi("6-15s 稳妥防风控", "6-15s Safe")}</option>
                   <option value="fast" ${pipelineState.staggerPreset === "fast" ? "selected" : ""}>${bi("1-3s 快速", "1-3s Fast")}</option>
                 </select>
               </label>
-              <label style="display:flex;align-items:center;gap:5px;font-size:12px;margin:0;cursor:pointer">
+              <label style="display:flex;align-items:center;gap:5px;font-size:12px;margin:0;cursor:pointer;white-space:nowrap">
                 <input type="checkbox" id="pipe-skip-cd" ${pipelineState.skipVideoCooldown ? "checked" : ""} />
                 <span>${bi("跳过视频冷却号", "Skip video-CD")}</span>
               </label>
-              <label style="display:flex;align-items:center;gap:5px;font-size:12px;margin:0;cursor:pointer">
+              <label style="display:flex;align-items:center;gap:5px;font-size:12px;margin:0;cursor:pointer;white-space:nowrap">
                 <input type="checkbox" id="pipe-auto-requeue" ${pipelineState.autoRequeueOnLimit ? "checked" : ""} />
                 <span>${bi("撞限额自动换号", "Auto-requeue on limit")}</span>
               </label>
@@ -5884,10 +5904,51 @@ function renderModal(): string {
               ${retryableTasks > 0 ? `<button class="btn sm" id="btn-pipe-retry-failed">${bi(`重试失败/取消 (${retryableTasks})`, `Retry (${retryableTasks})`)}</button>` : ""}
               ${clearableTasks > 0 ? `<button class="btn sm ghost" id="btn-pipe-clear-done">${bi("清空已结束", "Clear Finished")}</button>` : ""}
               <span class="spacer"></span>
-              <span class="hint-text mono" id="pipe-summary-text">${bi(`完成 ${doneTasks}/${totalTasks} · 跑中 ${runningTasks}`, `${doneTasks}/${totalTasks} done · ${runningTasks} active`)}</span>
+              <span class="hint-text mono" id="pipe-summary-text">${bi(`完成 ${doneTasks}/${totalTasks} · 进行中 ${runningTasks}`, `${doneTasks}/${totalTasks} done · ${runningTasks} active`)}</span>
             </div>
 
             <div class="pipe-task-list" id="pipe-task-list">${tasksHtml}</div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  if (modal.kind === "whats_new") {
+    const rel = getWhatsNewForVersion(modal.version) || getLatestWhatsNew();
+    const isEn = resolveLang(languagePref) === "en-US";
+    const itemsHtml = rel.items
+      .map(
+        (item) => `
+          <div class="wn-item">
+            <div class="wn-item-head">
+              <span class="badge ok">${esc(isEn ? item.badgeEn : item.badgeZh)}</span>
+              <strong>${esc(isEn ? item.titleEn : item.titleZh)}</strong>
+              <span class="spacer"></span>
+              ${
+                item.action
+                  ? `<button class="btn xs primary" data-whats-new-action="${esc(item.action)}">${esc(isEn ? item.actionLabelEn || "Try it →" : item.actionLabelZh || "去试试 →")}</button>`
+                  : ""
+              }
+            </div>
+            <div class="wn-item-desc">${esc(isEn ? item.descEn : item.descZh)}</div>
+          </div>
+        `
+      )
+      .join("");
+    return `
+      <div class="modal-backdrop" id="modal-backdrop">
+        <div class="modal" style="width:min(560px,92vw)">
+          <div class="modal-head">
+            <span>${ICO.sparkles} ${esc(isEn ? rel.headlineEn : rel.headlineZh)}</span>
+            <button class="icon-op" id="btn-modal-close">${ICO.close}</button>
+          </div>
+          <div class="modal-body" style="gap:10px">
+            <div class="hint-text">${bi("已升级到新版本，以下是本次重点新功能与直达入口（仅首次弹出一次）：", "Welcome to the new version — here are the highlights with quick jump buttons:")}</div>
+            ${itemsHtml}
+            <div class="field-row" style="justify-content:flex-end;margin-top:4px">
+              <button class="btn sm primary" id="btn-whats-new-done">${bi("知道了", "Got it")}</button>
+            </div>
           </div>
         </div>
       </div>
@@ -6959,6 +7020,10 @@ function bindEvents(): void {
   document.getElementById("btn-check-updates")?.addEventListener("click", () => {
     void runAction(() => api.checkForUpdates(false));
   });
+  document.getElementById("btn-open-whats-new")?.addEventListener("click", () => {
+    const ver = snapshot?.appVersion || getLatestWhatsNew().version;
+    void openModal({ kind: "whats_new", version: ver });
+  });
 
   document.getElementById("account-search-input")?.addEventListener("input", (e) => {
     accountSearch = (e.target as HTMLInputElement).value;
@@ -7062,9 +7127,42 @@ function bindEvents(): void {
   document.getElementById("btn-open-pipeline")?.addEventListener("click", () => {
     void openModal({ kind: "pipeline" });
   });
+  document.getElementById("btn-open-pipeline-subbar")?.addEventListener("click", () => {
+    void openModal({ kind: "pipeline" });
+  });
   document.getElementById("btn-open-pipeline-pill")?.addEventListener("click", () => {
     void openModal({ kind: "pipeline" });
   });
+
+  if (modal?.kind === "whats_new") {
+    const wnVersion = modal.version;
+    const markSeenAndClose = () => {
+      try {
+        const v = normalizeVersionTag(snapshot?.appVersion || wnVersion);
+        if (v) localStorage.setItem("muse_whats_new_seen_version", v);
+      } catch {}
+      void openModal(null);
+    };
+    document.getElementById("btn-whats-new-done")?.addEventListener("click", markSeenAndClose);
+    document.querySelectorAll<HTMLElement>("[data-whats-new-action]").forEach((el) => {
+      el.onclick = () => {
+        const act = el.dataset.whatsNewAction as WhatsNewActionKind | undefined;
+        try {
+          const v = normalizeVersionTag(snapshot?.appVersion || wnVersion);
+          if (v) localStorage.setItem("muse_whats_new_seen_version", v);
+        } catch {}
+        if (act === "open_pipeline") {
+          void openModal({ kind: "pipeline" });
+        } else if (act === "open_groups") {
+          void openModal(null).then(() => runAction(() => api.setSection("groups")));
+        } else if (act === "open_settings") {
+          void openModal(null).then(() => runAction(() => api.setSection("settings")));
+        } else {
+          void openModal(null);
+        }
+      };
+    });
+  }
 
   document.querySelectorAll<HTMLElement>("[data-pin-account]").forEach((el) => {
     el.onclick = () => {
@@ -9718,6 +9816,14 @@ async function init(): Promise<void> {
   document.documentElement.dataset.platform = snapshot.platform || "darwin";
   render();
   maybeAutoPromptUpdate(snapshot);
+  try {
+    const seen = localStorage.getItem("muse_whats_new_seen_version");
+    const curVer = normalizeVersionTag(snapshot.appVersion);
+    if (!modal && shouldAutoShowWhatsNew(curVer, seen)) {
+      localStorage.setItem("muse_whats_new_seen_version", curVer);
+      void openModal({ kind: "whats_new", version: curVer });
+    }
+  } catch {}
 }
 
 void init();

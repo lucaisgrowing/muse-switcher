@@ -4075,3 +4075,24 @@ code {
   align-items: center;
   margin-bottom: 6px;
 }
+.wn-item {
+  padding: 11px 13px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--panel-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.wn-item-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-main);
+}
+.wn-item-desc {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-sub);
+}

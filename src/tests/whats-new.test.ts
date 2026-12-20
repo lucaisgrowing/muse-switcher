@@ -1,0 +1,26 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  getLatestWhatsNew,
+  getWhatsNewForVersion,
+  normalizeVersionTag,
+  shouldAutoShowWhatsNew,
+} from "../shared/whats-new";
+
+test("whats-new matches normalized version tags and shows once per release", () => {
+  assert.equal(normalizeVersionTag("v1.9.3"), "1.9.3");
+  assert.equal(normalizeVersionTag(" 1.9.3 "), "1.9.3");
+
+  const entry = getWhatsNewForVersion("v1.9.3");
+  assert.ok(entry);
+  assert.equal(entry!.version, "1.9.3");
+  assert.ok(entry!.items.length >= 3);
+
+  assert.equal(shouldAutoShowWhatsNew("1.9.3", null), true);
+  assert.equal(shouldAutoShowWhatsNew("v1.9.3", "1.9.2"), true);
+  assert.equal(shouldAutoShowWhatsNew("1.9.3", "1.9.3"), false);
+  assert.equal(shouldAutoShowWhatsNew("1.9.3", "v1.9.3"), false);
+  assert.equal(shouldAutoShowWhatsNew("9.9.9", null), false);
+
+  assert.equal(getLatestWhatsNew().version, "1.9.3");
+});
