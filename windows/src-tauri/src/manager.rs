@@ -7091,16 +7091,16 @@ mod tests {
 
   #[test]
   fn download_dir_path_validation_accepts_absolute_and_unc_only() {
-    assert!(AccountManager::is_valid_absolute_or_unc_download_path("D:\\Downloads"));
-    assert!(AccountManager::is_valid_absolute_or_unc_download_path("D:/MuseFiles/out"));
-    assert!(AccountManager::is_valid_absolute_or_unc_download_path("\\\\nas01\\share\\muse"));
-    assert!(AccountManager::is_valid_absolute_or_unc_download_path("\\\\192.168.1.10\\public"));
-    assert!(!AccountManager::is_valid_absolute_or_unc_download_path("D:relative\\path"));
-    assert!(!AccountManager::is_valid_absolute_or_unc_download_path("downloads\\muse"));
-    assert!(!AccountManager::is_valid_absolute_or_unc_download_path("\\\\onlyserver"));
-    assert!(!AccountManager::is_valid_absolute_or_unc_download_path("\\\\"));
-    assert!(AccountManager::validate_download_dir("   ").unwrap().is_empty());
-    assert!(AccountManager::validate_download_dir("D:\\bad\npath").is_err());
-    assert!(AccountManager::validate_download_dir("relative/dir").is_err());
+    assert!(AppManager::is_valid_absolute_or_unc_download_path("D:\\Downloads"));
+    assert!(AppManager::is_valid_absolute_or_unc_download_path("D:/MuseFiles/out"));
+    assert!(AppManager::is_valid_absolute_or_unc_download_path("\\\\nas01\\share\\muse"));
+    assert!(AppManager::is_valid_absolute_or_unc_download_path("\\\\192.168.1.10\\public"));
+    assert!(!AppManager::is_valid_absolute_or_unc_download_path("D:relative\\path"));
+    assert!(!AppManager::is_valid_absolute_or_unc_download_path("downloads\\muse"));
+    assert!(!AppManager::is_valid_absolute_or_unc_download_path("\\\\onlyserver"));
+    assert!(!AppManager::is_valid_absolute_or_unc_download_path("\\\\"));
+    assert!(AppManager::validate_download_dir("   ").unwrap().is_empty());
+    assert!(AppManager::validate_download_dir("D:\\bad\npath").is_err());
+    assert!(AppManager::validate_download_dir("relative/dir").is_err());
   }
 }
