@@ -121,7 +121,7 @@ npm test
 ## Community & Sponsorship
 
 - **Documentation**: [museswitcher.org/guide.html](https://museswitcher.org/guide.html)
-- **Telegram Group**: [Join Muse Switcher Official Group](https://t.me/+-8ryRmNiBM9hODNh) (`@MuseSwitcherBot` release alerts)
+- **Telegram Group**: [Join Muse Switcher Official Group](https://t.me/museswitcherorg) (`@MuseSwitcherBot` release alerts)
 - **X (Twitter) Updates &amp; Demos**: [@0xm0reyu](https://x.com/0xm0reyu)
 - **Sponsor, Ecosystem & Media Kit**: [Live Metrics & Partnership Options](https://museswitcher.org/sponsor.html)
 - **Issues & Feature Requests**: [GitHub Issues](https://github.com/lucaisgrowing/muse-switcher/issues)

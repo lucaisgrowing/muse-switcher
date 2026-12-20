@@ -122,7 +122,7 @@ npm test
 ## 官方交流群与生态合作
 
 - **使用文档与排障手册**：[museswitcher.org/guide-zh.html](https://museswitcher.org/guide-zh.html)
-- **Telegram 官方群（永久入口）**：[点击加入交流群](https://t.me/+-8ryRmNiBM9hODNh)（`@MuseSwitcherBot` 自动播报新版本）
+- **Telegram 官方群（永久入口）**：[点击加入交流群](https://t.me/museswitcherorg)（`@MuseSwitcherBot` 自动播报新版本）
 - **X (Twitter) 开发者动态**：[@0xm0reyu](https://x.com/0xm0reyu)（版本更新、AI 工作流与生态联合内容）
 - **赞助、推荐生态与商务合作**：[查看实时 Media Kit 与合作方案](https://museswitcher.org/sponsor-zh.html)
 - **问题反馈与功能建议**：[GitHub Issues](https://github.com/lucaisgrowing/muse-switcher/issues)
