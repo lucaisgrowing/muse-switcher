@@ -25,6 +25,22 @@ import {
   type ProxyCheckCacheEntry,
 } from "../shared/diagnostics";
 import {
+  computeStaggerDelayMs,
+  createPipelineTasks,
+  DEFAULT_VIDEO_COOLDOWN_MS,
+  detectQuotaLimitText,
+  filterAccountsForSidebar,
+  formatVideoCooldownRemaining,
+  isVideoCooldownActive,
+  parseBatchPrompts,
+  pruneExpiredVideoCooldowns,
+  selectNextPipelineAccount,
+  type PipelineDispatchStrategy,
+  type PipelineSplitMode,
+  type PipelineTask,
+  type VideoCooldownMap,
+} from "../shared/pipeline";
+import {
   createDefaultRelayVaultConfig,
   getAccountRemainingPercent,
 } from "../shared/relay-vault";
@@ -527,6 +543,9 @@ type ModalState =
       content: string;
     }
   | {
+      kind: "pipeline";
+    }
+  | {
       kind: "group";
       editingId: string | null;
       name: string;
@@ -853,7 +872,464 @@ async function toggleSidebar(): Promise<void> {
 }
 
 const PROXY_CHECKS_STORAGE_KEY = "muse_proxy_checks_v1";
+const VIDEO_COOLDOWNS_STORAGE_KEY = "muse_video_cooldowns_v1";
 const recentRuntimeErrors: DiagnosticsErrorEntry[] = [];
+
+function loadVideoCooldowns(): VideoCooldownMap {
+  try {
+    const raw = localStorage.getItem(VIDEO_COOLDOWNS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    return pruneExpiredVideoCooldowns(parsed as VideoCooldownMap);
+  } catch {
+    return {};
+  }
+}
+
+function saveVideoCooldowns(map: VideoCooldownMap): void {
+  try {
+    localStorage.setItem(VIDEO_COOLDOWNS_STORAGE_KEY, JSON.stringify(pruneExpiredVideoCooldowns(map)));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function markAccountVideoCooldown(accountId: string, reason: string = "manual", durationMs: number = DEFAULT_VIDEO_COOLDOWN_MS): void {
+  const map = loadVideoCooldowns();
+  const now = Date.now();
+  map[accountId] = { untilMs: now + durationMs, reason, markedAtMs: now };
+  saveVideoCooldowns(map);
+}
+
+function toggleAccountVideoCooldown(accountId: string): boolean {
+  const map = loadVideoCooldowns();
+  const now = Date.now();
+  if (isVideoCooldownActive(accountId, map, now)) {
+    delete map[accountId];
+    saveVideoCooldowns(map);
+    return false;
+  }
+  map[accountId] = { untilMs: now + DEFAULT_VIDEO_COOLDOWN_MS, reason: "manual", markedAtMs: now };
+  saveVideoCooldowns(map);
+  return true;
+}
+
+// ------------------------------------------------------------------ Batch Production Pipeline (Multi-Account Video/Content Queue)
+
+interface PipelineRuntimeState {
+  rawPrompts: string;
+  splitMode: PipelineSplitMode;
+  repeatCount: number;
+  /** null = all signed-in accounts; Set (including empty) = explicit subset */
+  selectedAccountIds: Set<string> | null;
+  strategy: PipelineDispatchStrategy;
+  maxConcurrency: number;
+  staggerPreset: "fast" | "balanced" | "safe";
+  skipVideoCooldown: boolean;
+  autoRequeueOnLimit: boolean;
+  running: boolean;
+  paused: boolean;
+  roundRobinCursor: number;
+  nextDispatchAllowedAtMs: number;
+  dispatchingNow: boolean;
+  nextTaskIndex: number;
+  tasks: PipelineTask[];
+  idleSinceByTask: Record<string, number>;
+}
+
+const pipelineState: PipelineRuntimeState = {
+  rawPrompts: "",
+  splitMode: "lines",
+  repeatCount: 3,
+  selectedAccountIds: null,
+  strategy: "best_quota",
+  maxConcurrency: 2,
+  staggerPreset: "balanced",
+  skipVideoCooldown: true,
+  autoRequeueOnLimit: true,
+  running: false,
+  paused: false,
+  roundRobinCursor: 0,
+  nextDispatchAllowedAtMs: 0,
+  dispatchingNow: false,
+  nextTaskIndex: 1,
+  tasks: [],
+  idleSinceByTask: {},
+};
+
+let pipelineTimerId: number | null = null;
+
+function getStaggerRangeSec(preset: PipelineRuntimeState["staggerPreset"]): [number, number] {
+  if (preset === "fast") return [1, 3];
+  if (preset === "safe") return [6, 15];
+  return [3, 8];
+}
+
+function stopPipelineTimerIfIdle(): void {
+  const hasActive = pipelineState.tasks.some(
+    (t) => t.status === "queued" || t.status === "dispatching" || t.status === "running" || t.status === "requeued"
+  );
+  if (!hasActive || !pipelineState.running) {
+    pipelineState.running = false;
+    if (pipelineTimerId !== null) {
+      window.clearInterval(pipelineTimerId);
+      pipelineTimerId = null;
+    }
+  }
+}
+
+function ensurePipelineTimer(): void {
+  if (pipelineTimerId !== null) return;
+  pipelineTimerId = window.setInterval(() => {
+    void pipelineTick();
+  }, 1500);
+}
+
+function renderPipelineTaskListHtml(): string {
+  const totalTasks = pipelineState.tasks.length;
+  if (totalTasks === 0) {
+    return `<div class="hint-text" style="padding:18px;text-align:center">${bi("暂无任务。在上方输入视频脚本或 Prompt 列表后点击「开始生产」。", "No tasks yet. Paste prompts above and click Start Pipeline.")}</div>`;
+  }
+  const taskStatusBadge = (t: PipelineTask) => {
+    if (t.status === "done") return `<span class="badge ok">${bi("已完成", "Done")}</span>`;
+    if (t.status === "dispatching") return `<span class="badge">${bi("派发中…", "Dispatching…")}</span>`;
+    if (t.status === "running") return `<span class="badge">${bi("生成中…", "Running…")}</span>`;
+    if (t.status === "requeued") return `<span class="badge warn">${bi("限额重派", "Requeued")}</span>`;
+    if (t.status === "failed") return `<span class="badge danger">${bi("失败", "Failed")}</span>`;
+    if (t.status === "canceled") return `<span class="badge muted">${bi("已取消", "Canceled")}</span>`;
+    return `<span class="badge muted">${bi("排队中", "Queued")}</span>`;
+  };
+  return pipelineState.tasks
+    .map((t) => {
+      const elapsedSec = t.startedAtMs
+        ? Math.max(0, Math.round(((t.finishedAtMs || Date.now()) - t.startedAtMs) / 1000))
+        : null;
+      return `
+        <div class="pipe-task-row ${t.status}">
+          <div class="pipe-task-main">
+            <div class="pipe-task-head">
+              <span class="mono" style="opacity:.65">#${t.index}</span>
+              ${taskStatusBadge(t)}
+              ${t.accountAlias ? `<span class="badge muted">${esc(t.accountAlias)}</span>` : ""}
+              ${elapsedSec !== null ? `<span class="hint-text mono">${elapsedSec}s</span>` : ""}
+            </div>
+            <div class="pipe-task-prompt">${esc(t.prompt.slice(0, 140))}${t.prompt.length > 140 ? "…" : ""}</div>
+            ${t.error ? `<div class="hint-text" style="color:var(--danger);margin-top:2px">${esc(t.error)}</div>` : ""}
+          </div>
+          <div class="pipe-task-ops">
+            ${
+              t.accountId
+                ? `<button class="btn xs primary" data-pipe-open-account="${esc(t.accountId)}">${bi("前往收割 →", "Open →")}</button>`
+                : ""
+            }
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+function refreshPipelineUi(): void {
+  if (modal?.kind === "pipeline") {
+    const activeEl = document.activeElement as HTMLElement | null;
+    const isTypingInModal =
+      activeEl?.id === "pipe-prompts-input" ||
+      activeEl?.id === "pipe-repeat-count" ||
+      activeEl?.tagName === "SELECT";
+    const listEl = document.getElementById("pipe-task-list");
+    const prevScroll = listEl?.scrollTop || 0;
+    if (isTypingInModal && listEl) {
+      const sumEl = document.getElementById("pipe-summary-text");
+      listEl.innerHTML = renderPipelineTaskListHtml();
+      listEl.scrollTop = prevScroll;
+      listEl.querySelectorAll<HTMLElement>("[data-pipe-open-account]").forEach((btn) => {
+        btn.onclick = () => {
+          const accId = btn.dataset.pipeOpenAccount!;
+          void (async () => {
+            await openModal(null);
+            await runAction(() => api.selectAccount(accId));
+          })();
+        };
+      });
+      if (sumEl) {
+        const totalTasks = pipelineState.tasks.length;
+        const doneTasks = pipelineState.tasks.filter((t) => t.status === "done").length;
+        const runningTasks = pipelineState.tasks.filter((t) => t.status === "running" || t.status === "dispatching").length;
+        sumEl.textContent = bi(`完成 ${doneTasks}/${totalTasks} · 跑中 ${runningTasks}`, `${doneTasks}/${totalTasks} done · ${runningTasks} active`);
+      }
+      return;
+    }
+    render();
+    const newListEl = document.getElementById("pipe-task-list");
+    if (newListEl) newListEl.scrollTop = prevScroll;
+    return;
+  }
+  render();
+}
+
+async function pipelineTick(): Promise<void> {
+  if (!pipelineState.running || !snapshot) {
+    stopPipelineTimerIfIdle();
+    return;
+  }
+  const now = Date.now();
+  let changed = false;
+
+  // 1. Monitor currently running tasks (skip "dispatching" tasks until injectTextToAccount resolves)
+  for (const task of pipelineState.tasks) {
+    if (task.status !== "running" || !task.accountId) continue;
+    const accId = task.accountId;
+    const botState = (snapshot.accountBotStates || []).find((b) => b.accountId === accId)?.status || "idle";
+    const pageErr = (snapshot.accountErrors || []).find((e) => e.accountId === accId)?.message || "";
+    const elapsedMs = task.startedAtMs ? now - task.startedAtMs : 0;
+
+    // Ignore pre-existing stale errors from before this task started
+    if (pageErr && pageErr !== task.preExistingError && detectQuotaLimitText(pageErr)) {
+      markAccountVideoCooldown(accId, "auto_quota_limit");
+      delete pipelineState.idleSinceByTask[task.id];
+      if (pipelineState.autoRequeueOnLimit && task.attempts < 3) {
+        task.status = "requeued";
+        task.accountId = null;
+        task.accountAlias = null;
+        task.startedAtMs = null;
+        task.sawWorking = false;
+        task.error = bi("检测到限额，已标记视频冷却并自动转派", "Quota limit hit; cooled down & requeued");
+      } else {
+        task.status = "failed";
+        task.finishedAtMs = now;
+        task.error = pageErr;
+      }
+      changed = true;
+      continue;
+    }
+
+    if (botState === "working") {
+      task.sawWorking = true;
+      delete pipelineState.idleSinceByTask[task.id];
+      if (task.error && /授权|approval/i.test(task.error)) {
+        task.error = null;
+        changed = true;
+      }
+      continue;
+    }
+
+    if (botState === "needs_auth") {
+      delete pipelineState.idleSinceByTask[task.id];
+      if (elapsedMs >= 12_000 && !task.error) {
+        task.error = bi("等待手动授权确认，点击右侧「前往收割」处理", "Waiting for manual approval; click Open to handle");
+        changed = true;
+      }
+      continue;
+    }
+
+    if (botState === "idle") {
+      if (!pipelineState.idleSinceByTask[task.id]) {
+        pipelineState.idleSinceByTask[task.id] = now;
+      }
+      const idleForMs = now - pipelineState.idleSinceByTask[task.id];
+      if (task.sawWorking && idleForMs >= 3000) {
+        task.status = "done";
+        task.finishedAtMs = now;
+        task.error = null;
+        delete pipelineState.idleSinceByTask[task.id];
+        changed = true;
+        continue;
+      }
+      if (!task.sawWorking && elapsedMs >= 60_000 && idleForMs >= 5000) {
+        task.status = "failed";
+        task.finishedAtMs = now;
+        task.error = bi("提交后 60 秒未检测到生成状态，请前往该账号确认是否发送成功", "No generation detected within 60s; check account");
+        delete pipelineState.idleSinceByTask[task.id];
+        changed = true;
+        continue;
+      }
+    }
+
+    // Hard safety timeout (10 minutes): mark failed (never lie as done)
+    if (elapsedMs > 10 * 60 * 1000) {
+      task.status = "failed";
+      task.finishedAtMs = now;
+      task.error = bi("已超时（10 分钟）未结束，请前往该账号检查成品", "Timed out after 10m; check account output");
+      delete pipelineState.idleSinceByTask[task.id];
+      changed = true;
+    }
+  }
+
+  // 2. Dispatch next eligible queued/requeued task (avoid head-of-line blocking & infinite timer spin)
+  if (!pipelineState.paused && !pipelineState.dispatchingNow) {
+    const activeTasks = pipelineState.tasks.filter((t) => t.status === "running" || t.status === "dispatching");
+    const busyIds = new Set(activeTasks.map((t) => t.accountId).filter(Boolean) as string[]);
+    for (const b of snapshot.accountBotStates || []) {
+      if (b.status === "working") busyIds.add(b.accountId);
+    }
+
+    if (activeTasks.length < pipelineState.maxConcurrency && now >= pipelineState.nextDispatchAllowedAtMs) {
+      const cooldowns = loadVideoCooldowns();
+      let dispatchedOne = false;
+      for (const candidateTask of pipelineState.tasks) {
+        if (candidateTask.status !== "queued" && candidateTask.status !== "requeued") continue;
+        const picked = selectNextPipelineAccount({
+          accounts: snapshot.accounts,
+          selectedAccountIds: pipelineState.selectedAccountIds,
+          busyAccountIds: busyIds,
+          triedAccountIds: candidateTask.triedAccountIds,
+          videoCooldowns: cooldowns,
+          skipVideoCooldown: pipelineState.skipVideoCooldown,
+          strategy: pipelineState.strategy,
+          roundRobinCursor: pipelineState.roundRobinCursor,
+          nowMs: now,
+        });
+
+        if (!picked.account) {
+          // Check if ANY account would ever be eligible once busy accounts free up
+          const everEligible = selectNextPipelineAccount({
+            accounts: snapshot.accounts,
+            selectedAccountIds: pipelineState.selectedAccountIds,
+            busyAccountIds: new Set(),
+            triedAccountIds: candidateTask.triedAccountIds,
+            videoCooldowns: cooldowns,
+            skipVideoCooldown: pipelineState.skipVideoCooldown,
+            strategy: pipelineState.strategy,
+            roundRobinCursor: pipelineState.roundRobinCursor,
+            nowMs: now,
+          });
+          if (!everEligible.account) {
+            candidateTask.status = "failed";
+            candidateTask.finishedAtMs = now;
+            candidateTask.error = bi("暂无可用账号（均已冷却 / 额度耗尽 / 未勾选或已尝试过）", "No eligible accounts left (cooldown/depleted/tried)");
+            changed = true;
+          }
+          continue;
+        }
+
+        const acc = picked.account;
+        const preErr = (snapshot.accountErrors || []).find((e) => e.accountId === acc.id)?.message || null;
+        pipelineState.roundRobinCursor = picked.nextCursor;
+        pipelineState.dispatchingNow = true;
+        candidateTask.status = "dispatching";
+        candidateTask.accountId = acc.id;
+        candidateTask.accountAlias = acc.alias;
+        candidateTask.attempts += 1;
+        candidateTask.triedAccountIds.push(acc.id);
+        candidateTask.startedAtMs = null;
+        candidateTask.sawWorking = false;
+        candidateTask.preExistingError = preErr;
+        candidateTask.error = null;
+        const [minS, maxS] = getStaggerRangeSec(pipelineState.staggerPreset);
+        pipelineState.nextDispatchAllowedAtMs = now + computeStaggerDelayMs(minS, maxS);
+        dispatchedOne = true;
+        changed = true;
+        refreshPipelineUi();
+
+        const expectedAccountId = acc.id;
+        const expectedAttempts = candidateTask.attempts;
+        try {
+          const res = await api.injectTextToAccount(acc.id, candidateTask.prompt, true);
+          const stillSameDispatch =
+            (candidateTask.status as string) === "dispatching" &&
+            candidateTask.accountId === expectedAccountId &&
+            candidateTask.attempts === expectedAttempts;
+          if (!stillSameDispatch) {
+            // Task was stopped/retried while IPC was in-flight; do not touch its new state
+          } else if (!pipelineState.running) {
+            candidateTask.status = "canceled";
+            candidateTask.finishedAtMs = Date.now();
+          } else if (res?.ok) {
+            candidateTask.status = "running";
+            candidateTask.startedAtMs = Date.now();
+          } else {
+            const errMsg = res?.error || bi("注入 Prompt 失败", "Failed to inject prompt");
+            if (detectQuotaLimitText(errMsg)) {
+              markAccountVideoCooldown(acc.id, "auto_quota_limit");
+            }
+            if (pipelineState.autoRequeueOnLimit && candidateTask.attempts < 3) {
+              candidateTask.status = "requeued";
+              candidateTask.accountId = null;
+              candidateTask.accountAlias = null;
+              candidateTask.startedAtMs = null;
+              candidateTask.error = `${errMsg} (${bi("自动换号重试", "retrying on another account")})`;
+            } else {
+              candidateTask.status = "failed";
+              candidateTask.finishedAtMs = Date.now();
+              candidateTask.error = errMsg;
+            }
+          }
+        } catch (err) {
+          const stillSameDispatch =
+            (candidateTask.status as string) === "dispatching" &&
+            candidateTask.accountId === expectedAccountId &&
+            candidateTask.attempts === expectedAttempts;
+          if (stillSameDispatch) {
+            const msg = err instanceof Error ? err.message : String(err);
+            candidateTask.status = pipelineState.running ? "failed" : "canceled";
+            candidateTask.finishedAtMs = Date.now();
+            candidateTask.error = msg;
+          }
+        } finally {
+          pipelineState.dispatchingNow = false;
+        }
+        refreshPipelineUi();
+        break;
+      }
+      if (dispatchedOne) return;
+    }
+  }
+
+  const wasRunning = pipelineState.running;
+  stopPipelineTimerIfIdle();
+  if (wasRunning && !pipelineState.running) changed = true;
+  if (changed) refreshPipelineUi();
+}
+
+function startPipelineFromDraft(): void {
+  if (pipelineState.selectedAccountIds !== null && pipelineState.selectedAccountIds.size === 0) {
+    showToast(bi("请至少勾选 1 个参与生产的账号", "Select at least one account in the pool"), true);
+    return;
+  }
+  const prompts = parseBatchPrompts(pipelineState.rawPrompts, pipelineState.splitMode, pipelineState.repeatCount);
+  if (prompts.length === 0) {
+    showToast(bi("请先输入至少一条生产 Prompt", "Enter at least one prompt first"), true);
+    return;
+  }
+  const newTasks = createPipelineTasks(prompts, pipelineState.nextTaskIndex);
+  pipelineState.nextTaskIndex += newTasks.length;
+  pipelineState.tasks = [...pipelineState.tasks, ...newTasks];
+  pipelineState.running = true;
+  pipelineState.paused = false;
+  pipelineState.nextDispatchAllowedAtMs = 0;
+  ensurePipelineTimer();
+  render();
+  void pipelineTick();
+  showToast(bi(`生产线已启动：已加入 ${newTasks.length} 条任务排队派发`, `Pipeline started: ${newTasks.length} tasks queued`));
+}
+
+function renderSidebarPipelinePill(): string {
+  if (pipelineState.tasks.length === 0) return "";
+  const runningCount = pipelineState.tasks.filter((t) => t.status === "running" || t.status === "dispatching").length;
+  const queuedCount = pipelineState.tasks.filter((t) => t.status === "queued" || t.status === "requeued").length;
+  const doneCount = pipelineState.tasks.filter((t) => t.status === "done").length;
+  const failedCount = pipelineState.tasks.filter((t) => t.status === "failed").length;
+  const canceledCount = pipelineState.tasks.filter((t) => t.status === "canceled").length;
+  const total = pipelineState.tasks.length;
+  const isActive = pipelineState.running && (runningCount > 0 || queuedCount > 0);
+  let label = bi(`生产线已完成 · ${doneCount}/${total} · 点击收割`, `Pipeline finished · ${doneCount}/${total} · View`);
+  if (isActive && pipelineState.paused) {
+    label = bi(`生产线已暂停 · ${doneCount}/${total} 完成`, `Pipeline paused · ${doneCount}/${total} done`);
+  } else if (isActive) {
+    label = bi(`生产线运行中 · ${doneCount}/${total} 完成（${runningCount} 跑中）`, `Pipeline running · ${doneCount}/${total} done (${runningCount} active)`);
+  } else if (canceledCount > 0 && doneCount === 0) {
+    label = bi(`生产线已停止 · ${canceledCount} 条已取消`, `Pipeline stopped · ${canceledCount} canceled`);
+  } else if (failedCount > 0) {
+    label = bi(`生产线结束 · ${doneCount}/${total} 完成（${failedCount} 失败）`, `Pipeline done · ${doneCount}/${total} (${failedCount} failed)`);
+  }
+  return `
+    <button class="pipeline-pill ${isActive ? "active" : ""}" id="btn-open-pipeline-pill" title="${bi("点击打开多号生产线总控台", "Open Batch Production Pipeline")}">
+      <span class="pipeline-pill-dot ${isActive && !pipelineState.paused ? "pulse" : ""}"></span>
+      <span class="pipeline-pill-text">${esc(label)}</span>
+    </button>
+  `;
+}
 
 function recordRuntimeError(source: string, message: string): void {
   recentRuntimeErrors.push({ atMs: Date.now(), source, message: String(message || "").slice(0, 500) });
@@ -1128,7 +1604,7 @@ function renderTopBar(): string {
 
 let draggedAccountId: string | null = null;
 
-function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
+function renderAccountCard(acc: MuseAccountRecord, idx: number, videoCooldowns: VideoCooldownMap = {}): string {
   if (!snapshot) return "";
   const isActive = snapshot.activeAccountId === acc.id;
   const isWarm = snapshot.warmAccountIds.includes(acc.id);
@@ -1247,6 +1723,11 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
             ? `<span class="compact-warm-pill" title="已后台预热，点击即可秒切">秒切</span>`
             : "";
     const pinBadge = acc.pinned ? `<span class="acc-pin-badge" title="已置顶">${ICO.pin}</span>` : "";
+    const vidCd = videoCooldowns[acc.id];
+    const vidCdPill =
+      vidCd && vidCd.untilMs > Date.now()
+        ? `<span class="compact-warm-pill warn" title="${esc(bi(`视频额度冷却中，剩余 ${formatVideoCooldownRemaining(vidCd.untilMs, false)}`, `Video quota cooldown (${formatVideoCooldownRemaining(vidCd.untilMs, true)} left)`))}">${bi("视频冷却", "Vid CD")}</span>`
+        : "";
     const tagPills =
       acc.tags && acc.tags.length > 0
         ? `<div class="acc-tag-row compact">${acc.tags.slice(0, 3).map((t) => `<span class="acc-tag-pill">${esc(t)}</span>`).join("")}</div>`
@@ -1266,6 +1747,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
               ${pinBadge}
               <span class="acc-name">${esc(acc.alias)}</span>
               ${warmPill}
+              ${vidCdPill}
               <span class="compact-expiry ${expiry.tone}">${esc(compactExpiry)}</span>
               ${idx < 9 ? `<span class="kbd">${modKeyLabel()}${idx + 1}</span>` : ""}
             </div>
@@ -1327,12 +1809,22 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
         })()}
         ${botState === "working" ? `<span class="badge">工作中</span>` : botState === "needs_auth" ? `<span class="badge warn">待授权</span>` : isWarm ? `<span class="badge ok">在线</span>` : ""}
         ${isSyncing ? `<span class="badge muted">同步中</span>` : ""}
+        ${(() => {
+          const vidCd = videoCooldowns[acc.id];
+          if (!vidCd || vidCd.untilMs <= Date.now()) return "";
+          const rem = formatVideoCooldownRemaining(vidCd.untilMs, isEnUi);
+          return `<span class="badge warn" title="${esc(bi("视频额度 7 天冷却中，生产线会自动跳过该号", "Video quota 7-day cooldown; skipped by pipeline"))}">${bi(`视频冷却 ${rem}`, `Vid CD ${rem}`)}</span>`;
+        })()}
         ${(acc.tags || []).map((t) => `<span class="acc-tag-pill">${esc(t)}</span>`).join("")}
       </div>
 
       <div class="acc-ops" data-stop-prop="1">
         <button class="btn xs ghost" data-edit-account="${esc(acc.id)}" title="账号设置 / 标签 / 代理 / Cookie">${ICO.sliders} 配置</button>
         <div class="spacer"></div>
+        ${(() => {
+          const inVidCd = isVideoCooldownActive(acc.id, videoCooldowns);
+          return `<button class="icon-op ${inVidCd ? "active" : ""}" data-toggle-video-cooldown="${esc(acc.id)}" title="${esc(inVidCd ? bi("取消视频额度 7 天冷却标记", "Clear 7-day video quota cooldown") : bi("标记视频额度已满（7 天冷却，生产线自动跳过）", "Mark video quota depleted (7-day cooldown)"))}">${ICO.clock}</button>`;
+        })()}
         <button class="icon-op ${acc.pinned ? "active" : ""}" data-pin-account="${esc(acc.id)}" title="${acc.pinned ? "取消置顶" : "置顶账号"}">${ICO.pin}</button>
         <button class="icon-op" data-copy-cookie="${esc(acc.id)}" title="复制 Cookie (Netscape)">${ICO.cookie}</button>
         <button class="icon-op" data-meta-center="${esc(acc.id)}" title="打开 Meta 账户中心识别邮箱">${ICO.mail}</button>
@@ -1408,31 +1900,46 @@ function renderSidebar(): string {
   const collapsedCls = sidebarCollapsed ? "collapsed" : "";
 
   if (snapshot.activeSection === "accounts") {
-    const q = accountSearch.trim().toLowerCase();
+    const videoCooldowns = loadVideoCooldowns();
+    const cooldownCount = snapshot.accounts.filter((a) => isVideoCooldownActive(a.id, videoCooldowns)).length;
     const allTags = Array.from(
       new Set(snapshot.accounts.flatMap((a) => a.tags || []).map((t) => t.trim()).filter(Boolean))
     );
-    if (selectedAccountTag && !allTags.includes(selectedAccountTag)) {
+    if (
+      (selectedAccountTag === "__video_cooldown__" && cooldownCount === 0) ||
+      (selectedAccountTag &&
+        selectedAccountTag !== "__available__" &&
+        selectedAccountTag !== "__video_cooldown__" &&
+        !allTags.includes(selectedAccountTag))
+    ) {
       selectedAccountTag = "";
     }
+    const filterMode =
+      selectedAccountTag === "__available__"
+        ? "available"
+        : selectedAccountTag === "__video_cooldown__"
+          ? "video_cooldown"
+          : selectedAccountTag
+            ? `tag:${selectedAccountTag}`
+            : "all";
+    const allowedIds = new Set(
+      filterAccountsForSidebar(snapshot.accounts, accountSearch, filterMode, videoCooldowns).map((a) => a.id)
+    );
     const filtered = snapshot.accounts
       .map((acc, idx) => ({ acc, idx }))
-      .filter(({ acc }) => {
-        if (selectedAccountTag && !(acc.tags || []).includes(selectedAccountTag)) return false;
-        if (!q) return true;
-        return (
-          acc.alias.toLowerCase().includes(q) ||
-          (acc.email || "").toLowerCase().includes(q) ||
-          (acc.note || "").toLowerCase().includes(q) ||
-          (acc.tags || []).some((t) => t.toLowerCase().includes(q))
-        );
-      })
+      .filter(({ acc }) => allowedIds.has(acc.id))
       .sort((a, b) => Number(Boolean(b.acc.pinned)) - Number(Boolean(a.acc.pinned)) || a.idx - b.idx);
 
     const tagBarHtml =
-      allTags.length > 0
+      allTags.length > 0 || cooldownCount > 0 || snapshot.accounts.length >= 4
         ? `<div class="tag-filter-row">
-            <button class="tag-chip ${selectedAccountTag === "" ? "active" : ""}" data-filter-tag="">全部</button>
+            <button class="tag-chip ${selectedAccountTag === "" ? "active" : ""}" data-filter-tag="">${bi("全部", "All")}</button>
+            <button class="tag-chip ${selectedAccountTag === "__available__" ? "active" : ""}" data-filter-tag="__available__">${bi("可用", "Ready")}</button>
+            ${
+              cooldownCount > 0
+                ? `<button class="tag-chip ${selectedAccountTag === "__video_cooldown__" ? "active" : ""}" data-filter-tag="__video_cooldown__">${bi(`冷却 ${cooldownCount}`, `CD ${cooldownCount}`)}</button>`
+                : ""
+            }
             ${allTags.map((t) => `<button class="tag-chip ${selectedAccountTag === t ? "active" : ""}" data-filter-tag="${esc(t)}">${esc(t)}</button>`).join("")}
           </div>`
         : "";
@@ -1442,7 +1949,7 @@ function renderSidebar(): string {
         ? `<div class="hint-text" style="padding:18px 8px;text-align:center">暂无 Muse 账号。<br/>点击右上角「添加账号」开始使用。</div>`
         : filtered.length === 0
           ? `<div class="hint-text" style="padding:16px 8px;text-align:center">未找到匹配的账号。</div>`
-          : filtered.map(({ acc, idx }) => renderAccountCard(acc, idx)).join("");
+          : filtered.map(({ acc, idx }) => renderAccountCard(acc, idx, videoCooldowns)).join("");
 
     const bgPendingAuth = snapshot.accounts.filter(
       (a) =>
@@ -1469,9 +1976,11 @@ function renderSidebar(): string {
             <span class="search-box-ico">${ICO.search}</span>
             <input class="search-input" id="account-search-input" placeholder="筛选账号 / 邮箱 / 标签…" value="${esc(accountSearch)}" />
           </div>
+          <button class="icon-op ${pipelineState.running ? "active" : ""}" id="btn-open-pipeline" title="${bi("多号生产线（批量视频/内容队列派发）", "Batch Production Pipeline (Multi-Account Queue)")}">${ICO.layers}</button>
           <button class="icon-op" id="btn-refresh-all" title="刷新所有账号额度">${ICO.refresh}</button>
         </div>
         ${tagBarHtml}
+        ${renderSidebarPipelinePill()}
         ${pendingAuthBanner}
         ${noticeHtml}
         <div class="sidebar-body">${cards}</div>
@@ -5180,6 +5689,130 @@ function renderModal(): string {
     `;
   }
 
+  if (modal.kind === "pipeline") {
+    const cooldowns = loadVideoCooldowns();
+    const previewPrompts = parseBatchPrompts(pipelineState.rawPrompts, pipelineState.splitMode, pipelineState.repeatCount);
+    const totalTasks = pipelineState.tasks.length;
+    const doneTasks = pipelineState.tasks.filter((t) => t.status === "done").length;
+    const runningTasks = pipelineState.tasks.filter((t) => t.status === "running" || t.status === "dispatching").length;
+    const failedTasks = pipelineState.tasks.filter((t) => t.status === "failed").length;
+    const canceledTasks = pipelineState.tasks.filter((t) => t.status === "canceled").length;
+    const retryableTasks = failedTasks + canceledTasks;
+    const clearableTasks = doneTasks + failedTasks + canceledTasks;
+    const eligibleAccs = snapshot.accounts.filter((a) => a.authState !== "logged_out");
+
+    const accChipsHtml = eligibleAccs
+      .map((a) => {
+        const selected = pipelineState.selectedAccountIds === null || pipelineState.selectedAccountIds.has(a.id);
+        const rem = getAccountRemainingPercent(a);
+        const inCd = isVideoCooldownActive(a.id, cooldowns);
+        return `
+          <label class="pipe-acc-chip ${selected ? "selected" : ""} ${inCd ? "cooldown" : ""}">
+            <input type="checkbox" data-pipe-acc="${esc(a.id)}" ${selected ? "checked" : ""} />
+            <span>${esc(a.alias)}</span>
+            ${rem !== null ? `<small>${rem}%</small>` : ""}
+            ${inCd ? `<small class="warn">${bi("冷却", "CD")}</small>` : ""}
+          </label>
+        `;
+      })
+      .join("");
+
+    const tasksHtml = renderPipelineTaskListHtml();
+
+    return `
+      <div class="${modalBackdropCls}" id="modal-backdrop">
+        <div class="${modalBoxCls}" style="max-width:780px;width:92vw">
+          <div class="modal-head">
+            <span>${ICO.layers} ${bi("多号生产线 · 批量视频/内容队列派发", "Batch Production Pipeline · Multi-Account Queue")}</span>
+            <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
+          </div>
+          <div class="modal-body" style="max-height:76vh;overflow-y:auto;display:flex;flex-direction:column;gap:12px">
+            <div class="hint-text">
+              ${bi("100% 走真实原生隔离容器 + 单号独立代理与时区，自动错峰轮询派发给有额度的空闲账号；撞周/视频限额时自动标记 7 天冷却并换号接力。", "Dispatches via real OS-isolated containers + per-account proxies/timezones with staggered timing; automatically marks 7-day video cooldown and requeues when a limit is hit.")}
+            </div>
+            <div class="field">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap">
+                <label style="margin:0">${bi("批量 Prompt / 视频分镜脚本", "Batch Prompts / Video Scripts")} <span class="hint-text" id="pipe-parsed-count">(${bi(`已解析 ${previewPrompts.length} 条`, `${previewPrompts.length} parsed`)})</span></label>
+                <div style="display:flex;gap:6px;align-items:center">
+                  <select id="pipe-split-mode" class="select" style="height:28px;font-size:12px">
+                    <option value="lines" ${pipelineState.splitMode === "lines" ? "selected" : ""}>${bi("按行拆分（每行 1 条）", "One per line")}</option>
+                    <option value="paragraphs" ${pipelineState.splitMode === "paragraphs" ? "selected" : ""}>${bi("按空行分段（支持多行脚本）", "Split by blank line")}</option>
+                    <option value="repeat" ${pipelineState.splitMode === "repeat" ? "selected" : ""}>${bi("单条批量抽卡 ×N 份", "Repeat single prompt ×N")}</option>
+                  </select>
+                  ${
+                    pipelineState.splitMode === "repeat"
+                      ? `<input id="pipe-repeat-count" type="number" min="1" max="200" class="input mono" style="width:68px;height:28px;font-size:12px" value="${pipelineState.repeatCount}" />`
+                      : ""
+                  }
+                </div>
+              </div>
+              <textarea id="pipe-prompts-input" class="textarea" rows="4" placeholder="${esc(bi("每行一条 Prompt，例如：\n生成一个 30 秒赛博朋克雨夜霓虹街景视频\n生成一个 30 秒海边日落航拍视频", "One prompt per line..."))}">${esc(pipelineState.rawPrompts)}</textarea>
+            </div>
+
+            <div class="field">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px">
+                <label style="margin:0">${bi(`参与生产的账号池（已登录 ${eligibleAccs.length} 个）`, `Account Pool (${eligibleAccs.length} signed-in)`)}</label>
+                <div style="display:flex;gap:6px">
+                  <button class="btn xs ghost" id="btn-pipe-acc-all">${bi("全选", "All")}</button>
+                  <button class="btn xs ghost" id="btn-pipe-acc-none">${bi("清空", "None")}</button>
+                </div>
+              </div>
+              <div class="pipe-acc-grid">${accChipsHtml || `<span class="hint-text">${bi("暂无已登录账号", "No signed-in accounts")}</span>`}</div>
+            </div>
+
+            <div class="field-row" style="gap:10px;flex-wrap:wrap;align-items:center">
+              <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin:0">
+                <span>${bi("派发策略", "Strategy")}</span>
+                <select id="pipe-strategy" class="select" style="height:28px;font-size:12px">
+                  <option value="best_quota" ${pipelineState.strategy === "best_quota" ? "selected" : ""}>${bi("最优额度优先", "Best Quota First")}</option>
+                  <option value="round_robin" ${pipelineState.strategy === "round_robin" ? "selected" : ""}>${bi("轮询均摊", "Round Robin")}</option>
+                </select>
+              </label>
+              <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin:0">
+                <span>${bi("最大并发", "Concurrency")}</span>
+                <select id="pipe-concurrency" class="select" style="height:28px;font-size:12px">
+                  ${[1, 2, 3, 4].map((n) => `<option value="${n}" ${pipelineState.maxConcurrency === n ? "selected" : ""}>${n} ${bi("个号同时跑", "parallel")}</option>`).join("")}
+                </select>
+              </label>
+              <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin:0">
+                <span>${bi("错峰间隔", "Stagger")}</span>
+                <select id="pipe-stagger" class="select" style="height:28px;font-size:12px">
+                  <option value="balanced" ${pipelineState.staggerPreset === "balanced" ? "selected" : ""}>${bi("3-8s 均衡（推荐）", "3-8s Balanced")}</option>
+                  <option value="safe" ${pipelineState.staggerPreset === "safe" ? "selected" : ""}>${bi("6-15s 稳妥防风控", "6-15s Safe")}</option>
+                  <option value="fast" ${pipelineState.staggerPreset === "fast" ? "selected" : ""}>${bi("1-3s 快速", "1-3s Fast")}</option>
+                </select>
+              </label>
+              <label style="display:flex;align-items:center;gap:5px;font-size:12px;margin:0;cursor:pointer">
+                <input type="checkbox" id="pipe-skip-cd" ${pipelineState.skipVideoCooldown ? "checked" : ""} />
+                <span>${bi("跳过视频冷却号", "Skip video-CD")}</span>
+              </label>
+              <label style="display:flex;align-items:center;gap:5px;font-size:12px;margin:0;cursor:pointer">
+                <input type="checkbox" id="pipe-auto-requeue" ${pipelineState.autoRequeueOnLimit ? "checked" : ""} />
+                <span>${bi("撞限额自动换号", "Auto-requeue on limit")}</span>
+              </label>
+            </div>
+
+            <div class="field-row" style="gap:8px;flex-wrap:wrap;align-items:center">
+              <button class="btn primary sm" id="btn-pipe-start">${ICO.zap} ${bi("加入队列并生产", "Enqueue & Start")}</button>
+              ${
+                pipelineState.running
+                  ? `<button class="btn sm" id="btn-pipe-pause">${pipelineState.paused ? bi("继续派发", "Resume") : bi("暂停派发", "Pause")}</button>
+                     <button class="btn sm danger" id="btn-pipe-stop">${bi("停止队列", "Stop")}</button>`
+                  : ""
+              }
+              ${retryableTasks > 0 ? `<button class="btn sm" id="btn-pipe-retry-failed">${bi(`重试失败/取消 (${retryableTasks})`, `Retry (${retryableTasks})`)}</button>` : ""}
+              ${clearableTasks > 0 ? `<button class="btn sm ghost" id="btn-pipe-clear-done">${bi("清空已结束", "Clear Finished")}</button>` : ""}
+              <span class="spacer"></span>
+              <span class="hint-text mono" id="pipe-summary-text">${bi(`完成 ${doneTasks}/${totalTasks} · 跑中 ${runningTasks}`, `${doneTasks}/${totalTasks} done · ${runningTasks} active`)}</span>
+            </div>
+
+            <div class="pipe-task-list" id="pipe-task-list">${tasksHtml}</div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   if (modal.kind === "muse_code_provider") {
     const m = modal;
     const presetButtons = MUSE_CODE_PRESETS.map(
@@ -6191,6 +6824,27 @@ function bindEvents(): void {
       selectedAccountTag = el.dataset.filterTag || "";
       render();
     };
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-toggle-video-cooldown]").forEach((el) => {
+    el.onclick = (e) => {
+      e.stopPropagation();
+      const accId = el.dataset.toggleVideoCooldown!;
+      const active = toggleAccountVideoCooldown(accId);
+      showToast(
+        active
+          ? bi("已标记该号进入 7 天视频额度冷却（生产线将自动跳过）", "Marked 7-day video quota cooldown (pipeline will skip)")
+          : bi("已解除该号的视频额度冷却标记", "Cleared video quota cooldown")
+      );
+      render();
+    };
+  });
+
+  document.getElementById("btn-open-pipeline")?.addEventListener("click", () => {
+    void openModal({ kind: "pipeline" });
+  });
+  document.getElementById("btn-open-pipeline-pill")?.addEventListener("click", () => {
+    void openModal({ kind: "pipeline" });
   });
 
   document.querySelectorAll<HTMLElement>("[data-pin-account]").forEach((el) => {
@@ -7399,6 +8053,140 @@ function bindEvents(): void {
   document.getElementById("modal-backdrop")?.addEventListener("click", (e) => {
     if (e.target === e.currentTarget) closeCurrentModal();
   });
+
+  if (modal?.kind === "pipeline") {
+    const promptsEl = document.getElementById("pipe-prompts-input") as HTMLTextAreaElement | null;
+    const updateParsedBadge = () => {
+      const badge = document.getElementById("pipe-parsed-count");
+      if (!badge) return;
+      const n = parseBatchPrompts(pipelineState.rawPrompts, pipelineState.splitMode, pipelineState.repeatCount).length;
+      badge.textContent = `(${bi(`已解析 ${n} 条`, `${n} parsed`)})`;
+    };
+    promptsEl?.addEventListener("input", () => {
+      pipelineState.rawPrompts = promptsEl.value;
+      updateParsedBadge();
+    });
+    document.getElementById("pipe-split-mode")?.addEventListener("change", (e) => {
+      pipelineState.splitMode = (e.target as HTMLSelectElement).value as PipelineSplitMode;
+      render();
+    });
+    document.getElementById("pipe-repeat-count")?.addEventListener("input", (e) => {
+      pipelineState.repeatCount = Math.max(1, Math.min(200, Number((e.target as HTMLInputElement).value) || 1));
+      updateParsedBadge();
+    });
+    document.getElementById("pipe-strategy")?.addEventListener("change", (e) => {
+      pipelineState.strategy = (e.target as HTMLSelectElement).value as PipelineDispatchStrategy;
+    });
+    document.getElementById("pipe-concurrency")?.addEventListener("change", (e) => {
+      pipelineState.maxConcurrency = Math.max(1, Math.min(4, Number((e.target as HTMLSelectElement).value) || 2));
+    });
+    document.getElementById("pipe-stagger")?.addEventListener("change", (e) => {
+      pipelineState.staggerPreset = (e.target as HTMLSelectElement).value as PipelineRuntimeState["staggerPreset"];
+    });
+    document.getElementById("pipe-skip-cd")?.addEventListener("change", (e) => {
+      pipelineState.skipVideoCooldown = (e.target as HTMLInputElement).checked;
+    });
+    document.getElementById("pipe-auto-requeue")?.addEventListener("change", (e) => {
+      pipelineState.autoRequeueOnLimit = (e.target as HTMLInputElement).checked;
+    });
+    document.getElementById("btn-pipe-acc-all")?.addEventListener("click", () => {
+      pipelineState.selectedAccountIds = null;
+      render();
+    });
+    document.getElementById("btn-pipe-acc-none")?.addEventListener("click", () => {
+      pipelineState.selectedAccountIds = new Set();
+      render();
+    });
+    document.querySelectorAll<HTMLInputElement>("[data-pipe-acc]").forEach((cb) => {
+      cb.onchange = () => {
+        if (!snapshot) return;
+        const eligibleIds = snapshot.accounts.filter((a) => a.authState !== "logged_out").map((a) => a.id);
+        if (pipelineState.selectedAccountIds === null) {
+          pipelineState.selectedAccountIds = new Set(eligibleIds);
+        }
+        const id = cb.dataset.pipeAcc!;
+        if (cb.checked) pipelineState.selectedAccountIds.add(id);
+        else pipelineState.selectedAccountIds.delete(id);
+        // Prune stale IDs and collapse to null only when every eligible account is checked
+        for (const existing of Array.from(pipelineState.selectedAccountIds)) {
+          if (!eligibleIds.includes(existing)) pipelineState.selectedAccountIds.delete(existing);
+        }
+        if (eligibleIds.length > 0 && pipelineState.selectedAccountIds.size === eligibleIds.length) {
+          pipelineState.selectedAccountIds = null;
+        }
+        render();
+      };
+    });
+    document.getElementById("btn-pipe-start")?.addEventListener("click", () => {
+      if (promptsEl) pipelineState.rawPrompts = promptsEl.value;
+      startPipelineFromDraft();
+    });
+    document.getElementById("btn-pipe-pause")?.addEventListener("click", () => {
+      pipelineState.paused = !pipelineState.paused;
+      render();
+      if (!pipelineState.paused) void pipelineTick();
+    });
+    document.getElementById("btn-pipe-stop")?.addEventListener("click", () => {
+      pipelineState.running = false;
+      pipelineState.paused = false;
+      const now = Date.now();
+      for (const t of pipelineState.tasks) {
+        if (t.status === "queued" || t.status === "requeued" || t.status === "dispatching") {
+          t.status = "canceled";
+          t.finishedAtMs = now;
+        } else if (t.status === "running") {
+          t.status = "canceled";
+          t.finishedAtMs = now;
+          t.error = bi("已停止监控（已发出的任务可能仍在容器内继续生成）", "Monitoring stopped (already-submitted prompt may still finish)");
+        }
+      }
+      pipelineState.idleSinceByTask = {};
+      stopPipelineTimerIfIdle();
+      render();
+    });
+    document.getElementById("btn-pipe-retry-failed")?.addEventListener("click", () => {
+      for (const t of pipelineState.tasks) {
+        if (t.status === "failed" || t.status === "canceled") {
+          t.status = "queued";
+          t.accountId = null;
+          t.accountAlias = null;
+          t.startedAtMs = null;
+          t.finishedAtMs = null;
+          t.sawWorking = false;
+          t.preExistingError = null;
+          t.error = null;
+          t.attempts = 0;
+          t.triedAccountIds = [];
+          delete pipelineState.idleSinceByTask[t.id];
+        }
+      }
+      pipelineState.running = true;
+      pipelineState.paused = false;
+      ensurePipelineTimer();
+      render();
+      void pipelineTick();
+    });
+    document.getElementById("btn-pipe-clear-done")?.addEventListener("click", () => {
+      pipelineState.tasks = pipelineState.tasks.filter(
+        (t) => t.status === "queued" || t.status === "dispatching" || t.status === "running" || t.status === "requeued"
+      );
+      const keepIds = new Set(pipelineState.tasks.map((t) => t.id));
+      for (const k of Object.keys(pipelineState.idleSinceByTask)) {
+        if (!keepIds.has(k)) delete pipelineState.idleSinceByTask[k];
+      }
+      if (pipelineState.tasks.length === 0) pipelineState.nextTaskIndex = 1;
+      render();
+    });
+    document.querySelectorAll<HTMLElement>("[data-pipe-open-account]").forEach((btn) => {
+      btn.onclick = () => {
+        const accId = btn.dataset.pipeOpenAccount!;
+        void (async () => {
+          await openModal(null);
+          await runAction(() => api.selectAccount(accId));
+        })();
+      };
+    });
+  }
 
   if (modal?.kind === "relay") {
     const rm = modal;

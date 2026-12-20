@@ -1,27 +1,51 @@
 (function () {
   if (!/^(?:.+\.)?muse\.ai$/i.test(location.hostname)) return;
 
-  const ACCOUNT_SAFETY_RE = /(?:退出登录|注销账号|删除账号|永久删除账号|取消订阅|支付|付款|绑定银行卡|log\s*out|sign\s*out|delete\s*account|deactivate\s*account|cancel\s*subscription|payment|billing|credit\s*card)/i;
-  const BASE_DANGER_RE = /(?:删除|移除|清空|覆盖|格式化|重置|密码|凭证|密钥|delete|remove|drop|wipe|format|reset|password|credential|secret|token|sudo|rm\s+-rf)/i;
-  const PROMPT_RE = /(?:允许\s*muse|直接连接|始终允许|总是允许|允许一次|请求权限|需要您的批准|需要你的批准|是否允许|授权访问|确认执行|允许.{0,24}(?:打开|连接|访问|执行|运行|读取|写入|调用|发送|创建|修改|使用)|allow\s*muse|direct\s*connection|always\s*allow|allow\s*once|permission\s*request|approval\s*required|needs\s*your\s*approval|confirm\s*action)/i;
-  const ALWAYS_BTN_RE = /^(?:总是允许此站点|总是允许|始终允许|一律允许|全部允许|always\s*allow(?:\s*this\s*site)?|allow\s*always)$/i;
-  const ONCE_BTN_RE = /^(?:允许一次|允许|批准|同意|确认|继续|allow\s*once|allow|approve|confirm|accept|continue)$/i;
+  const ACCOUNT_SAFETY_RE = /(?:退出登录|注销账号|注销|删除账号|永久删除|取消订阅|支付|付款|购买|充值|转账|更改邮箱|停用|封禁|绑定银行卡|log\s*out|sign\s*out|delete\s*account|deactivate|cancel\s*subscription|payment|purchase|billing|checkout|subscribe|charge|transfer|credit\s*card)/i;
+  const BASE_DANGER_RE = /(?:删除|移除|清空|覆盖|格式化|重置|断开|撤销|密码|凭证|密钥|delete|remove|drop|wipe|format|reset|disconnect|revoke|password|credential|secret|token|sudo|rm\s+-rf)/i;
+  const MODAL_DESTRUCTIVE_RE = /(?:删除|移除|清空|清除|重置|断开|撤销|销毁|格式化|delete|remove|clear\s+(?:all|chat|history|data)|reset|disconnect|revoke|destroy|erase|wipe)/i;
+  const PROMPT_RE = /(?:允许\s*muse|直接连接|始终允许|总是允许|全部允许|允许一次|请求权限|需要您的批准|需要你的批准|是否允许|授权访问|确认执行|运行命令|执行命令|调用工具|允许.{0,24}(?:打开|连接|访问|执行|运行|读取|写入|调用|发送|创建|修改|使用)|allow\s*muse|direct\s*connection|always\s*allow|allow\s*once|permission\s*request|approval\s*required|needs\s*your\s*approval|confirm\s+(?:tool|command|action|execution|permission|access)|run\s+(?:command|tool|script)|execute\s+(?:command|tool))/i;
+  const ALWAYS_BTN_RE = /^(?:总是允许此站点|总是允许|始终允许|一律允许|全部允许|always\s*allow(?:\s*this\s*site)?|allow\s*(?:always|all))$/i;
+  const ONCE_BTN_RE = /^(?:允许一次|本次允许|仅允许一次|允许|允许运行|允许执行|批准|同意|确认授权|确认允许|allow\s*once|allow|approve|authorize|grant)$/i;
+  const WEAK_BTN_RE = /^(?:确认|运行|执行|接受|confirm|run|accept)$/i;
+  const STRONG_REJECT_RE = /^(?:(?:拒绝|不允许|不批准)[^，。！？]{0,12}|(?:deny|decline|reject|don't allow|do not allow))$/i;
+  const REJECT_BTN_RE = /^(?:(?:拒绝|不允许|不批准|跳过)[^，。！？]{0,12}|取消|暂不|以后再说|(?:deny|decline|reject|don't allow|do not allow|skip|dismiss|block)|cancel|never)$/i;
   const LOGIN_WALL_RE = /(?:continue\s*with\s*meta|log\s*in\s*with\s*meta|log\s*in\s*or\s*create\s*an\s*account|log\s*in\s*or\s*sign\s*up|continue\s*with\s*email|登录或创建账户|使用\s*meta\s*账号登录)/i;
 
   if (window.__museAndroidBridgeInit) return;
   window.__museAndroidBridgeInit = true;
 
+  const clickedAt = new WeakMap();
   let lastApproveAt = 0;
   let lastStatusKey = "";
   let lastQuotaKey = "";
   let coreAuthFailCount = 0;
 
+  function isBtnDisabled(el) {
+    return Boolean(el && (el.disabled || (el.getAttribute && el.getAttribute("aria-disabled") === "true")));
+  }
+
+  function getBtnLabel(el) {
+    return String((el && (el.innerText || el.textContent || (el.getAttribute && el.getAttribute("aria-label")))) || "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
   function isVisible(el) {
-    if (!el || !el.getBoundingClientRect) return false;
-    const r = el.getBoundingClientRect();
-    if (r.width < 12 || r.height < 12) return false;
-    const st = getComputedStyle(el);
-    return st.display !== "none" && st.visibility !== "hidden" && Number(st.opacity) > 0.05;
+    if (!el || !el.isConnected || el.hidden) return false;
+    if (el.closest && el.closest('[hidden], [aria-hidden="true"]')) return false;
+    try {
+      let cur = el;
+      for (let i = 0; i < 12 && cur && cur !== document.documentElement; i++, cur = cur.parentElement) {
+        const st = getComputedStyle(cur);
+        if (st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity) <= 0.05) return false;
+      }
+    } catch (_) { return false; }
+    if (!document.hidden && el.getBoundingClientRect) {
+      const r = el.getBoundingClientRect();
+      if (r.width < 12 || r.height < 12) return false;
+    }
+    return true;
   }
 
   function postBridge(payload) {
@@ -58,41 +82,83 @@
     } catch (_) {}
   }
 
+  function triggerRealClick(btn) {
+    try { btn.focus && btn.focus({ preventScroll: true }); } catch (_) {}
+    try {
+      const r = btn.getBoundingClientRect ? btn.getBoundingClientRect() : null;
+      const cx = r && r.width > 0 ? Math.round(r.left + r.width / 2) : 1;
+      const cy = r && r.height > 0 ? Math.round(r.top + r.height / 2) : 1;
+      const base = { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: 0 };
+      if (typeof PointerEvent === "function") {
+        btn.dispatchEvent(new PointerEvent("pointerdown", Object.assign({ pointerId: 1, pointerType: "mouse", isPrimary: true, buttons: 1 }, base)));
+      }
+      btn.dispatchEvent(new MouseEvent("mousedown", Object.assign({ buttons: 1 }, base)));
+      if (typeof PointerEvent === "function") {
+        btn.dispatchEvent(new PointerEvent("pointerup", Object.assign({ pointerId: 1, pointerType: "mouse", isPrimary: true, buttons: 0 }, base)));
+      }
+      btn.dispatchEvent(new MouseEvent("mouseup", Object.assign({ buttons: 0 }, base)));
+    } catch (_) {}
+    try {
+      if (btn.isConnected && !isBtnDisabled(btn)) {
+        if (typeof btn.click === "function") btn.click();
+        else btn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
+      }
+    } catch (_) {}
+  }
+
   function findApprovalCandidate() {
-    const btns = Array.from(document.querySelectorAll('button, [role="button"]')).filter(isVisible);
-    const tail = btns.slice(-24);
-    const preferAlways = window.__museAutoApprovePreferAlways !== false;
+    const btns = Array.from(document.querySelectorAll('button, [role="button"]')).filter((b) => !isBtnDisabled(b) && isVisible(b));
+    const tail = btns.slice(-80);
+    const preferAlways = window.__museAutoApprovePreferAlways === true;
     const allowAll = window.__museAutoApproveAllTools === true;
+    const DESTRUCTIVE_CMD_RE = /\brm\s+-[a-z]*r[a-z]*f|\bdrop\s+(?:table|database)\b|\btruncate\s+table\b|\bmkfs\b|清空全部|永久删除|删除所有|重置密码|修改密码/i;
 
     for (let i = tail.length - 1; i >= 0; i--) {
       const btn = tail[i];
-      const txt = (btn.innerText || btn.textContent || "").trim();
+      if (btn.closest && btn.closest("header, nav, footer, pre, code, [contenteditable], form")) continue;
+      const txt = getBtnLabel(btn);
       if (!txt || txt.length > 36) continue;
       const isAlways = ALWAYS_BTN_RE.test(txt);
       const isOnce = ONCE_BTN_RE.test(txt);
-      if (!isAlways && !isOnce) continue;
+      const isWeak = WEAK_BTN_RE.test(txt);
+      if (!isAlways && !isOnce && !isWeak) continue;
 
       let container = btn.parentElement;
       let depth = 0;
       let matchedText = "";
-      while (container && depth < 7) {
-        const cText = (container.innerText || "").trim();
-        if (cText.length >= 12 && cText.length <= 4000 && PROMPT_RE.test(cText)) {
-          matchedText = cText;
-          break;
+      let siblingBtns = [];
+      let isDialogScope = false;
+      while (container && depth < 8 && container !== document.body) {
+        const sBtns = Array.from(container.querySelectorAll('button, [role="button"]')).filter((b) => !isBtnDisabled(b) && isVisible(b));
+        if (sBtns.length <= 12 && sBtns.some((b) => REJECT_BTN_RE.test(getBtnLabel(b)))) {
+          const cText = (container.innerText || container.textContent || "").trim();
+          if (cText.length >= 10 && cText.length <= 4500 && PROMPT_RE.test(cText)) {
+            matchedText = cText;
+            siblingBtns = sBtns;
+            isDialogScope = Boolean(
+              container.closest && container.closest('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog')
+            );
+            break;
+          }
         }
         container = container.parentElement;
         depth++;
       }
       if (!matchedText) continue;
+      const hasStrongRej = siblingBtns.some((b) => STRONG_REJECT_RE.test(getBtnLabel(b)));
+      if (isWeak && !hasStrongRej) continue;
       if (ACCOUNT_SAFETY_RE.test(matchedText)) continue;
-      if (!allowAll && BASE_DANGER_RE.test(matchedText)) continue;
+      if (BASE_DANGER_RE.test(txt)) continue;
+      if ((isDialogScope || isWeak) && MODAL_DESTRUCTIVE_RE.test(matchedText)) continue;
+      if (!allowAll && DESTRUCTIVE_CMD_RE.test(matchedText)) continue;
 
-      const siblingBtns = Array.from(container.querySelectorAll('button, [role="button"]')).filter(isVisible);
-      const alwaysBtn = siblingBtns.find((b) => ALWAYS_BTN_RE.test((b.innerText || b.textContent || "").trim()));
-      const onceBtn = siblingBtns.find((b) => ONCE_BTN_RE.test((b.innerText || b.textContent || "").trim()));
+      const alwaysBtn = siblingBtns.find((b) => ALWAYS_BTN_RE.test(getBtnLabel(b)));
+      const onceBtn = siblingBtns.find((b) => ONCE_BTN_RE.test(getBtnLabel(b)));
       const chosen = preferAlways ? (alwaysBtn || onceBtn || btn) : (onceBtn || alwaysBtn || btn);
-      return { button: chosen, label: (chosen.innerText || chosen.textContent || "").trim() };
+      if (!chosen || isBtnDisabled(chosen)) continue;
+      const prevClick = clickedAt.get(chosen) || 0;
+      if (Date.now() - prevClick < 3000) continue;
+      return { button: chosen, label: getBtnLabel(chosen) };
     }
     return null;
   }
@@ -191,9 +257,10 @@
       const authState = isLogin ? "logged_out" : (hasComposer || hasAppChrome ? "authenticated" : "unknown");
 
       const approval = !isLogin ? findApprovalCandidate() : null;
-      if (approval && window.__museAutoApproveEnabled === true && Date.now() - lastApproveAt > 1500) {
+      if (approval && window.__museAutoApproveEnabled === true && Date.now() - lastApproveAt > 1200) {
         lastApproveAt = Date.now();
-        approval.button.click();
+        clickedAt.set(approval.button, lastApproveAt);
+        triggerRealClick(approval.button);
         try {
           if (!postBridge({ type: "autoApproved", label: approval.label }) &&
               window.MuseAndroid && typeof window.MuseAndroid.reportAutoApproved === "function") {

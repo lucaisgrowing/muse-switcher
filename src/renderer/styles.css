@@ -1562,6 +1562,127 @@ html, body, #app {
   filter: grayscale(0.45);
 }
 
+.pipeline-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: calc(100% - 16px);
+  margin: 0 8px 6px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--panel-subtle);
+  color: var(--text-main);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+}
+.pipeline-pill.active {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+.pipeline-pill-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--online);
+  flex-shrink: 0;
+}
+.pipeline-pill-dot.pulse {
+  background: var(--primary);
+  animation: statusPulse 1.4s infinite;
+}
+.pipeline-pill-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pipe-acc-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 110px;
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.pipe-acc-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  font-size: 12px;
+  cursor: pointer;
+  background: var(--card-bg);
+}
+.pipe-acc-chip.selected {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+.pipe-acc-chip.cooldown {
+  opacity: 0.65;
+}
+.pipe-acc-chip small {
+  font-family: var(--mono);
+  font-size: 11px;
+  opacity: 0.78;
+}
+.pipe-acc-chip small.warn {
+  color: var(--warn, #d97706);
+  opacity: 1;
+}
+.pipe-task-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 260px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px;
+}
+.pipe-task-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--panel-subtle);
+  border: 1px solid var(--border);
+}
+.pipe-task-row.done {
+  border-color: rgba(22, 163, 74, 0.35);
+}
+.pipe-task-row.failed {
+  border-color: rgba(220, 38, 38, 0.35);
+}
+.pipe-task-main {
+  min-width: 0;
+  flex: 1;
+}
+.pipe-task-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 3px;
+}
+.pipe-task-prompt {
+  font-size: 12.5px;
+  color: var(--text-main);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pipe-task-ops {
+  flex-shrink: 0;
+}
+
 .quota-bar {
   height: 5px;
   border-radius: 99px;

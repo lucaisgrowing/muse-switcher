@@ -2660,6 +2660,9 @@ impl AppManager {
         let Some(label) = label_opt else {
           return Ok(json!({ "ok": false, "error": "账号容器未就绪" }));
         };
+        if let Some(wv) = app.get_webview(&label) {
+          let _ = wv.eval("window.__museSetBgSuspended && window.__museSetBgSuspended(false);");
+        }
         let Some(wv) = app.get_webview(&label) else {
           return Ok(json!({ "ok": false, "error": "账号视图不可用" }));
         };

@@ -3091,6 +3091,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let autoSub = (args.count > 2 ? args[2] as? Bool : nil) ?? false
       let isFg = id == activeAccountId || id == splitSecondaryAccountId
       let entry = try await ensureAccountView(id, foreground: isFg)
+      setBackgroundSuspended(entry, false)
       let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildInjectComposerJs(text: text, autoSubmit: autoSub))) as? String ?? "{\"ok\":false,\"error\":\"注入失败\"}"
       if autoSub, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
          let acc = store.accounts.first(where: { $0.id == id }) {
