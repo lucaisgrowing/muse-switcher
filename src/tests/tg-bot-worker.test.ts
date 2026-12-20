@@ -24,7 +24,7 @@ test("tg-bot-worker extracts human new members and formats welcome message", asy
   assert.equal(members.length, 1);
   assert.equal(members[0].first_name, "小明");
   const text = w.buildWelcomeMessage(members);
-  assert.ok(text.includes("小明"));
+  assert.ok(text.includes('<a href="tg://user?id=2">小明</a>'));
   assert.ok(text.includes("https://museswitcher.org/zh.html"));
 });
 

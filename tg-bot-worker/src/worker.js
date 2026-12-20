@@ -7,7 +7,15 @@ const GITHUB_ISSUES = "https://github.com/lucaisgrowing/muse-switcher/issues";
 // Per-isolate in-memory cooldown maps (sufficient for group traffic on CF Workers)
 const lastProactiveReplyByChat = new Map();
 const lastReplyByUser = new Map();
-const lastWelcomeByChat = new Map();
+const welcomedUserAt = new Map();
+
+function escapeHtml(s) {
+  return String(s || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
 
 export function constantTimeEqual(a, b) {
   const sa = String(a || "");
@@ -47,7 +55,14 @@ export function extractNewMembers(update) {
   if (cm && cm.new_chat_member?.user && !cm.new_chat_member.user.is_bot) {
     const oldStatus = cm.old_chat_member?.status;
     const newStatus = cm.new_chat_member?.status;
-    if ((oldStatus === "left" || oldStatus === "kicked") && newStatus === "member") {
+    const wasOut =
+      oldStatus === "left" ||
+      oldStatus === "kicked" ||
+      (oldStatus === "restricted" && cm.old_chat_member?.is_member === false);
+    const isNowIn =
+      newStatus === "member" ||
+      (newStatus === "restricted" && cm.new_chat_member?.is_member === true);
+    if (wasOut && isNowIn) {
       members.push(cm.new_chat_member.user);
     }
   }
@@ -55,21 +70,26 @@ export function extractNewMembers(update) {
 }
 
 export function buildWelcomeMessage(members) {
-  const names = members
-    .map((m) => (m.first_name || m.username || "新朋友").trim())
+  const mentions = members
+    .map((m) => {
+      const display = (m.first_name || m.username || "新朋友").trim();
+      if (!display) return "";
+      if (m.id) return `<a href="tg://user?id=${Number(m.id)}">${escapeHtml(display)}</a>`;
+      return escapeHtml(display);
+    })
     .filter(Boolean)
     .slice(0, 5);
   const greeting =
-    names.length > 0
-      ? `欢迎 ${names.join("、")} 加入 Muse Switcher 交流群！`
-      : "欢迎加入 Muse Switcher 交流群！";
+    mentions.length > 0
+      ? `欢迎 ${mentions.join("、")} 加入 Muse Switcher 官方交流群！`
+      : "欢迎加入 Muse Switcher 官方交流群！";
   return [
     greeting,
     "",
     `官网下载（macOS / Windows / Android）：${WEBSITE_ZH}`,
     `使用文档与常见排障：${GUIDE_ZH}`,
     "",
-    "基础安装和使用问题可以直接在群里问或 @MuseSwitcherBot；如果遇到 Bug 或有新功能建议，发群里说明情况，群主看到后会亲自跟进处理。",
+    "基础安装和使用问题可以直接在群里问或 @MuseSwitcherBot；遇到 Bug 或有新功能建议直接发群里，群主看到后会亲自跟进处理。",
   ].join("\n");
 }
 
@@ -247,7 +267,7 @@ async function callLlm(env, { text, replyContext, mode }) {
   return sanitizeLlmReply(rawContent, mode);
 }
 
-async function sendTelegramMessage(env, { chatId, text, replyToMessageId }) {
+async function sendTelegramMessage(env, { chatId, text, replyToMessageId, parseMode }) {
   const token = String(env?.TELEGRAM_BOT_TOKEN || "").trim();
   if (!token) throw new Error("TELEGRAM_BOT_TOKEN is not configured");
   const payload = {
@@ -255,6 +275,9 @@ async function sendTelegramMessage(env, { chatId, text, replyToMessageId }) {
     text,
     disable_web_page_preview: true,
   };
+  if (parseMode) {
+    payload.parse_mode = parseMode;
+  }
   if (replyToMessageId) {
     payload.reply_to_message_id = replyToMessageId;
     payload.allow_sending_without_reply = true;
@@ -275,22 +298,32 @@ export async function handleTelegramUpdate(update, env, nowMs = Date.now()) {
   if (chatId == null) return { handled: false, reason: "no_chat" };
   if (!isAllowedChat(chatId, env)) return { handled: false, reason: "chat_not_allowed" };
 
-  // 1. Welcome new members
+  // 1. Welcome new members (deduplicated per user across new_chat_members + chat_member events)
   const newMembers = extractNewMembers(update);
   if (newMembers.length > 0) {
-    const key = String(chatId);
-    const welcomeCooldown = Math.max(0, Number(env?.WELCOME_COOLDOWN_SECONDS ?? 15) || 15);
-    const lastW = lastWelcomeByChat.get(key) || 0;
-    if (welcomeCooldown === 0 || lastW === 0 || nowMs - lastW >= welcomeCooldown * 1000) {
-      lastWelcomeByChat.set(key, nowMs);
+    const dedupMs = Math.max(10, Number(env?.WELCOME_COOLDOWN_SECONDS ?? 60) || 60) * 1000;
+    const freshMembers = newMembers.filter((m) => {
+      const k = `${chatId}:${m.id || m.username || m.first_name || ""}`;
+      const prev = welcomedUserAt.get(k) || 0;
+      if (prev > 0 && nowMs - prev < dedupMs) return false;
+      welcomedUserAt.set(k, nowMs);
+      return true;
+    });
+    if (welcomedUserAt.size > 200) {
+      for (const [k, ts] of welcomedUserAt) {
+        if (nowMs - ts > dedupMs) welcomedUserAt.delete(k);
+      }
+    }
+    if (freshMembers.length > 0) {
       await sendTelegramMessage(env, {
         chatId,
-        text: buildWelcomeMessage(newMembers),
+        text: buildWelcomeMessage(freshMembers),
         replyToMessageId: update?.message?.message_id,
+        parseMode: "HTML",
       });
       return { handled: true, type: "welcome" };
     }
-    return { handled: false, reason: "welcome_cooldown" };
+    return { handled: false, reason: "welcome_dedup" };
   }
 
   // 2. Message Q&A / triage
