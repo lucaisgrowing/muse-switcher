@@ -1157,6 +1157,236 @@ enum MuseScripts {
         }
         setInterval(() => { try { if (window.__museAutoApprove === true) window.__museScanAutoApprove(); } catch (_) {} }, 1200);
 
+        // Single-chat Quote-Reply overlay (Issue #21): hover message or select text -> floating Quote pill -> Quote bar above composer
+        if (window === window.top && /(?:^|\.)muse\.ai$/i.test(location.hostname)) {
+          let pendingQuote = null;
+          let sendingWithQuote = false;
+          let hoverHideTimer = null;
+          let currentHoverText = '';
+
+          const isUiDark = () => {
+            try {
+              const bg = getComputedStyle(document.body).backgroundColor || '';
+              const m = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+              if (m) return (Number(m[1]) * 299 + Number(m[2]) * 587 + Number(m[3]) * 114) / 1000 < 128;
+            } catch (_) {}
+            return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          };
+
+          const findComposer = () => {
+            const list = Array.from(document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]'))
+              .filter((el) => !el.disabled && !el.readOnly && !el.closest('[data-muse-switcher-ui]') && el.getBoundingClientRect().width >= 80);
+            return list.sort((a, b) => b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom)[0] || null;
+          };
+
+          const getComposerText = (el) => {
+            if (!el) return '';
+            return String((el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') ? (el.value || '') : (el.innerText || el.textContent || ''));
+          };
+
+          const setComposerText = (el, next) => {
+            if (!el) return;
+            el.focus();
+            if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+              const desc = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
+              if (desc && desc.set) desc.set.call(el, next); else el.value = next;
+              el.dispatchEvent(new Event('input', { bubbles: true }));
+            } else {
+              let ok = false;
+              try {
+                const sel = window.getSelection();
+                const range = document.createRange();
+                range.selectNodeContents(el);
+                if (sel) { sel.removeAllRanges(); sel.addRange(range); }
+                ok = document.execCommand('insertText', false, next);
+              } catch (_) {}
+              if (!ok) {
+                el.textContent = next;
+                try { el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: next })); }
+                catch (_) { el.dispatchEvent(new Event('input', { bubbles: true })); }
+              }
+            }
+          };
+
+          const ensureQuoteFab = () => {
+            let btn = document.getElementById('__muse_quote_fab__');
+            if (btn) return btn;
+            btn = document.createElement('button');
+            btn.id = '__muse_quote_fab__';
+            btn.type = 'button';
+            btn.setAttribute('data-muse-switcher-ui', '1');
+            btn.textContent = '❝ 引用';
+            Object.assign(btn.style, {
+              position: 'fixed', zIndex: '2147483646', display: 'none', alignItems: 'center', gap: '4px',
+              padding: '4px 10px', borderRadius: '999px', fontSize: '12px', fontWeight: '600', cursor: 'pointer',
+              border: '1px solid rgba(148,163,184,0.35)', boxShadow: '0 6px 18px rgba(0,0,0,0.18)',
+              fontFamily: '-apple-system, BlinkMacSystemFont, sans-serif', lineHeight: '1.3', userSelect: 'none'
+            });
+            btn.addEventListener('mouseenter', () => { if (hoverHideTimer) { clearTimeout(hoverHideTimer); hoverHideTimer = null; } });
+            btn.addEventListener('mouseleave', () => { hoverHideTimer = setTimeout(() => { btn.style.display = 'none'; }, 260); });
+            btn.addEventListener('mousedown', (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              const txt = (currentHoverText || '').replace(/\s+/g, ' ').trim().slice(0, 360);
+              btn.style.display = 'none';
+              if (!txt) return;
+              pendingQuote = { text: txt };
+              renderQuoteBar();
+              const c = findComposer();
+              if (c) c.focus();
+            });
+            (document.body || document.documentElement).appendChild(btn);
+            return btn;
+          };
+
+          const ensureQuoteBar = () => {
+            let bar = document.getElementById('__muse_quote_bar__');
+            if (bar) return bar;
+            bar = document.createElement('div');
+            bar.id = '__muse_quote_bar__';
+            bar.setAttribute('data-muse-switcher-ui', '1');
+            Object.assign(bar.style, {
+              position: 'fixed', zIndex: '2147483645', display: 'none', alignItems: 'center', gap: '8px',
+              padding: '6px 10px', borderRadius: '10px', fontSize: '12px', maxWidth: '680px',
+              border: '1px solid rgba(59,130,246,0.35)', boxShadow: '0 8px 24px rgba(0,0,0,0.14)',
+              fontFamily: '-apple-system, BlinkMacSystemFont, sans-serif'
+            });
+            const label = document.createElement('span');
+            label.id = '__muse_quote_bar_text__';
+            Object.assign(label.style, {
+              flex: '1', minWidth: '0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+              borderLeft: '2.5px solid #3b82f6', paddingLeft: '8px'
+            });
+            const closeBtn = document.createElement('button');
+            closeBtn.type = 'button';
+            closeBtn.textContent = '×';
+            Object.assign(closeBtn.style, {
+              border: '0', background: 'transparent', color: 'inherit', cursor: 'pointer',
+              fontSize: '15px', lineHeight: '1', padding: '0 4px', opacity: '0.75'
+            });
+            closeBtn.addEventListener('click', () => { pendingQuote = null; renderQuoteBar(); });
+            bar.appendChild(label);
+            bar.appendChild(closeBtn);
+            (document.body || document.documentElement).appendChild(bar);
+            return bar;
+          };
+
+          const renderQuoteBar = () => {
+            const bar = ensureQuoteBar();
+            if (!pendingQuote) { bar.style.display = 'none'; return; }
+            const c = findComposer();
+            if (!c) { bar.style.display = 'none'; return; }
+            const dark = isUiDark();
+            bar.style.background = dark ? 'rgba(24, 30, 44, 0.96)' : 'rgba(248, 250, 252, 0.97)';
+            bar.style.color = dark ? '#e2e8f0' : '#1e293b';
+            const label = document.getElementById('__muse_quote_bar_text__');
+            if (label) label.textContent = '引用：' + pendingQuote.text;
+            const r = c.getBoundingClientRect();
+            const w = Math.max(240, Math.min(680, r.width));
+            bar.style.width = w + 'px';
+            bar.style.left = Math.max(12, Math.min(window.innerWidth - w - 12, r.left)) + 'px';
+            bar.style.top = Math.max(12, r.top - 42) + 'px';
+            bar.style.display = 'flex';
+          };
+
+          const positionQuoteFab = (x, y, text) => {
+            if (!text || text.length < 2) return;
+            currentHoverText = text;
+            const btn = ensureQuoteFab();
+            const dark = isUiDark();
+            btn.style.background = dark ? 'rgba(24, 30, 44, 0.96)' : 'rgba(255, 255, 255, 0.96)';
+            btn.style.color = dark ? '#e2e8f0' : '#0f172a';
+            btn.style.left = Math.max(8, Math.min(window.innerWidth - 90, x)) + 'px';
+            btn.style.top = Math.max(8, Math.min(window.innerHeight - 36, y)) + 'px';
+            btn.style.display = 'inline-flex';
+          };
+
+          document.addEventListener('mouseup', () => {
+            setTimeout(() => {
+              try {
+                const sel = window.getSelection();
+                if (!sel || sel.isCollapsed) return;
+                const txt = String(sel.toString() || '').trim();
+                if (txt.length < 2) return;
+                const anchor = sel.anchorNode && (sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement);
+                if (!anchor || anchor.closest('textarea, input, [contenteditable="true"], nav, header, [data-muse-switcher-ui]')) return;
+                const r = sel.getRangeAt(0).getBoundingClientRect();
+                if (r.width > 0 && r.height > 0) positionQuoteFab(r.left + r.width / 2 - 34, r.top - 34, txt);
+              } catch (_) {}
+            }, 30);
+          }, true);
+
+          document.addEventListener('mouseover', (e) => {
+            try {
+              const target = e.target && e.target.nodeType === 1 ? e.target : null;
+              if (!target || target.closest('[data-muse-switcher-ui], nav, aside, header, form, textarea, [contenteditable="true"]')) return;
+              const msgEl = target.closest('[data-message-author-role], [data-testid*="message" i], article');
+              if (!msgEl) return;
+              const txt = (msgEl.innerText || '').trim();
+              if (txt.length < 4) return;
+              const r = msgEl.getBoundingClientRect();
+              if (r.width < 120 || r.height < 24 || r.top < 40) return;
+              if (hoverHideTimer) { clearTimeout(hoverHideTimer); hoverHideTimer = null; }
+              positionQuoteFab(r.right - 78, r.top + 4, txt);
+            } catch (_) {}
+          }, true);
+
+          const submitWithQuote = () => {
+            if (!pendingQuote || sendingWithQuote) return false;
+            const c = findComposer();
+            if (!c) return false;
+            const cur = getComposerText(c).trim();
+            if (!cur) return false;
+            const q = pendingQuote.text;
+            pendingQuote = null;
+            renderQuoteBar();
+            sendingWithQuote = true;
+            const formatted = '> ' + q.replace(/\n+/g, ' ') + '\n\n' + cur;
+            setComposerText(c, formatted);
+            setTimeout(() => {
+              try {
+                const btn = document.querySelector('button[aria-label*="发送"], button[aria-label*="Send" i], button[type="submit"]');
+                if (btn && !btn.disabled) btn.click();
+              } finally {
+                setTimeout(() => { sendingWithQuote = false; }, 120);
+              }
+            }, 60);
+            return true;
+          };
+
+          document.addEventListener('keydown', (e) => {
+            if (!pendingQuote) return;
+            if (e.key === 'Escape') {
+              pendingQuote = null;
+              renderQuoteBar();
+              return;
+            }
+            if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !e.metaKey && !e.ctrlKey && !e.altKey) {
+              const c = findComposer();
+              if (c && (document.activeElement === c || c.contains(document.activeElement))) {
+                if (submitWithQuote()) {
+                  e.preventDefault();
+                  e.stopImmediatePropagation();
+                }
+              }
+            }
+          }, true);
+
+          document.addEventListener('click', (e) => {
+            if (!pendingQuote || sendingWithQuote) return;
+            const target = e.target && e.target.nodeType === 1 ? e.target : null;
+            const sendBtn = target && target.closest('button[aria-label*="发送"], button[aria-label*="Send" i], button[type="submit"]');
+            if (sendBtn && !sendBtn.closest('[data-muse-switcher-ui]')) {
+              if (submitWithQuote()) {
+                e.preventDefault();
+                e.stopImmediatePropagation();
+              }
+            }
+          }, true);
+
+          window.addEventListener('resize', () => { if (pendingQuote) renderQuoteBar(); });
+        }
+
         // Quick /slash Skill palette inside Muse composer
         const ensurePalette = () => {
           let el = document.getElementById('__muse_slash_palette__');
