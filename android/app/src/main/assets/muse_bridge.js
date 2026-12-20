@@ -136,7 +136,7 @@
             matchedText = cText;
             siblingBtns = sBtns;
             isDialogScope = Boolean(
-              container.closest && container.closest('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog')
+              container.closest && container.closest('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [class*="confirm" i], [class*="modal" i]')
             );
             break;
           }

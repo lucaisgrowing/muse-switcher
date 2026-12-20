@@ -3278,8 +3278,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         let now = nowMs()
         let ttl: Int64 = 15 * 60 * 1000
         let incoming = Set(rawCds.compactMap { $0 as? String })
-        videoCooldownUntilMs = videoCooldownUntilMs.filter { $0.value > now }
-        for id in incoming { videoCooldownUntilMs[id] = now + ttl }
+        videoCooldownUntilMs = Dictionary(uniqueKeysWithValues: incoming.map { ($0, now + ttl) })
       }
       return try toJsonObj(try await sendGroupMessage(
         groupId: gid,
@@ -4036,7 +4035,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     )
     let fileName = cleanBase.isEmpty ? "muse-group-chat.md" : (cleanBase.lowercased().hasSuffix(".md") ? cleanBase : "\(cleanBase).md")
     let panel = NSSavePanel()
-    panel.allowedContentTypes = [.plainText]
+    panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
+    panel.allowsOtherFileTypes = true
     panel.nameFieldStringValue = fileName
     panel.canCreateDirectories = true
     if panel.runModal() == .OK, let url = panel.url {

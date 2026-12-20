@@ -1064,7 +1064,7 @@ enum MuseScripts {
                 const hasStrongRej = siblingBtns.some((b) => STRONG_REJECT_BTN_RE.test(getLbl(b)));
                 const ctxTxt = (parent.textContent || '').trim();
                 const isWeak = WEAK_APPROVE_BTN_RE.test(lbl);
-                const inDialog = Boolean(parent.closest?.('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog'));
+                const inDialog = Boolean(parent.closest?.('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [class*="confirm" i], [class*="modal" i]'));
                 const strictScope = inDialog || isWeak;
                 if (ctxTxt.length > 0 && ctxTxt.length <= 4500 && PROMPT_RE.test(ctxTxt) && !isDanger(ctxTxt, false, strictScope)) {
                   const preferred = pickApproveBtn(siblingBtns, hasStrongRej, strictScope);

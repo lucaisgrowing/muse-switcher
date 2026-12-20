@@ -214,12 +214,18 @@ export function extractResetCountdownMs(subtext: string | null | undefined, nowM
   const text = String(subtext || "").trim();
   if (!text) return null;
 
-  // Already contains relative duration like "3h 20m", "2d 4h", "5 hours", "3小时20分"
-  const relEn = text.match(/(?:(\d+)\s*d(?:ays?)?\s*)?(?:(\d+)\s*h(?:ours?|rs?)?\s*)?(?:(\d+)\s*m(?:ins?|inutes?)?)?/i);
-  if (relEn && (relEn[1] || relEn[2] || relEn[3]) && /\b(in|left|remain|reset)/i.test(text)) {
-    const d = Number(relEn[1] || 0);
-    const h = Number(relEn[2] || 0);
-    const m = Number(relEn[3] || 0);
+  // Already contains relative duration like "Resets in 3h 20m", "2d 4h left", "5 hours", "3小时20分后重置"
+  if (/\b(in|left|remain|reset)/i.test(text)) {
+    let d = 0;
+    let h = 0;
+    let m = 0;
+    for (const tok of text.matchAll(/\b(\d+)\s*(d(?:ays?)?|h(?:ours?|rs?)?|m(?:ins?|inutes?)?)\b/gi)) {
+      const val = Number(tok[1] || 0);
+      const unit = (tok[2] || "").toLowerCase();
+      if (unit.startsWith("d")) d += val;
+      else if (unit.startsWith("h")) h += val;
+      else if (unit.startsWith("m")) m += val;
+    }
     const ms = ((d * 24 + h) * 60 + m) * 60_000;
     if (ms > 0) return ms;
   }

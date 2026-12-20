@@ -1177,7 +1177,7 @@ async function pipelineTick(): Promise<void> {
     const activeTasks = pipelineState.tasks.filter((t) => t.status === "running" || t.status === "dispatching");
     const busyIds = new Set(activeTasks.map((t) => t.accountId).filter(Boolean) as string[]);
     for (const b of snapshot.accountBotStates || []) {
-      if (b.status === "working") busyIds.add(b.accountId);
+      if (b.status === "working" || b.status === "needs_auth") busyIds.add(b.accountId);
     }
 
     if (activeTasks.length < pipelineState.maxConcurrency && now >= pipelineState.nextDispatchAllowedAtMs) {
@@ -7628,7 +7628,7 @@ function bindEvents(): void {
           attachments: pendingAtts.length > 0 ? pendingAtts : undefined,
           quote: pendingQuote || undefined,
           discussionRounds: rounds > 1 ? rounds : undefined,
-          cooldownAccountIds: cooldownAccountIds.length > 0 ? cooldownAccountIds : undefined,
+          cooldownAccountIds,
         });
       } catch (err) {
         // Restore failed draft only if the user hasn't started typing a newer draft in this group

@@ -2995,7 +2995,7 @@ impl AppManager {
           let mut st = self.inner.lock().await;
           let now = now_ms();
           let ttl: i64 = 15 * 60 * 1000;
-          st.video_cooldown_until_ms.retain(|_, &mut exp| exp > now);
+          st.video_cooldown_until_ms.clear();
           for item in arr {
             if let Some(id) = item.as_str() {
               st.video_cooldown_until_ms.insert(id.to_string(), now + ttl);

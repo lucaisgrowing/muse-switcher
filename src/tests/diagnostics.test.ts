@@ -86,6 +86,16 @@ test("buildQuotaHoverTooltip includes used/remaining percent and reset countdown
   assert.ok(tip.includes("3h 30m"));
   assert.ok(tip.includes("Top-up: 10% used (90% left)"));
   assert.ok(tip.includes("10m ago"));
+
+  const accRelEn = {
+    ...acc,
+    quotaDetail: {
+      ...acc.quotaDetail!,
+      planSubtext: "Resets in 3h 20m",
+    },
+  };
+  const tipRelEn = buildQuotaHoverTooltip(accRelEn, true, now);
+  assert.ok(tipRelEn.includes("3h 20m"));
 });
 
 test("formatProxyCheckBadge marks stale after 4 hours", () => {
