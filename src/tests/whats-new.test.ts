@@ -22,5 +22,7 @@ test("whats-new matches normalized version tags and shows once per release", () 
   assert.equal(shouldAutoShowWhatsNew("1.9.3", "v1.9.3"), false);
   assert.equal(shouldAutoShowWhatsNew("9.9.9", null), false);
 
-  assert.equal(getLatestWhatsNew().version, "1.9.3");
+  assert.equal(getLatestWhatsNew().version, "1.9.4");
+  assert.equal(shouldAutoShowWhatsNew("1.9.4", "1.9.3"), true);
+  assert.equal(shouldAutoShowWhatsNew("1.9.4", "v1.9.4"), false);
 });
