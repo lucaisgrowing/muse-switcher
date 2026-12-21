@@ -10,8 +10,8 @@
   <style>
     .mk-wrap { max-width: 1100px; margin: 0 auto; padding: 48px 24px 72px; }
     .mk-hero { text-align: center; max-width: 820px; margin: 0 auto 38px; scroll-margin-top: 88px; }
-    .mk-hero h1 { font-size: clamp(30px, 4.2vw, 42px); margin: 14px auto 14px; letter-spacing: -0.03em; line-height: 1.18; }
-    .mk-hero p { color: var(--text-sub); max-width: 760px; margin: 0 auto; font-size: 15.5px; line-height: 1.75; }
+    .mk-hero h1 { font-size: clamp(30px, 4.2vw, 42px); margin: 14px auto 14px; letter-spacing: -0.03em; line-height: 1.18; text-wrap: balance; }
+    .mk-hero p { color: var(--text-sub); max-width: 680px; margin: 0 auto; font-size: 15.5px; line-height: 1.7; text-wrap: balance; }
 
     .mk-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-bottom: 52px; }
     .mk-stat {
@@ -46,8 +46,8 @@
       scroll-margin-top: 76px;
     }
     .mk-sec-head { max-width: 720px; margin-bottom: 24px; }
-    .mk-sec h2 { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin: 0 0 8px; }
-    .mk-sec .sub { color: var(--text-sub); font-size: 14.5px; margin: 0; line-height: 1.65; }
+    .mk-sec h2 { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin: 0 0 8px; text-wrap: balance; }
+    .mk-sec .sub { color: var(--text-sub); font-size: 14.5px; margin: 0; line-height: 1.65; text-wrap: pretty; }
 
     .mk-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
     .mk-card {
@@ -331,7 +331,7 @@
     <section class="mk-hero" id="mediakit">
       <span class="mk-pill"><span class="dot-live"></span>Media Kit · Ecosystem &amp; Sponsorship</span>
       <h1>Support or Partner with Muse Switcher</h1>
-      <p>Muse Switcher is an open-source native macOS &amp; Windows desktop workstation for Meta Muse &amp; Muse Code power users.<br class="desk-br"/>Reaching AI Agent builders, multi-account operators, and indie developers — live metrics synced from GitHub.</p>
+      <p>Open-source native macOS, Windows &amp; Android workstation for Meta Muse and Muse Code power users — live metrics synced from GitHub.</p>
     </section>
 
     <div class="mk-grid" aria-label="Live repository metrics">
@@ -353,7 +353,7 @@
       </div>
       <div class="mk-stat">
         <div class="k">14-Day Unique Visitors</div>
-        <div class="v">1,650+</div>
+        <div class="v" id="mk-visitors">1,650+</div>
         <div class="s">Google Search · X · GitHub · Meta</div>
       </div>
     </div>
@@ -389,7 +389,7 @@
     <section class="mk-sec" id="ecosystem">
       <div class="mk-sec-head">
         <h2>Recommended Ecosystem Tools</h2>
-        <p class="sub">Curated, reliable tools tested for multi-account &amp; Muse Code workflows — never spam or in-app popups.<br class="desk-br"/>Affiliate links help fund open-source development at zero extra cost to users.</p>
+        <p class="sub">Curated, reliable tools tested for multi-account &amp; Muse Code workflows — never spam or in-app popups. Affiliate links help fund open-source development at zero extra cost to users.</p>
       </div>
       <div class="mk-cards">
         <div class="mk-card">
@@ -425,7 +425,7 @@
     <section class="mk-sec" id="cooperation">
       <div class="mk-sec-head">
         <h2>Partnership &amp; Sponsorship Options</h2>
-        <p class="sub">Core features stay free and MIT open-source.<br class="desk-br"/>Sponsorships cover visibility and collaborative content — never editorial control.</p>
+        <p class="sub">Core features stay free and MIT open-source. Sponsorships cover visibility and collaborative content — never editorial control.</p>
       </div>
       <div class="mk-cards">
         <div class="mk-card featured">
@@ -504,18 +504,49 @@
 
   <script>
     (async function () {
+      const applySplit = (win, mac) => {
+        const deskTot = win + mac;
+        if (deskTot <= 0) return;
+        const wp = Math.round((win / deskTot) * 100);
+        const mp = 100 - wp;
+        document.getElementById("mk-split").innerHTML = `<span class="mk-win-txt">${wp}%</span> <span style="opacity:.35;font-weight:400">/</span> <span class="mk-mac-txt">${mp}%</span>`;
+        document.getElementById("mk-split-sub").innerHTML = `<span class="mk-split-item"><i class="mk-dot win"></i>Windows ${wp}%</span><span class="mk-split-item"><i class="mk-dot mac"></i>macOS ${mp}%</span>`;
+        const bw = document.getElementById("mk-split-bar-win");
+        const bm = document.getElementById("mk-split-bar-mac");
+        if (bw) bw.style.width = `${wp}%`;
+        if (bm) bm.style.width = `${mp}%`;
+      };
+
       try {
-        const [repoRes, relRes] = await Promise.all([
-          fetch("https://api.github.com/repos/lucaisgrowing/muse-switcher"),
-          fetch("https://api.github.com/repos/lucaisgrowing/muse-switcher/releases?per_page=100")
+        const [metricsRes, repoRes, relRes] = await Promise.all([
+          fetch("https://raw.githubusercontent.com/lucaisgrowing/muse-switcher/main/docs/metrics.json", { cache: "no-store" })
+            .then((r) => (r.ok ? r.json() : fetch("metrics.json").then((f) => (f.ok ? f.json() : null))))
+            .catch(() => fetch("metrics.json").then((f) => (f.ok ? f.json() : null)).catch(() => null)),
+          fetch("https://api.github.com/repos/lucaisgrowing/muse-switcher").catch(() => null),
+          fetch("https://api.github.com/repos/lucaisgrowing/muse-switcher/releases?per_page=100").catch(() => null)
         ]);
-        if (repoRes.ok) {
+
+        if (metricsRes) {
+          if (typeof metricsRes.stars === "number" && metricsRes.stars > 0) {
+            document.getElementById("mk-stars").textContent = metricsRes.stars.toLocaleString();
+          }
+          if (metricsRes.downloads && typeof metricsRes.downloads.total === "number" && metricsRes.downloads.total > 0) {
+            document.getElementById("mk-downloads").textContent = metricsRes.downloads.total.toLocaleString() + "+";
+            applySplit(metricsRes.downloads.win || 0, metricsRes.downloads.mac || 0);
+          }
+          if (typeof metricsRes.visitors14d === "number" && metricsRes.visitors14d > 0) {
+            const vEl = document.getElementById("mk-visitors");
+            if (vEl) vEl.textContent = metricsRes.visitors14d.toLocaleString() + "+";
+          }
+        }
+
+        if (repoRes && repoRes.ok) {
           const repo = await repoRes.json();
           if (typeof repo.stargazers_count === "number") {
             document.getElementById("mk-stars").textContent = repo.stargazers_count.toLocaleString();
           }
         }
-        if (relRes.ok) {
+        if (relRes && relRes.ok) {
           const rels = await relRes.json();
           let mac = 0, win = 0, android = 0;
           for (const r of rels) {
@@ -526,21 +557,11 @@
               else if (n.endsWith(".apk")) android += (a.download_count || 0);
             }
           }
-          const deskTot = mac + win;
-          const tot = deskTot + android;
+          const tot = mac + win + android;
           if (tot > 0) {
             document.getElementById("mk-downloads").textContent = tot.toLocaleString() + "+";
           }
-          if (deskTot > 0) {
-            const wp = Math.round((win / deskTot) * 100);
-            const mp = 100 - wp;
-            document.getElementById("mk-split").innerHTML = `<span class="mk-win-txt">${wp}%</span> <span style="opacity:.35;font-weight:400">/</span> <span class="mk-mac-txt">${mp}%</span>`;
-            document.getElementById("mk-split-sub").innerHTML = `<span class="mk-split-item"><i class="mk-dot win"></i>Windows ${wp}%</span><span class="mk-split-item"><i class="mk-dot mac"></i>macOS ${mp}%</span>`;
-            const bw = document.getElementById("mk-split-bar-win");
-            const bm = document.getElementById("mk-split-bar-mac");
-            if (bw) bw.style.width = `${wp}%`;
-            if (bm) bm.style.width = `${mp}%`;
-          }
+          applySplit(win, mac);
         }
       } catch (_) {}
     })();
