@@ -3822,12 +3822,13 @@ pub fn build_inject_composer_js(text: &str, auto_submit: bool) -> String {
   build_inject_composer_js_with_url(text, auto_submit, "")
 }
 
-pub fn build_inject_composer_js_with_url(text: &str, _auto_submit: bool, expected_url: &str) -> String {
+pub fn build_inject_composer_js_with_url(text: &str, auto_submit: bool, expected_url: &str) -> String {
   let t_json = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into());
   let u_json = serde_json::to_string(expected_url).unwrap_or_else(|_| "\"\"".into());
   r####"    (() => {
       try {
         const text = __TEXT__;
+        const autoSubmit = __AUTO_SUBMIT__;
         const expectedUrl = __EXPECTED_URL__;
         const normUrl = (raw) => {
           const s = String(raw || '').trim();
@@ -3840,7 +3841,8 @@ pub fn build_inject_composer_js_with_url(text: &str, _auto_submit: bool, expecte
             return s.split('#')[0].replace(/\/+$/, '').toLowerCase();
           }
         };
-        if (expectedUrl && normUrl(location.href) !== normUrl(expectedUrl)) {
+        const sameSession = () => !expectedUrl || normUrl(location.href) === normUrl(expectedUrl);
+        if (!sameSession()) {
           return JSON.stringify({ ok: false, error: 'SESSION_MISMATCH', currentUrl: location.href });
         }
         const list = Array.from(document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]'))
@@ -3875,11 +3877,19 @@ pub fn build_inject_composer_js_with_url(text: &str, _auto_submit: bool, expecte
             }
           }
         }
+        if (autoSubmit) {
+          setTimeout(() => {
+            if (!sameSession()) return;
+            const btn = document.querySelector('button[aria-label*="发送"], button[aria-label*="傳送"], button[aria-label*="送出"], button[aria-label*="發送"], button[aria-label*="Send" i], button[type="submit"]');
+            if (btn && !btn.disabled) btn.click();
+          }, 120);
+        }
         return JSON.stringify({ ok: true, pageUrl: location.href });
       } catch (err) {
         return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
       }
     })();"####
+    .replace("__AUTO_SUBMIT__", if auto_submit { "true" } else { "false" })
     .replace("__EXPECTED_URL__", &u_json)
     .replace("__TEXT__", &t_json)
 }
@@ -4505,6 +4515,10 @@ pub const RELAY_READ_CHAT_JS: &str = r####"(() => {
     }
 
     const bodyLen = ((document.body && document.body.innerText) || '').trim().length;
+    let __userOrdinal = 0;
+    for (const m of messages) {
+      if (m && m.role === 'user') m.userOrdinal = __userOrdinal++;
+    }
     return JSON.stringify({
       ok: true,
       title: (document.title || 'Muse').replace(/\s*[-|·]\s*Muse.*$/i, '').trim() || 'Muse',
@@ -4514,6 +4528,7 @@ pub const RELAY_READ_CHAT_JS: &str = r####"(() => {
       approvalDetail,
       hasComposer: Boolean(comp),
       bodyLen,
+      totalUserMessages: __userOrdinal,
       messages: messages.slice(-80),
     });
   } catch (err) {

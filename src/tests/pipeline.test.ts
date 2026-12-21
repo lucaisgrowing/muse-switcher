@@ -355,4 +355,17 @@ test("shouldAcceptGallerySnapshot isolates threads on the same account and prese
   assert.equal(turn0.items[0].content, "batch-1-output");
   assert.equal(turn1.matched, true);
   assert.equal(turn1.items[0].content, "batch-2-output");
+
+  // Rolled 80-message window: userOrdinal starts at 40 (earlier turns dropped by slice(-80))
+  const rolledWindow = [
+    { role: "user", content: "生成一只橘猫视频", userOrdinal: 40 },
+    { role: "assistant", content: "rolled-turn-40-output" },
+    { role: "user", content: "生成一只橘猫视频", userOrdinal: 41 },
+    { role: "assistant", content: "rolled-turn-41-output" },
+  ];
+  const rolled40 = selectTurnSliceFromMessages(rolledWindow, { matchPrompt: "生成一只橘猫视频", userTurnIndex: 40 });
+  assert.equal(rolled40.matched, true);
+  assert.equal(rolled40.items[0].content, "rolled-turn-40-output");
+  const rolledDropped = selectTurnSliceFromMessages(rolledWindow, { matchPrompt: "生成一只橘猫视频", userTurnIndex: 10 });
+  assert.equal(rolledDropped.matched, false);
 });

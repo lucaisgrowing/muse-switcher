@@ -217,11 +217,18 @@ pub fn parse_win32_hotkey(raw: &str) -> Option<(u32, u32)> {
 }
 
 #[cfg(target_os = "windows")]
+const HOTKEY_REQ_PENDING: u8 = 0;
+#[cfg(target_os = "windows")]
+const HOTKEY_REQ_COMMITTED: u8 = 1;
+#[cfg(target_os = "windows")]
+const HOTKEY_REQ_CANCELLED: u8 = 2;
+
+#[cfg(target_os = "windows")]
 struct HotkeyRebindReq {
   id: u64,
   mods: u32,
   vk: u32,
-  cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+  state: std::sync::Arc<std::sync::atomic::AtomicU8>,
   reply: std::sync::mpsc::Sender<bool>,
 }
 
@@ -242,18 +249,23 @@ pub fn update_global_quick_send_hotkey(raw: &str) -> Result<(), String> {
     return Ok(());
   }
   let req_id = HOTKEY_REQ_SEQ.fetch_add(1, Ordering::SeqCst);
-  let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+  let state = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(HOTKEY_REQ_PENDING));
   let (tx, rx) = std::sync::mpsc::channel::<bool>();
   let lock = HOTKEY_PENDING_REQ.get_or_init(|| std::sync::Mutex::new(None));
   if let Ok(mut guard) = lock.lock() {
     if let Some(old) = guard.take() {
-      old.cancelled.store(true, Ordering::SeqCst);
+      let _ = old.state.compare_exchange(
+        HOTKEY_REQ_PENDING,
+        HOTKEY_REQ_CANCELLED,
+        Ordering::SeqCst,
+        Ordering::SeqCst,
+      );
     }
     *guard = Some(HotkeyRebindReq {
       id: req_id,
       mods,
       vk,
-      cancelled: std::sync::Arc::clone(&cancelled),
+      state: std::sync::Arc::clone(&state),
       reply: tx,
     });
   }
@@ -264,7 +276,12 @@ pub fn update_global_quick_send_hotkey(raw: &str) -> Result<(), String> {
   const WM_APP_REBIND: u32 = 0x8001;
   let posted = unsafe { PostThreadMessageW(tid, WM_APP_REBIND, 0, 0) != 0 };
   if !posted {
-    cancelled.store(true, Ordering::SeqCst);
+    let _ = state.compare_exchange(
+      HOTKEY_REQ_PENDING,
+      HOTKEY_REQ_CANCELLED,
+      Ordering::SeqCst,
+      Ordering::SeqCst,
+    );
     if let Ok(mut guard) = lock.lock() {
       if guard.as_ref().map(|r| r.id) == Some(req_id) {
         let _ = guard.take();
@@ -276,13 +293,24 @@ pub fn update_global_quick_send_hotkey(raw: &str) -> Result<(), String> {
     Ok(true) => Ok(()),
     Ok(false) => Err(format!("全局快捷键 {raw} 已被系统或其他应用占用，已恢复原绑定")),
     Err(_) => {
-      cancelled.store(true, Ordering::SeqCst);
-      if let Ok(mut guard) = lock.lock() {
-        if guard.as_ref().map(|r| r.id) == Some(req_id) {
-          let _ = guard.take();
+      // Single atomic CAS arbitrates timeout vs commit: only one side can win.
+      match state.compare_exchange(
+        HOTKEY_REQ_PENDING,
+        HOTKEY_REQ_CANCELLED,
+        Ordering::SeqCst,
+        Ordering::SeqCst,
+      ) {
+        Ok(_) => {
+          if let Ok(mut guard) = lock.lock() {
+            if guard.as_ref().map(|r| r.id) == Some(req_id) {
+              let _ = guard.take();
+            }
+          }
+          Err("等待系统热键注册超时，已保留原绑定".into())
         }
+        Err(HOTKEY_REQ_COMMITTED) => Ok(()),
+        Err(_) => Err("等待系统热键注册超时，已保留原绑定".into()),
       }
-      Err("等待系统热键注册超时，已保留原绑定".into())
     }
   }
 }
@@ -345,7 +373,7 @@ fn spawn_global_quick_send_hotkey(app: AppHandle) {
         let Some(req) = req_opt else {
           continue;
         };
-        if req.cancelled.load(Ordering::SeqCst) {
+        if req.state.load(Ordering::SeqCst) != HOTKEY_REQ_PENDING {
           continue;
         }
         let _ = UnregisterHotKey(std::ptr::null_mut(), 1);
@@ -354,19 +382,34 @@ fn spawn_global_quick_send_hotkey(app: AppHandle) {
         } else {
           false
         };
-        // Commit ONLY if register succeeded, not cancelled, AND caller still holds rx
-        let committed = ok && !req.cancelled.load(Ordering::SeqCst) && req.reply.send(true).is_ok();
+        let committed = ok
+          && req
+            .state
+            .compare_exchange(
+              HOTKEY_REQ_PENDING,
+              HOTKEY_REQ_COMMITTED,
+              Ordering::SeqCst,
+              Ordering::SeqCst,
+            )
+            .is_ok();
         if committed {
           cur_mods = req.mods;
           cur_vk = req.vk;
           let next_packed = ((cur_mods as u64) << 32) | (cur_vk as u64);
           HOTKEY_PACKED.store(next_packed, Ordering::SeqCst);
+          let _ = req.reply.send(true);
         } else {
           if ok {
             let _ = UnregisterHotKey(std::ptr::null_mut(), 1);
           }
           let _ = RegisterHotKey(std::ptr::null_mut(), 1, cur_mods, cur_vk);
           if !ok {
+            let _ = req.state.compare_exchange(
+              HOTKEY_REQ_PENDING,
+              HOTKEY_REQ_CANCELLED,
+              Ordering::SeqCst,
+              Ordering::SeqCst,
+            );
             let _ = req.reply.send(false);
           }
         }

@@ -3185,7 +3185,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let rawPre = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayReadChatJs)) as? String ?? "{}"
       let preObj = (try? JSONSerialization.jsonObject(with: Data(rawPre.utf8)) as? [String: Any]) ?? [:]
       let preMsgs = (preObj["messages"] as? [[String: Any]]) ?? []
-      let preUserCount = preMsgs.filter { ($0["role"] as? String) == "user" }.count
+      let preUserCount = (preObj["totalUserMessages"] as? Int)
+        ?? (preObj["totalUserMessages"] as? NSNumber)?.intValue
+        ?? preMsgs.filter { ($0["role"] as? String) == "user" }.count
       let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildInjectComposerJs(text: text, autoSubmit: false, expectedUrl: expectedUrl))) as? String ?? "{\"ok\":false,\"error\":\"注入失败\"}"
       var resultObj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? ["ok": false]
       if autoSub, (resultObj["ok"] as? Bool) == true {
@@ -3237,8 +3239,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       var endIdx = msgs.count
       var matchedTurn = true
       if reqTurnIndex >= 0 {
-        if reqTurnIndex < userIndices.count {
-          let hitIdx = userIndices[reqTurnIndex]
+        let ordinalHit = userIndices.first(where: { idx in
+          let ord = (msgs[idx]["userOrdinal"] as? Int) ?? (msgs[idx]["userOrdinal"] as? NSNumber)?.intValue
+          return ord == reqTurnIndex
+        })
+        let hasOrdinals = userIndices.contains(where: { msgs[$0]["userOrdinal"] != nil })
+        let resolvedHitIdx: Int? = hasOrdinals
+          ? ordinalHit
+          : (reqTurnIndex < userIndices.count ? userIndices[reqTurnIndex] : nil)
+        if let hitIdx = resolvedHitIdx {
           let okPrompt: Bool
           if !matchPrompt.isEmpty {
             let expectedNorm = normText(matchPrompt)
@@ -3249,7 +3258,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           }
           if okPrompt {
             startIdx = hitIdx + 1
-            endIdx = (reqTurnIndex + 1 < userIndices.count) ? userIndices[reqTurnIndex + 1] : msgs.count
+            if let nextUser = userIndices.first(where: { $0 > hitIdx }) {
+              endIdx = nextUser
+            }
           } else {
             matchedTurn = false
             startIdx = msgs.count

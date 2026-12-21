@@ -2801,15 +2801,21 @@ impl AppManager {
           .await
           .unwrap_or(Value::Null);
         let pre_user_count = pre_val
-          .get("messages")
-          .and_then(|v| v.as_array())
-          .map(|arr| {
-            arr
-              .iter()
-              .filter(|m| m.get("role").and_then(|v| v.as_str()) == Some("user"))
-              .count()
-          })
-          .unwrap_or(0);
+          .get("totalUserMessages")
+          .and_then(|v| v.as_u64())
+          .map(|n| n as usize)
+          .unwrap_or_else(|| {
+            pre_val
+              .get("messages")
+              .and_then(|v| v.as_array())
+              .map(|arr| {
+                arr
+                  .iter()
+                  .filter(|m| m.get("role").and_then(|v| v.as_str()) == Some("user"))
+                  .count()
+              })
+              .unwrap_or(0)
+          });
         let js = muse_scripts::build_inject_composer_js_with_url(text, false, &expected_url);
         let mut res = Self::eval_json(&wv, &js)
           .await
@@ -2910,9 +2916,19 @@ impl AppManager {
         let mut end_idx = msgs.len();
         let mut matched_turn = true;
         if req_turn_idx >= 0 {
-          let u_pos = req_turn_idx as usize;
-          if u_pos < user_indices.len() {
-            let hit_idx = user_indices[u_pos];
+          let target_ord = req_turn_idx as u64;
+          let has_ordinals = user_indices
+            .iter()
+            .any(|&idx| msgs[idx].get("userOrdinal").and_then(|v| v.as_u64()).is_some());
+          let resolved_hit = if has_ordinals {
+            user_indices
+              .iter()
+              .copied()
+              .find(|&idx| msgs[idx].get("userOrdinal").and_then(|v| v.as_u64()) == Some(target_ord))
+          } else {
+            user_indices.get(req_turn_idx as usize).copied()
+          };
+          if let Some(hit_idx) = resolved_hit {
             let ok_prompt = if !match_prompt.is_empty() {
               let exp_norm = norm_ws(&match_prompt);
               let exp_head: String = exp_norm.chars().take(60).collect();
@@ -2926,11 +2942,9 @@ impl AppManager {
             };
             if ok_prompt {
               start_idx = hit_idx + 1;
-              end_idx = if u_pos + 1 < user_indices.len() {
-                user_indices[u_pos + 1]
-              } else {
-                msgs.len()
-              };
+              if let Some(&next_u) = user_indices.iter().find(|&&idx| idx > hit_idx) {
+                end_idx = next_u;
+              }
             } else {
               matched_turn = false;
               start_idx = msgs.len();

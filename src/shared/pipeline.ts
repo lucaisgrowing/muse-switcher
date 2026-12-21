@@ -336,7 +336,7 @@ export function isGenericNewThreadUrl(raw: string | null | undefined): boolean {
   }
 }
 
-export function selectTurnSliceFromMessages<T extends { role: string; content?: string }>(
+export function selectTurnSliceFromMessages<T extends { role: string; content?: string; userOrdinal?: number }>(
   messages: readonly T[],
   opts: { matchPrompt?: string; userTurnIndex?: number | null }
 ): { matched: boolean; items: T[] } {
@@ -347,8 +347,11 @@ export function selectTurnSliceFromMessages<T extends { role: string; content?: 
   const norm = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
   const promptNorm = norm(opts.matchPrompt || "");
   if (typeof opts.userTurnIndex === "number" && opts.userTurnIndex >= 0) {
-    if (opts.userTurnIndex >= userIndices.length) return { matched: false, items: [] };
-    const hitIdx = userIndices[opts.userTurnIndex];
+    const hasOrdinals = userIndices.some((idx) => typeof messages[idx].userOrdinal === "number");
+    const hitIdx = hasOrdinals
+      ? userIndices.find((idx) => messages[idx].userOrdinal === opts.userTurnIndex)
+      : userIndices[opts.userTurnIndex];
+    if (hitIdx === undefined) return { matched: false, items: [] };
     if (promptNorm) {
       const actualNorm = norm(messages[hitIdx].content || "");
       const ok =
@@ -357,7 +360,8 @@ export function selectTurnSliceFromMessages<T extends { role: string; content?: 
         promptNorm.includes(actualNorm.slice(0, 60));
       if (!ok) return { matched: false, items: [] };
     }
-    const endIdx = opts.userTurnIndex + 1 < userIndices.length ? userIndices[opts.userTurnIndex + 1] : messages.length;
+    const nextUser = userIndices.find((idx) => idx > hitIdx);
+    const endIdx = nextUser !== undefined ? nextUser : messages.length;
     return { matched: true, items: messages.slice(hitIdx + 1, endIdx) };
   }
   if (promptNorm) {

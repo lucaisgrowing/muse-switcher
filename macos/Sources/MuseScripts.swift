@@ -3849,6 +3849,14 @@ enum MuseScripts {
             }
           }
         }
+        const autoSubmit = \(autoSubmit ? "true" : "false");
+        if (autoSubmit) {
+          setTimeout(() => {
+            if (!sameSession()) return;
+            const btn = document.querySelector('button[aria-label*="发送"], button[aria-label*="傳送"], button[aria-label*="送出"], button[aria-label*="發送"], button[aria-label*="Send" i], button[type="submit"]');
+            if (btn && !btn.disabled) btn.click();
+          }, 120);
+        }
         return JSON.stringify({ ok: true, pageUrl: location.href });
       } catch (err) {
         return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
@@ -4558,6 +4566,10 @@ enum MuseScripts {
       }
 
       const bodyLen = ((document.body && document.body.innerText) || '').trim().length;
+      let __userOrdinal = 0;
+      for (const m of messages) {
+        if (m && m.role === 'user') m.userOrdinal = __userOrdinal++;
+      }
       return JSON.stringify({
         ok: true,
         title: (document.title || 'Muse').replace(/\s*[-|·]\s*Muse.*$/i, '').trim() || 'Muse',
@@ -4567,6 +4579,7 @@ enum MuseScripts {
         approvalDetail,
         hasComposer: Boolean(comp),
         bodyLen,
+        totalUserMessages: __userOrdinal,
         messages: messages.slice(-80),
       });
     } catch (err) {
