@@ -6486,6 +6486,7 @@ impl AppManager {
           "url": obj.get("url").and_then(|v| v.as_str()).unwrap_or(&url_str),
           "isGenerating": obj.get("isGenerating").and_then(|v| v.as_bool()).unwrap_or(bot_state == "working"),
           "hasPendingApproval": obj.get("hasPendingApproval").and_then(|v| v.as_bool()).unwrap_or(bot_state == "needs_auth"),
+          "approvalDetail": obj.get("approvalDetail").and_then(|v| v.as_str()).unwrap_or(""),
           "messages": obj.get("messages").cloned().unwrap_or_else(|| json!([])),
         }))
       }
@@ -6515,6 +6516,7 @@ impl AppManager {
           "url": obj.get("url").and_then(|v| v.as_str()).unwrap_or(&url_str),
           "isGenerating": obj.get("isGenerating").and_then(|v| v.as_bool()).unwrap_or(bot_state == "working"),
           "hasPendingApproval": obj.get("hasPendingApproval").and_then(|v| v.as_bool()).unwrap_or(bot_state == "needs_auth"),
+          "approvalDetail": obj.get("approvalDetail").and_then(|v| v.as_str()).unwrap_or(""),
           "messages": obj.get("messages").cloned().unwrap_or_else(|| json!([])),
         }))
       }
@@ -6522,7 +6524,12 @@ impl AppManager {
       "relay.sendChat" => {
         let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
         let text = params.get("text").and_then(|v| v.as_str()).unwrap_or("").trim();
-        if text.is_empty() {
+        let raw_atts: Vec<GroupChatAttachment> = params
+          .get("attachments")
+          .and_then(|v| serde_json::from_value(v.clone()).ok())
+          .unwrap_or_default();
+        let attachments = Self::validate_group_attachments(raw_atts);
+        if text.is_empty() && attachments.is_empty() {
           return Err("消息内容不能为空".into());
         }
         let label = self.ensure_account_view(app, acc_id, false).await?;
@@ -6532,7 +6539,8 @@ impl AppManager {
         let host = wv.url().ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_else(|| "muse.ai".into());
         let adapter = resolve_adapter_for_host(&overrides, &host);
         let job_id = format!("relay_{}", &uuid::Uuid::new_v4().to_string()[..8]);
-        let send_js = muse_scripts::build_group_send_js(&adapter, &job_id, text, &[]);
+        let prompt_to_send = if text.is_empty() { "请查看这张图片。" } else { text };
+        let send_js = muse_scripts::build_group_send_js(&adapter, &job_id, prompt_to_send, &attachments);
         let mut ok_sent = false;
         let mut last_err = "发送失败，请确认账号已登录且页面加载完成".to_string();
         for attempt in 0..8 {
@@ -6898,6 +6906,7 @@ impl AppManager {
           "url": obj.get("url").and_then(|v| v.as_str()).unwrap_or(&url_str),
           "isGenerating": obj.get("isGenerating").and_then(|v| v.as_bool()).unwrap_or(bot_state == "working"),
           "hasPendingApproval": obj.get("hasPendingApproval").and_then(|v| v.as_bool()).unwrap_or(bot_state == "needs_auth"),
+          "approvalDetail": obj.get("approvalDetail").and_then(|v| v.as_str()).unwrap_or(""),
           "messages": obj.get("messages").cloned().unwrap_or_else(|| json!([])),
         }))
       }
@@ -6996,23 +7005,51 @@ impl AppManager {
 
       "relay.approvePending" => {
         let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
+        let decision = params
+          .get("decision")
+          .and_then(|v| v.as_str())
+          .map(|s| if s.eq_ignore_ascii_case("deny") { "deny" } else { "allow" })
+          .unwrap_or("allow");
+        let label = self.ensure_account_view(app, acc_id, false).await?;
+        let wv = app.get_webview(&label).ok_or("账号视图不可用")?;
+        let _ = wv.eval(muse_scripts::WAKE_GROUP_WEBVIEW_JS);
+        let js = muse_scripts::build_relay_approve_pending_js(decision);
+        let obj = Self::eval_json(&wv, &js)
+          .await
+          .unwrap_or_else(|| json!({ "ok": true, "approved": false, "denied": false, "decision": decision }));
+        if obj.get("approved").and_then(|v| v.as_bool()) == Some(true) {
+          self.inner.lock().await.account_bot_states.insert(acc_id.to_string(), "working".into());
+          self.emit_snapshot(app).await;
+        } else if obj.get("denied").and_then(|v| v.as_bool()) == Some(true) {
+          self.inner.lock().await.account_bot_states.insert(acc_id.to_string(), "idle".into());
+          self.emit_snapshot(app).await;
+        }
+        Ok(obj)
+      }
+
+      "relay.stopGeneration" => {
+        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
         let label = self
           .inner
           .lock()
           .await
           .warm_pool
           .get(acc_id)
-          .map(|e| e.webview_label.clone())
-          .ok_or("该账号尚未预热")?;
-        let wv = app.get_webview(&label).ok_or("账号视图不可用")?;
-        let obj = Self::eval_json(&wv, muse_scripts::RELAY_APPROVE_PENDING_JS)
-          .await
-          .unwrap_or_else(|| json!({ "ok": true, "approved": false }));
-        if obj.get("approved").and_then(|v| v.as_bool()) == Some(true) {
-          self.inner.lock().await.account_bot_states.insert(acc_id.to_string(), "working".into());
-          self.emit_snapshot(app).await;
+          .map(|e| e.webview_label.clone());
+        if let Some(lbl) = label {
+          if let Some(wv) = app.get_webview(&lbl) {
+            let overrides = self.inner.lock().await.store.site_adapter_overrides.clone();
+            let host = wv.url().ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_else(|| "muse.ai".into());
+            let adapter = resolve_adapter_for_host(&overrides, &host);
+            let stop_js = muse_scripts::build_stop_group_webview_js(&adapter);
+            let _ = Self::eval_json(&wv, &stop_js).await;
+          }
         }
-        Ok(obj)
+        {
+          self.inner.lock().await.account_bot_states.insert(acc_id.to_string(), "idle".into());
+        }
+        self.emit_snapshot(app).await;
+        Ok(json!({ "stopped": true, "accountId": acc_id }))
       }
 
       "relay.switchBest" => {

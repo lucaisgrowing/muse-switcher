@@ -3983,6 +3983,20 @@ pub const RELAY_READ_CHAT_JS: &str = r####"(() => {
       (typeof window.__museHasPendingApproval === 'function' && window.__museHasPendingApproval()) ||
       (typeof window.__museFindAuthPrompt === 'function' && window.__museFindAuthPrompt())
     );
+    let approvalDetail = '';
+    if (hasPendingApproval) {
+      try {
+        const authBtn = (typeof window.__museFindAuthPrompt === 'function') ? window.__museFindAuthPrompt() : null;
+        let box = authBtn ? (authBtn.closest('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [class*="permission" i], [class*="approval" i], [class*="confirm" i], [data-testid*="approval" i], [data-testid*="permission" i]') || authBtn.parentElement?.parentElement || authBtn.parentElement) : null;
+        if (!box) {
+          box = document.querySelector('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [class*="permission" i], [class*="approval" i], [data-testid*="approval" i], [data-testid*="permission" i]');
+        }
+        if (box) {
+          const raw = (box.innerText || box.textContent || '').replace(/\s+/g, ' ').trim();
+          approvalDetail = raw.slice(0, 220);
+        }
+      } catch (_) {}
+    }
 
     const isOutOfColX = (r) => {
       if (!colRect || colRect.width < 120) return false;
@@ -4041,6 +4055,13 @@ pub const RELAY_READ_CHAT_JS: &str = r####"(() => {
     };
 
     const mediaCache = (window.__museRelayMediaCache = window.__museRelayMediaCache || {});
+    const cachePut = (k, v) => {
+      const keys = Object.keys(mediaCache);
+      if (keys.length >= 40) {
+        for (let i = 0; i < keys.length - 39; i++) delete mediaCache[keys[i]];
+      }
+      mediaCache[k] = v;
+    };
     let mediaInlineBudget = 360000;
     const snapshotElementToDataUrl = (el, maxSide = 560) => {
       try {
@@ -4075,13 +4096,20 @@ pub const RELAY_READ_CHAT_JS: &str = r####"(() => {
         if (Math.max(r.width, nw) < 72 || Math.max(r.height, nh) < 56) continue;
         let finalSrc = '';
         if (src.startsWith('data:image/')) {
-          finalSrc = src.length < 140000 ? src : '';
+          if (src.length < 140000 && mediaInlineBudget >= src.length) {
+            mediaInlineBudget -= src.length;
+            finalSrc = src;
+          }
         } else if (mediaCache[src]) {
-          finalSrc = mediaCache[src];
+          const cached = mediaCache[src];
+          if (mediaInlineBudget >= cached.length) {
+            mediaInlineBudget -= cached.length;
+            finalSrc = cached;
+          }
         } else if (img.complete && img.naturalWidth > 0 && mediaInlineBudget > 0) {
           const snap = snapshotElementToDataUrl(img, 560);
-          if (snap) {
-            mediaCache[src] = snap;
+          if (snap && mediaInlineBudget >= snap.length) {
+            cachePut(src, snap);
             mediaInlineBudget -= snap.length;
             finalSrc = snap;
           }
@@ -4107,11 +4135,15 @@ pub const RELAY_READ_CHAT_JS: &str = r####"(() => {
         let poster = '';
         const cacheKey = 'vid:' + (rawSrc || v.poster || `${Math.round(r.width)}x${Math.round(r.height)}`);
         if (mediaCache[cacheKey]) {
-          poster = mediaCache[cacheKey];
+          const cached = mediaCache[cacheKey];
+          if (mediaInlineBudget >= cached.length) {
+            mediaInlineBudget -= cached.length;
+            poster = cached;
+          }
         } else if (v.readyState >= 2 && v.videoWidth > 0 && mediaInlineBudget > 0) {
           const snap = snapshotElementToDataUrl(v, 520);
-          if (snap) {
-            mediaCache[cacheKey] = snap;
+          if (snap && mediaInlineBudget >= snap.length) {
+            cachePut(cacheKey, snap);
             mediaInlineBudget -= snap.length;
             poster = snap;
           }
@@ -4426,6 +4458,7 @@ pub const RELAY_READ_CHAT_JS: &str = r####"(() => {
       url: location.href,
       isGenerating,
       hasPendingApproval,
+      approvalDetail,
       hasComposer: Boolean(comp),
       bodyLen,
       messages: messages.slice(-80),
@@ -4435,29 +4468,95 @@ pub const RELAY_READ_CHAT_JS: &str = r####"(() => {
   }
 })();"####;
 
-pub const RELAY_APPROVE_PENDING_JS: &str = r####"(() => {
+pub fn build_relay_approve_pending_js(decision: &str) -> String {
+  let dec_json = serde_json::to_string(if decision.eq_ignore_ascii_case("deny") { "deny" } else { "allow" }).unwrap_or_else(|_| "\"allow\"".into());
+  r####"(() => {
   try {
-    if (typeof window.__museScanAutoApprove === 'function' && window.__museScanAutoApprove(true)) {
-      return JSON.stringify({ ok: true, approved: true });
+    const decision = __DECISION__;
+    const dispatchClick = (el) => {
+      const rect = el.getBoundingClientRect();
+      const opts = {
+        bubbles: true, cancelable: true, view: window, button: 0,
+        clientX: rect.width > 0 ? Math.round(rect.left + rect.width / 2) : 1,
+        clientY: rect.height > 0 ? Math.round(rect.top + rect.height / 2) : 1,
+      };
+      try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch (_) {}
+      try { el.focus(); } catch (_) {}
+      try {
+        if (typeof PointerEvent === 'function') {
+          el.dispatchEvent(new PointerEvent('pointerdown', { ...opts, pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 1 }));
+        }
+      } catch (_) {}
+      try { el.dispatchEvent(new MouseEvent('mousedown', { ...opts, buttons: 1 })); } catch (_) {}
+      try {
+        if (typeof PointerEvent === 'function') {
+          el.dispatchEvent(new PointerEvent('pointerup', { ...opts, pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 0 }));
+        }
+      } catch (_) {}
+      try { el.dispatchEvent(new MouseEvent('mouseup', { ...opts, buttons: 0 })); } catch (_) {}
+      try {
+        if (typeof el.click === 'function') el.click();
+        else el.dispatchEvent(new MouseEvent('click', opts));
+      } catch (_) {}
+    };
+    const isHidden = (el) => {
+      if (!el || !el.isConnected) return true;
+      let cur = el;
+      for (let d = 0; cur && cur.nodeType === 1 && d < 8; d++) {
+        try {
+          const st = getComputedStyle(cur);
+          if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) < 0.05) return true;
+        } catch (_) {}
+        cur = cur.parentElement;
+      }
+      return false;
+    };
+    const getLbl = (b) => ((b.innerText || b.getAttribute('aria-label') || b.getAttribute('title') || '').replace(/\s+/g, ' ').trim());
+    const allowRe = /^(?:允许|允許|同意|确认|確認|批准|继续|繼續|仅本次允许|僅本次允許|始终允许|始終允許|运行|運行|执行|執行|Allow|Approve|Confirm|Continue|Accept|Allow once|Always allow|Run|Run command|Proceed)$/i;
+    const denyRe = /^(?:拒绝|拒絕|取消|不允许|不允許|不同意|Deny|Reject|Cancel|Decline|Don't allow)$/i;
+    const dangerRe = /(?:删除|刪除|清除|重置|覆盖|覆蓋|强制|強制|格式化|退出|注销|登出|delete|remove|drop|reset|overwrite|format|logout)/i;
+
+    const authBtn = typeof window.__museFindAuthPrompt === 'function' ? window.__museFindAuthPrompt() : null;
+    if (decision === 'allow' && authBtn && !authBtn.disabled && authBtn.getAttribute('aria-disabled') !== 'true') {
+      dispatchClick(authBtn);
+      return JSON.stringify({ ok: true, approved: true, decision: 'allow', label: getLbl(authBtn) });
     }
-    const denyRe = /(删除|清除|重置|覆盖|强制|格式化|退出|注销|delete|remove|drop|reset|overwrite|format|logout|deny|reject|cancel|拒绝|取消)/i;
-    const allowRe = /^(允许|同意|确认|批准|继续|仅本次允许|Allow|Approve|Confirm|Continue|Accept|Allow once)$/i;
-    for (const b of document.querySelectorAll('button, [role="button"]')) {
-      if (b.disabled || b.getAttribute('aria-disabled') === 'true') continue;
-      const r = b.getBoundingClientRect();
-      if (r.width < 20 || r.height < 16) continue;
-      const txt = (b.innerText || b.getAttribute('aria-label') || '').trim();
-      if (!txt || denyRe.test(txt)) continue;
-      if (allowRe.test(txt)) {
-        b.click();
-        return JSON.stringify({ ok: true, approved: true, label: txt });
+
+    const targetRe = decision === 'deny' ? denyRe : allowRe;
+    const scopes = [];
+    if (authBtn) {
+      const authBox = authBtn.closest('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [class*="permission" i], [class*="approval" i], [class*="confirm" i], [data-testid*="approval" i], [data-testid*="permission" i]')
+        || authBtn.parentElement?.parentElement
+        || authBtn.parentElement;
+      if (authBox) scopes.push(authBox);
+    }
+    for (const s of document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [class*="permission" i], [class*="approval" i], [class*="confirm" i], [data-testid*="approval" i], [data-testid*="permission" i]')) {
+      if (!scopes.includes(s)) scopes.push(s);
+    }
+    for (const scope of scopes) {
+      if (!scope || isHidden(scope)) continue;
+      const btns = Array.from(scope.querySelectorAll('button, [role="button"]')).filter((b) => !b.disabled && b.getAttribute('aria-disabled') !== 'true' && !isHidden(b));
+      const hasAllow = btns.some((b) => allowRe.test(getLbl(b)) && !denyRe.test(getLbl(b)));
+      const hasDeny = btns.some((b) => denyRe.test(getLbl(b)));
+      if (!authBtn && !(hasAllow && hasDeny)) continue;
+      for (const b of btns) {
+        const r = b.getBoundingClientRect();
+        if (r.width < 18 || r.height < 14) continue;
+        const txt = getLbl(b);
+        if (!txt) continue;
+        if (decision === 'allow' && (denyRe.test(txt) || dangerRe.test(txt))) continue;
+        if (targetRe.test(txt)) {
+          dispatchClick(b);
+          return JSON.stringify({ ok: true, approved: decision === 'allow', denied: decision === 'deny', decision, label: txt });
+        }
       }
     }
-    return JSON.stringify({ ok: true, approved: false });
+    return JSON.stringify({ ok: true, approved: false, denied: false, decision });
   } catch (err) {
     return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
   }
-})();"####;
+})();"####.replace("__DECISION__", &dec_json)
+}
 
 pub const RELAY_OPEN_SIDE_CHATS_JS: &str = r####"(() => {
   try {

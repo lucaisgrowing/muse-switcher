@@ -105,7 +105,15 @@ interface RelayChatData {
   url: string;
   isGenerating: boolean;
   hasPendingApproval: boolean;
+  approvalDetail?: string;
   messages: ChatMessage[];
+}
+
+interface PendingPhotoAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  dataUrl: string;
 }
 
 interface RelayThreadItem {
@@ -274,6 +282,8 @@ let pollTimer: number | null = null;
 let lastRenderedChatFp = "";
 let lastRenderedGroupFp = "";
 let lastRenderedSnapFp = "";
+let pendingPhotos: PendingPhotoAttachment[] = [];
+let lightboxImageSrc: string | null = null;
 
 function esc(s: string): string {
   return String(s ?? "")
@@ -340,15 +350,76 @@ function nextSpaceBridgeNonce(): string {
 
 function renderMarkdownLite(raw: string): string {
   const cleaned = String(raw || "").replace(/\[\[hatch_widget:[^\]]+\]\]/gi, "").trim();
+  const placeholders: string[] = [];
+  const hold = (snippet: string): string => {
+    const idx = placeholders.length;
+    placeholders.push(snippet);
+    return `\u0000HOLD${idx}\u0000`;
+  };
   let html = esc(cleaned);
-  html = html.replace(/```([\s\S]*?)```/g, (_m, code) => `<pre><code>${code.trim()}</code></pre>`);
-  html = html.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+  html = html.replace(/```([\s\S]*?)```/g, (_m, code) => hold(`<pre><code>${code.trim()}</code></pre>`));
+  html = html.replace(/`([^`\n]+)`/g, (_m, code) => hold(`<code>${code}</code>`));
+  html = html.replace(/\[([^\]]{1,120})\]\((https?:\/\/[^\s<>"')]+)\)/g, (_m, label, url) =>
+    hold(`<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`)
+  );
   html = html.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
   html = html.replace(
     /(https?:\/\/[^\s<>"')]+)/g,
     '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>'
   );
-  return html;
+  return html.replace(/\u0000HOLD(\d+)\u0000/g, (_m, idx) => placeholders[Number(idx)] ?? "");
+}
+
+function renderApprovalBannerHtml(needsApproval: boolean, detail?: string): string {
+  if (!needsApproval) return "";
+  const cleanDetail = String(detail || "").trim().slice(0, 220);
+  return `<div class="approval-banner">
+    <div class="approval-info">
+      <div class="approval-title">⚠️ 该账号有待确认的工具授权</div>
+      ${cleanDetail ? `<div class="approval-detail">${esc(cleanDetail)}</div>` : ""}
+    </div>
+    <div class="approval-actions">
+      <button class="btn sm" id="btn-deny-pending">拒绝</button>
+      <button class="btn sm primary" id="btn-approve-pending">允许</button>
+    </div>
+  </div>`;
+}
+
+async function compressPhotoFile(file: File): Promise<PendingPhotoAttachment | null> {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onerror = () => resolve(null);
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => resolve(null);
+      img.onload = () => {
+        try {
+          const maxSide = 1200;
+          const scale = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
+          const cw = Math.max(1, Math.round((img.width || 1) * scale));
+          const ch = Math.max(1, Math.round((img.height || 1) * scale));
+          const canvas = document.createElement("canvas");
+          canvas.width = cw;
+          canvas.height = ch;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) { resolve(null); return; }
+          ctx.drawImage(img, 0, 0, cw, ch);
+          const dataUrl = canvas.toDataURL("image/jpeg", 0.8);
+          if (!dataUrl || !dataUrl.startsWith("data:image/")) { resolve(null); return; }
+          resolve({
+            id: `mob_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+            name: (file.name || "photo.jpg").replace(/\.[^.]+$/, "") + ".jpg",
+            mimeType: "image/jpeg",
+            dataUrl,
+          });
+        } catch {
+          resolve(null);
+        }
+      };
+      img.src = String(reader.result || "");
+    };
+    reader.readAsDataURL(file);
+  });
 }
 
 function showToast(msg: string, ms = 2200): void {
@@ -462,7 +533,7 @@ function autoResizeTextarea(el: HTMLTextAreaElement): void {
   el.style.height = `${Math.min(118, Math.max(32, el.scrollHeight))}px`;
 }
 
-function buildAccountMessagesHtml(acc: MobileAccount): { html: string; fp: string; isWorking: boolean; needsApproval: boolean } {
+function buildAccountMessagesHtml(acc: MobileAccount): { html: string; fp: string; isWorking: boolean; needsApproval: boolean; approvalDetail: string } {
   const chat = chatCache.get(acc.id);
   const opt = optimisticUserMsg.get(acc.id);
   const msgs: ChatMessage[] = [...(chat?.messages ?? [])];
@@ -472,14 +543,16 @@ function buildAccountMessagesHtml(acc: MobileAccount): { html: string; fp: strin
   }
   const isWorking = Boolean(chat?.isGenerating || acc.botState === "working");
   const needsApproval = Boolean(chat?.hasPendingApproval || acc.botState === "needs_auth");
+  const approvalDetail = String(chat?.approvalDetail || "").trim();
   const mediaSig = msgs.reduce((n, m) => n + (m.images?.length || 0) * 100 + (m.videos?.length || 0) * 10 + (m.links?.length || 0), 0);
-  const fp = `${acc.id}|${isWorking ? 1 : 0}|${needsApproval ? 1 : 0}|${msgs.length}|${mediaSig}|${msgs[msgs.length - 1]?.content.slice(-80) || ""}|${chat ? 1 : 0}`;
+  const fp = `${acc.id}|${isWorking ? 1 : 0}|${needsApproval ? 1 : 0}|${approvalDetail.slice(0, 40)}|${msgs.length}|${mediaSig}|${msgs[msgs.length - 1]?.content.slice(-80) || ""}|${chat ? 1 : 0}`;
 
   if (!chat && msgs.length === 0) {
     return {
       fp,
       isWorking,
       needsApproval,
+      approvalDetail,
       html: `
         <div class="skeleton-wrap">
           <div class="skel-bubble" style="width:68%;align-self:flex-start"></div>
@@ -555,11 +628,12 @@ function buildAccountMessagesHtml(acc: MobileAccount): { html: string; fp: strin
         <div class="bubble" style="display:inline-flex;align-items:center;gap:9px;color:var(--text-muted)">
           <span class="typing-dots"><i></i><i></i><i></i></span>
           <span style="font-size:13.5px">Muse 正在思考回复…</span>
+          <button class="btn-stop-gen" id="btn-stop-generation" type="button">■ 停止</button>
         </div>
       </div>`
     : "";
 
-  return { fp, isWorking, needsApproval, html: body + workingHtml };
+  return { fp, isWorking, needsApproval, approvalDetail, html: body + workingHtml };
 }
 
 function buildGroupMessagesHtml(grp: MobileGroup | undefined): { html: string; fp: string } {
@@ -937,14 +1011,7 @@ function renderAccountChatScreen(accountId: string | null): string {
       </div>
     </header>
     <div id="approval-banner-slot">
-      ${
-        built.needsApproval
-          ? `<div class="approval-banner">
-              <span>⚠️ 该账号有待确认的工具授权</span>
-              <button class="btn sm primary" id="btn-approve-pending">一键允许</button>
-            </div>`
-          : ""
-      }
+      ${renderApprovalBannerHtml(built.needsApproval, built.approvalDetail)}
     </div>
     <div class="chat-messages" id="chat-messages-scroll">${built.html}</div>
     ${
@@ -956,9 +1023,27 @@ function renderAccountChatScreen(accountId: string | null): string {
           </div>`
         : ""
     }
+    ${
+      pendingPhotos.length > 0
+        ? `<div class="pending-photos-bar">
+            ${pendingPhotos
+              .map(
+                (ph, idx) => `<div class="pending-photo-item">
+                  <img src="${esc(ph.dataUrl)}" alt="" />
+                  <button type="button" class="pending-photo-del" data-remove-photo="${idx}" aria-label="移除图片">✕</button>
+                </div>`
+              )
+              .join("")}
+          </div>`
+        : ""
+    }
     <div class="composer-bar">
       ${renderComposerAccountBtn()}
       <div class="composer-pill">
+        <input type="file" id="chat-photo-input" accept="image/*" multiple hidden />
+        <button class="composer-inline-btn" id="btn-pick-photo" type="button" title="发送图片" aria-label="发送图片">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+        </button>
         ${
           quickPrompts.length
             ? `<button class="composer-inline-btn ${quickPromptsOpen ? "active" : ""}" id="btn-toggle-prompts" title="快捷指令" aria-label="快捷指令">
@@ -972,6 +1057,14 @@ function renderAccountChatScreen(accountId: string | null): string {
         </button>
       </div>
     </div>
+    ${
+      lightboxImageSrc
+        ? `<div class="img-lightbox" id="img-lightbox">
+            <button type="button" class="img-lightbox-close" id="btn-close-lightbox" aria-label="关闭预览">✕</button>
+            <img src="${esc(lightboxImageSrc)}" alt="" />
+          </div>`
+        : ""
+    }
     ${renderBottomTabBar()}
     ${renderThreadsDrawerSheet()}
     ${renderAccountSwitcherSheet()}
@@ -1630,14 +1723,12 @@ function patchAccountChatInPlace(accountId: string): boolean {
 
   const slot = document.getElementById("approval-banner-slot");
   if (slot) {
-    slot.innerHTML = built.needsApproval
-      ? `<div class="approval-banner">
-          <span>⚠️ 该账号有待确认的工具授权</span>
-          <button class="btn sm primary" id="btn-approve-pending">一键允许</button>
-        </div>`
-      : "";
-    document.getElementById("btn-approve-pending")?.addEventListener("click", () => void approvePendingNow());
+    slot.innerHTML = renderApprovalBannerHtml(built.needsApproval, built.approvalDetail);
+    document.getElementById("btn-approve-pending")?.addEventListener("click", () => void approvePendingNow("allow"));
+    document.getElementById("btn-deny-pending")?.addEventListener("click", () => void approvePendingNow("deny"));
   }
+  document.getElementById("btn-stop-generation")?.addEventListener("click", () => void stopGenerationNow());
+  bindChatImageLightbox(scrollBox);
   return true;
 }
 
@@ -1663,10 +1754,12 @@ function render(scrollToBottom = false): void {
 
   const activeEl = document.activeElement as HTMLTextAreaElement | HTMLInputElement | null;
   const activeId = activeEl?.id || "";
-  const savedInputVal =
-    activeEl && (activeId === "chat-input" || activeId === "group-input" || activeId === "pair-url-input")
-      ? activeEl.value
-      : null;
+  const draftIds = ["chat-input", "group-input", "pair-url-input"] as const;
+  const savedDrafts = new Map<string, string>();
+  for (const did of draftIds) {
+    const el = document.getElementById(did) as HTMLTextAreaElement | HTMLInputElement | null;
+    if (el && el.value) savedDrafts.set(did, el.value);
+  }
 
   let nextHtml = "";
   if (!transport) {
@@ -1698,12 +1791,12 @@ function render(scrollToBottom = false): void {
   lastRenderedMobileHtml = nextHtml;
   root.innerHTML = nextHtml;
 
-  if (savedInputVal !== null && activeId) {
-    const restored = document.getElementById(activeId) as HTMLTextAreaElement | HTMLInputElement | null;
+  for (const [did, val] of savedDrafts) {
+    const restored = document.getElementById(did) as HTMLTextAreaElement | HTMLInputElement | null;
     if (restored) {
-      restored.value = savedInputVal;
+      restored.value = val;
       if (restored instanceof HTMLTextAreaElement) autoResizeTextarea(restored);
-      restored.focus();
+      if (did === activeId) restored.focus();
     }
   }
 
@@ -1835,6 +1928,8 @@ function switchToAccount(id: string): void {
   switcherOpen = false;
   threadsDrawerOpen = false;
   quickPromptsOpen = false;
+  pendingPhotos = [];
+  lightboxImageSrc = null;
   resetSpaceUiState();
   if (viewMode === "spaces") {
     render(false);
@@ -2130,6 +2225,7 @@ function navigateTab(tab: ViewMode): void {
   switcherOpen = false;
   threadsDrawerOpen = false;
   quickPromptsOpen = false;
+  lightboxImageSrc = null;
   if (tab === "groups") {
     viewMode = "groups";
     openGroupId = null;
@@ -2174,14 +2270,44 @@ function navigateTab(tab: ViewMode): void {
   }
 }
 
-async function approvePendingNow(): Promise<void> {
+function bindChatImageLightbox(root: ParentNode): void {
+  root.querySelectorAll<HTMLImageElement>(".msg-img").forEach((img) => {
+    img.addEventListener("click", () => {
+      const src = safeChatImageUrl(img.getAttribute("src"));
+      if (!src) return;
+      lightboxImageSrc = src;
+      render(false);
+    });
+  });
+}
+
+async function approvePendingNow(decision: "allow" | "deny" = "allow"): Promise<void> {
   if (!openAccountId || !transport) return;
   try {
-    await transport.rpc("relay.approvePending", { accountId: openAccountId });
-    showToast("已发送允许指令");
+    const res = await transport.rpc<{ approved?: boolean; denied?: boolean }>("relay.approvePending", {
+      accountId: openAccountId,
+      decision,
+    });
+    if (decision === "deny") {
+      showToast(res?.denied ? "已拒绝本次授权" : "已发送拒绝指令");
+    } else {
+      showToast(res?.approved ? "已允许本次授权" : "已发送允许指令");
+    }
     window.setTimeout(() => openAccountId && void fetchAccountChat(openAccountId, true), 900);
   } catch (e) {
     showToast(e instanceof Error ? e.message : "授权操作失败");
+  }
+}
+
+async function stopGenerationNow(): Promise<void> {
+  if (!openAccountId || !transport) return;
+  const targetId = openAccountId;
+  try {
+    await transport.rpc("relay.stopGeneration", { accountId: targetId });
+    showToast("已发送停止指令");
+    window.setTimeout(() => openAccountId === targetId && void fetchAccountChat(targetId, true), 600);
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : "停止失败");
   }
 }
 
@@ -2706,7 +2832,44 @@ function bindEvents(): void {
     }
   });
 
-  document.getElementById("btn-approve-pending")?.addEventListener("click", () => void approvePendingNow());
+  document.getElementById("btn-approve-pending")?.addEventListener("click", () => void approvePendingNow("allow"));
+  document.getElementById("btn-deny-pending")?.addEventListener("click", () => void approvePendingNow("deny"));
+  document.getElementById("btn-stop-generation")?.addEventListener("click", () => void stopGenerationNow());
+  const msgScrollEl = document.getElementById("chat-messages-scroll");
+  if (msgScrollEl) bindChatImageLightbox(msgScrollEl);
+  document.getElementById("btn-close-lightbox")?.addEventListener("click", () => {
+    lightboxImageSrc = null;
+    render(false);
+  });
+  document.getElementById("img-lightbox")?.addEventListener("click", (ev) => {
+    if (ev.target === ev.currentTarget) {
+      lightboxImageSrc = null;
+      render(false);
+    }
+  });
+  document.getElementById("btn-pick-photo")?.addEventListener("click", () => {
+    (document.getElementById("chat-photo-input") as HTMLInputElement | null)?.click();
+  });
+  document.getElementById("chat-photo-input")?.addEventListener("change", async (ev) => {
+    const inp = ev.target as HTMLInputElement;
+    const files = Array.from(inp.files || []).slice(0, 2);
+    inp.value = "";
+    for (const f of files) {
+      if (pendingPhotos.length >= 2) break;
+      const compressed = await compressPhotoFile(f);
+      if (compressed) pendingPhotos.push(compressed);
+    }
+    render(false);
+  });
+  document.querySelectorAll<HTMLElement>("[data-remove-photo]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = Number(btn.dataset.removePhoto);
+      if (Number.isInteger(idx) && idx >= 0 && idx < pendingPhotos.length) {
+        pendingPhotos.splice(idx, 1);
+        render(false);
+      }
+    });
+  });
 
   document.getElementById("btn-toggle-prompts")?.addEventListener("click", () => {
     quickPromptsOpen = !quickPromptsOpen;
@@ -2756,17 +2919,23 @@ function bindEvents(): void {
     const input = document.getElementById("chat-input") as HTMLTextAreaElement | null;
     if (!input || !openAccountId || !transport || sending) return;
     const text = input.value.trim();
-    if (!text) return;
+    const atts = pendingPhotos.slice(0, 2);
+    if (!text && atts.length === 0) return;
     const targetId = openAccountId;
     sending = true;
     input.value = "";
+    pendingPhotos = [];
     autoResizeTextarea(input);
-    optimisticUserMsg.set(targetId, { text, atMs: Date.now() });
-    patchAccountChatInPlace(targetId);
+    optimisticUserMsg.set(targetId, { text: text || "[图片]", atMs: Date.now() });
+    render(true);
     const sendBtn = document.getElementById("btn-send-chat") as HTMLButtonElement | null;
     if (sendBtn) sendBtn.disabled = true;
     try {
-      await transport.rpc("relay.sendChat", { accountId: targetId, text }, 35000);
+      await transport.rpc(
+        "relay.sendChat",
+        atts.length > 0 ? { accountId: targetId, text, attachments: atts } : { accountId: targetId, text },
+        35000
+      );
       window.setTimeout(() => openAccountId === targetId && void fetchAccountChat(targetId, true), 900);
     } catch (e) {
       showToast(e instanceof Error ? e.message : "发送失败");
@@ -2848,6 +3017,8 @@ function bindEvents(): void {
     openGroupId = null;
     switcherOpen = false;
     threadsDrawerOpen = false;
+    pendingPhotos = [];
+    lightboxImageSrc = null;
     clearConnection();
     showToast("已解除配对");
     render(false);

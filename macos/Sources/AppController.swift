@@ -5672,6 +5672,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           "url": (obj["url"] as? String) ?? (entry.webView.url?.absoluteString ?? "https://muse.ai/"),
           "isGenerating": (obj["isGenerating"] as? Bool) ?? (accountBotStates[accId] == "working"),
           "hasPendingApproval": (obj["hasPendingApproval"] as? Bool) ?? (accountBotStates[accId] == "needs_auth"),
+          "approvalDetail": (obj["approvalDetail"] as? String) ?? "",
           "messages": (obj["messages"] as? [[String: Any]]) ?? [],
         ]
         return (true, data, nil)
@@ -5691,6 +5692,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           "url": (obj["url"] as? String) ?? (entry.webView.url?.absoluteString ?? "https://muse.ai/"),
           "isGenerating": (obj["isGenerating"] as? Bool) ?? (accountBotStates[accId] == "working"),
           "hasPendingApproval": (obj["hasPendingApproval"] as? Bool) ?? (accountBotStates[accId] == "needs_auth"),
+          "approvalDetail": (obj["approvalDetail"] as? String) ?? "",
           "messages": (obj["messages"] as? [[String: Any]]) ?? [],
         ]
         return (true, data, nil)
@@ -5701,12 +5703,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           return (false, nil, "账号不存在")
         }
         let text = ((params["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return (false, nil, "消息内容不能为空") }
+        let rawAtts = params["attachments"] != nil ? (try? decodeArg(params["attachments"], as: [GroupChatAttachment].self)) : nil
+        let attachments = validateGroupAttachments(rawAtts)
+        guard !text.isEmpty || !attachments.isEmpty else { return (false, nil, "消息内容不能为空") }
         let entry = try await prepareAccountViewForRelay(accId)
         let host = entry.webView.url?.host ?? "muse.ai"
         let adapter = resolveAdapterForHost(store.siteAdapterOverrides, host: host)
         let jobId = "relay_\(UUID().uuidString.prefix(8))"
-        let sendJs = MuseScripts.buildGroupSendJs(adapter: adapter, jobId: jobId, promptText: text)
+        let promptToSend = text.isEmpty ? "请查看这张图片。" : text
+        let sendJs = MuseScripts.buildGroupSendJs(adapter: adapter, jobId: jobId, promptText: promptToSend, attachments: attachments)
         var okSent = false
         var lastErr = "发送失败，请确认账号已登录且页面加载完成"
         for attempt in 0..<8 {
@@ -5957,6 +5962,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           "url": (chatObj["url"] as? String) ?? (entry.webView.url?.absoluteString ?? "https://muse.ai/"),
           "isGenerating": (chatObj["isGenerating"] as? Bool) ?? (accountBotStates[accId] == "working"),
           "hasPendingApproval": (chatObj["hasPendingApproval"] as? Bool) ?? (accountBotStates[accId] == "needs_auth"),
+          "approvalDetail": (chatObj["approvalDetail"] as? String) ?? "",
           "messages": (chatObj["messages"] as? [[String: Any]]) ?? [],
         ], nil)
 
@@ -6038,16 +6044,37 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
       case "relay.approvePending":
         guard let accId = params["accountId"] as? String,
-              let entry = warmPool[accId] else {
-          return (false, nil, "该账号尚未预热")
+              store.accounts.contains(where: { $0.id == accId }) else {
+          return (false, nil, "账号不存在")
         }
-        let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayApprovePendingJs)) as? String ?? "{}"
+        let decision = ((params["decision"] as? String) ?? "allow").lowercased() == "deny" ? "deny" : "allow"
+        let entry = try await prepareAccountViewForRelay(accId)
+        let js = MuseScripts.buildRelayApprovePendingJs(decision: decision)
+        let raw = (try? await entry.webView.evaluateJavaScript(js)) as? String ?? "{}"
         let obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
         if (obj["approved"] as? Bool) == true {
           accountBotStates[accId] = "working"
           emitSnapshot()
+        } else if (obj["denied"] as? Bool) == true {
+          accountBotStates[accId] = "idle"
+          emitSnapshot()
         }
         return (true, obj, nil)
+
+      case "relay.stopGeneration":
+        guard let accId = params["accountId"] as? String,
+              store.accounts.contains(where: { $0.id == accId }) else {
+          return (false, nil, "账号不存在")
+        }
+        if let entry = warmPool[accId] {
+          let host = entry.webView.url?.host ?? "muse.ai"
+          let adapter = resolveAdapterForHost(store.siteAdapterOverrides, host: host)
+          let stopJs = MuseScripts.buildStopGroupWebViewJs(adapter: adapter)
+          _ = try? await entry.webView.evaluateJavaScript(stopJs)
+        }
+        accountBotStates[accId] = "idle"
+        emitSnapshot()
+        return (true, ["stopped": true, "accountId": accId], nil)
 
       case "relay.switchBest":
         let currentId = params["currentAccountId"] as? String

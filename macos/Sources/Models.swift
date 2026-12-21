@@ -314,6 +314,23 @@ struct GroupChatAttachment: Codable, Equatable {
   var mimeType: String
   var dataUrl: String
   var sizeBytes: Int?
+
+  init(id: String = UUID().uuidString, name: String, mimeType: String, dataUrl: String, sizeBytes: Int? = nil) {
+    self.id = id
+    self.name = name
+    self.mimeType = mimeType
+    self.dataUrl = dataUrl
+    self.sizeBytes = sizeBytes
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? UUID().uuidString
+    name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? "image.jpg"
+    mimeType = (try? c.decodeIfPresent(String.self, forKey: .mimeType)) ?? "image/jpeg"
+    dataUrl = (try? c.decodeIfPresent(String.self, forKey: .dataUrl)) ?? ""
+    sizeBytes = try? c.decodeIfPresent(Int.self, forKey: .sizeBytes)
+  }
 }
 
 struct GroupQuoteRef: Codable, Equatable {
