@@ -366,8 +366,8 @@ private class LocalLoopbackProxyRelay(private val upstream: ParsedProxySpec) {
         try {
             raw.connect(InetSocketAddress(upstream.host, upstream.port), 12_000)
             if (upstream.scheme == "https") {
-                val ssl = SSLSocketFactory.getDefault()
-                    .createSocket(raw, upstream.host, upstream.port, true) as SSLSocket
+                val sslFactory = SSLSocketFactory.getDefault() as SSLSocketFactory
+                val ssl = sslFactory.createSocket(raw, upstream.host, upstream.port, true) as SSLSocket
                 ssl.soTimeout = 15_000
                 ssl.startHandshake()
                 return ssl
