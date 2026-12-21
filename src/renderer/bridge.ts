@@ -101,11 +101,13 @@ export interface MuseDesktopApi {
   injectTextToAccount: (
     accountId: string,
     text: string,
-    autoSubmit?: boolean
-  ) => Promise<{ ok: boolean; error?: string }>;
+    autoSubmit?: boolean,
+    expectedUrl?: string
+  ) => Promise<{ ok: boolean; error?: string; pageUrl?: string; currentUrl?: string }>;
   readAccountLatestMedia: (accountId: string) => Promise<{
     ok: boolean;
     accountId?: string;
+    pageUrl?: string;
     text?: string;
     images?: string[];
     videos?: Array<{ url?: string; poster?: string; isBlob?: boolean }>;
@@ -424,8 +426,8 @@ export function createNativeMuseApi(): MuseDesktopApi {
     cancelDownload: (id) => invoke("cancelDownload", id),
     clearFinishedDownloads: () => invoke("clearFinishedDownloads"),
     injectTextToActiveMuse: (text, autoSubmit) => invoke("injectTextToActiveMuse", text, Boolean(autoSubmit)),
-    injectTextToAccount: (accountId, text, autoSubmit) =>
-      invoke("injectTextToAccount", accountId, text, Boolean(autoSubmit)),
+    injectTextToAccount: (accountId, text, autoSubmit, expectedUrl) =>
+      invoke("injectTextToAccount", accountId, text, Boolean(autoSubmit), expectedUrl || ""),
     readAccountLatestMedia: (accountId) => invoke("readAccountLatestMedia", accountId),
     triggerAccountMediaDownload: (accountId, mediaUrl, suggestedName) =>
       invoke("triggerAccountMediaDownload", accountId, mediaUrl, suggestedName ?? ""),

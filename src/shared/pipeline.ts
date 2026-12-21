@@ -45,6 +45,7 @@ export interface PipelineTask {
   preExistingError?: string | null;
   replySnippet?: string | null;
   media?: PipelineMediaItem[];
+  sourceUrl?: string | null;
 }
 
 export interface VideoCooldownEntry {
@@ -308,6 +309,35 @@ export function isSafePipelineMediaUrl(raw: unknown): raw is string {
   const s = raw.trim();
   if (!s) return false;
   return /^https?:\/\//i.test(s) || /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(s);
+}
+
+export function normalizeSessionThreadUrl(raw: string | null | undefined): string {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  try {
+    const u = new URL(s);
+    const path = u.pathname.replace(/\/+$/, "") || "/";
+    return `${u.origin}${path}${u.search}`.toLowerCase();
+  } catch {
+    return s.replace(/#.*$/, "").replace(/\/+$/, "").toLowerCase();
+  }
+}
+
+export function shouldAcceptGallerySnapshot(input: {
+  task: Pick<PipelineTask, "sourceUrl" | "media">;
+  pageUrl?: string | null;
+  mediaCount: number;
+  hasSnippet?: boolean;
+}): boolean {
+  const expected = normalizeSessionThreadUrl(input.task.sourceUrl);
+  const actual = normalizeSessionThreadUrl(input.pageUrl);
+  if (expected && actual && expected !== actual) {
+    return false;
+  }
+  if (input.mediaCount === 0 && (input.task.media?.length || 0) > 0) {
+    return false;
+  }
+  return input.mediaCount > 0 || Boolean(input.hasSnippet);
 }
 
 export function normalizeLatestAssistantMedia(payload: {

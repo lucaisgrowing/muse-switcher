@@ -312,17 +312,25 @@ async fn handle_conn(
     }
   } else {
     let target_len = body_start.saturating_add(content_len);
+    let mut incomplete = false;
     while buf.len() < target_len {
       if buf.len() > MAX_BODY {
         write_http_json(&mut stream, "413 Payload Too Large", &json!({ "error": "payload too large" })).await;
         return;
       }
       match tokio::time::timeout(std::time::Duration::from_secs(10), stream.read(&mut tmp)).await {
-        Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break,
+        Ok(Ok(0)) | Ok(Err(_)) | Err(_) => {
+          incomplete = true;
+          break;
+        }
         Ok(Ok(n)) => buf.extend_from_slice(&tmp[..n]),
       }
     }
-    buf[body_start..buf.len().min(target_len)].to_vec()
+    if incomplete || buf.len() < target_len {
+      write_http_json(&mut stream, "400 Bad Request", &json!({ "error": "incomplete request body" })).await;
+      return;
+    }
+    buf[body_start..target_len].to_vec()
   };
 
   if path == "/health" && method == "GET" {
@@ -470,5 +478,55 @@ mod tests {
     assert_eq!(defs.as_array().unwrap().len(), 4);
     let chunked = b"7\r\n{\"a\":1}\r\n0\r\n\r\n";
     assert_eq!(decode_chunked_body(chunked).unwrap(), br#"{"a":1}"#);
+  }
+
+  #[tokio::test]
+  async fn incomplete_content_length_returns_400_without_calling_handler() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_c = Arc::clone(&calls);
+    let inner = Arc::new(Mutex::new(GatewayInner {
+      enabled: true,
+      running: true,
+      port: addr.port(),
+      token: "test_secret_token_123456".into(),
+      requests_handled: 0,
+      last_error: None,
+      generation: 1,
+      shutdown_tx: None,
+      task_handle: None,
+    }));
+    let handler: ToolCallHandler = Arc::new(move |_name, _args| {
+      let c = Arc::clone(&calls_c);
+      Box::pin(async move {
+        c.fetch_add(1, Ordering::SeqCst);
+        json!({ "ok": true })
+      })
+    });
+
+    let srv = tokio::spawn(async move {
+      let (stream, _) = listener.accept().await.unwrap();
+      handle_conn(stream, inner, handler).await;
+    });
+
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    // Valid JSON body of 66 bytes, but Content-Length declares 200 bytes then closes write half
+    let partial_json = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x"}}"#;
+    let req = format!(
+      "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer test_secret_token_123456\r\nContent-Length: 200\r\n\r\n{partial_json}"
+    );
+    client.write_all(req.as_bytes()).await.unwrap();
+    client.shutdown().await.unwrap();
+
+    let mut resp = String::new();
+    let _ = client.read_to_string(&mut resp).await;
+    srv.await.unwrap();
+
+    assert!(resp.starts_with("HTTP/1.1 400 Bad Request"), "unexpected response: {resp}");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
   }
 }

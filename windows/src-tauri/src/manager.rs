@@ -1446,7 +1446,7 @@ impl AppManager {
     self.configure_mcp_gateway(app).await;
     {
       let hk = self.inner.lock().await.store.settings.quick_send_hotkey.clone();
-      crate::update_global_quick_send_hotkey(&hk);
+      let _ = crate::update_global_quick_send_hotkey(&hk);
     }
 
     // 5s live probe loop (foreground + lightweight background needs_auth check)
@@ -2752,6 +2752,12 @@ impl AppManager {
         let target_id = arg0.as_str().unwrap_or("").trim().to_string();
         let text = arg1.as_str().unwrap_or("");
         let auto_sub = arg2.as_bool().unwrap_or(false);
+        let expected_url = args
+          .get(3)
+          .and_then(|v| v.as_str())
+          .unwrap_or("")
+          .trim()
+          .to_string();
         if target_id.is_empty() {
           return Ok(json!({ "ok": false, "error": "缺少目标账号 ID" }));
         }
@@ -2774,10 +2780,32 @@ impl AppManager {
         let Some(wv) = app.get_webview(&label) else {
           return Ok(json!({ "ok": false, "error": "账号视图不可用" }));
         };
+        let current_url = wv
+          .url()
+          .ok()
+          .map(|u| u.to_string())
+          .unwrap_or_default();
+        if !expected_url.is_empty() && !current_url.is_empty() {
+          let norm = |s: &str| {
+            s.split('#').next().unwrap_or(s).trim_end_matches('/').to_lowercase()
+          };
+          if norm(&expected_url) != norm(&current_url) {
+            return Ok(json!({
+              "ok": false,
+              "error": "SESSION_MISMATCH",
+              "currentUrl": current_url
+            }));
+          }
+        }
         let js = muse_scripts::build_inject_composer_js(text, auto_sub);
-        let res = Self::eval_json(&wv, &js)
+        let mut res = Self::eval_json(&wv, &js)
           .await
           .unwrap_or_else(|| json!({ "ok": false, "error": "注入失败" }));
+        if !current_url.is_empty() {
+          if let Some(obj) = res.as_object_mut() {
+            obj.insert("pageUrl".into(), Value::String(current_url));
+          }
+        }
         if auto_sub && !text.trim().is_empty() {
           let st = self.inner.lock().await;
           if let Some(acc) = st.store.accounts.iter().find(|a| a.id == target_id) {
@@ -2869,9 +2897,11 @@ impl AppManager {
             }
           }
         }
+        let page_url = wv.url().ok().map(|u| u.to_string()).unwrap_or_default();
         Ok(json!({
           "ok": true,
           "accountId": target_id,
+          "pageUrl": page_url,
           "text": text_parts.join("\n"),
           "images": images,
           "videos": videos
@@ -3948,9 +3978,9 @@ impl AppManager {
           }
           if let Some(qh) = arg0.get("quickSendHotkey").and_then(|v| v.as_str()) {
             let trimmed = qh.trim();
-            if !trimmed.is_empty() {
+            if !trimmed.is_empty() && trimmed != st.store.settings.quick_send_hotkey {
+              crate::update_global_quick_send_hotkey(trimmed)?;
               st.store.settings.quick_send_hotkey = trimmed.to_string();
-              crate::update_global_quick_send_hotkey(trimmed);
             }
           }
           if let Some(lb) = arg0.get("localBridge").and_then(|v| v.as_object()) {

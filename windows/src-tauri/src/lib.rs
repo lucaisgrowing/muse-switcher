@@ -217,25 +217,44 @@ pub fn parse_win32_hotkey(raw: &str) -> Option<(u32, u32)> {
 }
 
 #[cfg(target_os = "windows")]
-pub fn update_global_quick_send_hotkey(raw: &str) {
-  let (mods, vk) = parse_win32_hotkey(raw).unwrap_or((0x4005, 0x4D));
+static HOTKEY_REPLY: std::sync::OnceLock<std::sync::Mutex<Option<std::sync::mpsc::Sender<bool>>>> =
+  std::sync::OnceLock::new();
+
+#[cfg(target_os = "windows")]
+pub fn update_global_quick_send_hotkey(raw: &str) -> Result<(), String> {
+  let (mods, vk) = parse_win32_hotkey(raw).ok_or_else(|| format!("无效的快捷键组合: {raw}"))?;
   let packed = ((mods as u64) << 32) | (vk as u64);
-  HOTKEY_PACKED.store(packed, Ordering::SeqCst);
   let tid = HOTKEY_THREAD_ID.load(Ordering::SeqCst);
-  if tid != 0 {
-    #[link(name = "user32")]
-    extern "system" {
-      fn PostThreadMessageW(id_thread: u32, msg: u32, wparam: usize, lparam: isize) -> i32;
-    }
-    const WM_APP_REBIND: u32 = 0x8001;
-    unsafe {
-      let _ = PostThreadMessageW(tid, WM_APP_REBIND, 0, 0);
-    }
+  if tid == 0 {
+    HOTKEY_PACKED.store(packed, Ordering::SeqCst);
+    return Ok(());
+  }
+  let (tx, rx) = std::sync::mpsc::channel::<bool>();
+  let lock = HOTKEY_REPLY.get_or_init(|| std::sync::Mutex::new(None));
+  if let Ok(mut guard) = lock.lock() {
+    *guard = Some(tx);
+  }
+  HOTKEY_PACKED.store(packed, Ordering::SeqCst);
+  #[link(name = "user32")]
+  extern "system" {
+    fn PostThreadMessageW(id_thread: u32, msg: u32, wparam: usize, lparam: isize) -> i32;
+  }
+  const WM_APP_REBIND: u32 = 0x8001;
+  let posted = unsafe { PostThreadMessageW(tid, WM_APP_REBIND, 0, 0) != 0 };
+  if !posted {
+    return Err("热键线程暂不可用，请重试".into());
+  }
+  match rx.recv_timeout(std::time::Duration::from_millis(1200)) {
+    Ok(true) => Ok(()),
+    Ok(false) => Err(format!("全局快捷键 {raw} 已被系统或其他应用占用，已恢复原绑定")),
+    Err(_) => Err("等待系统热键注册超时".into()),
   }
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn update_global_quick_send_hotkey(_raw: &str) {}
+pub fn update_global_quick_send_hotkey(_raw: &str) -> Result<(), String> {
+  Ok(())
+}
 
 #[cfg(target_os = "windows")]
 fn spawn_global_quick_send_hotkey(app: AppHandle) {
@@ -275,20 +294,37 @@ fn spawn_global_quick_send_hotkey(app: AppHandle) {
     let tid = GetCurrentThreadId();
     HOTKEY_THREAD_ID.store(tid, Ordering::SeqCst);
     let initial = HOTKEY_PACKED.load(Ordering::SeqCst);
-    let (mods, vk) = if initial != 0 {
+    let (mut cur_mods, mut cur_vk) = if initial != 0 {
       ((initial >> 32) as u32, (initial & 0xFFFF_FFFF) as u32)
     } else {
       (0x4005, 0x4D)
     };
-    let _ = RegisterHotKey(std::ptr::null_mut(), 1, mods, vk);
+    let _ = RegisterHotKey(std::ptr::null_mut(), 1, cur_mods, cur_vk);
     while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
       if msg.message == WM_APP_REBIND {
         let _ = UnregisterHotKey(std::ptr::null_mut(), 1);
         let p = HOTKEY_PACKED.load(Ordering::SeqCst);
         let m = (p >> 32) as u32;
         let k = (p & 0xFFFF_FFFF) as u32;
-        if k != 0 {
-          let _ = RegisterHotKey(std::ptr::null_mut(), 1, m, k);
+        let ok = if k != 0 {
+          RegisterHotKey(std::ptr::null_mut(), 1, m, k) != 0
+        } else {
+          false
+        };
+        if ok {
+          cur_mods = m;
+          cur_vk = k;
+        } else {
+          let _ = RegisterHotKey(std::ptr::null_mut(), 1, cur_mods, cur_vk);
+          let prev_packed = ((cur_mods as u64) << 32) | (cur_vk as u64);
+          HOTKEY_PACKED.store(prev_packed, Ordering::SeqCst);
+        }
+        if let Some(lock) = HOTKEY_REPLY.get() {
+          if let Ok(mut guard) = lock.lock() {
+            if let Some(tx) = guard.take() {
+              let _ = tx.send(ok);
+            }
+          }
         }
       } else if msg.message == WM_HOTKEY && msg.wparam == 1 {
         if let Some(win) = app.get_window("main") {

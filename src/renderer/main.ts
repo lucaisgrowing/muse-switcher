@@ -65,6 +65,7 @@ import {
   parseBatchPrompts,
   pruneExpiredVideoCooldowns,
   selectNextPipelineAccount,
+  shouldAcceptGallerySnapshot,
   type PipelineDispatchStrategy,
   type PipelineGalleryEntry,
   type PipelineSplitMode,
@@ -611,6 +612,7 @@ type ModalState =
       kind: "local_bridge_approval";
       accountId: string;
       accountAlias: string;
+      sourceUrl: string;
       call: LocalBridgeToolCall;
       executing: boolean;
     }
@@ -1048,11 +1050,19 @@ async function capturePipelineTaskOutput(task: PipelineTask): Promise<void> {
     const res = await api.readAccountLatestMedia(task.accountId);
     if (!res?.ok) return;
     const norm = normalizeLatestAssistantMedia(res);
-    if (norm.media.length > 0 || norm.replySnippet) {
-      task.media = norm.media;
-      if (norm.replySnippet) task.replySnippet = norm.replySnippet;
-      refreshPipelineUi();
+    if (
+      !shouldAcceptGallerySnapshot({
+        task,
+        pageUrl: res.pageUrl,
+        mediaCount: norm.media.length,
+        hasSnippet: Boolean(norm.replySnippet),
+      })
+    ) {
+      return;
     }
+    if (norm.media.length > 0) task.media = norm.media;
+    if (norm.replySnippet) task.replySnippet = norm.replySnippet;
+    refreshPipelineUi();
   } catch {
     // non-fatal: user can still click Open -> to view in account container
   }
@@ -1063,7 +1073,7 @@ async function refreshAllPipelineGallery(): Promise<void> {
   const latestTaskByAccount = new Map<string, PipelineTask>();
   for (const t of pipelineState.tasks) {
     if (!t.accountId) continue;
-    if (t.status === "done" || t.status === "running" || t.status === "canceled") {
+    if (t.status === "done" || t.status === "running") {
       latestTaskByAccount.set(t.accountId, t);
     }
   }
@@ -1160,6 +1170,38 @@ function hashLocalReplyText(input: string): string {
 }
 let localBridgeScanBusy = false;
 
+async function deliverLocalBridgeReply(
+  accountId: string,
+  accountAlias: string,
+  replyText: string,
+  sourceUrl: string,
+  successToast: string,
+  isErrorToast: boolean = false
+): Promise<void> {
+  const injectRes = await api.injectTextToAccount(accountId, replyText, true, sourceUrl || undefined);
+  if (injectRes?.error === "SESSION_MISMATCH") {
+    try {
+      await navigator.clipboard?.writeText(replyText);
+    } catch {}
+    showToast(
+      bi(
+        `${accountAlias} 已切换话题，为防串台未自动回传（结果已复制到剪贴板，请切回原会话粘贴）`,
+        `${accountAlias} switched threads — reply copied to clipboard instead of sending to wrong chat`
+      ),
+      true
+    );
+    return;
+  }
+  if (!injectRes?.ok) {
+    showToast(
+      bi(`回传给 ${accountAlias} 失败：${injectRes?.error || "未知错误"}`, `Failed to reply to ${accountAlias}: ${injectRes?.error || "unknown"}`),
+      true
+    );
+    return;
+  }
+  showToast(successToast, isErrorToast);
+}
+
 async function pollLocalBridgeToolCall(): Promise<void> {
   if (localBridgeScanBusy || !snapshot || appLocked) return;
   const lb = snapshot.settings.localBridge;
@@ -1180,6 +1222,7 @@ async function pollLocalBridgeToolCall(): Promise<void> {
     if (!latestLb?.enabled || modal) return;
     const call = parseLatestLocalToolCall(res.text);
     if (!call) return;
+    const sourceUrl = String(res.pageUrl || "").trim();
     const dedupKey = `${activeId}:${hashLocalReplyText(res.text)}:${call.id}`;
     if (handledLocalToolCallIds.has(dedupKey)) return;
     rememberHandledLocalToolKey(dedupKey);
@@ -1187,8 +1230,11 @@ async function pollLocalBridgeToolCall(): Promise<void> {
     if (isReadOnlyLocalTool(call.tool) && latestLb.autoApproveReads) {
       const execRes = await api.executeLocalBridgeTool(call.tool, call.args);
       const replyText = formatLocalToolResultMessage(call, execRes);
-      await api.injectTextToAccount(activeId, replyText, true);
-      showToast(
+      await deliverLocalBridgeReply(
+        activeId,
+        acc.alias,
+        replyText,
+        sourceUrl,
         execRes.ok
           ? bi(`本机桥接已自动执行 ${call.tool} 并回传给 ${acc.alias}`, `Local Bridge ran ${call.tool} for ${acc.alias}`)
           : bi(`本机桥接执行失败：${execRes.error || ""}`, `Local Bridge failed: ${execRes.error || ""}`),
@@ -1201,6 +1247,7 @@ async function pollLocalBridgeToolCall(): Promise<void> {
       kind: "local_bridge_approval",
       accountId: activeId,
       accountAlias: acc.alias,
+      sourceUrl,
       call,
       executing: false,
     });
@@ -1519,6 +1566,7 @@ async function pipelineTick(): Promise<void> {
           } else if (res?.ok) {
             candidateTask.status = "running";
             candidateTask.startedAtMs = Date.now();
+            candidateTask.sourceUrl = res.pageUrl || null;
           } else {
             const errMsg = res?.error || bi("注入 Prompt 失败", "Failed to inject prompt");
             if (detectQuotaLimitText(errMsg)) {
@@ -9170,9 +9218,14 @@ function bindEvents(): void {
           tool: lm.call.tool,
           error: "User denied this local bridge action.",
         });
-        await openModal(null);
-        await api.injectTextToAccount(lm.accountId, denyMsg, true);
-        showToast(bi("已拒绝并告知 Muse", "Denied and notified Muse"));
+        if (modal === lm) await openModal(null);
+        await deliverLocalBridgeReply(
+          lm.accountId,
+          lm.accountAlias,
+          denyMsg,
+          lm.sourceUrl,
+          bi("已拒绝并告知 Muse", "Denied and notified Muse")
+        );
       })();
     });
     document.getElementById("btn-lb-approve")?.addEventListener("click", () => {
@@ -9184,8 +9237,11 @@ function bindEvents(): void {
           const execRes = await api.executeLocalBridgeTool(lm.call.tool, lm.call.args);
           const replyMsg = formatLocalToolResultMessage(lm.call, execRes);
           if (modal === lm) await openModal(null);
-          await api.injectTextToAccount(lm.accountId, replyMsg, true);
-          showToast(
+          await deliverLocalBridgeReply(
+            lm.accountId,
+            lm.accountAlias,
+            replyMsg,
+            lm.sourceUrl,
             execRes.ok
               ? bi(`已执行 ${lm.call.tool} 并自动回传给 ${lm.accountAlias}`, `Executed ${lm.call.tool} & sent result to ${lm.accountAlias}`)
               : bi(`执行失败（已回传错误信息）：${execRes.error || ""}`, `Failed (error sent to Muse): ${execRes.error || ""}`),

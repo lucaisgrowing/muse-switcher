@@ -8,11 +8,13 @@ import {
   isSafePipelineMediaUrl,
   isVideoCooldownActive,
   normalizeLatestAssistantMedia,
+  normalizeSessionThreadUrl,
   pruneExpiredVideoCooldowns,
   formatVideoCooldownRemaining,
   detectQuotaLimitText,
   filterAccountsForSidebar,
   selectNextPipelineAccount,
+  shouldAcceptGallerySnapshot,
   computeStaggerDelayMs,
   DEFAULT_VIDEO_COOLDOWN_MS,
   MAX_PIPELINE_TASKS,
@@ -265,4 +267,42 @@ test("computeNextAdaptiveCooldown escalates 1h -> 6h -> 24h and resets after 24h
   const reset = computeNextAdaptiveCooldown(s3, "auto_quota_limit", afterExpiry + 40 * 3600_000);
   assert.equal(reset.strikes, 1);
   assert.equal(detectQuotaLimitText("额度恢复后自动生成"), true);
+});
+
+test("shouldAcceptGallerySnapshot isolates threads on the same account and preserves existing media", () => {
+  assert.equal(
+    normalizeSessionThreadUrl("https://muse.ai/thread/abc/#bottom"),
+    normalizeSessionThreadUrl("https://muse.ai/thread/abc")
+  );
+  const taskA = {
+    sourceUrl: "https://muse.ai/thread/batch-a",
+    media: [{ kind: "image" as const, url: "https://cdn.muse.ai/a.png" }],
+  };
+  assert.equal(
+    shouldAcceptGallerySnapshot({
+      task: taskA,
+      pageUrl: "https://muse.ai/thread/batch-b",
+      mediaCount: 2,
+      hasSnippet: true,
+    }),
+    false
+  );
+  assert.equal(
+    shouldAcceptGallerySnapshot({
+      task: taskA,
+      pageUrl: "https://muse.ai/thread/batch-a/",
+      mediaCount: 0,
+      hasSnippet: true,
+    }),
+    false
+  );
+  assert.equal(
+    shouldAcceptGallerySnapshot({
+      task: taskA,
+      pageUrl: "https://muse.ai/thread/batch-a",
+      mediaCount: 2,
+      hasSnippet: true,
+    }),
+    true
+  );
 });

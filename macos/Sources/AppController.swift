@@ -3169,15 +3169,27 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       }
       let text = (args.count > 1 ? args[1] as? String : nil) ?? ""
       let autoSub = (args.count > 2 ? args[2] as? Bool : nil) ?? false
+      let expectedUrl = ((args.count > 3 ? args[3] as? String : nil) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       let isFg = id == activeAccountId || id == splitSecondaryAccountId
       let entry = try await ensureAccountView(id, foreground: isFg)
       setBackgroundSuspended(entry, false)
+      let currentUrl = (entry.webView.url?.absoluteString ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      if !expectedUrl.isEmpty && !currentUrl.isEmpty &&
+         Self.normalizeThreadUrl(expectedUrl) != Self.normalizeThreadUrl(currentUrl) {
+        return [
+          "ok": false,
+          "error": "SESSION_MISMATCH",
+          "currentUrl": currentUrl
+        ]
+      }
       let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildInjectComposerJs(text: text, autoSubmit: autoSub))) as? String ?? "{\"ok\":false,\"error\":\"注入失败\"}"
       if autoSub, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
          let acc = store.accounts.first(where: { $0.id == id }) {
         usageTracker.recordMuseTurn(accountId: id, alias: acc.alias, inputText: text, outputText: "")
       }
-      return (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) ?? ["ok": false]
+      var resultObj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? ["ok": false]
+      if !currentUrl.isEmpty { resultObj["pageUrl"] = currentUrl }
+      return resultObj
 
     case "readActiveMuseLatestReply":
       guard let id = activeAccountId else { return ["ok": false, "text": "", "error": "未选中 Muse 账号"] }
@@ -3227,9 +3239,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         }
       }
       let combinedText = textParts.joined(separator: "\n")
+      let pageUrl = (entry.webView.url?.absoluteString ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       return [
         "ok": true,
         "accountId": id,
+        "pageUrl": pageUrl,
         "text": combinedText,
         "images": images,
         "videos": videos
@@ -3904,9 +3918,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       if let g = p["globalShortcut"] as? String { store.settings.globalShortcut = g }
       if let qh = p["quickSendHotkey"] as? String {
         let trimmed = qh.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty {
+        if !trimmed.isEmpty && trimmed != store.settings.quickSendHotkey {
+          let prev = store.settings.quickSendHotkey
           store.settings.quickSendHotkey = trimmed
-          registerGlobalQuickSendHotKey()
+          if !registerGlobalQuickSendHotKey() {
+            store.settings.quickSendHotkey = prev
+            _ = registerGlobalQuickSendHotKey()
+            throw NSError(domain: "MuseSwitcher", code: 409, userInfo: [NSLocalizedDescriptionKey: "全局快捷键 \(trimmed) 已被系统或其他应用占用，已恢复原绑定"])
+          }
         }
       }
       if let lb = p["localBridge"] as? [String: Any] {
@@ -5369,7 +5388,21 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     return (code, mods)
   }
 
-  private func registerGlobalQuickSendHotKey() {
+  private static func normalizeThreadUrl(_ raw: String) -> String {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let comps = URLComponents(string: trimmed) else {
+      return trimmed.lowercased()
+    }
+    let scheme = (comps.scheme ?? "https").lowercased()
+    let host = (comps.host ?? "").lowercased()
+    var path = comps.path
+    while path.count > 1 && path.hasSuffix("/") { path.removeLast() }
+    let query = comps.percentEncodedQuery.map { "?\($0)" } ?? ""
+    return "\(scheme)://\(host)\(path)\(query)".lowercased()
+  }
+
+  @discardableResult
+  private func registerGlobalQuickSendHotKey() -> Bool {
     if let old = globalQuickSendHotKeyRef {
       UnregisterEventHotKey(old)
       globalQuickSendHotKeyRef = nil
@@ -5397,13 +5430,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         globalHotKeyHandlerRef = handlerRef
       }
     }
-    guard globalHotKeyHandlerRef != nil else { return }
-    let parsed = parseCarbonHotkey(store.settings.quickSendHotkey) ?? (UInt32(kVK_ANSI_M), UInt32(optionKey | shiftKey))
+    guard globalHotKeyHandlerRef != nil else { return false }
+    guard let parsed = parseCarbonHotkey(store.settings.quickSendHotkey) else { return false }
     let hotKeyID = EventHotKeyID(signature: OSType(0x4D535153), id: 1) // 'MSQS'
     var hkRef: EventHotKeyRef?
     if RegisterEventHotKey(parsed.keyCode, parsed.modifiers, hotKeyID, GetApplicationEventTarget(), 0, &hkRef) == noErr {
       globalQuickSendHotKeyRef = hkRef
+      return true
     }
+    return false
   }
 
   private func triggerGlobalQuickSend() {
