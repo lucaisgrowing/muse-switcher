@@ -4697,7 +4697,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         let curUrl = GroupThreadHelper.captureThreadUrl(
           wvUrl: wvUrlStr,
           jsLocationHref: probe["url"] as? String,
-          anchored: false,
+          anchored: true,
           patterns: adapter.threadUrlPatterns
         ) ?? wvUrlStr
         if GroupThreadHelper.boundThreadUrlMismatch(currentUrl: curUrl, boundThreadUrl: existingBound) {
@@ -4711,7 +4711,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
             let u2 = GroupThreadHelper.captureThreadUrl(
               wvUrl: entry.webView.url?.absoluteString ?? "",
               jsLocationHref: p2["url"] as? String,
-              anchored: false,
+              anchored: true,
               patterns: adapter.threadUrlPatterns
             ) ?? ""
             if !GroupThreadHelper.boundThreadUrlMismatch(currentUrl: u2, boundThreadUrl: existingBound) {
@@ -4957,6 +4957,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           } else if stallAct == "error_sending_stall" {
             updateMsg(groupId: groupId, msgId: msgId, status: "error", content: lastRealText, error: .some("消息持续卡在「仍在传送中」（sending_stall_confirmed），请前往该账号页面检查网络后重试"), persist: true, expectedMsgGen: expectedMsgGen)
             return nil
+          } else if state == "sending_stall_reconcile" {
+            continue
           }
         }
 

@@ -105,7 +105,7 @@ class ProfileWebViewPool(
         evictExcessWarmViews()
     }
 
-    fun showAccount(account: AccountRecord) {
+    fun showAccount(account: AccountRecord, reloadIfExisting: Boolean = false) {
         val prevId = activeAccountId
         if (prevId != account.id) {
             ++injectGeneration
@@ -131,10 +131,11 @@ class ProfileWebViewPool(
                     cm.setCookie(url, header)
                 }
                 cm.flush()
-                proxyManager.applyProxy(account.proxyUrl) { _, warning ->
+                proxyManager.applyProxy(account.proxyUrl) { ok, warning ->
                     if (!warning.isNullOrBlank()) onToast(warning)
+                    if (!ok && !account.proxyUrl.isNullOrBlank()) return@applyProxy
                     if (gen != switchGeneration || activeAccountId != account.id) return@applyProxy
-                    mountAndShowAccountView(account)
+                    mountAndShowAccountView(account, reloadIfExisting)
                 }
             }
             return
@@ -142,14 +143,16 @@ class ProfileWebViewPool(
 
         activeAccountId = account.id
         val gen = ++switchGeneration
-        proxyManager.applyProxy(account.proxyUrl) { _, warning ->
+        proxyManager.applyProxy(account.proxyUrl) { ok, warning ->
             if (!warning.isNullOrBlank()) onToast(warning)
+            if (!ok && !account.proxyUrl.isNullOrBlank()) return@applyProxy
             if (gen != switchGeneration || activeAccountId != account.id) return@applyProxy
-            mountAndShowAccountView(account)
+            mountAndShowAccountView(account, reloadIfExisting)
         }
     }
 
-    private fun mountAndShowAccountView(account: AccountRecord) {
+    private fun mountAndShowAccountView(account: AccountRecord, reloadIfExisting: Boolean = false) {
+        val existed = warmViews.containsKey(account.id)
         val target = warmViews[account.id] ?: createWebViewForAccount(account).also { wv ->
             warmViews[account.id] = wv
             hostContainer.addView(
@@ -160,6 +163,9 @@ class ProfileWebViewPool(
                 ),
             )
             wv.loadUrl(MUSE_HOME_URL)
+        }
+        if (existed && reloadIfExisting) {
+            target.reload()
         }
 
         for ((id, wv) in warmViews) {

@@ -609,11 +609,11 @@ class MainActivity : ComponentActivity() {
         webViewPool.updateSettings(next)
     }
 
-    private fun selectAccount(account: AccountRecord) {
+    private fun selectAccount(account: AccountRecord, reloadIfExisting: Boolean = false) {
         if (appState.activeAccountId != account.id) {
             persist(appState.copy(activeAccountId = account.id))
         }
-        webViewPool.showAccount(account)
+        webViewPool.showAccount(account, reloadIfExisting = reloadIfExisting)
     }
 
     private fun mutateAccount(accountId: String, transform: (AccountRecord) -> AccountRecord) {
@@ -691,10 +691,7 @@ class MainActivity : ComponentActivity() {
                 )
             )
         }
-        selectAccount(target)
-        if (proxyChanged) {
-            webViewPool.reloadActive()
-        }
+        selectAccount(target, reloadIfExisting = proxyChanged)
         return true
     }
 

@@ -5880,7 +5880,7 @@ impl AppManager {
       let cur_url = crate::group_thread::group_capture_thread_url(
         &wv.url().map(|u| u.to_string()).unwrap_or_default(),
         probe.get("url").and_then(|v| v.as_str()),
-        false,
+        true,
         &adapter.thread_url_patterns,
       )
       .unwrap_or_else(|| wv.url().map(|u| u.to_string()).unwrap_or_default());
@@ -5897,7 +5897,7 @@ impl AppManager {
           let u2 = crate::group_thread::group_capture_thread_url(
             &wv.url().map(|u| u.to_string()).unwrap_or_default(),
             p2.get("url").and_then(|v| v.as_str()),
-            false,
+            true,
             &adapter.thread_url_patterns,
           )
           .unwrap_or_default();
@@ -6265,6 +6265,8 @@ impl AppManager {
           )
           .await;
           return None;
+        } else if state == "sending_stall_reconcile" {
+          continue;
         }
       }
 
