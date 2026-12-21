@@ -2730,6 +2730,7 @@ impl AppManager {
       "injectTextToActiveMuse" => {
         let text = arg0.as_str().unwrap_or("");
         let auto_sub = arg1.as_bool().unwrap_or(false);
+        let pinned_aid = { self.inner.lock().await.active_account_id.clone() };
         let Some(wv) = self.active_muse_webview(app).await else {
           return Ok(json!({ "ok": false, "error": "当前未选中 Muse 账号" }));
         };
@@ -2739,8 +2740,15 @@ impl AppManager {
           .unwrap_or_else(|| json!({ "ok": false, "error": "注入失败" }));
         let mut ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
         if ok && auto_sub {
+          let injected_url = res
+            .get("pageUrl")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| wv.url().ok().map(|u| u.to_string()).unwrap_or_default());
           tokio::time::sleep(std::time::Duration::from_millis(120)).await;
-          let sub_js = muse_scripts::build_submit_composer_js("");
+          let sub_js = muse_scripts::build_submit_composer_js(&injected_url);
           res = Self::eval_json(&wv, &sub_js)
             .await
             .unwrap_or_else(|| json!({ "ok": false, "error": "提交失败" }));
@@ -2748,7 +2756,7 @@ impl AppManager {
         }
         if ok && auto_sub && !text.trim().is_empty() {
           let st = self.inner.lock().await;
-          if let Some(aid) = &st.active_account_id {
+          if let Some(aid) = &pinned_aid {
             if let Some(acc) = st.store.accounts.iter().find(|a| &a.id == aid) {
               self.usage_tracker.record_muse_turn(&acc.id, &acc.alias, text, "");
             }
@@ -2850,7 +2858,7 @@ impl AppManager {
               .unwrap_or(&current_url)
               .to_string();
             if is_generic(&cur_res_url) {
-              for _ in 0..6 {
+              for _ in 0..12 {
                 tokio::time::sleep(std::time::Duration::from_millis(200)).await;
                 let live_url = wv.url().ok().map(|u| u.to_string()).unwrap_or_default();
                 if !live_url.is_empty() && !is_generic(&live_url) {

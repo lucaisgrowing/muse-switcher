@@ -3158,8 +3158,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildInjectComposerJs(text: text, autoSubmit: false))) as? String ?? "{\"ok\":false,\"error\":\"注入失败\"}"
       var activeRes = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? ["ok": false]
       if autoSub, (activeRes["ok"] as? Bool) == true {
+        let injectedUrl = ((activeRes["pageUrl"] as? String) ?? entry.webView.url?.absoluteString ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         try? await Task.sleep(nanoseconds: 120_000_000)
-        let subRaw = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildSubmitComposerJs())) as? String ?? "{\"ok\":false,\"error\":\"提交失败\"}"
+        let subRaw = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildSubmitComposerJs(expectedUrl: injectedUrl))) as? String ?? "{\"ok\":false,\"error\":\"提交失败\"}"
         activeRes = (try? JSONSerialization.jsonObject(with: Data(subRaw.utf8)) as? [String: Any]) ?? ["ok": false]
       }
       if autoSub, (activeRes["ok"] as? Bool) == true, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -3208,7 +3209,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           }
           var resolvedUrl = (resultObj["pageUrl"] as? String) ?? currentUrl
           if isGeneric(resolvedUrl) {
-            for _ in 0..<6 {
+            for _ in 0..<12 {
               try? await Task.sleep(nanoseconds: 200_000_000)
               let liveUrl = (entry.webView.url?.absoluteString ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
               if !liveUrl.isEmpty && !isGeneric(liveUrl) {
