@@ -121,6 +121,7 @@ pub struct AppManager {
   relay_vault_sem: Arc<tokio::sync::Semaphore>,
   usage_tracker: Arc<crate::usage::UsageTracker>,
   muse_code_proxy: Arc<crate::muse_code_proxy::MuseCodeProxyServer>,
+  mcp_gateway: Arc<crate::mcp_gateway::McpGatewayServer>,
   minimize_to_tray_flag: AtomicBool,
   download_dir_cache: std::sync::RwLock<String>,
 }
@@ -206,6 +207,7 @@ impl AppManager {
     let muse_code_proxy = Arc::new(crate::muse_code_proxy::MuseCodeProxyServer::new(
       Arc::clone(&usage_tracker),
     ));
+    let mcp_gateway = Arc::new(crate::mcp_gateway::McpGatewayServer::new());
     let active_account_id = store
       .last_active_account_id
       .clone()
@@ -219,6 +221,7 @@ impl AppManager {
       relay_vault_sem: Arc::new(tokio::sync::Semaphore::new(1)),
       usage_tracker,
       muse_code_proxy,
+      mcp_gateway,
       minimize_to_tray_flag,
       download_dir_cache,
       inner: Mutex::new(InnerState {
@@ -2881,6 +2884,38 @@ impl AppManager {
           .await
           .unwrap_or_else(|| json!({ "ok": false, "error": "触发下载失败" }));
         Ok(res)
+      }
+
+      "getMcpGatewayStatus" => Ok(self.mcp_gateway.status().await),
+
+      "updateMcpGatewayConfig" => {
+        let enabled = arg0.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+        let port = arg0
+          .get("port")
+          .and_then(|v| v.as_u64())
+          .and_then(|n| u16::try_from(n).ok())
+          .unwrap_or(crate::mcp_gateway::DEFAULT_MCP_GATEWAY_PORT);
+        let mgr_c = Arc::clone(self);
+        let app_c = app.clone();
+        let handler: crate::mcp_gateway::ToolCallHandler = Arc::new(move |name, args| {
+          let mgr_i = Arc::clone(&mgr_c);
+          let app_i = app_c.clone();
+          Box::pin(async move { mgr_i.handle_mcp_gateway_tool(&app_i, &name, &args).await })
+        });
+        self.mcp_gateway.configure(enabled, port, None, handler).await;
+        Ok(self.mcp_gateway.status().await)
+      }
+
+      "rotateMcpGatewayToken" => {
+        let _ = self.mcp_gateway.rotate_token().await;
+        Ok(self.mcp_gateway.status().await)
+      }
+
+      "captureScreenRegion" => {
+        let _ = std::process::Command::new("cmd")
+          .args(["/C", "start", "", "ms-screenclip:"])
+          .spawn();
+        Ok(json!({ "ok": true, "clipboardHint": true }))
       }
 
       "exportActiveConversation" => {
@@ -7929,6 +7964,200 @@ impl AppManager {
 
     if dirty {
       let _ = self.persist_and_emit(app).await;
+    }
+  }
+
+  pub async fn handle_mcp_gateway_tool(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    name: &str,
+    arguments: &Value,
+  ) -> Value {
+    match name {
+      "muse_list_accounts" => {
+        let st = self.inner.lock().await;
+        let list: Vec<Value> = st
+          .store
+          .accounts
+          .iter()
+          .map(|acc| {
+            let rem = acc.quota_percent.map(|u| (100 - u).clamp(0, 100));
+            json!({
+              "id": acc.id,
+              "alias": acc.alias,
+              "authState": acc.auth_state,
+              "remainingPercent": rem,
+              "botState": st.account_bot_states.get(&acc.id).cloned().unwrap_or_else(|| "idle".into()),
+              "isActive": st.active_account_id.as_deref() == Some(acc.id.as_str())
+            })
+          })
+          .collect();
+        json!({ "ok": true, "accounts": list })
+      }
+
+      "muse_send_prompt" => {
+        let prompt = arguments
+          .get("prompt")
+          .and_then(|v| v.as_str())
+          .unwrap_or("")
+          .trim()
+          .to_string();
+        if prompt.is_empty() {
+          return json!({ "ok": false, "error": "prompt is required" });
+        }
+        let auto_submit = arguments
+          .get("autoSubmit")
+          .and_then(|v| v.as_bool())
+          .unwrap_or(true);
+        let requested_id = arguments
+          .get("accountId")
+          .and_then(|v| v.as_str())
+          .unwrap_or("")
+          .trim()
+          .to_string();
+        let target_opt = {
+          let st = self.inner.lock().await;
+          if !requested_id.is_empty() {
+            st.store
+              .accounts
+              .iter()
+              .find(|a| a.id == requested_id)
+              .map(|a| (a.id.clone(), a.alias.clone()))
+          } else {
+            st.store
+              .accounts
+              .iter()
+              .filter(|a| a.auth_state != "logged_out")
+              .max_by_key(|a| a.quota_percent.map(|u| 100 - u).unwrap_or(50))
+              .map(|a| (a.id.clone(), a.alias.clone()))
+          }
+        };
+        let Some((target_id, alias)) = target_opt else {
+          return json!({ "ok": false, "error": "No eligible Muse account found" });
+        };
+        let is_fg = {
+          let st = self.inner.lock().await;
+          st.active_account_id.as_deref() == Some(target_id.as_str())
+            || st.split_secondary_account_id.as_deref() == Some(target_id.as_str())
+        };
+        let _ = self.ensure_account_view(app, &target_id, is_fg).await;
+        let label_opt = {
+          let st = self.inner.lock().await;
+          st.warm_pool.get(&target_id).map(|e| e.webview_label.clone())
+        };
+        let Some(wv) = label_opt.and_then(|l| app.get_webview(&l)) else {
+          return json!({ "ok": false, "error": "Account container unavailable" });
+        };
+        let _ = wv.eval("window.__museSetBgSuspended && window.__museSetBgSuspended(false);");
+        let js = muse_scripts::build_inject_composer_js(&prompt, auto_submit);
+        let mut res = Self::eval_json(&wv, &js)
+          .await
+          .unwrap_or_else(|| json!({ "ok": false, "error": "注入失败" }));
+        if res.get("ok").and_then(|v| v.as_bool()) == Some(true) && auto_submit {
+          self.usage_tracker.record_muse_turn(&target_id, &alias, &prompt, "");
+        }
+        if let Some(obj) = res.as_object_mut() {
+          obj.insert("accountId".into(), json!(target_id));
+          obj.insert("accountAlias".into(), json!(alias));
+        }
+        res
+      }
+
+      "muse_read_latest_output" => {
+        let requested_id = arguments
+          .get("accountId")
+          .and_then(|v| v.as_str())
+          .unwrap_or("")
+          .trim()
+          .to_string();
+        let (target_id, label_opt, bot_state) = {
+          let st = self.inner.lock().await;
+          let tid = if requested_id.is_empty() {
+            st.active_account_id.clone().unwrap_or_default()
+          } else {
+            requested_id
+          };
+          let lbl = st.warm_pool.get(&tid).map(|e| e.webview_label.clone());
+          let bs = st
+            .account_bot_states
+            .get(&tid)
+            .cloned()
+            .unwrap_or_else(|| "idle".into());
+          (tid, lbl, bs)
+        };
+        let Some(wv) = label_opt.and_then(|l| app.get_webview(&l)) else {
+          return json!({ "ok": false, "error": "Account container is not warm" });
+        };
+        let val = Self::eval_json(&wv, muse_scripts::RELAY_READ_CHAT_JS)
+          .await
+          .unwrap_or(Value::Null);
+        let msgs = val
+          .get("messages")
+          .and_then(|v| v.as_array())
+          .cloned()
+          .unwrap_or_default();
+        let start_idx = msgs
+          .iter()
+          .rposition(|m| m.get("role").and_then(|v| v.as_str()) == Some("user"))
+          .map(|i| i + 1)
+          .or_else(|| msgs.iter().rposition(|m| m.get("role").and_then(|v| v.as_str()) == Some("assistant")))
+          .unwrap_or(0);
+        let mut text_parts: Vec<String> = Vec::new();
+        let mut images: Vec<String> = Vec::new();
+        let mut videos: Vec<Value> = Vec::new();
+        if start_idx < msgs.len() {
+          for msg in &msgs[start_idx..] {
+            if let Some(c) = msg.get("content").and_then(|v| v.as_str()) {
+              let t = c.trim();
+              if !t.is_empty() {
+                text_parts.push(t.to_string());
+              }
+            }
+            if let Some(arr) = msg.get("images").and_then(|v| v.as_array()) {
+              for item in arr {
+                if let Some(s) = item.as_str() {
+                  if !s.is_empty() && !images.iter().any(|x| x == s) && images.len() < 4 {
+                    images.push(s.to_string());
+                  }
+                }
+              }
+            }
+            if let Some(arr) = msg.get("videos").and_then(|v| v.as_array()) {
+              for item in arr {
+                if item.is_object() && videos.len() < 2 {
+                  videos.push(item.clone());
+                }
+              }
+            }
+          }
+        }
+        json!({
+          "ok": true,
+          "accountId": target_id,
+          "botState": bot_state,
+          "text": text_parts.join("\n"),
+          "images": images,
+          "videos": videos
+        })
+      }
+
+      "muse_switch_account" => {
+        let target_id = arguments
+          .get("accountId")
+          .and_then(|v| v.as_str())
+          .unwrap_or("")
+          .trim()
+          .to_string();
+        if target_id.is_empty() {
+          return json!({ "ok": false, "error": "accountId is required" });
+        }
+        match self.select_account(app, &target_id).await {
+          Ok(_) => json!({ "ok": true, "activeAccountId": target_id }),
+          Err(e) => json!({ "ok": false, "error": e }),
+        }
+      }
+
+      _ => json!({ "ok": false, "error": format!("Unknown tool: {name}") }),
     }
   }
 }

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   collectPipelineGalleryItems,
+  computeNextAdaptiveCooldown,
   parseBatchPrompts,
   createPipelineTasks,
   isSafePipelineMediaUrl,
@@ -243,4 +244,25 @@ test("normalizeLatestAssistantMedia & collectPipelineGalleryItems filter unsafe 
   assert.equal(gallery.length, 2);
   assert.equal(gallery[0].accountAlias, "主力号");
   assert.equal(gallery[0].taskIndex, 1);
+});
+
+test("computeNextAdaptiveCooldown escalates 1h -> 6h -> 24h and resets after 24h", () => {
+  const t0 = 1_700_000_000_000;
+  const s1 = computeNextAdaptiveCooldown(undefined, "auto_quota_limit", t0);
+  assert.equal(s1.strikes, 1);
+  assert.equal(s1.untilMs - t0, 1 * 3600_000);
+  // After 1h cooldown expires, account is eligible again, but prune keeps adaptive strike memory for 24h
+  const afterExpiry = t0 + 2 * 3600_000;
+  assert.equal(isVideoCooldownActive("a1", { a1: s1 }, afterExpiry), false);
+  const pruned = pruneExpiredVideoCooldowns({ a1: s1 }, afterExpiry);
+  assert.ok(pruned.a1);
+  const s2 = computeNextAdaptiveCooldown(pruned.a1, "auto_quota_limit", afterExpiry);
+  assert.equal(s2.strikes, 2);
+  assert.equal(s2.untilMs - afterExpiry, 6 * 3600_000);
+  const s3 = computeNextAdaptiveCooldown(s2, "auto_quota_limit", afterExpiry + 7 * 3600_000);
+  assert.equal(s3.strikes, 3);
+  assert.equal(s3.untilMs - (afterExpiry + 7 * 3600_000), 24 * 3600_000);
+  const reset = computeNextAdaptiveCooldown(s3, "auto_quota_limit", afterExpiry + 40 * 3600_000);
+  assert.equal(reset.strikes, 1);
+  assert.equal(detectQuotaLimitText("额度恢复后自动生成"), true);
 });

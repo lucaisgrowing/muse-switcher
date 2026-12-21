@@ -120,6 +120,10 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
       }
       return
     }
+    let finishedUrl = (webView.url?.absoluteString ?? "").lowercased()
+    if finishedUrl.isEmpty || finishedUrl == "about:blank" {
+      return
+    }
     ready = true
     failRetryCount = 0
     let accId = self.accountId
@@ -158,10 +162,33 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
     hasPaintedOnce = false
     guard let ctrl = controller else { return }
     if isForeground || ctrl.isActiveAccount(accountId) {
-      webView.load(URLRequest(url: URL(string: "https://muse.ai/")!))
+      renderRecoveryCard(reason: "容器渲染进程意外中断，已自动尝试恢复")
+      let accId = self.accountId
+      Task { @MainActor [weak self] in
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+        guard let self, let c = self.controller, c.isWarmViewCurrent(accId, view: self), !self.ready else { return }
+        self.webView.load(URLRequest(url: URL(string: "https://muse.ai/")!))
+      }
     } else {
       ctrl.evictBrokenWarmView(accountId, view: self)
     }
+  }
+
+  private func renderRecoveryCard(reason: String) {
+    let escaped = reason
+      .replacingOccurrences(of: "&", with: "&amp;")
+      .replacingOccurrences(of: "<", with: "&lt;")
+      .replacingOccurrences(of: ">", with: "&gt;")
+    let html = """
+    <!doctype html><html><head><meta charset="utf-8"><style>
+    body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#f8fafc;color:#0f172a;}
+    .card{max-width:420px;padding:24px 26px;border-radius:14px;background:#fff;border:1px solid #e2e8f0;box-shadow:0 8px 28px rgba(15,23,42,.08);text-align:center;}
+    h3{margin:0 0 8px;font-size:16px;}p{margin:0 0 18px;font-size:13px;color:#475569;line-height:1.6;}
+    button{background:#2563eb;color:#fff;border:0;border-radius:8px;padding:9px 18px;font-size:13px;font-weight:600;cursor:pointer;}
+    button:hover{background:#1d4ed8;}
+    </style></head><body><div class="card"><h3>账号容器连接中断</h3><p>\(escaped)</p><button onclick="location.href='https://muse.ai/'">一键自愈重载</button></div></body></html>
+    """
+    webView.loadHTMLString(html, baseURL: nil)
   }
 
   private func handleNavigationError(_ error: Error) {
@@ -179,6 +206,8 @@ final class WarmMuseView: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownlo
           guard let self, let c = self.controller, c.isWarmViewCurrent(accId, view: self), !self.ready else { return }
           self.webView.load(URLRequest(url: URL(string: "https://muse.ai/")!))
         }
+      } else {
+        renderRecoveryCard(reason: "页面加载失败（\(nsErr.localizedDescription)）。请检查该账号的代理节点或网络连接后重试。")
       }
     } else {
       ctrl.evictBrokenWarmView(accountId, view: self)
@@ -524,6 +553,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   private var store: MuseStoreFile
   private let usageTracker: UsageTracker
   private let museCodeProxy = MuseCodeProxyServer()
+  private let mcpGateway = McpGatewayServer()
 
   private var activeSection: String = "accounts"
   private var activeAccountId: String?
@@ -662,6 +692,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     downloadProgressTimer?.invalidate()
     relayService?.stop()
     museCodeProxy.stop()
+    mcpGateway.stop()
     if let mon = mouseDownMonitor {
       NSEvent.removeMonitor(mon)
       mouseDownMonitor = nil
@@ -3224,6 +3255,30 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       """
       let raw = (try? await entry.webView.evaluateJavaScript(js)) as? String ?? "{\"ok\":false,\"error\":\"触发下载失败\"}"
       return (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) ?? ["ok": false]
+
+    case "getMcpGatewayStatus":
+      return mcpGateway.status()
+
+    case "updateMcpGatewayConfig":
+      let p = (args.first as? [String: Any]) ?? [:]
+      let enabled = (p["enabled"] as? Bool) ?? false
+      let port = (p["port"] as? Int) ?? 18422
+      if mcpGateway.onToolCall == nil {
+        mcpGateway.onToolCall = { [weak self] name, toolArgs in
+          guard let self else { return ["ok": false, "error": "app unavailable"] }
+          return await self.handleMcpGatewayToolCall(name: name, arguments: toolArgs)
+        }
+      }
+      mcpGateway.configure(enabled: enabled, port: port)
+      try? await Task.sleep(nanoseconds: 120_000_000)
+      return mcpGateway.status()
+
+    case "rotateMcpGatewayToken":
+      _ = mcpGateway.rotateToken()
+      return mcpGateway.status()
+
+    case "captureScreenRegion":
+      return await captureScreenRegionToDataUrl()
 
     case "exportActiveConversation":
       if let expPl = store.plugins.first(where: { $0.id == "builtin-conversation-exporter" }), !expPl.enabled {
@@ -6676,6 +6731,136 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       relayVaultLastScanMs = now
       _ = try? await runEmergencyScan(autoDispatch: true)
       _ = persistAndEmit()
+    }
+  }
+
+  private func handleMcpGatewayToolCall(name: String, arguments: [String: Any]) async -> [String: Any] {
+    switch name {
+    case "muse_list_accounts":
+      let list: [[String: Any]] = store.accounts.map { acc in
+        let remPct: Any = acc.quotaPercent.map { max(0, min(100, 100 - $0)) } ?? NSNull()
+        return [
+          "id": acc.id,
+          "alias": acc.alias,
+          "authState": acc.authState,
+          "remainingPercent": remPct,
+          "botState": accountBotStates[acc.id] ?? "idle",
+          "isActive": acc.id == activeAccountId
+        ]
+      }
+      return ["ok": true, "accounts": list]
+
+    case "muse_send_prompt":
+      let prompt = ((arguments["prompt"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !prompt.isEmpty else { return ["ok": false, "error": "prompt is required"] }
+      let autoSubmit = (arguments["autoSubmit"] as? Bool) ?? true
+      let requestedId = ((arguments["accountId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let targetAcc: MuseAccountRecord?
+      if !requestedId.isEmpty {
+        targetAcc = store.accounts.first(where: { $0.id == requestedId })
+      } else {
+        targetAcc = store.accounts
+          .filter { $0.authState != "logged_out" }
+          .max { a, b in
+            let ra = a.quotaPercent.map { 100 - $0 } ?? 50
+            let rb = b.quotaPercent.map { 100 - $0 } ?? 50
+            return ra < rb
+          }
+      }
+      guard let acc = targetAcc else { return ["ok": false, "error": "No eligible Muse account found"] }
+      let isFg = acc.id == activeAccountId || acc.id == splitSecondaryAccountId
+      guard let entry = try? await ensureAccountView(acc.id, foreground: isFg) else {
+        return ["ok": false, "error": "Failed to initialize account container"]
+      }
+      setBackgroundSuspended(entry, false)
+      let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildInjectComposerJs(text: prompt, autoSubmit: autoSubmit))) as? String ?? "{\"ok\":false,\"error\":\"注入失败\"}"
+      var obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? ["ok": false]
+      if (obj["ok"] as? Bool) == true && autoSubmit {
+        usageTracker.recordMuseTurn(accountId: acc.id, alias: acc.alias, inputText: prompt, outputText: "")
+      }
+      obj["accountId"] = acc.id
+      obj["accountAlias"] = acc.alias
+      return obj
+
+    case "muse_read_latest_output":
+      let requestedId = ((arguments["accountId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let targetId = requestedId.isEmpty ? (activeAccountId ?? "") : requestedId
+      guard !targetId.isEmpty, let entry = warmPool[targetId] else {
+        return ["ok": false, "error": "Account container is not warm"]
+      }
+      let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayReadChatJs)) as? String ?? "{}"
+      let obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
+      let msgs = (obj["messages"] as? [[String: Any]]) ?? []
+      let startIdx = msgs.lastIndex(where: { ($0["role"] as? String) == "user" }).map { $0 + 1 }
+        ?? msgs.lastIndex(where: { ($0["role"] as? String) == "assistant" })
+        ?? 0
+      var textParts: [String] = []
+      var images: [String] = []
+      var videos: [[String: Any]] = []
+      if startIdx < msgs.count {
+        for msg in msgs[startIdx...] {
+          if let c = msg["content"] as? String {
+            let t = c.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !t.isEmpty { textParts.append(t) }
+          }
+          if let imgs = msg["images"] as? [String] {
+            for img in imgs where !img.isEmpty && !images.contains(img) && images.count < 4 {
+              images.append(img)
+            }
+          }
+          if let vids = msg["videos"] as? [[String: Any]] {
+            for v in vids where videos.count < 2 { videos.append(v) }
+          }
+        }
+      }
+      return [
+        "ok": true,
+        "accountId": targetId,
+        "botState": accountBotStates[targetId] ?? "idle",
+        "text": textParts.joined(separator: "\n"),
+        "images": images,
+        "videos": videos
+      ]
+
+    case "muse_switch_account":
+      let targetId = ((arguments["accountId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !targetId.isEmpty, store.accounts.contains(where: { $0.id == targetId }) else {
+        return ["ok": false, "error": "Account not found"]
+      }
+      _ = try? await selectAccount(targetId)
+      return ["ok": true, "activeAccountId": targetId]
+
+    default:
+      return ["ok": false, "error": "Unknown tool: \(name)"]
+    }
+  }
+
+  private func captureScreenRegionToDataUrl() async -> [String: Any] {
+    let tmpUrl = FileManager.default.temporaryDirectory
+      .appendingPathComponent("muse-snip-\(UUID().uuidString).png")
+    let path = tmpUrl.path
+    return await withCheckedContinuation { cont in
+      DispatchQueue.global(qos: .userInitiated).async {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        proc.arguments = ["-i", "-x", path]
+        do {
+          try proc.run()
+          proc.waitUntilExit()
+          defer { try? FileManager.default.removeItem(at: tmpUrl) }
+          guard proc.terminationStatus == 0,
+                FileManager.default.fileExists(atPath: path),
+                let data = try? Data(contentsOf: tmpUrl),
+                !data.isEmpty else {
+            cont.resume(returning: ["ok": false, "cancelled": true])
+            return
+          }
+          let b64 = data.base64EncodedString()
+          cont.resume(returning: ["ok": true, "dataUrl": "data:image/png;base64,\(b64)"])
+        } catch {
+          cont.resume(returning: ["ok": false, "error": error.localizedDescription])
+        }
+      }
     }
   }
 }

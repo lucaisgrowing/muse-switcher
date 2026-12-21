@@ -116,6 +116,42 @@ export interface MuseDesktopApi {
     mediaUrl: string,
     suggestedName?: string
   ) => Promise<{ ok: boolean; error?: string }>;
+  getMcpGatewayStatus: () => Promise<{
+    enabled: boolean;
+    running: boolean;
+    port: number;
+    endpointUrl: string;
+    token: string;
+    requestsHandled: number;
+    lastError?: string | null;
+  }>;
+  updateMcpGatewayConfig: (payload: {
+    enabled: boolean;
+    port?: number;
+  }) => Promise<{
+    enabled: boolean;
+    running: boolean;
+    port: number;
+    endpointUrl: string;
+    token: string;
+    requestsHandled: number;
+    lastError?: string | null;
+  }>;
+  rotateMcpGatewayToken: () => Promise<{
+    enabled: boolean;
+    running: boolean;
+    port: number;
+    endpointUrl: string;
+    token: string;
+    requestsHandled: number;
+    lastError?: string | null;
+  }>;
+  captureScreenRegion: () => Promise<{
+    ok: boolean;
+    dataUrl?: string;
+    cancelled?: boolean;
+    error?: string;
+  }>;
   exportActiveConversation: () => Promise<{ savedPath?: string; messageCount: number }>;
 
   selectGroupChat: (groupId: string | null) => Promise<ManagerSnapshot>;
@@ -387,6 +423,10 @@ export function createNativeMuseApi(): MuseDesktopApi {
     readAccountLatestMedia: (accountId) => invoke("readAccountLatestMedia", accountId),
     triggerAccountMediaDownload: (accountId, mediaUrl, suggestedName) =>
       invoke("triggerAccountMediaDownload", accountId, mediaUrl, suggestedName ?? ""),
+    getMcpGatewayStatus: () => invoke("getMcpGatewayStatus"),
+    updateMcpGatewayConfig: (payload) => invoke("updateMcpGatewayConfig", payload),
+    rotateMcpGatewayToken: () => invoke("rotateMcpGatewayToken"),
+    captureScreenRegion: () => invoke("captureScreenRegion"),
     exportActiveConversation: () => invoke("exportActiveConversation"),
 
     selectGroupChat: (groupId) => invoke("selectGroupChat", groupId),

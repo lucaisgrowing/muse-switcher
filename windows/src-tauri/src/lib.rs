@@ -2,6 +2,7 @@ mod crypto_backup;
 mod group_engine;
 mod group_thread;
 mod manager;
+mod mcp_gateway;
 mod models;
 mod muse_code;
 mod muse_code_proxy;

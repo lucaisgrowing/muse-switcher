@@ -31,7 +31,16 @@ import {
   type ProxyCheckCacheEntry,
 } from "../shared/diagnostics";
 import {
+  buildClaudeCodeMcpCommand,
+  buildCodexMcpToml,
+  buildCursorMcpJson,
+  DEFAULT_MCP_GATEWAY_PORT,
+  maskMcpGatewayToken,
+  type McpGatewayStatus,
+} from "../shared/mcp-gateway";
+import {
   collectPipelineGalleryItems,
+  computeNextAdaptiveCooldown,
   computeStaggerDelayMs,
   createPipelineTasks,
   DEFAULT_VIDEO_COOLDOWN_MS,
@@ -577,6 +586,14 @@ type ModalState =
       kind: "pipeline";
     }
   | {
+      kind: "quick_send";
+      accountId: string;
+      prompt: string;
+      capturedImageDataUrl: string | null;
+      capturing: boolean;
+      sending: boolean;
+    }
+  | {
       kind: "group";
       editingId: string | null;
       name: string;
@@ -926,10 +943,19 @@ function saveVideoCooldowns(map: VideoCooldownMap): void {
   }
 }
 
-function markAccountVideoCooldown(accountId: string, reason: string = "manual", durationMs: number = DEFAULT_VIDEO_COOLDOWN_MS): void {
+function markAccountVideoCooldown(accountId: string, reason: string = "manual", durationMs?: number): void {
   const map = loadVideoCooldowns();
   const now = Date.now();
-  map[accountId] = { untilMs: now + durationMs, reason, markedAtMs: now };
+  if (reason === "auto_quota_limit" && durationMs === undefined) {
+    map[accountId] = computeNextAdaptiveCooldown(map[accountId], reason, now);
+  } else {
+    map[accountId] = {
+      untilMs: now + (durationMs ?? DEFAULT_VIDEO_COOLDOWN_MS),
+      reason,
+      markedAtMs: now,
+      mode: "manual_7d",
+    };
+  }
   saveVideoCooldowns(map);
 }
 
@@ -1079,6 +1105,19 @@ async function downloadPipelineGalleryItem(item: PipelineGalleryEntry): Promise<
 }
 
 let pipelineTimerId: number | null = null;
+let mcpGatewayStatusCache: McpGatewayStatus | null = null;
+let mcpGatewayLoaded = false;
+
+async function ensureMcpGatewayStatus(force: boolean = false): Promise<void> {
+  if (mcpGatewayLoaded && !force) return;
+  mcpGatewayLoaded = true;
+  try {
+    mcpGatewayStatusCache = await api.getMcpGatewayStatus();
+    if (snapshot?.activeSection === "muse_code") render();
+  } catch {
+    // ignore
+  }
+}
 
 function getStaggerRangeSec(preset: PipelineRuntimeState["staggerPreset"]): [number, number] {
   if (preset === "fast") return [1, 3];
@@ -2309,7 +2348,13 @@ function renderAccountsStage(): string {
         </div>
         <span class="subbar-title">${esc(acc.alias)}</span>
         ${acc.proxyUrl ? `<span class="badge muted">${esc(maskProxyUrl(acc.proxyUrl))}</span>` : ""}
+        ${
+          (snapshot.accountErrors || []).some((e) => e.accountId === acc.id)
+            ? `<button class="btn xs danger" id="btn-recover-active-container" title="${esc((snapshot.accountErrors || []).find((e) => e.accountId === acc.id)?.message || "")}">${ICO.refresh} ${bi("容器异常 · 一键自愈", "Recover Container")}</button>`
+            : ""
+        }
         <div class="spacer"></div>
+        <button class="btn sm" id="btn-open-quick-send-subbar" title="${bi("桌面快发与截屏直投 (⌘⇧Q / Ctrl+Shift+Q)", "Quick Send & Screen Capture (⌘⇧Q / Ctrl+Shift+Q)")}">${ICO.send} ${bi("快发", "Quick")}</button>
         <button class="btn sm ${pipelineState.running ? "primary" : ""}" id="btn-open-pipeline-subbar" title="${bi("打开多号生产线（批量视频/内容队列派发）", "Open Batch Production Pipeline")}">${ICO.layers} ${
           pipelineState.tasks.length > 0
             ? bi(
@@ -3359,6 +3404,54 @@ function renderMuseCodeStage(): string {
                 </button>
                 <button class="btn xs" id="btn-mc-open-usage">${ICO.chart} ${bi("查看用量统计", "Usage Stats")}</button>
               </div>
+            </div>
+          </div>
+
+          <div class="card mc-status-card" style="margin-top:12px">
+            <div class="mc-status-head">
+              <span class="mc-status-label">${bi("外部开发工具直连网关（Local MCP Gateway）", "External Dev Tool Gateway (Local MCP)")}</span>
+              <span class="pill ${mcpGatewayStatusCache?.running ? "ok" : ""}">
+                ${
+                  mcpGatewayStatusCache?.enabled
+                    ? mcpGatewayStatusCache.running
+                      ? bi("● 监听中 · 127.0.0.1", "● Listening · 127.0.0.1")
+                      : bi("启动中…", "Starting…")
+                    : bi("已关闭（按需开启）", "Off (Opt-in)")
+                }
+              </span>
+            </div>
+            <div class="mc-status-value" style="font-family:var(--mono);font-size:13px">
+              ${
+                mcpGatewayStatusCache?.enabled
+                  ? esc(mcpGatewayStatusCache.endpointUrl || `http://127.0.0.1:${DEFAULT_MCP_GATEWAY_PORT}/mcp`)
+                  : bi("让 Claude Code / Cursor / Codex 直接调用本地 Muse 多号池", "Let Claude Code / Cursor / Codex dispatch prompts to your local Muse pool")
+              }
+            </div>
+            <div class="hint-text" style="font-size:12px;line-height:1.5">
+              ${bi(
+                "仅监听本机回环 127.0.0.1 并强制 Bearer Token 鉴权；对外暴露 muse_list_accounts / muse_send_prompt / muse_read_latest_output / muse_switch_account 四个标准 MCP 工具，与上方 Muse Code 代理端口完全隔离。",
+                "Loopback-only (127.0.0.1) with Bearer token auth. Exposes 4 standard MCP tools on an isolated port separate from Muse Code proxy."
+              )}
+              ${
+                mcpGatewayStatusCache?.token
+                  ? ` · Token: <code class="mono">${esc(maskMcpGatewayToken(mcpGatewayStatusCache.token))}</code>`
+                  : ""
+              }
+              ${mcpGatewayStatusCache?.requestsHandled ? ` · ${bi("已响应", "Handled")} ${mcpGatewayStatusCache.requestsHandled} ${bi("次", "reqs")}` : ""}
+              ${mcpGatewayStatusCache?.lastError ? `<div style="color:var(--danger);margin-top:4px">${esc(mcpGatewayStatusCache.lastError)}</div>` : ""}
+            </div>
+            <div class="row" style="padding-top:10px;gap:6px;flex-wrap:wrap">
+              <button class="btn xs ${mcpGatewayStatusCache?.enabled ? "" : "primary"}" id="btn-mcp-gw-toggle">
+                ${mcpGatewayStatusCache?.enabled ? bi("关闭直连网关", "Disable Gateway") : bi("开启直连网关", "Enable Gateway")}
+              </button>
+              ${
+                mcpGatewayStatusCache?.enabled && mcpGatewayStatusCache.token
+                  ? `<button class="btn xs" id="btn-mcp-copy-claude">${ICO.terminal} ${bi("复制 Claude Code 命令", "Copy Claude Code")}</button>
+                     <button class="btn xs" id="btn-mcp-copy-cursor">${bi("复制 Cursor JSON", "Copy Cursor JSON")}</button>
+                     <button class="btn xs" id="btn-mcp-copy-codex">${bi("复制 Codex TOML", "Copy Codex TOML")}</button>
+                     <button class="btn xs ghost" id="btn-mcp-rotate-token">${bi("重置 Token", "Rotate Token")}</button>`
+                  : ""
+              }
             </div>
           </div>
 
@@ -5898,6 +5991,52 @@ function renderModal(): string {
     `;
   }
 
+  if (modal.kind === "quick_send") {
+    const qsModal = modal;
+    const signedIn = snapshot.accounts.filter((a) => a.authState !== "logged_out");
+    const accOpts = [
+      `<option value="auto" ${qsModal.accountId === "auto" ? "selected" : ""}>⚡ ${bi("自动选择剩余额度最充裕的账号", "Auto-pick highest remaining quota")}</option>`,
+      ...signedIn.map((a) => {
+        const rem = getAccountRemainingPercent(a);
+        return `<option value="${esc(a.id)}" ${qsModal.accountId === a.id ? "selected" : ""}>${esc(a.alias)}${rem !== null ? ` (${rem}%)` : ""}</option>`;
+      }),
+    ].join("");
+    return `
+      <div class="${modalBackdropCls}" id="modal-backdrop">
+        <div class="${modalBoxCls}" style="max-width:560px;width:92vw">
+          <div class="modal-head">
+            <span>${ICO.send} ${bi("桌面快发与截屏直投", "Quick Send & Screen Capture")}</span>
+            <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
+          </div>
+          <div class="modal-body" style="display:flex;flex-direction:column;gap:12px">
+            <div class="field">
+              <label style="margin-bottom:5px">${bi("投递目标账号", "Target Account")}</label>
+              <select id="qs-account-select" class="select">${accOpts}</select>
+            </div>
+            <div class="field">
+              <label style="margin-bottom:5px">${bi("快速提问 / 指令内容（支持 Ctrl/⌘+V 直接粘贴截图）", "Prompt (supports Ctrl/⌘+V clipboard image paste)")}</label>
+              <textarea id="qs-prompt-input" class="textarea" rows="4" placeholder="${esc(bi("输入问题或指令，按 ⌘/Ctrl+Enter 立即发往 Muse…", "Type prompt, press ⌘/Ctrl+Enter to send…"))}">${esc(modal.prompt)}</textarea>
+            </div>
+            ${
+              modal.capturedImageDataUrl
+                ? `<div style="display:flex;align-items:center;gap:10px;padding:8px;border:1px solid var(--border);border-radius:8px;background:var(--panel-subtle)">
+                    <img src="${esc(modal.capturedImageDataUrl)}" alt="" style="width:76px;height:52px;object-fit:cover;border-radius:6px;border:1px solid var(--border)" />
+                    <div class="hint-text" style="flex:1">${bi("已捕获截屏，发送时将同步写入剪贴板并切到目标账号方便直接粘贴。", "Screenshot ready — will copy to clipboard & open target account on send.")}</div>
+                    <button class="btn xs ghost" id="btn-qs-clear-img" type="button">${bi("移除", "Remove")}</button>
+                  </div>`
+                : ""
+            }
+            <div class="field-row" style="gap:8px;align-items:center">
+              <button class="btn sm" id="btn-qs-capture" type="button" ${modal.capturing ? "disabled" : ""}>${modal.capturing ? bi("框选截屏中…", "Capturing…") : bi("系统框选截屏", "Capture Region")}</button>
+              <span class="spacer"></span>
+              <button class="btn sm primary" id="btn-qs-send" type="button" ${modal.sending ? "disabled" : ""}>${modal.sending ? bi("投递中…", "Sending…") : bi("立即投递到 Muse →", "Send to Muse →")}</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   if (modal.kind === "pipeline") {
     const cooldowns = loadVideoCooldowns();
     const previewPrompts = parseBatchPrompts(pipelineState.rawPrompts, pipelineState.splitMode, pipelineState.repeatCount);
@@ -6000,7 +6139,7 @@ function renderModal(): string {
           </div>
           <div class="modal-body" style="max-height:78vh;overflow-y:auto;display:flex;flex-direction:column;gap:12px">
             <div class="hint-text">
-              ${bi("100% 走真实原生隔离容器 + 单号独立代理与时区，自动错峰轮询派发给有额度的空闲账号；撞周/视频限额时自动标记 7 天冷却并换号接力。", "Dispatches via real OS-isolated containers + per-account proxies/timezones with staggered timing; automatically marks 7-day video cooldown and requeues when a limit is hit.")}
+              ${bi("100% 走真实原生隔离容器 + 单号独立代理与时区，自动错峰轮询派发给有额度的空闲账号；撞视频限额时触发自适应阶梯熔断（1h → 6h → 24h）并自动换号接力，不影响普通对话。", "Dispatches via real OS-isolated containers + per-account proxies/timezones with staggered timing; hits adaptive stepped circuit-breaker (1h → 6h → 24h) on video limits and reroutes without affecting chat.")}
             </div>
             <div class="field">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap">
@@ -7320,6 +7459,19 @@ function bindEvents(): void {
 
   document.getElementById("btn-open-pipeline")?.addEventListener("click", () => {
     void openModal({ kind: "pipeline" });
+  });
+  document.getElementById("btn-recover-active-container")?.addEventListener("click", () => {
+    void runAction(() => api.reloadActiveMuse(), bi("正在自愈重载当前账号容器…", "Recovering active container…"));
+  });
+  document.getElementById("btn-open-quick-send-subbar")?.addEventListener("click", () => {
+    void openModal({
+      kind: "quick_send",
+      accountId: "auto",
+      prompt: "",
+      capturedImageDataUrl: null,
+      capturing: false,
+      sending: false,
+    });
   });
   document.getElementById("btn-open-pipeline-subbar")?.addEventListener("click", () => {
     void openModal({ kind: "pipeline" });
@@ -8758,6 +8910,114 @@ function bindEvents(): void {
     if (e.target === e.currentTarget) closeCurrentModal();
   });
 
+  if (modal?.kind === "quick_send") {
+    const qm = modal;
+    const selEl = document.getElementById("qs-account-select") as HTMLSelectElement | null;
+    const inpEl = document.getElementById("qs-prompt-input") as HTMLTextAreaElement | null;
+    if (inpEl && !qm.capturing) {
+      inpEl.focus();
+      inpEl.setSelectionRange(inpEl.value.length, inpEl.value.length);
+    }
+    selEl?.addEventListener("change", () => { qm.accountId = selEl.value; });
+    inpEl?.addEventListener("input", () => { qm.prompt = inpEl.value; });
+    inpEl?.addEventListener("paste", (ev) => {
+      const items = ev.clipboardData?.items;
+      if (!items) return;
+      for (const item of Array.from(items)) {
+        if (item.type.startsWith("image/")) {
+          const blob = item.getAsFile();
+          if (blob) {
+            const reader = new FileReader();
+            reader.onload = () => {
+              if (typeof reader.result === "string") {
+                qm.capturedImageDataUrl = reader.result;
+                render();
+              }
+            };
+            reader.readAsDataURL(blob);
+          }
+          break;
+        }
+      }
+    });
+    const doQuickSend = async () => {
+      if (qm.sending || !snapshot) return;
+      const text = (inpEl?.value ?? qm.prompt).trim();
+      if (!text && !qm.capturedImageDataUrl) {
+        showToast(bi("请先输入提问内容或截取屏幕", "Enter a prompt or capture a screenshot first"), true);
+        return;
+      }
+      const signedIn = snapshot.accounts.filter((a) => a.authState !== "logged_out");
+      let targetAcc = qm.accountId === "auto"
+        ? [...signedIn].sort((a, b) => (getAccountRemainingPercent(b) ?? 50) - (getAccountRemainingPercent(a) ?? 50))[0]
+        : signedIn.find((a) => a.id === qm.accountId);
+      if (!targetAcc) {
+        showToast(bi("暂无已登录账号可用", "No signed-in account available"), true);
+        return;
+      }
+      qm.sending = true;
+      render();
+      try {
+        if (qm.capturedImageDataUrl && typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+          try {
+            const resp = await fetch(qm.capturedImageDataUrl);
+            const blob = await resp.blob();
+            await navigator.clipboard.write([new ClipboardItem({ [blob.type || "image/png"]: blob })]);
+          } catch {
+            // ignore clipboard write restriction
+          }
+        }
+        const autoSubmit = !qm.capturedImageDataUrl;
+        if (text) {
+          const injectRes = await api.injectTextToAccount(targetAcc.id, text, autoSubmit);
+          if (!injectRes?.ok) {
+            showToast(injectRes?.error || bi("投递失败，目标账号页面可能尚未加载完成", "Failed to inject prompt into target account"), true);
+            return;
+          }
+        }
+        await openModal(null);
+        await runAction(() => api.selectAccount(targetAcc!.id));
+        showToast(
+          qm.capturedImageDataUrl
+            ? bi(`已填入 ${targetAcc.alias} 并写入截图到剪贴板，按 ⌘/Ctrl+V 粘贴后发送`, `Ready in ${targetAcc.alias} — press ⌘/Ctrl+V to paste screenshot`)
+            : bi(`已投递至 ${targetAcc.alias}`, `Sent to ${targetAcc.alias}`)
+        );
+      } finally {
+        qm.sending = false;
+        if (modal?.kind === "quick_send") render();
+      }
+    };
+    inpEl?.addEventListener("keydown", (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+        e.preventDefault();
+        void doQuickSend();
+      }
+    });
+    document.getElementById("btn-qs-send")?.addEventListener("click", () => {
+      void doQuickSend();
+    });
+    document.getElementById("btn-qs-clear-img")?.addEventListener("click", () => {
+      qm.capturedImageDataUrl = null;
+      render();
+    });
+    document.getElementById("btn-qs-capture")?.addEventListener("click", () => {
+      if (qm.capturing) return;
+      qm.capturing = true;
+      render();
+      void api.captureScreenRegion().then((res) => {
+        qm.capturing = false;
+        if (res?.ok && res.dataUrl) {
+          qm.capturedImageDataUrl = res.dataUrl;
+        } else if (res?.ok && (res as { clipboardHint?: boolean }).clipboardHint) {
+          showToast(bi("已呼出系统截屏工具，框选完成后在输入框按 Ctrl+V 即可粘贴", "Snipping tool opened — press Ctrl+V in the box after capturing"));
+        } else if (!res?.cancelled && res?.error) {
+          showToast(res.error, true);
+        }
+        render();
+      });
+    });
+  }
+
   if (modal?.kind === "pipeline") {
     const promptsEl = document.getElementById("pipe-prompts-input") as HTMLTextAreaElement | null;
     const updateParsedBadge = () => {
@@ -9641,6 +9901,36 @@ function bindEvents(): void {
 
   // ---- Muse Code Stage & Modal Events ----
   if (snapshot?.activeSection === "muse_code") {
+    void ensureMcpGatewayStatus();
+    document.getElementById("btn-mcp-gw-toggle")?.addEventListener("click", () => {
+      const nextEnabled = !mcpGatewayStatusCache?.enabled;
+      const port = mcpGatewayStatusCache?.port || DEFAULT_MCP_GATEWAY_PORT;
+      void runAction(async () => {
+        mcpGatewayStatusCache = await api.updateMcpGatewayConfig({ enabled: nextEnabled, port });
+        render();
+      }, nextEnabled ? bi("已开启本地 MCP 直连网关", "Local MCP Gateway enabled") : bi("已关闭本地 MCP 直连网关", "Local MCP Gateway disabled"));
+    });
+    document.getElementById("btn-mcp-rotate-token")?.addEventListener("click", () => {
+      void runAction(async () => {
+        mcpGatewayStatusCache = await api.rotateMcpGatewayToken();
+        render();
+      }, bi("已重置网关 Token，请同步更新外部工具配置", "Gateway token rotated"));
+    });
+    document.getElementById("btn-mcp-copy-claude")?.addEventListener("click", () => {
+      if (!mcpGatewayStatusCache?.token) return;
+      navigator.clipboard?.writeText(buildClaudeCodeMcpCommand(mcpGatewayStatusCache.port, mcpGatewayStatusCache.token)).catch(() => {});
+      showToast(bi("已复制 Claude Code 接入命令", "Copied Claude Code MCP command"));
+    });
+    document.getElementById("btn-mcp-copy-cursor")?.addEventListener("click", () => {
+      if (!mcpGatewayStatusCache?.token) return;
+      navigator.clipboard?.writeText(buildCursorMcpJson(mcpGatewayStatusCache.port, mcpGatewayStatusCache.token)).catch(() => {});
+      showToast(bi("已复制 Cursor mcp.json 配置", "Copied Cursor mcp.json"));
+    });
+    document.getElementById("btn-mcp-copy-codex")?.addEventListener("click", () => {
+      if (!mcpGatewayStatusCache?.token) return;
+      navigator.clipboard?.writeText(buildCodexMcpToml(mcpGatewayStatusCache.port, mcpGatewayStatusCache.token)).catch(() => {});
+      showToast(bi("已复制 Codex config.toml 配置", "Copied Codex config.toml"));
+    });
     document.getElementById("btn-mc-add")?.addEventListener("click", () => openMuseCodeProviderModal("openrouter"));
     document.getElementById("btn-mc-refresh")?.addEventListener("click", () => {
       void runAction(async () => {
@@ -9915,6 +10205,21 @@ function setupNativeWindowInteractions(): void {
     if (k === "s" && e.shiftKey && snapshot?.activeSection === "groups" && !modal) {
       e.preventDefault();
       document.getElementById("btn-group-share-img")?.click();
+      return;
+    }
+    if (k === "q" && e.shiftKey) {
+      e.preventDefault();
+      if (modal?.kind === "quick_send") void openModal(null);
+      else {
+        void openModal({
+          kind: "quick_send",
+          accountId: "auto",
+          prompt: "",
+          capturedImageDataUrl: null,
+          capturing: false,
+          sending: false,
+        });
+      }
       return;
     }
     if (k === "k") {

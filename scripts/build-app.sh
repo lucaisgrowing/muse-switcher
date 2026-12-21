@@ -50,6 +50,7 @@ swiftc -O \
   "$ROOT_DIR/macos/Sources/UsageTracker.swift" \
   "$ROOT_DIR/macos/Sources/MuseCodeManager.swift" \
   "$ROOT_DIR/macos/Sources/MuseCodeProxy.swift" \
+  "$ROOT_DIR/macos/Sources/McpGatewayService.swift" \
   "$ROOT_DIR/macos/Sources/AppController.swift" \
   "$ROOT_DIR/macos/Sources/main.swift" \
   -o "$MACOS_DIR/MuseSwitcher"

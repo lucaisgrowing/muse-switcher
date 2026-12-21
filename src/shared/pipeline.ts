@@ -51,13 +51,44 @@ export interface VideoCooldownEntry {
   untilMs: number;
   reason: string;
   markedAtMs: number;
+  strikes?: number;
+  mode?: "adaptive" | "manual_7d";
 }
 
 export type VideoCooldownMap = Record<string, VideoCooldownEntry>;
 
 export const DEFAULT_VIDEO_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
+export const VIDEO_COOLDOWN_STEPS_MS = [
+  1 * 60 * 60 * 1000,   // 1st strike: 1h
+  6 * 60 * 60 * 1000,   // 2nd strike: 6h
+  24 * 60 * 60 * 1000,  // 3rd+ strike: 24h
+];
 export const MAX_PIPELINE_TASKS = 200;
 export const MIN_AVAILABLE_QUOTA_PCT = 1;
+
+export function computeNextAdaptiveCooldown(
+  prevEntry: VideoCooldownEntry | undefined,
+  reason: string = "auto_quota_limit",
+  nowMs: number = Date.now()
+): VideoCooldownEntry {
+  const recentWindowMs = 24 * 60 * 60 * 1000;
+  const prevStrikes =
+    prevEntry &&
+    typeof prevEntry.markedAtMs === "number" &&
+    nowMs - prevEntry.markedAtMs <= recentWindowMs
+      ? Math.max(1, Math.floor(prevEntry.strikes || 1))
+      : 0;
+  const nextStrikes = prevStrikes + 1;
+  const stepIdx = Math.min(VIDEO_COOLDOWN_STEPS_MS.length - 1, nextStrikes - 1);
+  const durationMs = VIDEO_COOLDOWN_STEPS_MS[stepIdx];
+  return {
+    untilMs: nowMs + durationMs,
+    reason,
+    markedAtMs: nowMs,
+    strikes: nextStrikes,
+    mode: "adaptive",
+  };
+}
 
 let pipelineIdSeq = 0;
 
@@ -127,8 +158,16 @@ export function pruneExpiredVideoCooldowns(
 ): VideoCooldownMap {
   const out: VideoCooldownMap = {};
   if (!cooldowns || typeof cooldowns !== "object" || Array.isArray(cooldowns)) return out;
+  const adaptiveMemoryWindowMs = 24 * 60 * 60 * 1000;
   for (const [k, v] of Object.entries(cooldowns)) {
-    if (v && typeof v.untilMs === "number" && Number.isFinite(v.untilMs) && v.untilMs > nowMs) {
+    if (!v || typeof v.untilMs !== "number" || !Number.isFinite(v.untilMs)) continue;
+    const isActive = v.untilMs > nowMs;
+    const keepAdaptiveMemory =
+      v.mode === "adaptive" &&
+      typeof v.markedAtMs === "number" &&
+      Number.isFinite(v.markedAtMs) &&
+      nowMs - v.markedAtMs <= adaptiveMemoryWindowMs;
+    if (isActive || keepAdaptiveMemory) {
       out[k] = v;
     }
   }
@@ -154,7 +193,7 @@ export function formatVideoCooldownRemaining(
 }
 
 const QUOTA_LIMIT_RE =
-  /(?:video\s+(?:generation\s+)?limit|weekly\s+(?:video\s+)?limit|quota\s+(?:exceeded|reached|depleted|limit)|reached\s+your\s+(?:weekly\s+)?limit|out\s+of\s+(?:video\s+)?(?:credits|quota)|rate\s+limit|视频额度(?:已用完|不足|达到上限|耗尽)|每周.*视频.*(?:上限|限制|用完)|额度(?:已用完|已满|耗尽|达到上限)|本周额度已用完)/i;
+  /(?:video\s+(?:generation\s+)?limit|weekly\s+(?:video\s+)?limit|daily\s+(?:video\s+)?limit|24[- ]?hour\s+(?:video\s+)?limit|quota\s+(?:exceeded|reached|depleted|limit)|reached\s+your\s+(?:weekly\s+|daily\s+)?limit|out\s+of\s+(?:video\s+)?(?:credits|quota)|rate\s+limit|auto[- ]?generate\s+when\s+(?:quota|limit)\s+resets|视频额度(?:已用完|不足|达到上限|耗尽)|每周.*视频.*(?:上限|限制|用完)|额度(?:已用完|已满|耗尽|达到上限)|本周额度已用完|额度恢复后自动生成)/i;
 
 export function detectQuotaLimitText(text: string | null | undefined): boolean {
   const s = String(text || "").trim();
