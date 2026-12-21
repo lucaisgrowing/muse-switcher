@@ -574,6 +574,14 @@ final class RelayService: @unchecked Sendable {
         sendHttp(conn: conn, status: "200 OK", contentType: Self.mimeType(for: resolvedFile.pathExtension), body: fileData, corsOrigin: corsOrigin)
         return
       }
+      // Never serve index.html for missing static assets (would fail strict MIME checks)
+      let isAssetReq = lowerPath.hasPrefix("assets/")
+        || [".js", ".mjs", ".css", ".png", ".svg", ".ico", ".json", ".webmanifest", ".map", ".woff", ".woff2"]
+          .contains(where: { lowerPath.hasSuffix($0) })
+      if isAssetReq {
+        sendHttp(conn: conn, status: "404 Not Found", contentType: "text/plain; charset=utf-8", body: Data("Asset not found".utf8), corsOrigin: corsOrigin)
+        return
+      }
       // Fallback SPA index.html
       let indexUrl = resolvedRoot.appendingPathComponent("index.html")
       if FileManager.default.fileExists(atPath: indexUrl.path), let indexData = try? Data(contentsOf: indexUrl) {

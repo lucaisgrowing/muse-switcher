@@ -699,6 +699,15 @@ async fn handle_http_client(
           }
         }
       }
+      // Never serve index.html for missing static assets (would fail strict MIME checks)
+      let is_asset_req = rel_lower.starts_with("assets/")
+        || [".js", ".mjs", ".css", ".png", ".svg", ".ico", ".json", ".webmanifest", ".map", ".woff", ".woff2"]
+          .iter()
+          .any(|ext| rel_lower.ends_with(ext));
+      if is_asset_req {
+        write_http(&mut stream, "404 Not Found", "text/plain; charset=utf-8", b"Asset not found", cors_origin).await;
+        return;
+      }
       let fallback = canon_root.join("index.html");
       if fallback.is_file() {
         if let Ok(bytes) = fs::read(&fallback) {

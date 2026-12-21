@@ -65,6 +65,11 @@ jobs:
         run: |
           npx --yes @tauri-apps/cli@2 build --bundles nsis
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $jsAssets = Get-ChildItem -Path "src-tauri/target/release/mobile/assets" -Filter "*.js" -ErrorAction SilentlyContinue
+          $cssAssets = Get-ChildItem -Path "src-tauri/target/release/mobile/assets" -Filter "*.css" -ErrorAction SilentlyContinue
+          if (-not $jsAssets -or -not $cssAssets) {
+            throw "Bundled mobile/assets/*.js or *.css missing in Windows release output (check tauri.conf.json resources mapping)"
+          }
 
       - name: Package standardized installer & checksum
         shell: pwsh
