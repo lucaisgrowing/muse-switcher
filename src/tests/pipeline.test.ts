@@ -330,16 +330,16 @@ test("shouldAcceptGallerySnapshot isolates threads on the same account and prese
     }),
     false
   );
-  // Initial dispatch from /thread/new transitioning to concrete /thread/xyz -> accept
+  // Unresolved generic /thread/new task must NOT bind to an arbitrary concrete thread
   assert.equal(
     shouldAcceptGallerySnapshot({
       task: { sourceUrl: "https://muse.ai/thread/new", media: [] },
-      pageUrl: "https://muse.ai/thread/xyz-999",
+      pageUrl: "https://muse.ai/thread/other-same-prompt",
       matchedTurn: true,
       mediaCount: 1,
       hasSnippet: true,
     }),
-    true
+    false
   );
 
   // Duplicate identical prompts in the same thread must be isolated by userTurnIndex

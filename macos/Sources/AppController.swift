@@ -3155,12 +3155,18 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let text = (args.first as? String) ?? ""
       let autoSub = (args.count > 1 ? args[1] as? Bool : nil) ?? false
       let entry = try await ensureAccountView(id, foreground: true)
-      let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildInjectComposerJs(text: text, autoSubmit: autoSub))) as? String ?? "{\"ok\":false,\"error\":\"注入失败\"}"
-      if autoSub, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+      let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildInjectComposerJs(text: text, autoSubmit: false))) as? String ?? "{\"ok\":false,\"error\":\"注入失败\"}"
+      var activeRes = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? ["ok": false]
+      if autoSub, (activeRes["ok"] as? Bool) == true {
+        try? await Task.sleep(nanoseconds: 120_000_000)
+        let subRaw = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildSubmitComposerJs())) as? String ?? "{\"ok\":false,\"error\":\"提交失败\"}"
+        activeRes = (try? JSONSerialization.jsonObject(with: Data(subRaw.utf8)) as? [String: Any]) ?? ["ok": false]
+      }
+      if autoSub, (activeRes["ok"] as? Bool) == true, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
          let acc = store.accounts.first(where: { $0.id == id }) {
         usageTracker.recordMuseTurn(accountId: id, alias: acc.alias, inputText: text, outputText: "")
       }
-      return (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) ?? ["ok": false]
+      return activeRes
 
     case "injectTextToAccount":
       let id = ((args.first as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3194,6 +3200,25 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         try? await Task.sleep(nanoseconds: 120_000_000)
         let subRaw = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildSubmitComposerJs(expectedUrl: expectedUrl))) as? String ?? "{\"ok\":false,\"error\":\"提交失败\"}"
         resultObj = (try? JSONSerialization.jsonObject(with: Data(subRaw.utf8)) as? [String: Any]) ?? ["ok": false]
+        // If submitted from a generic new-thread URL, briefly wait for SPA router to assign concrete thread URL
+        if (resultObj["ok"] as? Bool) == true {
+          let isGeneric: (String) -> Bool = { u in
+            let p = (URL(string: u)?.path ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+            return p.isEmpty || p == "chat" || p == "new" || p == "thread/new"
+          }
+          var resolvedUrl = (resultObj["pageUrl"] as? String) ?? currentUrl
+          if isGeneric(resolvedUrl) {
+            for _ in 0..<6 {
+              try? await Task.sleep(nanoseconds: 200_000_000)
+              let liveUrl = (entry.webView.url?.absoluteString ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+              if !liveUrl.isEmpty && !isGeneric(liveUrl) {
+                resolvedUrl = liveUrl
+                resultObj["pageUrl"] = liveUrl
+                break
+              }
+            }
+          }
+        }
       }
       if autoSub, (resultObj["ok"] as? Bool) == true, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
          let acc = store.accounts.first(where: { $0.id == id }) {

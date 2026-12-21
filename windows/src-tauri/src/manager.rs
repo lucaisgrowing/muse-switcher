@@ -2733,11 +2733,20 @@ impl AppManager {
         let Some(wv) = self.active_muse_webview(app).await else {
           return Ok(json!({ "ok": false, "error": "当前未选中 Muse 账号" }));
         };
-        let js = muse_scripts::build_inject_composer_js(text, auto_sub);
-        let res = Self::eval_json(&wv, &js)
+        let js = muse_scripts::build_inject_composer_js(text, false);
+        let mut res = Self::eval_json(&wv, &js)
           .await
           .unwrap_or_else(|| json!({ "ok": false, "error": "注入失败" }));
-        if auto_sub && !text.trim().is_empty() {
+        let mut ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+        if ok && auto_sub {
+          tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+          let sub_js = muse_scripts::build_submit_composer_js("");
+          res = Self::eval_json(&wv, &sub_js)
+            .await
+            .unwrap_or_else(|| json!({ "ok": false, "error": "提交失败" }));
+          ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+        }
+        if ok && auto_sub && !text.trim().is_empty() {
           let st = self.inner.lock().await;
           if let Some(aid) = &st.active_account_id {
             if let Some(acc) = st.store.accounts.iter().find(|a| &a.id == aid) {
@@ -2828,6 +2837,31 @@ impl AppManager {
             .await
             .unwrap_or_else(|| json!({ "ok": false, "error": "提交失败" }));
           inject_ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+          if inject_ok {
+            let is_generic = |raw: &str| -> bool {
+              let path = url::Url::parse(raw)
+                .map(|u| u.path().trim_matches('/').to_lowercase())
+                .unwrap_or_default();
+              path.is_empty() || path == "chat" || path == "new" || path == "thread/new"
+            };
+            let cur_res_url = res
+              .get("pageUrl")
+              .and_then(|v| v.as_str())
+              .unwrap_or(&current_url)
+              .to_string();
+            if is_generic(&cur_res_url) {
+              for _ in 0..6 {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                let live_url = wv.url().ok().map(|u| u.to_string()).unwrap_or_default();
+                if !live_url.is_empty() && !is_generic(&live_url) {
+                  if let Some(obj) = res.as_object_mut() {
+                    obj.insert("pageUrl".into(), Value::String(live_url));
+                  }
+                  break;
+                }
+              }
+            }
+          }
         }
         if let Some(obj) = res.as_object_mut() {
           if inject_ok {

@@ -394,11 +394,12 @@ export function shouldAcceptGallerySnapshot(input: {
   }
   const expected = normalizeSessionThreadUrl(input.task.sourceUrl);
   const actual = normalizeSessionThreadUrl(input.pageUrl);
-  const expectedGeneric = isGenericNewThreadUrl(expected);
-  if (expected && !expectedGeneric) {
-    if (!actual || expected !== actual) {
-      return false;
-    }
+  // Require a confirmed concrete thread URL (never bind a generic /thread/new task to an arbitrary thread)
+  if (!expected || isGenericNewThreadUrl(expected)) {
+    return false;
+  }
+  if (!actual || expected !== actual) {
+    return false;
   }
   if (input.mediaCount === 0 && (input.task.media?.length || 0) > 0) {
     return false;
