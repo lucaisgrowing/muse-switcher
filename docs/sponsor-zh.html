@@ -115,17 +115,143 @@
     .mk-cta-box {
       margin-top: 32px;
       background:
-        radial-gradient(ellipse 65% 80% at 50% 0%, var(--primary-soft), transparent 72%),
+        radial-gradient(ellipse 70% 85% at 50% 0%, var(--primary-soft), transparent 72%),
         var(--surface);
       border: 1px solid var(--border-strong);
-      border-radius: 20px;
-      padding: 32px 24px;
+      border-radius: 22px;
+      padding: 36px 28px 32px;
       text-align: center;
-      box-shadow: var(--shadow-sm);
+      box-shadow: var(--shadow-md);
     }
-    .mk-cta-box h3 { margin: 0 0 8px; font-size: 20px; font-weight: 800; letter-spacing: -0.02em; }
-    .mk-cta-box p { margin: 0 auto 20px; max-width: 560px; color: var(--text-sub); font-size: 14px; line-height: 1.65; }
-    .mk-btn-row { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+    .mk-cta-box h3 { margin: 0 0 8px; font-size: 22px; font-weight: 820; letter-spacing: -0.02em; }
+    .mk-cta-box > p { margin: 0 auto 24px; max-width: 580px; color: var(--text-sub); font-size: 14.5px; line-height: 1.65; }
+    .mk-contact-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+      max-width: 780px;
+      margin: 0 auto;
+      text-align: left;
+    }
+    .mk-contact-card {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding: 18px 20px;
+      border-radius: 16px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      text-decoration: none;
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+      transition: transform .18s ease, box-shadow .18s ease, border-color .18s ease, background .18s ease;
+    }
+    .mk-contact-card:hover {
+      text-decoration: none;
+      transform: translateY(-3px);
+      box-shadow: 0 12px 26px rgba(15, 23, 42, 0.11);
+    }
+    .mk-contact-ico {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .mk-contact-meta {
+      min-width: 0;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .mk-contact-title {
+      font-size: 15px;
+      font-weight: 760;
+      letter-spacing: -0.015em;
+      line-height: 1.25;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .mk-contact-sub {
+      font-size: 12.5px;
+      line-height: 1.35;
+      opacity: 0.78;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      font-variant-numeric: tabular-nums;
+    }
+    .mk-contact-arrow {
+      font-size: 15px;
+      font-weight: 700;
+      opacity: 0.55;
+      flex-shrink: 0;
+      transition: transform .18s ease, opacity .18s ease;
+    }
+    .mk-contact-card:hover .mk-contact-arrow {
+      transform: translate(2px, -2px);
+      opacity: 1;
+    }
+    .mk-contact-card.tg {
+      background: linear-gradient(135deg, #0066e6 0%, #0ea5e9 100%);
+      border-color: transparent;
+      color: #fff;
+      box-shadow: 0 8px 22px rgba(0, 102, 230, 0.28);
+    }
+    .mk-contact-card.tg:hover {
+      box-shadow: 0 14px 30px rgba(0, 102, 230, 0.38);
+    }
+    .mk-contact-card.tg .mk-contact-ico {
+      background: rgba(255, 255, 255, 0.18);
+      color: #fff;
+    }
+    .mk-contact-card.tg .mk-contact-sub { opacity: 0.9; }
+    .mk-contact-card.x-brand {
+      background: linear-gradient(135deg, #111827 0%, #1e293b 100%);
+      border-color: rgba(15, 23, 42, 0.25);
+      color: #fff;
+      box-shadow: 0 8px 22px rgba(15, 23, 42, 0.18);
+    }
+    .mk-contact-card.x-brand:hover {
+      box-shadow: 0 14px 30px rgba(15, 23, 42, 0.28);
+    }
+    .mk-contact-card.x-brand .mk-contact-ico {
+      background: rgba(255, 255, 255, 0.14);
+      color: #fff;
+    }
+    .mk-contact-card.x-brand .mk-contact-sub { opacity: 0.85; }
+    .mk-contact-card.gh {
+      background: linear-gradient(135deg, #ffffff 0%, #f8fafc 100%);
+      border-color: rgba(15, 23, 42, 0.16);
+      color: #0f172a;
+    }
+    .mk-contact-card.gh:hover {
+      border-color: #0f172a;
+    }
+    .mk-contact-card.gh .mk-contact-ico {
+      background: #0f172a;
+      color: #fff;
+    }
+    .mk-contact-card.gh .mk-contact-sub { color: #475569; opacity: 1; }
+    .mk-contact-card.wx {
+      background: linear-gradient(135deg, #f0fdf4 0%, #ffffff 100%);
+      border-color: rgba(7, 193, 96, 0.32);
+      color: #0f172a;
+    }
+    .mk-contact-card.wx:hover {
+      border-color: #07c160;
+      box-shadow: 0 12px 26px rgba(7, 193, 96, 0.16);
+    }
+    .mk-contact-card.wx .mk-contact-ico {
+      background: #07c160;
+      color: #fff;
+    }
+    .mk-contact-card.wx .mk-contact-sub { color: #15803d; opacity: 0.9; }
 
     .mk-growth {
       display: grid;
@@ -181,7 +307,7 @@
 
     @media (max-width: 900px) {
       .mk-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .mk-cards, .mk-growth { grid-template-columns: 1fr; }
+      .mk-cards, .mk-growth, .mk-contact-grid { grid-template-columns: 1fr; }
     }
     @media (max-width: 520px) {
       .mk-wrap { padding: 32px 16px 56px; }
@@ -241,7 +367,7 @@
       </div>
       <div class="mk-stat">
         <div class="k">14 天仓库独立访客</div>
-        <div class="v">1,100+</div>
+        <div class="v">1,650+</div>
         <div class="s">Google 搜索 · X · GitHub · Meta</div>
       </div>
     </div>
@@ -347,12 +473,40 @@
 
       <div class="mk-cta-box">
         <h3>联系我们洽谈合作或个人支持</h3>
-        <p>欢迎通过 Telegram 官方群联系群主，或在 GitHub Issues 留言（商务咨询请简要说明产品名称与合作方式）。</p>
-        <div class="mk-btn-row">
-          <a class="btn primary" href="https://t.me/museswitcherorg" target="_blank" rel="noopener">通过 Telegram 群联系</a>
-          <a class="btn" href="https://x.com/0xm0reyu" target="_blank" rel="noopener">X (@0xm0reyu · <span data-x-followers>2,400+</span> 粉丝)</a>
-          <a class="btn" href="https://github.com/lucaisgrowing/muse-switcher" target="_blank" rel="noopener">查看 GitHub 仓库</a>
-          <a class="btn" href="zh.html#community">查看微信交流群</a>
+        <p>欢迎通过 Telegram 官方群或 X 私信联系作者，也可以直接在 GitHub 留言（商务咨询请简要说明产品名称与合作方式）。</p>
+        <div class="mk-contact-grid">
+          <a class="mk-contact-card tg" href="https://t.me/museswitcherorg" target="_blank" rel="noopener">
+            <span class="mk-contact-ico" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M21.944 4.107a1.5 1.5 0 0 0-1.622-.224L2.98 11.17a1.35 1.35 0 0 0 .08 2.52l4.18 1.38 1.62 5.06a1.15 1.15 0 0 0 1.88.5l2.44-2.18 4.44 3.26a1.45 1.45 0 0 0 2.28-.86l2.62-15.16a1.5 1.5 0 0 0-.596-1.583ZM9.62 14.37l8.24-6.02-6.56 7.36-.34 3.16-1.34-4.5Z"/></svg></span>
+            <span class="mk-contact-meta">
+              <span class="mk-contact-title">通过 Telegram 群联系</span>
+              <span class="mk-contact-sub">t.me/museswitcherorg · 响应最快</span>
+            </span>
+            <span class="mk-contact-arrow" aria-hidden="true">↗</span>
+          </a>
+          <a class="mk-contact-card x-brand" href="https://x.com/0xm0reyu" target="_blank" rel="noopener">
+            <span class="mk-contact-ico" aria-hidden="true"><svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg></span>
+            <span class="mk-contact-meta">
+              <span class="mk-contact-title">X 私信 / 关注作者</span>
+              <span class="mk-contact-sub">@0xm0reyu · <span data-x-followers>2,500+</span> 粉丝</span>
+            </span>
+            <span class="mk-contact-arrow" aria-hidden="true">↗</span>
+          </a>
+          <a class="mk-contact-card gh" href="https://github.com/lucaisgrowing/muse-switcher" target="_blank" rel="noopener">
+            <span class="mk-contact-ico" aria-hidden="true"><svg width="21" height="21" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56v-2c-3.2.7-3.87-1.54-3.87-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.78 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.58.24 2.75.12 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.26 5.67.42.36.79 1.07.79 2.16v3.2c0 .31.21.67.8.56A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg></span>
+            <span class="mk-contact-meta">
+              <span class="mk-contact-title">查看 GitHub 仓库</span>
+              <span class="mk-contact-sub">lucaisgrowing/muse-switcher</span>
+            </span>
+            <span class="mk-contact-arrow" aria-hidden="true">↗</span>
+          </a>
+          <a class="mk-contact-card wx" href="zh.html#community">
+            <span class="mk-contact-ico" aria-hidden="true"><svg width="21" height="21" viewBox="0 0 24 24" fill="currentColor"><path d="M8.69 4C4.99 4 2 6.53 2 9.65c0 1.78.97 3.37 2.48 4.41l-.62 1.87 2.17-1.08c.83.24 1.72.37 2.66.37.24 0 .48-.01.71-.03a5.12 5.12 0 0 1-.27-1.64c0-3.02 2.86-5.47 6.39-5.47.18 0 .35.01.52.02C15.32 5.73 12.29 4 8.69 4Zm-2.2 4.65a.9.9 0 1 1 0-1.8.9.9 0 0 1 0 1.8Zm4.4 0a.9.9 0 1 1 0-1.8.9.9 0 0 1 0 1.8ZM15.52 9.2c-3.03 0-5.48 2.04-5.48 4.55 0 2.52 2.45 4.56 5.48 4.56.66 0 1.3-.1 1.89-.28l1.79.9-.49-1.53c1.38-.85 2.29-2.16 2.29-3.65 0-2.51-2.45-4.55-5.48-4.55Zm-1.84 3.74a.75.75 0 1 1 0-1.5.75.75 0 0 1 0 1.5Zm3.68 0a.75.75 0 1 1 0-1.5.75.75 0 0 1 0 1.5Z"/></svg></span>
+            <span class="mk-contact-meta">
+              <span class="mk-contact-title">查看微信交流群</span>
+              <span class="mk-contact-sub">扫码进群 · 直连作者与社区</span>
+            </span>
+            <span class="mk-contact-arrow" aria-hidden="true">↗</span>
+          </a>
         </div>
       </div>
     </section>
@@ -375,7 +529,7 @@
       try {
         const [repoRes, relRes] = await Promise.all([
           fetch("https://api.github.com/repos/lucaisgrowing/muse-switcher"),
-          fetch("https://api.github.com/repos/lucaisgrowing/muse-switcher/releases?per_page=30")
+          fetch("https://api.github.com/repos/lucaisgrowing/muse-switcher/releases?per_page=100")
         ]);
         if (repoRes.ok) {
           const repo = await repoRes.json();
@@ -385,18 +539,22 @@
         }
         if (relRes.ok) {
           const rels = await relRes.json();
-          let mac = 0, win = 0;
+          let mac = 0, win = 0, android = 0;
           for (const r of rels) {
             for (const a of (r.assets || [])) {
               const n = (a.name || "").toLowerCase();
               if (n.endsWith(".dmg") || n.endsWith(".zip")) mac += (a.download_count || 0);
               else if (n.endsWith(".exe") || n.endsWith(".msi")) win += (a.download_count || 0);
+              else if (n.endsWith(".apk")) android += (a.download_count || 0);
             }
           }
-          const tot = mac + win;
+          const deskTot = mac + win;
+          const tot = deskTot + android;
           if (tot > 0) {
             document.getElementById("mk-downloads").textContent = tot.toLocaleString() + "+";
-            const wp = Math.round((win / tot) * 100);
+          }
+          if (deskTot > 0) {
+            const wp = Math.round((win / deskTot) * 100);
             const mp = 100 - wp;
             document.getElementById("mk-split").innerHTML = `<span class="mk-win-txt">${wp}%</span> <span style="opacity:.35;font-weight:400">/</span> <span class="mk-mac-txt">${mp}%</span>`;
             document.getElementById("mk-split-sub").innerHTML = `<span class="mk-split-item"><i class="mk-dot win"></i>Windows ${wp}%</span><span class="mk-split-item"><i class="mk-dot mac"></i>macOS ${mp}%</span>`;
