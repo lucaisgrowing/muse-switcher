@@ -500,6 +500,66 @@ fn parse_cloudflare_trace(body: &str) -> Result<(String, Option<String>), String
   }
 }
 
+fn to_reqwest_proxy_url(raw: &str) -> String {
+  let trimmed = raw.trim();
+  if trimmed
+    .as_bytes()
+    .get(..9)
+    .map(|b| b.eq_ignore_ascii_case(b"socks5://"))
+    .unwrap_or(false)
+  {
+    format!("socks5h://{}", &trimmed[9..])
+  } else {
+    trimmed.to_string()
+  }
+}
+
+fn summarize_network_cause(is_timeout: bool, detail: &str) -> Option<&'static str> {
+  let lower = detail.to_ascii_lowercase();
+  if is_timeout || lower.contains("timed out") || lower.contains("timeout") {
+    return Some("请求超时（请检查代理是否可用，海外代理国内直连需加 ?front= 本地前置代理）");
+  }
+  if lower.contains("connection refused") || lower.contains("os error 10061") || lower.contains("actively refused") {
+    return Some("代理端口拒绝连接（请确认代理软件已启动且端口/协议填写正确）");
+  }
+  if lower.contains("407") || lower.contains("proxy auth") || lower.contains("authentication") || lower.contains("unauthorized") {
+    return Some("代理账号或密码认证失败");
+  }
+  if lower.contains("dns error") || lower.contains("failed to lookup") || lower.contains("no such host") || lower.contains("getaddrinfo") {
+    return Some("域名解析失败（请检查网络或代理 DNS）");
+  }
+  if lower.contains("tls") || lower.contains("handshake") || lower.contains("unexpected eof") || lower.contains("connection reset") || lower.contains("10054") {
+    return Some("连接被中断或 TLS 握手失败（请检查 http/socks5 协议是否写反或节点是否可用）");
+  }
+  None
+}
+
+fn format_reqwest_error(e: &reqwest::Error, proxy: Option<&str>) -> String {
+  use std::error::Error as _;
+  let mut parts: Vec<String> = Vec::new();
+  let mut cur = e.source();
+  while let Some(src) = cur {
+    let s = src.to_string();
+    if !s.is_empty() && parts.last().map(|p| p != &s).unwrap_or(true) {
+      parts.push(s);
+    }
+    cur = src.source();
+  }
+  let detail = if parts.is_empty() {
+    e.to_string()
+  } else {
+    parts.last().cloned().unwrap_or_else(|| e.to_string())
+  };
+  let joined = parts.join(" | ");
+  let combined = if joined.is_empty() { detail.clone() } else { joined };
+  let sanitized_detail = redact_proxy_credentials(detail, proxy);
+  if let Some(hint) = summarize_network_cause(e.is_timeout(), &combined) {
+    format!("{hint}（{sanitized_detail}）")
+  } else {
+    sanitized_detail
+  }
+}
+
 /// Look up the exit IP through the client the caller already built for the
 /// proxy chain. Taking that client is the whole point: there is no second
 /// client and no retry without the proxy, because a direct fallback would
@@ -514,7 +574,7 @@ async fn lookup_exit_ip(
     .timeout(Duration::from_secs(10))
     .send()
     .await
-    .map_err(|e| redact_proxy_credentials(format!("{e}"), proxy))?;
+    .map_err(|e| format_reqwest_error(&e, proxy))?;
   let code = resp.status().as_u16();
   if code != 200 {
     return Err(format!("查询端点返回 HTTP {code}"));
@@ -523,7 +583,7 @@ async fn lookup_exit_ip(
   while let Some(chunk) = resp
     .chunk()
     .await
-    .map_err(|e| redact_proxy_credentials(format!("{e}"), proxy))?
+    .map_err(|e| format_reqwest_error(&e, proxy))?
   {
     if body.len() + chunk.len() > EXIT_IP_BODY_LIMIT {
       return Err("查询端点响应过大，已放弃解析".to_string());
@@ -544,12 +604,12 @@ pub async fn test_proxy_connection(raw_proxy: &str) -> ProxyTestResult {
   // covers the whole path the webview will actually use:
   // relay -> [front] -> upstream -> muse.ai.
   let mut relay: Option<ProxyRelay> = None;
-  let mut effective: Option<String> = norm.clone();
+  let mut effective: Option<String> = norm.as_deref().map(to_reqwest_proxy_url);
   if let Some(p) = &norm {
     if let Some(upstream) = parse_authenticated_upstream(p) {
       match ProxyRelay::start(upstream, p.clone()).await {
         Ok(r) => {
-          effective = Some(format!("socks5://127.0.0.1:{}", r.port));
+          effective = Some(format!("socks5h://127.0.0.1:{}", r.port));
           relay = Some(r);
         }
         Err(e) => {
@@ -605,10 +665,7 @@ pub async fn test_proxy_connection(raw_proxy: &str) -> ProxyTestResult {
       false,
       None,
       start.elapsed().as_millis() as i64,
-      format!(
-        "连接失败：{}",
-        redact_proxy_credentials(format!("{e}"), norm.as_deref())
-      ),
+      format!("连接失败：{}", format_reqwest_error(&e, norm.as_deref())),
     ),
   };
   // The exit IP lookup runs after the latency above was captured, so the
@@ -926,5 +983,30 @@ mod tests {
       redact_proxy_credentials("plain".to_string(), Some("socks5://127.0.0.1:7890")),
       "plain"
     );
+  }
+
+  #[test]
+  fn rewrites_socks5_to_socks5h_and_summarizes_causes() {
+    assert_eq!(
+      to_reqwest_proxy_url("socks5://127.0.0.1:10808"),
+      "socks5h://127.0.0.1:10808"
+    );
+    assert_eq!(
+      to_reqwest_proxy_url("SOCKS5://127.0.0.1:10808"),
+      "socks5h://127.0.0.1:10808"
+    );
+    assert_eq!(
+      to_reqwest_proxy_url("http://127.0.0.1:7890"),
+      "http://127.0.0.1:7890"
+    );
+    assert!(summarize_network_cause(false, "tcp connect error: Connection refused (os error 10061)")
+      .unwrap()
+      .contains("拒绝连接"));
+    assert!(summarize_network_cause(true, "operation timed out")
+      .unwrap()
+      .contains("请求超时"));
+    assert!(summarize_network_cause(false, "HTTP 407 Proxy Authentication Required")
+      .unwrap()
+      .contains("认证失败"));
   }
 }
