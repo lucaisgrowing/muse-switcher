@@ -43,7 +43,7 @@
   --topbar-h: 44px;
   --subbar-h: 44px;
   --sidebar-w: 284px;
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang TC", "Segoe UI", "Microsoft JhengHei UI", "Microsoft JhengHei", "Helvetica Neue", sans-serif;
   font-size: 13.5px;
   color: var(--text-main);
   -webkit-font-smoothing: antialiased;

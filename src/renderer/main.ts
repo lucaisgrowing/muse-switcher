@@ -107,6 +107,7 @@ import {
 } from "./group-share-card";
 import { loadLanguagePref, resolveLang, saveLanguagePref, t } from "./i18n";
 import { applyEnglishDomPass, pickLocalizedReleaseNotes, translateZhToEn } from "./i18n-dom";
+import { applyTaiwanDomPass, setTaiwanChineseEnabled } from "./zh-tw";
 import { BRAND_LOGO_SVG, ICO } from "./icons";
 
 const api: MuseDesktopApi = createNativeMuseApi();
@@ -864,6 +865,14 @@ function esc(s: unknown): string {
     .replace(/'/g, "&#39;");
 }
 
+let taiwanChineseOn: boolean | null = null;
+function syncTaiwanChinese(lang: string): void {
+  const on = lang !== "en-US";
+  if (on === taiwanChineseOn) return;
+  taiwanChineseOn = on;
+  setTaiwanChineseEnabled(on);
+}
+
 function showToast(text: string, isError = false): void {
   const displayText = resolveLang(languagePref) === "en-US" ? translateZhToEn(text) : text;
   localToast = { text: displayText, isError };
@@ -1618,7 +1627,7 @@ function renderTopBar(): string {
         <button class="top-icon-btn ${snapshot.relayState?.running ? "has-online-dot" : ""}" id="btn-open-relay-modal" data-no-drag="1" title="${snapshot.relayState?.running ? bi("手机互联运行中 · 点击查看扫码配对", "Mobile Relay running") : bi("手机互联（Muse Relay）· 手机扫码连接多个 Muse 账号", "Mobile Relay Pairing")}">${ICO.phone}</button>
         <button class="top-icon-btn ${sec === "sync" ? "active" : ""}" data-nav="sync" data-no-drag="1" title="加密备份与 WebDAV 同步">${ICO.sync}</button>
         <button class="top-icon-btn ${sec === "settings" ? "active" : ""}" data-nav="settings" data-no-drag="1" title="偏好设置与检查更新">${ICO.settings}</button>
-        <button class="top-icon-btn top-lang-btn" id="btn-toggle-lang" data-no-drag="1" data-no-i18n="1" title="${resolveLang(languagePref) === "zh-CN" ? "Switch to English" : "切换为简体中文"}">${resolveLang(languagePref) === "zh-CN" ? "EN" : "中"}</button>
+        <button class="top-icon-btn top-lang-btn" id="btn-toggle-lang" data-no-drag="1" data-no-i18n="1" title="${resolveLang(languagePref) === "zh-CN" ? "Switch to English" : "切換為繁體中文"}">${resolveLang(languagePref) === "zh-CN" ? "EN" : "中"}</button>
         <button class="top-icon-btn" id="btn-toggle-theme" data-no-drag="1" title="切换深浅色主题">${isDark ? ICO.sun : ICO.moon}</button>
         <div class="top-divider"></div>
         ${primaryCta}
@@ -4090,7 +4099,7 @@ function renderSyncStage(): string {
                           <button class="btn sm" id="btn-rv-backup-one">${ICO.upload} ${bi("仅备份此号", "Backup This")}</button>
                         </div>
                       </div>
-                      <textarea id="rv-soul-text" class="input rv-textarea" rows="5" data-no-i18n="1" placeholder="${bi("# Soul&#10;- 擅长领域：全栈审计 / 架构设计&#10;- 输出风格：先给结论再给步骤&#10;- 长期偏好：...", "# Soul&#10;- Role &amp; strengths&#10;- Preferred tone &amp; constraints")}">${esc(activeSoulText)}</textarea>
+                      <textarea id="rv-soul-text" class="input rv-textarea" rows="5" placeholder="${bi("# Soul&#10;- 擅长领域：全栈审计 / 架构设计&#10;- 输出风格：先给结论再给步骤&#10;- 长期偏好：...", "# Soul&#10;- Role &amp; strengths&#10;- Preferred tone &amp; constraints")}">${esc(activeSoulText)}</textarea>
                     </div>
                   `
               }
@@ -4505,7 +4514,7 @@ function renderSettingsStage(): string {
               </div>
               <select id="set-language" class="select" style="width:140px">
                 <option value="auto" ${languagePref === "auto" ? "selected" : ""}>${t("settingsLangAuto", languagePref)}</option>
-                <option value="zh-CN" ${languagePref === "zh-CN" ? "selected" : ""}>简体中文</option>
+                <option value="zh-CN" ${languagePref === "zh-CN" ? "selected" : ""}>繁體中文（台灣）</option>
                 <option value="en-US" ${languagePref === "en-US" ? "selected" : ""}>English</option>
               </select>
             </div>
@@ -4906,7 +4915,7 @@ function renderModal(): string {
             }
             ${
               upd?.releaseNotes
-                ? `<div class="release-notes-box" data-no-i18n="1">${esc(pickLocalizedReleaseNotes(upd.releaseNotes, resolveLang(languagePref)))}</div>`
+                ? `<div class="release-notes-box">${esc(pickLocalizedReleaseNotes(upd.releaseNotes, resolveLang(languagePref)))}</div>`
                 : ""
             }
           </div>
@@ -6225,6 +6234,8 @@ function render(): void {
       existingFeed.innerHTML = nextFeedHtml;
       if (resolvedLang === "en-US") {
         applyEnglishDomPass(existingFeed);
+      } else {
+        applyTaiwanDomPass(existingFeed);
       }
       bindGroupFeedEvents();
       if (wasNearBottom) existingFeed.scrollTop = existingFeed.scrollHeight;
@@ -6277,7 +6288,10 @@ function render(): void {
   modalNeedsAnim = false;
   if (resolvedLang === "en-US") {
     applyEnglishDomPass(root);
+  } else {
+    applyTaiwanDomPass(root);
   }
+  syncTaiwanChinese(resolvedLang);
 
   bindEvents();
   requestAnimationFrame(reportStageLayout);

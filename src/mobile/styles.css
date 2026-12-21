@@ -71,7 +71,7 @@ html {
 body {
   margin: 0;
   padding: 0;
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", Roboto, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang TC", "Segoe UI", "Microsoft JhengHei UI", "Noto Sans TC", Roboto, sans-serif;
   background: var(--bg);
   color: var(--text);
   overscroll-behavior: none;

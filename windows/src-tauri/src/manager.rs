@@ -2521,7 +2521,7 @@ impl AppManager {
       "pickRelayVaultFolder" => {
         let picked = tokio::task::spawn_blocking(|| {
           rfd::FileDialog::new()
-            .set_title("选择共享记忆库同步目录")
+            .set_title("選擇共享記憶庫同步資料夾")
             .pick_folder()
             .map(|p| p.to_string_lossy().to_string())
         })
