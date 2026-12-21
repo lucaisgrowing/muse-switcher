@@ -1047,6 +1047,9 @@ struct MuseStoreFile: Codable {
   var activeMuseCodeProviderId: String?
   var museCodeProxyEnabled: Bool
   var museCodeProxyPort: Int
+  var mcpGatewayEnabled: Bool
+  var mcpGatewayPort: Int
+  var mcpGatewayToken: String
   var skills: [SkillRecord]
   var plugins: [PluginRecord]
   var quickPrompts: [QuickPromptRecord]
@@ -1056,6 +1059,7 @@ struct MuseStoreFile: Codable {
   enum CodingKeys: String, CodingKey {
     case version, accounts, lastActiveAccountId, groupChats, externalAgents
     case museCodeProviders, activeMuseCodeProviderId, museCodeProxyEnabled, museCodeProxyPort
+    case mcpGatewayEnabled, mcpGatewayPort, mcpGatewayToken
     case skills, plugins, quickPrompts, siteAdapterOverrides, settings
   }
 
@@ -1064,6 +1068,7 @@ struct MuseStoreFile: Codable {
     groupChats: [GroupChatRecord], externalAgents: [ExternalAgentRecord],
     museCodeProviders: [MuseCodeProviderRecord] = [], activeMuseCodeProviderId: String? = nil,
     museCodeProxyEnabled: Bool = true, museCodeProxyPort: Int = 18421,
+    mcpGatewayEnabled: Bool = false, mcpGatewayPort: Int = 18422, mcpGatewayToken: String = "",
     skills: [SkillRecord], plugins: [PluginRecord], quickPrompts: [QuickPromptRecord] = defaultQuickPrompts(),
     siteAdapterOverrides: [SiteAdapterConfig], settings: AppSettings
   ) {
@@ -1071,6 +1076,7 @@ struct MuseStoreFile: Codable {
     self.groupChats = groupChats; self.externalAgents = externalAgents
     self.museCodeProviders = museCodeProviders; self.activeMuseCodeProviderId = activeMuseCodeProviderId
     self.museCodeProxyEnabled = museCodeProxyEnabled; self.museCodeProxyPort = museCodeProxyPort
+    self.mcpGatewayEnabled = mcpGatewayEnabled; self.mcpGatewayPort = mcpGatewayPort; self.mcpGatewayToken = mcpGatewayToken
     self.skills = skills; self.plugins = plugins; self.quickPrompts = quickPrompts
     self.siteAdapterOverrides = siteAdapterOverrides; self.settings = settings
   }
@@ -1086,6 +1092,9 @@ struct MuseStoreFile: Codable {
     activeMuseCodeProviderId = try c.decodeIfPresent(String.self, forKey: .activeMuseCodeProviderId)
     museCodeProxyEnabled = try c.decodeIfPresent(Bool.self, forKey: .museCodeProxyEnabled) ?? true
     museCodeProxyPort = try c.decodeIfPresent(Int.self, forKey: .museCodeProxyPort) ?? 18421
+    mcpGatewayEnabled = try c.decodeIfPresent(Bool.self, forKey: .mcpGatewayEnabled) ?? false
+    mcpGatewayPort = try c.decodeIfPresent(Int.self, forKey: .mcpGatewayPort) ?? 18422
+    mcpGatewayToken = try c.decodeIfPresent(String.self, forKey: .mcpGatewayToken) ?? ""
     skills = try c.decodeIfPresent([SkillRecord].self, forKey: .skills) ?? []
     plugins = try c.decodeIfPresent([PluginRecord].self, forKey: .plugins) ?? []
     quickPrompts = try c.decodeIfPresent([QuickPromptRecord].self, forKey: .quickPrompts) ?? defaultQuickPrompts()

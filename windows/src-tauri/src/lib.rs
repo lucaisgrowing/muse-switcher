@@ -121,6 +121,8 @@ pub fn run() {
         LogicalSize::new(1360.0, 880.0),
       )?;
 
+      spawn_global_quick_send_hotkey(app.handle().clone());
+
       let app_for_ev = app.handle().clone();
       let mgr_for_ev = Arc::clone(&mgr);
       main_window.on_window_event(move |event| match event {
@@ -160,3 +162,54 @@ pub fn run() {
     .expect("error while building Muse Switcher Windows app")
     .run(|_, _| {});
 }
+
+#[cfg(target_os = "windows")]
+fn spawn_global_quick_send_hotkey(app: AppHandle) {
+  #[repr(C)]
+  struct Point {
+    x: i32,
+    y: i32,
+  }
+  #[repr(C)]
+  struct Msg {
+    hwnd: *mut std::ffi::c_void,
+    message: u32,
+    wparam: usize,
+    lparam: isize,
+    time: u32,
+    pt: Point,
+    lprivate: u32,
+  }
+  #[link(name = "user32")]
+  extern "system" {
+    fn RegisterHotKey(hwnd: *mut std::ffi::c_void, id: i32, fs_modifiers: u32, vk: u32) -> i32;
+    fn GetMessageW(lp_msg: *mut Msg, hwnd: *mut std::ffi::c_void, min: u32, max: u32) -> i32;
+  }
+  const MOD_ALT: u32 = 0x0001;
+  const MOD_SHIFT: u32 = 0x0004;
+  const MOD_NOREPEAT: u32 = 0x4000;
+  const VK_M: u32 = 0x4D;
+  const WM_HOTKEY: u32 = 0x0312;
+
+  std::thread::spawn(move || unsafe {
+    if RegisterHotKey(std::ptr::null_mut(), 1, MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_M) == 0 {
+      return;
+    }
+    let mut msg = std::mem::zeroed::<Msg>();
+    while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+      if msg.message == WM_HOTKEY && msg.wparam == 1 {
+        if let Some(win) = app.get_window("main") {
+          let _ = win.unminimize();
+          let _ = win.show();
+          let _ = win.set_focus();
+        }
+        if let Some(wv) = app.get_webview("manager") {
+          let _ = wv.eval("window.__museOpenQuickSend && window.__museOpenQuickSend();");
+        }
+      }
+    }
+  });
+}
+
+#[cfg(not(target_os = "windows"))]
+fn spawn_global_quick_send_hotkey(_app: AppHandle) {}

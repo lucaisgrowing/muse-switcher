@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import CryptoKit
 import Foundation
 import UniformTypeIdentifiers
@@ -554,6 +555,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   private let usageTracker: UsageTracker
   private let museCodeProxy = MuseCodeProxyServer()
   private let mcpGateway = McpGatewayServer()
+  private var globalQuickSendHotKeyRef: EventHotKeyRef?
+  private var globalHotKeyHandlerRef: EventHandlerRef?
 
   private var activeSection: String = "accounts"
   private var activeAccountId: String?
@@ -693,6 +696,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     relayService?.stop()
     museCodeProxy.stop()
     mcpGateway.stop()
+    if let hk = globalQuickSendHotKeyRef {
+      UnregisterEventHotKey(hk)
+      globalQuickSendHotKeyRef = nil
+    }
+    if let hr = globalHotKeyHandlerRef {
+      RemoveEventHandler(hr)
+      globalHotKeyHandlerRef = nil
+    }
     if let mon = mouseDownMonitor {
       NSEvent.removeMonitor(mon)
       mouseDownMonitor = nil
@@ -3261,20 +3272,28 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
     case "updateMcpGatewayConfig":
       let p = (args.first as? [String: Any]) ?? [:]
-      let enabled = (p["enabled"] as? Bool) ?? false
-      let port = (p["port"] as? Int) ?? 18422
+      let enabled = (p["enabled"] as? Bool) ?? store.mcpGatewayEnabled
+      let port = (p["port"] as? Int) ?? store.mcpGatewayPort
+      store.mcpGatewayEnabled = enabled
+      if (1024...65535).contains(port) { store.mcpGatewayPort = port }
+      if store.mcpGatewayToken.trimmingCharacters(in: .whitespacesAndNewlines).count < 12 {
+        store.mcpGatewayToken = mcpGateway.currentToken()
+      }
       if mcpGateway.onToolCall == nil {
         mcpGateway.onToolCall = { [weak self] name, toolArgs in
           guard let self else { return ["ok": false, "error": "app unavailable"] }
           return await self.handleMcpGatewayToolCall(name: name, arguments: toolArgs)
         }
       }
-      mcpGateway.configure(enabled: enabled, port: port)
+      mcpGateway.configure(enabled: store.mcpGatewayEnabled, port: store.mcpGatewayPort, token: store.mcpGatewayToken)
+      _ = persistAndEmit()
       try? await Task.sleep(nanoseconds: 120_000_000)
       return mcpGateway.status()
 
     case "rotateMcpGatewayToken":
-      _ = mcpGateway.rotateToken()
+      let nextTok = mcpGateway.rotateToken()
+      store.mcpGatewayToken = nextTok
+      _ = persistAndEmit()
       return mcpGateway.status()
 
     case "captureScreenRegion":
@@ -5259,6 +5278,60 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       port: store.museCodeProxyPort,
       activeProvider: activeRec
     )
+    setupMcpGateway()
+    registerGlobalQuickSendHotKey()
+  }
+
+  private func setupMcpGateway() {
+    if store.mcpGatewayToken.trimmingCharacters(in: .whitespacesAndNewlines).count >= 12 {
+      mcpGateway.configure(enabled: false, port: store.mcpGatewayPort, token: store.mcpGatewayToken)
+    } else if store.mcpGatewayEnabled {
+      store.mcpGatewayToken = mcpGateway.currentToken()
+      _ = persistAndEmit()
+    }
+    mcpGateway.onToolCall = { [weak self] name, toolArgs in
+      guard let self else { return ["ok": false, "error": "app unavailable"] }
+      return await self.handleMcpGatewayToolCall(name: name, arguments: toolArgs)
+    }
+    if store.mcpGatewayEnabled {
+      mcpGateway.configure(enabled: true, port: store.mcpGatewayPort, token: store.mcpGatewayToken)
+    }
+  }
+
+  private func registerGlobalQuickSendHotKey() {
+    var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+    let selfPtr = Unmanaged.passUnretained(self).toOpaque()
+    var handlerRef: EventHandlerRef?
+    let status = InstallEventHandler(
+      GetApplicationEventTarget(),
+      { _, _, userData -> OSStatus in
+        guard let userData else { return noErr }
+        let ctrl = Unmanaged<AppController>.fromOpaque(userData).takeUnretainedValue()
+        Task { @MainActor in
+          ctrl.triggerGlobalQuickSend()
+        }
+        return noErr
+      },
+      1,
+      &eventType,
+      selfPtr,
+      &handlerRef
+    )
+    if status == noErr {
+      globalHotKeyHandlerRef = handlerRef
+      let hotKeyID = EventHotKeyID(signature: OSType(0x4D535153), id: 1) // 'MSQS'
+      var hkRef: EventHotKeyRef?
+      if RegisterEventHotKey(UInt32(kVK_ANSI_M), UInt32(optionKey | shiftKey), hotKeyID, GetApplicationEventTarget(), 0, &hkRef) == noErr {
+        globalQuickSendHotKeyRef = hkRef
+      }
+    }
+  }
+
+  private func triggerGlobalQuickSend() {
+    NSApp.activate(ignoringOtherApps: true)
+    if window.isMiniaturized { window.deminiaturize(nil) }
+    window.makeKeyAndOrderFront(nil)
+    uiWebView?.evaluateJavaScript("window.__museOpenQuickSend && window.__museOpenQuickSend();", completionHandler: nil)
   }
 
   private func setupRelayService() {

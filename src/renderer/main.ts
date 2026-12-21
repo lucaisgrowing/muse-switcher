@@ -2354,7 +2354,7 @@ function renderAccountsStage(): string {
             : ""
         }
         <div class="spacer"></div>
-        <button class="btn sm" id="btn-open-quick-send-subbar" title="${bi("桌面快发与截屏直投 (⌘⇧Q / Ctrl+Shift+Q)", "Quick Send & Screen Capture (⌘⇧Q / Ctrl+Shift+Q)")}">${ICO.send} ${bi("快发", "Quick")}</button>
+        <button class="btn sm" id="btn-open-quick-send-subbar" title="${bi("桌面快发与截屏直投 (全局热键 ⌥⇧M / Alt+Shift+M)", "Quick Send & Screen Capture (Global ⌥⇧M / Alt+Shift+M)")}">${ICO.send} ${bi("快发", "Quick")}</button>
         <button class="btn sm ${pipelineState.running ? "primary" : ""}" id="btn-open-pipeline-subbar" title="${bi("打开多号生产线（批量视频/内容队列派发）", "Open Batch Production Pipeline")}">${ICO.layers} ${
           pipelineState.tasks.length > 0
             ? bi(
@@ -3440,10 +3440,15 @@ function renderMuseCodeStage(): string {
               ${mcpGatewayStatusCache?.requestsHandled ? ` · ${bi("已响应", "Handled")} ${mcpGatewayStatusCache.requestsHandled} ${bi("次", "reqs")}` : ""}
               ${mcpGatewayStatusCache?.lastError ? `<div style="color:var(--danger);margin-top:4px">${esc(mcpGatewayStatusCache.lastError)}</div>` : ""}
             </div>
-            <div class="row" style="padding-top:10px;gap:6px;flex-wrap:wrap">
+            <div class="row" style="padding-top:10px;gap:6px;flex-wrap:wrap;align-items:center">
               <button class="btn xs ${mcpGatewayStatusCache?.enabled ? "" : "primary"}" id="btn-mcp-gw-toggle">
                 ${mcpGatewayStatusCache?.enabled ? bi("关闭直连网关", "Disable Gateway") : bi("开启直连网关", "Enable Gateway")}
               </button>
+              <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;margin:0">
+                <span>${bi("端口", "Port")}</span>
+                <input id="inp-mcp-gw-port" class="input mono" type="number" min="1024" max="65535" style="width:74px;height:24px;font-size:11.5px;padding:0 6px" value="${mcpGatewayStatusCache?.port || DEFAULT_MCP_GATEWAY_PORT}" />
+              </label>
+              <button class="btn xs" id="btn-mcp-gw-save-port">${bi("应用端口", "Apply Port")}</button>
               ${
                 mcpGatewayStatusCache?.enabled && mcpGatewayStatusCache.token
                   ? `<button class="btn xs" id="btn-mcp-copy-claude">${ICO.terminal} ${bi("复制 Claude Code 命令", "Copy Claude Code")}</button>
@@ -9904,11 +9909,27 @@ function bindEvents(): void {
     void ensureMcpGatewayStatus();
     document.getElementById("btn-mcp-gw-toggle")?.addEventListener("click", () => {
       const nextEnabled = !mcpGatewayStatusCache?.enabled;
-      const port = mcpGatewayStatusCache?.port || DEFAULT_MCP_GATEWAY_PORT;
+      const portEl = document.getElementById("inp-mcp-gw-port") as HTMLInputElement | null;
+      const port = Number(portEl?.value || mcpGatewayStatusCache?.port || DEFAULT_MCP_GATEWAY_PORT);
       void runAction(async () => {
         mcpGatewayStatusCache = await api.updateMcpGatewayConfig({ enabled: nextEnabled, port });
         render();
       }, nextEnabled ? bi("已开启本地 MCP 直连网关", "Local MCP Gateway enabled") : bi("已关闭本地 MCP 直连网关", "Local MCP Gateway disabled"));
+    });
+    document.getElementById("btn-mcp-gw-save-port")?.addEventListener("click", () => {
+      const portEl = document.getElementById("inp-mcp-gw-port") as HTMLInputElement | null;
+      const port = Math.floor(Number(portEl?.value || DEFAULT_MCP_GATEWAY_PORT));
+      if (!Number.isFinite(port) || port < 1024 || port > 65535) {
+        showToast(bi("端口需在 1024–65535 之间", "Port must be between 1024 and 65535"), true);
+        return;
+      }
+      void runAction(async () => {
+        mcpGatewayStatusCache = await api.updateMcpGatewayConfig({
+          enabled: Boolean(mcpGatewayStatusCache?.enabled),
+          port,
+        });
+        render();
+      }, bi(`已保存端口 ${port}`, `Saved port ${port}`));
     });
     document.getElementById("btn-mcp-rotate-token")?.addEventListener("click", () => {
       void runAction(async () => {
@@ -10190,6 +10211,18 @@ function setupNativeWindowInteractions(): void {
   document.addEventListener("focusout", flushImePendingRender);
   window.addEventListener("blur", flushImePendingRender);
 
+  (window as unknown as { __museOpenQuickSend?: () => void }).__museOpenQuickSend = () => {
+    if (appLocked) return;
+    void openModal({
+      kind: "quick_send",
+      accountId: "auto",
+      prompt: "",
+      capturedImageDataUrl: null,
+      capturing: false,
+      sending: false,
+    });
+  };
+
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && modal && !appLocked) {
       e.preventDefault();
@@ -10199,27 +10232,18 @@ function setupNativeWindowInteractions(): void {
       void openModal(null);
       return;
     }
+    if (e.altKey && e.shiftKey && !e.metaKey && !e.ctrlKey && !appLocked && e.code === "KeyM") {
+      e.preventDefault();
+      if (modal?.kind === "quick_send") void openModal(null);
+      else (window as unknown as { __museOpenQuickSend?: () => void }).__museOpenQuickSend?.();
+      return;
+    }
     const mod = e.metaKey || e.ctrlKey;
     if (!mod || e.altKey || appLocked) return;
     const k = e.key.toLowerCase();
     if (k === "s" && e.shiftKey && snapshot?.activeSection === "groups" && !modal) {
       e.preventDefault();
       document.getElementById("btn-group-share-img")?.click();
-      return;
-    }
-    if (k === "q" && e.shiftKey) {
-      e.preventDefault();
-      if (modal?.kind === "quick_send") void openModal(null);
-      else {
-        void openModal({
-          kind: "quick_send",
-          accountId: "auto",
-          prompt: "",
-          capturedImageDataUrl: null,
-          capturing: false,
-          sending: false,
-        });
-      }
       return;
     }
     if (k === "k") {

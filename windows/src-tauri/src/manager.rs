@@ -1374,6 +1374,33 @@ impl AppManager {
     }
   }
 
+  pub async fn configure_mcp_gateway(self: &Arc<Self>, app: &AppHandle) {
+    let (enabled, port, token_opt) = {
+      let mut st = self.inner.lock().await;
+      let tok = st.store.mcp_gateway_token.trim().to_string();
+      if st.store.mcp_gateway_enabled && tok.len() < 12 {
+        let cur = self.mcp_gateway.status().await;
+        if let Some(t) = cur.get("token").and_then(|v| v.as_str()) {
+          st.store.mcp_gateway_token = t.to_string();
+        }
+      }
+      let final_tok = st.store.mcp_gateway_token.trim().to_string();
+      (
+        st.store.mcp_gateway_enabled,
+        st.store.mcp_gateway_port,
+        if final_tok.len() >= 12 { Some(final_tok) } else { None },
+      )
+    };
+    let mgr_c = Arc::clone(self);
+    let app_c = app.clone();
+    let handler: crate::mcp_gateway::ToolCallHandler = Arc::new(move |name, args| {
+      let mgr_i = Arc::clone(&mgr_c);
+      let app_i = app_c.clone();
+      Box::pin(async move { mgr_i.handle_mcp_gateway_tool(&app_i, &name, &args).await })
+    });
+    self.mcp_gateway.configure(enabled, port, token_opt, handler).await;
+  }
+
   pub async fn configure_muse_code_proxy(self: &Arc<Self>, app: &AppHandle) {
     let (enabled, port, active_rec) = {
       let st = self.inner.lock().await;
@@ -1415,6 +1442,7 @@ impl AppManager {
       crate::relay::apply_relay_config(Arc::clone(self), app.clone(), relay_cfg);
     }
     self.configure_muse_code_proxy(app).await;
+    self.configure_mcp_gateway(app).await;
 
     // 5s live probe loop (foreground + lightweight background needs_auth check)
     let mgr_probe = Arc::clone(self);
@@ -2889,25 +2917,40 @@ impl AppManager {
       "getMcpGatewayStatus" => Ok(self.mcp_gateway.status().await),
 
       "updateMcpGatewayConfig" => {
-        let enabled = arg0.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
-        let port = arg0
+        let enabled_opt = arg0.get("enabled").and_then(|v| v.as_bool());
+        let port_opt = arg0
           .get("port")
           .and_then(|v| v.as_u64())
-          .and_then(|n| u16::try_from(n).ok())
-          .unwrap_or(crate::mcp_gateway::DEFAULT_MCP_GATEWAY_PORT);
-        let mgr_c = Arc::clone(self);
-        let app_c = app.clone();
-        let handler: crate::mcp_gateway::ToolCallHandler = Arc::new(move |name, args| {
-          let mgr_i = Arc::clone(&mgr_c);
-          let app_i = app_c.clone();
-          Box::pin(async move { mgr_i.handle_mcp_gateway_tool(&app_i, &name, &args).await })
-        });
-        self.mcp_gateway.configure(enabled, port, None, handler).await;
+          .and_then(|n| u16::try_from(n).ok());
+        {
+          let mut st = self.inner.lock().await;
+          if let Some(en) = enabled_opt {
+            st.store.mcp_gateway_enabled = en;
+          }
+          if let Some(pt) = port_opt {
+            if pt >= 1024 {
+              st.store.mcp_gateway_port = pt;
+            }
+          }
+          if st.store.mcp_gateway_token.trim().len() < 12 {
+            let cur = self.mcp_gateway.status().await;
+            if let Some(t) = cur.get("token").and_then(|v| v.as_str()) {
+              st.store.mcp_gateway_token = t.to_string();
+            }
+          }
+        }
+        self.configure_mcp_gateway(app).await;
+        let _ = self.persist_and_emit(app).await;
         Ok(self.mcp_gateway.status().await)
       }
 
       "rotateMcpGatewayToken" => {
-        let _ = self.mcp_gateway.rotate_token().await;
+        let next_tok = self.mcp_gateway.rotate_token().await;
+        {
+          let mut st = self.inner.lock().await;
+          st.store.mcp_gateway_token = next_tok;
+        }
+        let _ = self.persist_and_emit(app).await;
         Ok(self.mcp_gateway.status().await)
       }
 

@@ -861,6 +861,10 @@ fn default_muse_code_proxy_port() -> u16 {
   18421
 }
 
+fn default_mcp_gateway_port() -> u16 {
+  18422
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MuseCodeProxyStatus {
@@ -1007,6 +1011,12 @@ pub struct MuseStoreFile {
   pub muse_code_proxy_enabled: bool,
   #[serde(default = "default_muse_code_proxy_port")]
   pub muse_code_proxy_port: u16,
+  #[serde(default)]
+  pub mcp_gateway_enabled: bool,
+  #[serde(default = "default_mcp_gateway_port")]
+  pub mcp_gateway_port: u16,
+  #[serde(default)]
+  pub mcp_gateway_token: String,
   #[serde(default)]
   pub skills: Vec<SkillRecord>,
   #[serde(default)]
@@ -1495,6 +1505,9 @@ pub fn create_default_store() -> MuseStoreFile {
     active_muse_code_provider_id: None,
     muse_code_proxy_enabled: true,
     muse_code_proxy_port: 18421,
+    mcp_gateway_enabled: false,
+    mcp_gateway_port: 18422,
+    mcp_gateway_token: String::new(),
     skills: default_skills(ts),
     plugins: default_builtin_plugins(ts),
     quick_prompts: default_quick_prompts(),
