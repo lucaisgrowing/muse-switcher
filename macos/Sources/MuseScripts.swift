@@ -3794,13 +3794,30 @@ enum MuseScripts {
 """#.replacingOccurrences(of: "__PAYLOAD__", with: payloadJson)
   }
 
-  static func buildInjectComposerJs(text: String, autoSubmit: Bool) -> String {
+  static func buildInjectComposerJs(text: String, autoSubmit: Bool, expectedUrl: String = "") -> String {
     let tJson = jsonString(text)
+    let uJson = jsonString(expectedUrl)
     return """
     (() => {
       try {
         const text = \(tJson);
         const autoSubmit = \(autoSubmit ? "true" : "false");
+        const expectedUrl = \(uJson);
+        const normUrl = (raw) => {
+          const s = String(raw || '').trim();
+          if (!s) return '';
+          try {
+            const u = new URL(s);
+            const p = u.pathname.replace(/\\/+$/, '') || '/';
+            return (u.origin + p + u.search).toLowerCase();
+          } catch (_) {
+            return s.split('#')[0].replace(/\\/+$/, '').toLowerCase();
+          }
+        };
+        const sameSession = () => !expectedUrl || normUrl(location.href) === normUrl(expectedUrl);
+        if (!sameSession()) {
+          return JSON.stringify({ ok: false, error: 'SESSION_MISMATCH', currentUrl: location.href });
+        }
         const list = Array.from(document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]'))
           .filter((el) => !el.disabled && !el.readOnly && el.getBoundingClientRect().width >= 80);
         const el = list.sort((a, b) => b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom)[0];
@@ -3835,11 +3852,12 @@ enum MuseScripts {
         }
         if (autoSubmit) {
           setTimeout(() => {
+            if (!sameSession()) return;
             const btn = document.querySelector('button[aria-label*="发送"], button[aria-label*="傳送"], button[aria-label*="送出"], button[aria-label*="發送"], button[aria-label*="Send" i], button[type="submit"]');
             if (btn && !btn.disabled) btn.click();
           }, 120);
         }
-        return JSON.stringify({ ok: true });
+        return JSON.stringify({ ok: true, pageUrl: location.href });
       } catch (err) {
         return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
       }

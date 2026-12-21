@@ -60,6 +60,7 @@ import {
   detectQuotaLimitText,
   filterAccountsForSidebar,
   formatVideoCooldownRemaining,
+  isGenericNewThreadUrl,
   isVideoCooldownActive,
   normalizeLatestAssistantMedia,
   parseBatchPrompts,
@@ -1047,18 +1048,22 @@ const pipelineState: PipelineRuntimeState = {
 async function capturePipelineTaskOutput(task: PipelineTask): Promise<void> {
   if (!task.accountId) return;
   try {
-    const res = await api.readAccountLatestMedia(task.accountId);
+    const res = await api.readAccountLatestMedia(task.accountId, task.prompt);
     if (!res?.ok) return;
     const norm = normalizeLatestAssistantMedia(res);
     if (
       !shouldAcceptGallerySnapshot({
         task,
         pageUrl: res.pageUrl,
+        matchedTurn: res.matchedTurn,
         mediaCount: norm.media.length,
         hasSnippet: Boolean(norm.replySnippet),
       })
     ) {
       return;
+    }
+    if (res.pageUrl && isGenericNewThreadUrl(task.sourceUrl) && !isGenericNewThreadUrl(res.pageUrl)) {
+      task.sourceUrl = res.pageUrl;
     }
     if (norm.media.length > 0) task.media = norm.media;
     if (norm.replySnippet) task.replySnippet = norm.replySnippet;
@@ -1178,7 +1183,20 @@ async function deliverLocalBridgeReply(
   successToast: string,
   isErrorToast: boolean = false
 ): Promise<void> {
-  const injectRes = await api.injectTextToAccount(accountId, replyText, true, sourceUrl || undefined);
+  if (!sourceUrl.trim()) {
+    try {
+      await navigator.clipboard?.writeText(replyText);
+    } catch {}
+    showToast(
+      bi(
+        `无法确认 ${accountAlias} 的源会话地址，为防串台未自动回传（结果已复制到剪贴板）`,
+        `Could not verify source thread for ${accountAlias} — copied result to clipboard`
+      ),
+      true
+    );
+    return;
+  }
+  const injectRes = await api.injectTextToAccount(accountId, replyText, true, sourceUrl);
   if (injectRes?.error === "SESSION_MISMATCH") {
     try {
       await navigator.clipboard?.writeText(replyText);
@@ -1227,7 +1245,7 @@ async function pollLocalBridgeToolCall(): Promise<void> {
     if (handledLocalToolCallIds.has(dedupKey)) return;
     rememberHandledLocalToolKey(dedupKey);
 
-    if (isReadOnlyLocalTool(call.tool) && latestLb.autoApproveReads) {
+    if (isReadOnlyLocalTool(call.tool) && latestLb.autoApproveReads && sourceUrl) {
       const execRes = await api.executeLocalBridgeTool(call.tool, call.args);
       const replyText = formatLocalToolResultMessage(call, execRes);
       await deliverLocalBridgeReply(

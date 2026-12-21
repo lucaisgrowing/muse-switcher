@@ -104,10 +104,14 @@ export interface MuseDesktopApi {
     autoSubmit?: boolean,
     expectedUrl?: string
   ) => Promise<{ ok: boolean; error?: string; pageUrl?: string; currentUrl?: string }>;
-  readAccountLatestMedia: (accountId: string) => Promise<{
+  readAccountLatestMedia: (
+    accountId: string,
+    matchPrompt?: string
+  ) => Promise<{
     ok: boolean;
     accountId?: string;
     pageUrl?: string;
+    matchedTurn?: boolean;
     text?: string;
     images?: string[];
     videos?: Array<{ url?: string; poster?: string; isBlob?: boolean }>;
@@ -428,7 +432,8 @@ export function createNativeMuseApi(): MuseDesktopApi {
     injectTextToActiveMuse: (text, autoSubmit) => invoke("injectTextToActiveMuse", text, Boolean(autoSubmit)),
     injectTextToAccount: (accountId, text, autoSubmit, expectedUrl) =>
       invoke("injectTextToAccount", accountId, text, Boolean(autoSubmit), expectedUrl || ""),
-    readAccountLatestMedia: (accountId) => invoke("readAccountLatestMedia", accountId),
+    readAccountLatestMedia: (accountId, matchPrompt) =>
+      invoke("readAccountLatestMedia", accountId, matchPrompt || ""),
     triggerAccountMediaDownload: (accountId, mediaUrl, suggestedName) =>
       invoke("triggerAccountMediaDownload", accountId, mediaUrl, suggestedName ?? ""),
     getMcpGatewayStatus: () => invoke("getMcpGatewayStatus"),

@@ -217,7 +217,18 @@ pub fn parse_win32_hotkey(raw: &str) -> Option<(u32, u32)> {
 }
 
 #[cfg(target_os = "windows")]
-static HOTKEY_REPLY: std::sync::OnceLock<std::sync::Mutex<Option<std::sync::mpsc::Sender<bool>>>> =
+struct HotkeyRebindReq {
+  id: u64,
+  mods: u32,
+  vk: u32,
+  reply: std::sync::mpsc::Sender<bool>,
+}
+
+#[cfg(target_os = "windows")]
+static HOTKEY_REQ_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+#[cfg(target_os = "windows")]
+static HOTKEY_PENDING_REQ: std::sync::OnceLock<std::sync::Mutex<Option<HotkeyRebindReq>>> =
   std::sync::OnceLock::new();
 
 #[cfg(target_os = "windows")]
@@ -229,12 +240,12 @@ pub fn update_global_quick_send_hotkey(raw: &str) -> Result<(), String> {
     HOTKEY_PACKED.store(packed, Ordering::SeqCst);
     return Ok(());
   }
+  let req_id = HOTKEY_REQ_SEQ.fetch_add(1, Ordering::SeqCst);
   let (tx, rx) = std::sync::mpsc::channel::<bool>();
-  let lock = HOTKEY_REPLY.get_or_init(|| std::sync::Mutex::new(None));
+  let lock = HOTKEY_PENDING_REQ.get_or_init(|| std::sync::Mutex::new(None));
   if let Ok(mut guard) = lock.lock() {
-    *guard = Some(tx);
+    *guard = Some(HotkeyRebindReq { id: req_id, mods, vk, reply: tx });
   }
-  HOTKEY_PACKED.store(packed, Ordering::SeqCst);
   #[link(name = "user32")]
   extern "system" {
     fn PostThreadMessageW(id_thread: u32, msg: u32, wparam: usize, lparam: isize) -> i32;
@@ -242,12 +253,25 @@ pub fn update_global_quick_send_hotkey(raw: &str) -> Result<(), String> {
   const WM_APP_REBIND: u32 = 0x8001;
   let posted = unsafe { PostThreadMessageW(tid, WM_APP_REBIND, 0, 0) != 0 };
   if !posted {
+    if let Ok(mut guard) = lock.lock() {
+      if guard.as_ref().map(|r| r.id) == Some(req_id) {
+        let _ = guard.take();
+      }
+    }
     return Err("热键线程暂不可用，请重试".into());
   }
   match rx.recv_timeout(std::time::Duration::from_millis(1200)) {
     Ok(true) => Ok(()),
     Ok(false) => Err(format!("全局快捷键 {raw} 已被系统或其他应用占用，已恢复原绑定")),
-    Err(_) => Err("等待系统热键注册超时".into()),
+    Err(_) => {
+      // Cancel pending request so a late WM_APP_REBIND cannot silently rebind after timeout
+      if let Ok(mut guard) = lock.lock() {
+        if guard.as_ref().map(|r| r.id) == Some(req_id) {
+          let _ = guard.take();
+        }
+      }
+      Err("等待系统热键注册超时，已保留原绑定".into())
+    }
   }
 }
 
@@ -302,30 +326,28 @@ fn spawn_global_quick_send_hotkey(app: AppHandle) {
     let _ = RegisterHotKey(std::ptr::null_mut(), 1, cur_mods, cur_vk);
     while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
       if msg.message == WM_APP_REBIND {
+        let req_opt = HOTKEY_PENDING_REQ
+          .get()
+          .and_then(|lock| lock.lock().ok())
+          .and_then(|mut guard| guard.take());
+        let Some(req) = req_opt else {
+          continue;
+        };
         let _ = UnregisterHotKey(std::ptr::null_mut(), 1);
-        let p = HOTKEY_PACKED.load(Ordering::SeqCst);
-        let m = (p >> 32) as u32;
-        let k = (p & 0xFFFF_FFFF) as u32;
-        let ok = if k != 0 {
-          RegisterHotKey(std::ptr::null_mut(), 1, m, k) != 0
+        let ok = if req.vk != 0 {
+          RegisterHotKey(std::ptr::null_mut(), 1, req.mods, req.vk) != 0
         } else {
           false
         };
         if ok {
-          cur_mods = m;
-          cur_vk = k;
+          cur_mods = req.mods;
+          cur_vk = req.vk;
+          let next_packed = ((cur_mods as u64) << 32) | (cur_vk as u64);
+          HOTKEY_PACKED.store(next_packed, Ordering::SeqCst);
         } else {
           let _ = RegisterHotKey(std::ptr::null_mut(), 1, cur_mods, cur_vk);
-          let prev_packed = ((cur_mods as u64) << 32) | (cur_vk as u64);
-          HOTKEY_PACKED.store(prev_packed, Ordering::SeqCst);
         }
-        if let Some(lock) = HOTKEY_REPLY.get() {
-          if let Ok(mut guard) = lock.lock() {
-            if let Some(tx) = guard.take() {
-              let _ = tx.send(ok);
-            }
-          }
-        }
+        let _ = req.reply.send(ok);
       } else if msg.message == WM_HOTKEY && msg.wparam == 1 {
         if let Some(win) = app.get_window("main") {
           let _ = win.unminimize();

@@ -323,16 +323,35 @@ export function normalizeSessionThreadUrl(raw: string | null | undefined): strin
   }
 }
 
+export function isGenericNewThreadUrl(raw: string | null | undefined): boolean {
+  const norm = normalizeSessionThreadUrl(raw);
+  if (!norm) return true;
+  try {
+    const u = new URL(norm);
+    const p = u.pathname.replace(/\/+$/, "") || "/";
+    return p === "/" || p === "/chat" || p === "/new" || p === "/thread/new";
+  } catch {
+    return /\/(?:chat|new|thread\/new)?$/i.test(norm);
+  }
+}
+
 export function shouldAcceptGallerySnapshot(input: {
   task: Pick<PipelineTask, "sourceUrl" | "media">;
   pageUrl?: string | null;
+  matchedTurn?: boolean;
   mediaCount: number;
   hasSnippet?: boolean;
 }): boolean {
+  if (input.matchedTurn === false) {
+    return false;
+  }
   const expected = normalizeSessionThreadUrl(input.task.sourceUrl);
   const actual = normalizeSessionThreadUrl(input.pageUrl);
-  if (expected && actual && expected !== actual) {
-    return false;
+  const expectedGeneric = isGenericNewThreadUrl(expected);
+  if (expected && !expectedGeneric) {
+    if (!actual || expected !== actual) {
+      return false;
+    }
   }
   if (input.mediaCount === 0 && (input.task.media?.length || 0) > 0) {
     return false;

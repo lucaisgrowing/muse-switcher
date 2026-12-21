@@ -296,11 +296,46 @@ test("shouldAcceptGallerySnapshot isolates threads on the same account and prese
     }),
     false
   );
+  // Same thread with updated media -> accept
   assert.equal(
     shouldAcceptGallerySnapshot({
       task: taskA,
       pageUrl: "https://muse.ai/thread/batch-a",
+      matchedTurn: true,
       mediaCount: 2,
+      hasSnippet: true,
+    }),
+    true
+  );
+  // Same thread, but matchedTurn === false (subsequent batch in same thread) -> reject
+  assert.equal(
+    shouldAcceptGallerySnapshot({
+      task: taskA,
+      pageUrl: "https://muse.ai/thread/batch-a",
+      matchedTurn: false,
+      mediaCount: 2,
+      hasSnippet: true,
+    }),
+    false
+  );
+  // Concrete sourceUrl but missing pageUrl -> reject
+  assert.equal(
+    shouldAcceptGallerySnapshot({
+      task: taskA,
+      pageUrl: "",
+      matchedTurn: true,
+      mediaCount: 2,
+      hasSnippet: true,
+    }),
+    false
+  );
+  // Initial dispatch from /thread/new transitioning to concrete /thread/xyz -> accept
+  assert.equal(
+    shouldAcceptGallerySnapshot({
+      task: { sourceUrl: "https://muse.ai/thread/new", media: [] },
+      pageUrl: "https://muse.ai/thread/xyz-999",
+      matchedTurn: true,
+      mediaCount: 1,
       hasSnippet: true,
     }),
     true

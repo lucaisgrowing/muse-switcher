@@ -3174,21 +3174,23 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let entry = try await ensureAccountView(id, foreground: isFg)
       setBackgroundSuspended(entry, false)
       let currentUrl = (entry.webView.url?.absoluteString ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-      if !expectedUrl.isEmpty && !currentUrl.isEmpty &&
-         Self.normalizeThreadUrl(expectedUrl) != Self.normalizeThreadUrl(currentUrl) {
+      if !expectedUrl.isEmpty && (currentUrl.isEmpty ||
+         Self.normalizeThreadUrl(expectedUrl) != Self.normalizeThreadUrl(currentUrl)) {
         return [
           "ok": false,
           "error": "SESSION_MISMATCH",
           "currentUrl": currentUrl
         ]
       }
-      let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildInjectComposerJs(text: text, autoSubmit: autoSub))) as? String ?? "{\"ok\":false,\"error\":\"注入失败\"}"
-      if autoSub, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+      let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildInjectComposerJs(text: text, autoSubmit: autoSub, expectedUrl: expectedUrl))) as? String ?? "{\"ok\":false,\"error\":\"注入失败\"}"
+      var resultObj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? ["ok": false]
+      if autoSub, (resultObj["ok"] as? Bool) == true, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
          let acc = store.accounts.first(where: { $0.id == id }) {
         usageTracker.recordMuseTurn(accountId: id, alias: acc.alias, inputText: text, outputText: "")
       }
-      var resultObj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? ["ok": false]
-      if !currentUrl.isEmpty { resultObj["pageUrl"] = currentUrl }
+      if (resultObj["pageUrl"] as? String)?.isEmpty ?? true, !currentUrl.isEmpty {
+        resultObj["pageUrl"] = currentUrl
+      }
       return resultObj
 
     case "readActiveMuseLatestReply":
@@ -3203,14 +3205,34 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
     case "readAccountLatestMedia":
       let id = ((args.first as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let matchPrompt = ((args.count > 1 ? args[1] as? String : nil) ?? "")
+        .trimmingCharacters(in: .whitespacesAndNewlines)
       guard !id.isEmpty, let entry = warmPool[id] else {
         return ["ok": false, "error": "账号容器尚未启动"]
       }
       let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayReadChatJs)) as? String ?? "{}"
       let obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
       let msgs = (obj["messages"] as? [[String: Any]]) ?? []
+      let pageUrl = ((obj["url"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       var startIdx = 0
-      if let lastUserIdx = msgs.lastIndex(where: { ($0["role"] as? String) == "user" }) {
+      var endIdx = msgs.count
+      var matchedTurn = true
+      if !matchPrompt.isEmpty {
+        let needle = String(matchPrompt.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression).prefix(60)).lowercased()
+        if let hitIdx = msgs.lastIndex(where: { m in
+          guard (m["role"] as? String) == "user", let c = m["content"] as? String else { return false }
+          let norm = c.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+          return !needle.isEmpty && (norm.contains(needle) || needle.contains(norm.prefix(60)))
+        }) {
+          startIdx = hitIdx + 1
+          if let nextUser = msgs[startIdx...].firstIndex(where: { ($0["role"] as? String) == "user" }) {
+            endIdx = nextUser
+          }
+        } else {
+          matchedTurn = false
+          startIdx = msgs.count
+        }
+      } else if let lastUserIdx = msgs.lastIndex(where: { ($0["role"] as? String) == "user" }) {
         startIdx = lastUserIdx + 1
       } else if let lastAsstIdx = msgs.lastIndex(where: { ($0["role"] as? String) == "assistant" }) {
         startIdx = lastAsstIdx
@@ -3218,8 +3240,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       var textParts: [String] = []
       var images: [String] = []
       var videos: [[String: Any]] = []
-      if startIdx < msgs.count {
-        for msg in msgs[startIdx...] {
+      if startIdx < endIdx {
+        for msg in msgs[startIdx..<endIdx] {
           if let c = msg["content"] as? String {
             let t = c.trimmingCharacters(in: .whitespacesAndNewlines)
             if !t.isEmpty { textParts.append(t) }
@@ -3239,11 +3261,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         }
       }
       let combinedText = textParts.joined(separator: "\n")
-      let pageUrl = (entry.webView.url?.absoluteString ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       return [
         "ok": true,
         "accountId": id,
         "pageUrl": pageUrl,
+        "matchedTurn": matchedTurn,
         "text": combinedText,
         "images": images,
         "videos": videos
