@@ -5860,6 +5860,126 @@ impl AppManager {
     }
     let host = wv.url().ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_else(|| "muse.ai".into());
     let adapter = resolve_adapter_for_host(&adapter_overrides, &host);
+    let member_key_id = member.key.key_id();
+
+    // Prepare dedicated sub-thread via thread_bindings (reuse existing bound URL,
+    // adopt a manually-parked empty formal thread, or click "New side chat").
+    let mut bound_thread_url: Option<String> = {
+      let st = self.inner.lock().await;
+      st.store
+        .group_chats
+        .iter()
+        .find(|g| g.id == group_id)
+        .and_then(|g| g.thread_bindings.get(&member_key_id))
+        .and_then(|raw| crate::group_thread::normalize_group_thread_url(raw, &adapter.thread_url_patterns))
+    };
+    let mut expected_new_thread = false;
+    let probe_js = muse_scripts::build_group_thread_probe_js(&adapter);
+    if let Some(existing_bound) = bound_thread_url.clone() {
+      let probe = Self::eval_json(&wv, &probe_js).await.unwrap_or(Value::Null);
+      let cur_url = crate::group_thread::group_capture_thread_url(
+        &wv.url().map(|u| u.to_string()).unwrap_or_default(),
+        probe.get("url").and_then(|v| v.as_str()),
+        false,
+        &adapter.thread_url_patterns,
+      )
+      .unwrap_or_else(|| wv.url().map(|u| u.to_string()).unwrap_or_default());
+      if crate::group_thread::group_bound_thread_url_mismatch(&cur_url, Some(&existing_bound)) {
+        let ret_js = muse_scripts::build_group_return_to_thread_js(&existing_bound);
+        let mut arrived = false;
+        for _ in 0..2 {
+          if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
+            return None;
+          }
+          let _ = Self::eval_json(&wv, &ret_js).await;
+          tokio::time::sleep(Duration::from_millis(650)).await;
+          let p2 = Self::eval_json(&wv, &probe_js).await.unwrap_or(Value::Null);
+          let u2 = crate::group_thread::group_capture_thread_url(
+            &wv.url().map(|u| u.to_string()).unwrap_or_default(),
+            p2.get("url").and_then(|v| v.as_str()),
+            false,
+            &adapter.thread_url_patterns,
+          )
+          .unwrap_or_default();
+          if !crate::group_thread::group_bound_thread_url_mismatch(&u2, Some(&existing_bound)) {
+            arrived = true;
+            break;
+          }
+        }
+        if !arrived {
+          if let Ok(u) = Url::parse(&existing_bound) {
+            if let Some(entry) = self.inner.lock().await.warm_pool.get_mut(&member.key.id) {
+              entry.ready = false;
+            }
+            let _ = wv.navigate(u);
+            for _ in 0..35 {
+              if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
+                return None;
+              }
+              if self.inner.lock().await.warm_pool.get(&member.key.id).map(|e| e.ready).unwrap_or(false) {
+                break;
+              }
+              tokio::time::sleep(Duration::from_millis(350)).await;
+            }
+          }
+        }
+      }
+    } else if crate::group_thread::is_muse_host(&host) {
+      let probe = Self::eval_json(&wv, &probe_js).await.unwrap_or(Value::Null);
+      if let Some(adopted) = crate::group_thread::can_adopt_current_empty_thread(&probe, &adapter.thread_url_patterns) {
+        bound_thread_url = Some(adopted.clone());
+        {
+          let mut st = self.inner.lock().await;
+          if let Some(g) = st.store.group_chats.iter_mut().find(|g| g.id == group_id) {
+            g.thread_bindings.insert(member_key_id.clone(), adopted);
+          }
+        }
+        let _ = self.persist_and_emit(app).await;
+      } else {
+        let before_formal = crate::group_thread::group_probe_thread_url(&probe, &adapter.thread_url_patterns);
+        let new_click_js = muse_scripts::build_group_new_thread_click_js(&adapter);
+        let mut click_res = Self::eval_json(&wv, &new_click_js).await.unwrap_or(Value::Null);
+        if click_res.get("clicked").and_then(|b| b.as_bool()) != Some(true) {
+          let _ = Self::eval_json(&wv, muse_scripts::RELAY_OPEN_SIDE_CHATS_JS).await;
+          tokio::time::sleep(Duration::from_millis(450)).await;
+          click_res = Self::eval_json(&wv, &new_click_js).await.unwrap_or(Value::Null);
+        }
+        if click_res.get("clicked").and_then(|b| b.as_bool()) == Some(true) {
+          expected_new_thread = true;
+          for _ in 0..8 {
+            if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
+              return None;
+            }
+            tokio::time::sleep(Duration::from_millis(350)).await;
+            let p2 = Self::eval_json(&wv, &probe_js).await.unwrap_or(Value::Null);
+            let after_formal = crate::group_thread::group_probe_thread_url(&p2, &adapter.thread_url_patterns);
+            let has_comp = p2.get("hasComposer").and_then(|b| b.as_bool()).unwrap_or(false);
+            if let Some(new_u) = after_formal {
+              if Some(&new_u) != before_formal.as_ref() {
+                bound_thread_url = Some(new_u.clone());
+                {
+                  let mut st = self.inner.lock().await;
+                  if let Some(g) = st.store.group_chats.iter_mut().find(|g| g.id == group_id) {
+                    g.thread_bindings.insert(member_key_id.clone(), new_u);
+                  }
+                }
+                let _ = self.persist_and_emit(app).await;
+                break;
+              }
+            }
+            let cur_path = p2.get("pathname").and_then(|s| s.as_str()).unwrap_or("");
+            if has_comp && cur_path.contains("/new") {
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
+      return None;
+    }
+
     let job_id = format!("job_{}", &uuid::Uuid::new_v4().to_string()[..8]);
     let send_js = muse_scripts::build_group_send_js(&adapter, &job_id, &prompts.combined_web_prompt, attachments);
 
@@ -5895,10 +6015,16 @@ impl AppManager {
     }
     self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some("streaming"), Some(String::new()), Some(None), false).await;
 
-    let poll_js = muse_scripts::build_group_poll_js(&adapter, &job_id, &member.alias);
     let mut last_real = String::new();
     let mut last_disp = String::new();
-    for _ in 0..400 {
+    let mut bound_locked_or_sampled = false;
+    let mut mismatch_since: Option<std::time::Instant> = None;
+    let mut return_attempts: u32 = 0;
+    let mut navigate_recovery_done = false;
+    let mut send_retries: u32 = 0;
+    let mut sending_stall_reconcile_done = false;
+
+    for _ in 0..700 {
       tokio::time::sleep(Duration::from_millis(450)).await;
       if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
         if !last_real.is_empty() {
@@ -5906,6 +6032,13 @@ impl AppManager {
         }
         return None;
       }
+      let poll_js = muse_scripts::build_group_poll_js(
+        &adapter,
+        &job_id,
+        &member.alias,
+        bound_thread_url.as_deref(),
+        expected_new_thread,
+      );
       let Some(p) = Self::eval_json(&wv, &poll_js).await else { continue };
       if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
         return None;
@@ -5913,8 +6046,265 @@ impl AppManager {
       let state = p.get("state").and_then(|s| s.as_str()).unwrap_or("streaming");
       let transient = p.get("transient").and_then(|b| b.as_bool()).unwrap_or(false);
       let txt = p.get("text").and_then(|s| s.as_str()).unwrap_or("").trim().to_string();
+      let diag = p.get("diag");
+      let js_location_href = diag.and_then(|d| d.get("locationHref")).and_then(|v| v.as_str());
+      let js_thread_id = diag
+        .and_then(|d| d.get("jsThreadId"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
+      let anchor_confirmed = diag.and_then(|d| d.get("anchorConfirmed")).and_then(|v| v.as_bool()).unwrap_or(false);
+      let anchor_evidence = diag.and_then(|d| d.get("anchorEvidence")).and_then(|v| v.as_str());
+      let js_url_mismatch = diag.and_then(|d| d.get("jsUrlMismatch")).and_then(|v| v.as_bool()).unwrap_or(false);
+      let js_url_match = diag.and_then(|d| d.get("urlMatch")).and_then(|v| v.as_bool()) == Some(true);
+      let delivery_ev = diag.and_then(|d| d.get("deliveryEvidence")).and_then(|v| v.as_str()).unwrap_or("");
+      let strong_delivery = delivery_ev == "user_turn_formal_thread" || delivery_ev == "strong_placeholder";
+      let status_sending = diag.and_then(|d| d.get("statusTextKind")).and_then(|v| v.as_str()) == Some("sending");
+      let sending_status_ms = diag.and_then(|d| d.get("sendingStatusMs")).and_then(|v| v.as_u64()).unwrap_or(0);
+      let candidate_length = diag.and_then(|d| d.get("candidateLength")).and_then(|v| v.as_u64()).unwrap_or(0);
+      let assistant_turn_present = diag.and_then(|d| d.get("assistantTurnPresent")).and_then(|v| v.as_bool()).unwrap_or(false);
+      let still_unsent = diag.and_then(|d| d.get("stillUnsent")).and_then(|v| v.as_bool());
+      let composer_has_prompt = diag.and_then(|d| d.get("composerHasPrompt")).and_then(|v| v.as_bool());
+      let new_thread_created = diag.and_then(|d| d.get("newThreadCreated")).and_then(|v| v.as_bool()).unwrap_or(false);
+      let signals: Vec<&str> = diag
+        .and_then(|d| d.get("signals"))
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|x| x.as_str()).collect())
+        .unwrap_or_default();
+      let strong_generating = signals.iter().any(|s| matches!(*s, "stop_selector" | "stop_label" | "composer_stop_icon"));
+      let network_active = signals.iter().any(|s| *s == "network");
+
+      let wv_url = wv.url().map(|u| u.to_string()).unwrap_or_default();
+      let bound_id = bound_thread_url.as_deref().and_then(crate::group_thread::group_thread_id_from_url);
+      let stale_recovery = crate::group_thread::group_stale_bound_recovery(
+        expected_new_thread,
+        bound_id.as_deref(),
+        js_thread_id,
+        anchor_confirmed,
+        anchor_evidence,
+        bound_locked_or_sampled,
+      );
+
+      // Capture formal dedicated thread URL (JS location.href fallback avoids stale wv.url())
+      if bound_thread_url.is_none() || stale_recovery {
+        if let Some(captured) = crate::group_thread::group_capture_thread_url(
+          &wv_url,
+          js_location_href,
+          anchor_confirmed || stale_recovery,
+          &adapter.thread_url_patterns,
+        ) {
+          if bound_thread_url.as_deref() != Some(captured.as_str()) {
+            bound_thread_url = Some(captured.clone());
+            {
+              let mut st = self.inner.lock().await;
+              if let Some(g) = st.store.group_chats.iter_mut().find(|g| g.id == group_id) {
+                g.thread_bindings.insert(member_key_id.clone(), captured);
+              }
+            }
+            let _ = self.persist_and_emit(app).await;
+          }
+        }
+      }
+
+      let bound_id_now = bound_thread_url.as_deref().and_then(crate::group_thread::group_thread_id_from_url);
+      let manager_mismatch = crate::group_thread::group_bound_thread_url_mismatch(&wv_url, bound_thread_url.as_deref());
+      let manager_match = bound_thread_url.is_some() && !manager_mismatch;
+      let diff_formal = bound_id_now.is_some() && js_thread_id.is_some() && bound_id_now.as_deref() != js_thread_id;
+      let anchor_trusted = anchor_confirmed && !diff_formal;
+      if anchor_trusted && bound_id_now.is_some() {
+        bound_locked_or_sampled = true;
+      }
+
+      let mismatch_blocked = crate::group_thread::group_url_mismatch_blocked(
+        manager_mismatch,
+        manager_match,
+        js_url_mismatch,
+        js_url_match,
+        anchor_trusted,
+        bound_id_now.as_deref(),
+        js_thread_id,
+        stale_recovery,
+      );
+
+      if mismatch_blocked && state != "done" {
+        let since = *mismatch_since.get_or_insert_with(std::time::Instant::now);
+        let mismatch_ms = since.elapsed().as_millis();
+        if crate::group_thread::group_mismatch_preserved_done(mismatch_ms, last_real.len()) {
+          self.usage_tracker.record_muse_turn(&member.key.id, &member.alias, &prompts.combined_web_prompt, &last_real);
+          self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some("done"), Some(last_real.clone()), Some(None), true).await;
+          return Some(last_real);
+        }
+        let is_fg = self.inner.lock().await.warm_pool.get(&member.key.id).map(|e| e.is_foreground).unwrap_or(false);
+        let action = crate::group_thread::group_mismatch_action(
+          is_fg,
+          mismatch_ms,
+          return_attempts,
+          navigate_recovery_done,
+          !last_real.is_empty(),
+        );
+        match action {
+          "return" => {
+            if let Some(ref bu) = bound_thread_url {
+              return_attempts += 1;
+              let ret_js = muse_scripts::build_group_return_to_thread_js(bu);
+              let _ = Self::eval_json(&wv, &ret_js).await;
+            }
+          }
+          "navigate_recover" => {
+            if let Some(ref bu) = bound_thread_url {
+              navigate_recovery_done = true;
+              if let Ok(u) = Url::parse(bu) {
+                if let Some(entry) = self.inner.lock().await.warm_pool.get_mut(&member.key.id) {
+                  entry.ready = false;
+                }
+                let _ = wv.navigate(u);
+                for _ in 0..35 {
+                  if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
+                    return None;
+                  }
+                  if self.inner.lock().await.warm_pool.get(&member.key.id).map(|e| e.ready).unwrap_or(false) {
+                    break;
+                  }
+                  tokio::time::sleep(Duration::from_millis(350)).await;
+                }
+                let rec_js = muse_scripts::build_group_send_js_with_recovery(
+                  &adapter,
+                  &job_id,
+                  &prompts.combined_web_prompt,
+                  attachments,
+                  true,
+                  &last_real,
+                );
+                let _ = Self::eval_json(&wv, &rec_js).await;
+              }
+            }
+          }
+          "error_foreground" | "error_background" => {
+            self.update_msg_checked(
+              app,
+              group_id,
+              msg_id,
+              expected_msg_gen,
+              Some("error"),
+              Some(last_real),
+              Some(Some("成员页面已切离专属聊天室，请切回原聊天室后重试".into())),
+              true,
+            )
+            .await;
+            return None;
+          }
+          _ => {}
+        }
+        continue;
+      } else {
+        mismatch_since = None;
+      }
+
+      if state == "sending_stall_reconcile"
+        || crate::group_thread::group_sending_stall_action(
+          strong_delivery,
+          status_sending,
+          sending_status_ms,
+          candidate_length,
+          assistant_turn_present,
+          network_active,
+          sending_stall_reconcile_done,
+        ) != "wait_generating"
+      {
+        let stall_act = crate::group_thread::group_sending_stall_action(
+          strong_delivery,
+          status_sending,
+          sending_status_ms,
+          candidate_length,
+          assistant_turn_present,
+          network_active,
+          sending_stall_reconcile_done,
+        );
+        if stall_act == "reconcile_reload" {
+          sending_stall_reconcile_done = true;
+          self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some("streaming"), Some("疑似卡在传送中，正在重载确认…".into()), None, false).await;
+          let target_url = bound_thread_url.clone().or_else(|| Some(wv_url.clone()));
+          if let Some(u) = target_url.and_then(|s| Url::parse(&s).ok()) {
+            if let Some(entry) = self.inner.lock().await.warm_pool.get_mut(&member.key.id) {
+              entry.ready = false;
+            }
+            let _ = wv.navigate(u);
+            for _ in 0..35 {
+              if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
+                return None;
+              }
+              if self.inner.lock().await.warm_pool.get(&member.key.id).map(|e| e.ready).unwrap_or(false) {
+                break;
+              }
+              tokio::time::sleep(Duration::from_millis(350)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let rec_js = muse_scripts::build_group_send_js_with_recovery(
+              &adapter,
+              &job_id,
+              &prompts.combined_web_prompt,
+              attachments,
+              true,
+              &last_real,
+            );
+            let rec_res = Self::eval_json(&wv, &rec_js).await.unwrap_or(Value::Null);
+            if rec_res.get("status").and_then(|s| s.as_str()) == Some("recover_anchor_not_found") {
+              let _ = Self::eval_json(&wv, &send_js).await;
+            }
+          }
+          continue;
+        } else if stall_act == "error_sending_stall" {
+          self.update_msg_checked(
+            app,
+            group_id,
+            msg_id,
+            expected_msg_gen,
+            Some("error"),
+            Some(last_real),
+            Some(Some("消息持续卡在「仍在传送中」（sending_stall_confirmed），请前往该账号页面检查网络后重试".into())),
+            true,
+          )
+          .await;
+          return None;
+        }
+      }
+
+      if state == "stalled_retry" {
+        let retry_act = crate::group_thread::group_stalled_retry_action(
+          strong_delivery,
+          anchor_confirmed,
+          strong_generating,
+          still_unsent,
+          composer_has_prompt,
+          candidate_length,
+          send_retries,
+          expected_new_thread,
+          new_thread_created,
+          status_sending,
+        );
+        if retry_act == "retry_send" {
+          send_retries += 1;
+          let _ = Self::eval_json(&wv, &send_js).await;
+          continue;
+        } else if retry_act == "error_still_unsent" {
+          self.update_msg_checked(
+            app,
+            group_id,
+            msg_id,
+            expected_msg_gen,
+            Some("error"),
+            Some(last_real),
+            Some(Some("消息未能自动触发发送，请前往该账号页面检查输入框或网络后重试".into())),
+            true,
+          )
+          .await;
+          return None;
+        }
+        continue;
+      }
+
       if state == "streaming" {
         if !transient && !txt.is_empty() {
+          bound_locked_or_sampled = true;
           last_real = txt.clone();
           if txt != last_disp {
             last_disp = txt.clone();

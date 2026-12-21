@@ -4661,110 +4661,357 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         try? await Task.sleep(nanoseconds: 350_000_000)
       }
 
-      for retryRound in 0..<2 {
-        if isCancelled() { return nil }
-        await wakeAndSettleGroupWebView(entry)
-        if isCancelled() { return nil }
-        let host = entry.webView.url?.host ?? "muse.ai"
-        let adapter = resolveAdapterForHost(store.siteAdapterOverrides, host: host)
-        let jobId = "job_\(UUID().uuidString.prefix(8))"
-        let sendJs = MuseScripts.buildGroupSendJs(adapter: adapter, jobId: jobId, promptText: prompts.combinedWebPrompt, attachments: attachments)
+      await wakeAndSettleGroupWebView(entry)
+      if isCancelled() { return nil }
+      let host = entry.webView.url?.host ?? "muse.ai"
+      let adapter = resolveAdapterForHost(store.siteAdapterOverrides, host: host)
 
-        var sendObj: [String: Any] = [:]
-        for attempt in 0..<20 {
-          if isCancelled() { return nil }
-          if let sendRaw = (try? await entry.webView.evaluateJavaScript(sendJs)) as? String,
-             let parsed = try? JSONSerialization.jsonObject(with: Data(sendRaw.utf8)) as? [String: Any] {
-            sendObj = parsed
-            let ok = (parsed["ok"] as? Bool) == true
-            let st = (parsed["status"] as? String) ?? "error"
-            if ok || (st != "no_composer" && st != "retry_soon") || attempt == 19 {
+      func evalJsonObj(_ js: String) async -> [String: Any]? {
+        guard let raw = (try? await entry.webView.evaluateJavaScript(js)) as? String,
+              let parsed = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any] else { return nil }
+        return parsed
+      }
+
+      func saveThreadBinding(_ url: String) {
+        guard let gIdx = store.groupChats.firstIndex(where: { $0.id == groupId }) else { return }
+        if let bIdx = store.groupChats[gIdx].threadBindings.firstIndex(where: { $0.member == member.key }) {
+          if store.groupChats[gIdx].threadBindings[bIdx].threadUrl == url { return }
+          store.groupChats[gIdx].threadBindings[bIdx] = GroupThreadBinding(member: member.key, threadUrl: url, updatedAtMs: nowMs())
+        } else {
+          store.groupChats[gIdx].threadBindings.append(GroupThreadBinding(member: member.key, threadUrl: url, updatedAtMs: nowMs()))
+        }
+        _ = persistAndEmit()
+      }
+
+      var boundThreadUrl: String? = store.groupChats
+        .first(where: { $0.id == groupId })?
+        .threadBindings
+        .first(where: { $0.member == member.key })
+        .flatMap { GroupThreadHelper.normalizeGroupThreadUrl($0.threadUrl, patterns: adapter.threadUrlPatterns) }
+      var expectedNewThread = false
+      let probeJs = MuseScripts.buildGroupThreadProbeJs(adapter: adapter)
+
+      if let existingBound = boundThreadUrl {
+        let probe = (await evalJsonObj(probeJs)) ?? [:]
+        let wvUrlStr = entry.webView.url?.absoluteString ?? ""
+        let curUrl = GroupThreadHelper.captureThreadUrl(
+          wvUrl: wvUrlStr,
+          jsLocationHref: probe["url"] as? String,
+          anchored: false,
+          patterns: adapter.threadUrlPatterns
+        ) ?? wvUrlStr
+        if GroupThreadHelper.boundThreadUrlMismatch(currentUrl: curUrl, boundThreadUrl: existingBound) {
+          let retJs = MuseScripts.buildGroupReturnToThreadJs(boundThreadUrl: existingBound)
+          var arrived = false
+          for _ in 0..<2 {
+            if isCancelled() { return nil }
+            _ = await evalJsonObj(retJs)
+            try? await Task.sleep(nanoseconds: 650_000_000)
+            let p2 = (await evalJsonObj(probeJs)) ?? [:]
+            let u2 = GroupThreadHelper.captureThreadUrl(
+              wvUrl: entry.webView.url?.absoluteString ?? "",
+              jsLocationHref: p2["url"] as? String,
+              anchored: false,
+              patterns: adapter.threadUrlPatterns
+            ) ?? ""
+            if !GroupThreadHelper.boundThreadUrlMismatch(currentUrl: u2, boundThreadUrl: existingBound) {
+              arrived = true
               break
             }
           }
-          try? await Task.sleep(nanoseconds: 500_000_000)
+          if !arrived, let targetUrl = URL(string: existingBound) {
+            entry.ready = false
+            entry.webView.load(URLRequest(url: targetUrl))
+            for _ in 0..<35 where !entry.ready {
+              if isCancelled() { return nil }
+              try? await Task.sleep(nanoseconds: 350_000_000)
+            }
+          }
         }
+      } else if GroupThreadHelper.isMuseHost(host) {
+        let probe = (await evalJsonObj(probeJs)) ?? [:]
+        if let adopted = GroupThreadHelper.canAdoptCurrentEmptyThread(probe: probe, patterns: adapter.threadUrlPatterns) {
+          boundThreadUrl = adopted
+          saveThreadBinding(adopted)
+        } else {
+          let beforeFormal = GroupThreadHelper.probeThreadUrl(probe: probe, patterns: adapter.threadUrlPatterns)
+          let newClickJs = MuseScripts.buildGroupNewThreadClickJs(adapter: adapter)
+          var clickRes = (await evalJsonObj(newClickJs)) ?? [:]
+          if (clickRes["clicked"] as? Bool) != true {
+            _ = await evalJsonObj(MuseScripts.relayOpenSideChatsJs)
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            clickRes = (await evalJsonObj(newClickJs)) ?? [:]
+          }
+          if (clickRes["clicked"] as? Bool) == true {
+            expectedNewThread = true
+            for _ in 0..<8 {
+              if isCancelled() { return nil }
+              try? await Task.sleep(nanoseconds: 350_000_000)
+              let p2 = (await evalJsonObj(probeJs)) ?? [:]
+              let afterFormal = GroupThreadHelper.probeThreadUrl(probe: p2, patterns: adapter.threadUrlPatterns)
+              let hasComp = (p2["hasComposer"] as? Bool) ?? false
+              if let newU = afterFormal, newU != beforeFormal {
+                boundThreadUrl = newU
+                saveThreadBinding(newU)
+                break
+              }
+              let curPath = (p2["pathname"] as? String) ?? ""
+              if hasComp && curPath.contains("/new") {
+                break
+              }
+            }
+          }
+        }
+      }
 
+      if isCancelled() { return nil }
+      let jobId = "job_\(UUID().uuidString.prefix(8))"
+      let sendJs = MuseScripts.buildGroupSendJs(adapter: adapter, jobId: jobId, promptText: prompts.combinedWebPrompt, attachments: attachments)
+
+      var sendObj: [String: Any] = [:]
+      for attempt in 0..<20 {
         if isCancelled() { return nil }
-        guard (sendObj["ok"] as? Bool) == true else {
-          let st = (sendObj["status"] as? String) ?? "error"
-          let finalStatus = (st == "needs_auth" || st == "logged_out") ? "needs_auth" : "error"
-          updateMsg(groupId: groupId, msgId: msgId, status: finalStatus, error: .some((sendObj["error"] as? String) ?? "发送失败"), persist: true, expectedMsgGen: expectedMsgGen)
+        if let parsed = await evalJsonObj(sendJs) {
+          sendObj = parsed
+          let ok = (parsed["ok"] as? Bool) == true
+          let st = (parsed["status"] as? String) ?? "error"
+          if ok || (st != "no_composer" && st != "retry_soon") || attempt == 19 {
+            break
+          }
+        }
+        try? await Task.sleep(nanoseconds: 500_000_000)
+      }
+
+      if isCancelled() { return nil }
+      guard (sendObj["ok"] as? Bool) == true else {
+        let st = (sendObj["status"] as? String) ?? "error"
+        let finalStatus = (st == "needs_auth" || st == "logged_out") ? "needs_auth" : "error"
+        updateMsg(groupId: groupId, msgId: msgId, status: finalStatus, error: .some((sendObj["error"] as? String) ?? "发送失败"), persist: true, expectedMsgGen: expectedMsgGen)
+        return nil
+      }
+
+      groupContextSynced[syncKey] = fp
+      updateMsg(groupId: groupId, msgId: msgId, status: "streaming", content: "", error: .some(nil), expectedMsgGen: expectedMsgGen)
+
+      var lastRealText = ""
+      var lastDisplayed = ""
+      var boundLockedOrSampled = false
+      var mismatchSinceMs: Int64? = nil
+      var returnAttempts = 0
+      var navigateRecoveryDone = false
+      var sendRetries = 0
+      var sendingStallReconcileDone = false
+
+      for _ in 0..<700 {
+        try? await Task.sleep(nanoseconds: 450_000_000)
+        if isCancelled() {
+          if !lastRealText.isEmpty && (messageTurnGen[msgId] ?? 0) == expectedMsgGen {
+            updateMsg(groupId: groupId, msgId: msgId, status: "stopped", content: lastRealText, error: .some(nil), persist: true, expectedMsgGen: expectedMsgGen)
+          }
           return nil
         }
+        let pollJs = MuseScripts.buildGroupPollJs(
+          adapter: adapter,
+          jobId: jobId,
+          memberAlias: member.alias,
+          boundThreadUrl: boundThreadUrl,
+          expectedNewThread: expectedNewThread
+        )
+        guard let pObj = await evalJsonObj(pollJs) else { continue }
+        if isCancelled() { return nil }
+        let state = (pObj["state"] as? String) ?? "streaming"
+        let isTransient = (pObj["transient"] as? Bool) ?? false
+        let txt = ((pObj["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let diag = pObj["diag"] as? [String: Any]
+        let jsLocationHref = diag?["locationHref"] as? String
+        let jsThreadIdRaw = diag?["jsThreadId"] as? String
+        let jsThreadId = (jsThreadIdRaw?.isEmpty == false) ? jsThreadIdRaw : nil
+        let anchorConfirmed = (diag?["anchorConfirmed"] as? Bool) ?? false
+        let anchorEvidence = diag?["anchorEvidence"] as? String
+        let jsUrlMismatch = (diag?["jsUrlMismatch"] as? Bool) ?? false
+        let jsUrlMatch = (diag?["urlMatch"] as? Bool) == true
+        let deliveryEv = (diag?["deliveryEvidence"] as? String) ?? ""
+        let strongDelivery = deliveryEv == "user_turn_formal_thread" || deliveryEv == "strong_placeholder"
+        let statusSending = (diag?["statusTextKind"] as? String) == "sending"
+        let sendingStatusMs = (diag?["sendingStatusMs"] as? Int) ?? 0
+        let candidateLength = (diag?["candidateLength"] as? Int) ?? 0
+        let assistantTurnPresent = (diag?["assistantTurnPresent"] as? Bool) ?? false
+        let stillUnsent = diag?["stillUnsent"] as? Bool
+        let composerHasPrompt = diag?["composerHasPrompt"] as? Bool
+        let newThreadCreated = (diag?["newThreadCreated"] as? Bool) ?? false
+        let signals = (diag?["signals"] as? [String]) ?? []
+        let strongGenerating = signals.contains("stop_selector") || signals.contains("stop_label") || signals.contains("composer_stop_icon")
+        let networkActive = signals.contains("network")
 
-        groupContextSynced[syncKey] = fp
-        updateMsg(groupId: groupId, msgId: msgId, status: "streaming", content: "", error: .some(nil), expectedMsgGen: expectedMsgGen)
+        let wvUrlStr = entry.webView.url?.absoluteString ?? ""
+        let boundId = boundThreadUrl.flatMap { GroupThreadHelper.threadIdFromUrl($0) }
+        let staleRecovery = GroupThreadHelper.staleBoundRecovery(
+          expectedNewThread: expectedNewThread,
+          boundThreadId: boundId,
+          currentThreadId: jsThreadId,
+          anchorConfirmed: anchorConfirmed,
+          anchorEvidence: anchorEvidence,
+          boundLockedOrSampled: boundLockedOrSampled
+        )
 
-        let pollJs = MuseScripts.buildGroupPollJs(adapter: adapter, jobId: jobId, memberAlias: member.alias)
-        var lastRealText = ""
-        var lastDisplayed = ""
-        var triggerReloadRetry = false
+        if boundThreadUrl == nil || staleRecovery {
+          if let captured = GroupThreadHelper.captureThreadUrl(
+            wvUrl: wvUrlStr,
+            jsLocationHref: jsLocationHref,
+            anchored: anchorConfirmed || staleRecovery,
+            patterns: adapter.threadUrlPatterns
+          ), captured != boundThreadUrl {
+            boundThreadUrl = captured
+            saveThreadBinding(captured)
+          }
+        }
 
-        for _ in 0..<400 {
-          try? await Task.sleep(nanoseconds: 450_000_000)
-          if isCancelled() {
-            if !lastRealText.isEmpty && (messageTurnGen[msgId] ?? 0) == expectedMsgGen {
-              updateMsg(groupId: groupId, msgId: msgId, status: "stopped", content: lastRealText, error: .some(nil), persist: true, expectedMsgGen: expectedMsgGen)
+        let boundIdNow = boundThreadUrl.flatMap { GroupThreadHelper.threadIdFromUrl($0) }
+        let managerMismatch = GroupThreadHelper.boundThreadUrlMismatch(currentUrl: wvUrlStr, boundThreadUrl: boundThreadUrl)
+        let managerMatch = boundThreadUrl != nil && !managerMismatch
+        let diffFormal = boundIdNow != nil && jsThreadId != nil && boundIdNow != jsThreadId
+        let anchorTrusted = anchorConfirmed && !diffFormal
+        if anchorTrusted && boundIdNow != nil {
+          boundLockedOrSampled = true
+        }
+
+        let mismatchBlocked = GroupThreadHelper.urlMismatchBlocked(
+          managerUrlMismatch: managerMismatch,
+          managerUrlMatch: managerMatch,
+          jsUrlMismatch: jsUrlMismatch,
+          jsUrlMatch: jsUrlMatch,
+          anchorTrusted: anchorTrusted,
+          boundThreadId: boundIdNow,
+          currentThreadId: jsThreadId,
+          staleBoundRecovery: staleRecovery
+        )
+
+        if mismatchBlocked && state != "done" {
+          let nowTs = nowMs()
+          if mismatchSinceMs == nil { mismatchSinceMs = nowTs }
+          let mismatchMs = Int(max(0, nowTs - (mismatchSinceMs ?? nowTs)))
+          if GroupThreadHelper.mismatchPreservedDone(mismatchMs: mismatchMs, candidateLen: lastRealText.count) {
+            usageTracker.recordMuseTurn(accountId: member.key.id, alias: member.alias, inputText: prompts.combinedWebPrompt, outputText: lastRealText)
+            updateMsg(groupId: groupId, msgId: msgId, status: "done", content: lastRealText, error: .some(nil), persist: true, expectedMsgGen: expectedMsgGen)
+            return lastRealText
+          }
+          let action = GroupThreadHelper.mismatchAction(
+            isForeground: entry.isForeground,
+            mismatchMs: mismatchMs,
+            returnAttempts: returnAttempts,
+            navigateRecoveryDone: navigateRecoveryDone,
+            hasCandidate: !lastRealText.isEmpty
+          )
+          if action == "return", let bu = boundThreadUrl {
+            returnAttempts += 1
+            _ = await evalJsonObj(MuseScripts.buildGroupReturnToThreadJs(boundThreadUrl: bu))
+          } else if action == "navigate_recover", let bu = boundThreadUrl, let targetUrl = URL(string: bu) {
+            navigateRecoveryDone = true
+            entry.ready = false
+            entry.webView.load(URLRequest(url: targetUrl))
+            for _ in 0..<35 where !entry.ready {
+              if isCancelled() { return nil }
+              try? await Task.sleep(nanoseconds: 350_000_000)
             }
+            let recJs = MuseScripts.buildGroupSendJs(adapter: adapter, jobId: jobId, promptText: prompts.combinedWebPrompt, attachments: attachments, recoverOnly: true, recoverLastText: lastRealText)
+            _ = await evalJsonObj(recJs)
+          } else if action == "error_foreground" || action == "error_background" {
+            updateMsg(groupId: groupId, msgId: msgId, status: "error", content: lastRealText, error: .some("成员页面已切离专属聊天室，请切回原聊天室后重试"), persist: true, expectedMsgGen: expectedMsgGen)
             return nil
           }
-          guard let pollRaw = (try? await entry.webView.evaluateJavaScript(pollJs)) as? String,
-                let pObj = try? JSONSerialization.jsonObject(with: Data(pollRaw.utf8)) as? [String: Any] else { continue }
-          if isCancelled() { return nil }
-          let state = (pObj["state"] as? String) ?? "streaming"
-          let isTransient = (pObj["transient"] as? Bool) ?? false
-          let txt = ((pObj["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+          continue
+        } else {
+          mismatchSinceMs = nil
+        }
 
-          if state == "stalled_retry" {
-            if retryRound == 0 {
-              triggerReloadRetry = true
-              break
+        let stallAct = GroupThreadHelper.sendingStallAction(
+          strongDelivery: strongDelivery,
+          statusSending: statusSending,
+          sendingStatusMs: sendingStatusMs,
+          candidateLength: candidateLength,
+          assistantTurnPresent: assistantTurnPresent,
+          networkActive: networkActive,
+          reconcileDone: sendingStallReconcileDone
+        )
+        if state == "sending_stall_reconcile" || stallAct != "wait_generating" {
+          if stallAct == "reconcile_reload" {
+            sendingStallReconcileDone = true
+            updateMsg(groupId: groupId, msgId: msgId, status: "streaming", content: "疑似卡在传送中，正在重载确认…", expectedMsgGen: expectedMsgGen)
+            entry.ready = false
+            if let bu = boundThreadUrl, let targetUrl = URL(string: bu) {
+              entry.webView.load(URLRequest(url: targetUrl))
+            } else {
+              entry.webView.reload()
             }
-            updateMsg(groupId: groupId, msgId: msgId, status: "error", content: "", error: .some("消息发送后长时间卡在发送中，请前往该账号页面检查网络后重试"), persist: true, expectedMsgGen: expectedMsgGen)
+            for _ in 0..<35 where !entry.ready {
+              if isCancelled() { return nil }
+              try? await Task.sleep(nanoseconds: 350_000_000)
+            }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            let recJs = MuseScripts.buildGroupSendJs(adapter: adapter, jobId: jobId, promptText: prompts.combinedWebPrompt, attachments: attachments, recoverOnly: true, recoverLastText: lastRealText)
+            let recRes = (await evalJsonObj(recJs)) ?? [:]
+            if (recRes["status"] as? String) == "recover_anchor_not_found" {
+              _ = await evalJsonObj(sendJs)
+            }
+            continue
+          } else if stallAct == "error_sending_stall" {
+            updateMsg(groupId: groupId, msgId: msgId, status: "error", content: lastRealText, error: .some("消息持续卡在「仍在传送中」（sending_stall_confirmed），请前往该账号页面检查网络后重试"), persist: true, expectedMsgGen: expectedMsgGen)
             return nil
-          } else if state == "streaming" {
-            if !isTransient && !txt.isEmpty {
-              lastRealText = txt
-              if txt != lastDisplayed {
-                lastDisplayed = txt
-                updateMsg(groupId: groupId, msgId: msgId, status: "streaming", content: txt, expectedMsgGen: expectedMsgGen)
-              }
-            } else if isTransient && lastRealText.isEmpty && !txt.isEmpty && txt != lastDisplayed {
+          }
+        }
+
+        if state == "stalled_retry" {
+          let retryAct = GroupThreadHelper.stalledRetryAction(
+            strongDelivery: strongDelivery,
+            anchorConfirmed: anchorConfirmed,
+            strongGenerating: strongGenerating,
+            stillUnsent: stillUnsent,
+            composerHasPrompt: composerHasPrompt,
+            candidateLength: candidateLength,
+            sendRetries: sendRetries,
+            expectedNewThread: expectedNewThread,
+            newThreadCreated: newThreadCreated,
+            statusSending: statusSending
+          )
+          if retryAct == "retry_send" {
+            sendRetries += 1
+            _ = await evalJsonObj(sendJs)
+            continue
+          } else if retryAct == "error_still_unsent" {
+            updateMsg(groupId: groupId, msgId: msgId, status: "error", content: lastRealText, error: .some("消息未能自动触发发送，请前往该账号页面检查输入框或网络后重试"), persist: true, expectedMsgGen: expectedMsgGen)
+            return nil
+          }
+          continue
+        } else if state == "streaming" {
+          if !isTransient && !txt.isEmpty {
+            boundLockedOrSampled = true
+            lastRealText = txt
+            if txt != lastDisplayed {
               lastDisplayed = txt
               updateMsg(groupId: groupId, msgId: msgId, status: "streaming", content: txt, expectedMsgGen: expectedMsgGen)
             }
-          } else if state == "done" {
-            let finalReply = !txt.isEmpty ? txt : lastRealText
-            usageTracker.recordMuseTurn(accountId: member.key.id, alias: member.alias, inputText: prompts.combinedWebPrompt, outputText: finalReply)
-            updateMsg(groupId: groupId, msgId: msgId, status: "done", content: finalReply, error: .some(nil), persist: true, expectedMsgGen: expectedMsgGen)
-            return finalReply
-          } else {
-            let finalSt = state == "needs_auth" ? "needs_auth" : "error"
-            updateMsg(groupId: groupId, msgId: msgId, status: finalSt, content: lastRealText, error: .some((pObj["error"] as? String) ?? "回复异常"), persist: true, expectedMsgGen: expectedMsgGen)
-            return nil
+          } else if isTransient && lastRealText.isEmpty && !txt.isEmpty && txt != lastDisplayed {
+            lastDisplayed = txt
+            updateMsg(groupId: groupId, msgId: msgId, status: "streaming", content: txt, expectedMsgGen: expectedMsgGen)
           }
+        } else if state == "done" {
+          let finalReply = !txt.isEmpty ? txt : lastRealText
+          usageTracker.recordMuseTurn(accountId: member.key.id, alias: member.alias, inputText: prompts.combinedWebPrompt, outputText: finalReply)
+          updateMsg(groupId: groupId, msgId: msgId, status: "done", content: finalReply, error: .some(nil), persist: true, expectedMsgGen: expectedMsgGen)
+          return finalReply
+        } else {
+          let finalSt = state == "needs_auth" ? "needs_auth" : "error"
+          updateMsg(groupId: groupId, msgId: msgId, status: finalSt, content: lastRealText, error: .some((pObj["error"] as? String) ?? "回复异常"), persist: true, expectedMsgGen: expectedMsgGen)
+          return nil
         }
-
-        if triggerReloadRetry {
-          if isCancelled() { return nil }
-          entry.ready = false
-          entry.webView.reload()
-          for _ in 0..<40 where !entry.ready {
-            if isCancelled() { return nil }
-            try? await Task.sleep(nanoseconds: 350_000_000)
-          }
-          continue
-        }
-
-        if isCancelled() { return nil }
-        if !lastRealText.isEmpty {
-          updateMsg(groupId: groupId, msgId: msgId, status: "done", content: lastRealText, error: .some(nil), persist: true, expectedMsgGen: expectedMsgGen)
-          return lastRealText
-        }
-        updateMsg(groupId: groupId, msgId: msgId, status: "error", content: "", error: .some("等待回复超时"), persist: true, expectedMsgGen: expectedMsgGen)
-        return nil
       }
+
+      if isCancelled() { return nil }
+      if !lastRealText.isEmpty {
+        updateMsg(groupId: groupId, msgId: msgId, status: "done", content: lastRealText, error: .some(nil), persist: true, expectedMsgGen: expectedMsgGen)
+        return lastRealText
+      }
+      updateMsg(groupId: groupId, msgId: msgId, status: "error", content: "", error: .some("等待回复超时"), persist: true, expectedMsgGen: expectedMsgGen)
       return nil
     } catch is CancellationError {
       return nil
