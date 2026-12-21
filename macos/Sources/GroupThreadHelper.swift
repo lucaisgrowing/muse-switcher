@@ -82,9 +82,13 @@ enum GroupThreadHelper {
   }
 
   static func captureThreadUrl(wvUrl: String, jsLocationHref: String?, anchored: Bool, patterns: [String]) -> String? {
-    let wvThread = normalizeGroupThreadUrl(wvUrl, patterns: patterns)
-    let jsThread = jsLocationHref.flatMap { normalizeGroupThreadUrl($0, patterns: patterns) }
-    return anchored ? (jsThread ?? wvThread) : (wvThread ?? jsThread)
+    _ = anchored
+    if let href = jsLocationHref?.trimmingCharacters(in: .whitespacesAndNewlines), !href.isEmpty {
+      if normalizeMusePageUrl(href) != nil {
+        return normalizeGroupThreadUrl(href, patterns: patterns)
+      }
+    }
+    return normalizeGroupThreadUrl(wvUrl, patterns: patterns)
   }
 
   static func probeThreadUrl(probe: [String: Any], patterns: [String]) -> String? {
@@ -145,8 +149,9 @@ enum GroupThreadHelper {
   }
 
   static func mismatchPreservedDone(mismatchMs: Int, candidateLen: Int) -> Bool {
-    guard candidateLen > 0 else { return false }
-    return mismatchMs >= (candidateLen < 80 ? 45_000 : 30_000)
+    _ = mismatchMs
+    _ = candidateLen
+    return false
   }
 
   static func mismatchAction(
@@ -156,8 +161,8 @@ enum GroupThreadHelper {
     navigateRecoveryDone: Bool,
     hasCandidate: Bool
   ) -> String {
-    if hasCandidate { return "preserve_candidate" }
     if isForeground {
+      if hasCandidate { return "preserve_candidate" }
       return mismatchMs >= 120_000 ? "error_foreground" : "wait_foreground"
     }
     if navigateRecoveryDone {

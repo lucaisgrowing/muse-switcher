@@ -135,21 +135,22 @@ pub fn group_bound_thread_url_mismatch(current_url: &str, bound_thread_url: Opti
 }
 
 /// Select the best formal thread URL for binding capture.
-/// When `anchored` is true, JS `location.href` wins over stale native `wv.url()`
-/// (WebView2 SPA pushState lag); otherwise native is primary with JS fallback.
+/// When JS `location.href` is present and parses as a valid Muse page URL, it is
+/// authoritative (both positive and negative evidence — e.g. `/thread/new` returns
+/// `None` instead of falling back to a stale native `wv.url()`). Native `wv.url()`
+/// is only used when JS href is missing or unparseable.
 pub fn group_capture_thread_url(
   wv_url: &str,
   js_location_href: Option<&str>,
-  anchored: bool,
+  _anchored: bool,
   patterns: &[String],
 ) -> Option<String> {
-  let wv_thread = normalize_group_thread_url(wv_url, patterns);
-  let js_thread = js_location_href.and_then(|href| normalize_group_thread_url(href, patterns));
-  if anchored {
-    js_thread.or(wv_thread)
-  } else {
-    wv_thread.or(js_thread)
+  if let Some(href) = js_location_href.map(str::trim).filter(|s| !s.is_empty()) {
+    if normalize_muse_page_url(href).is_some() {
+      return normalize_group_thread_url(href, patterns);
+    }
   }
+  normalize_group_thread_url(wv_url, patterns)
 }
 
 pub fn group_probe_thread_url(probe: &Value, patterns: &[String]) -> Option<String> {
@@ -234,11 +235,10 @@ pub fn group_stale_bound_recovery(
   }
 }
 
-pub fn group_mismatch_preserved_done(mismatch_ms: u128, candidate_len: usize) -> bool {
-  if candidate_len == 0 {
-    return false;
-  }
-  mismatch_ms >= if candidate_len < 80 { 45_000 } else { 30_000 }
+pub fn group_mismatch_preserved_done(_mismatch_ms: u128, _candidate_len: usize) -> bool {
+  // Never finalize partial candidate text early during mismatch; wait for user
+  // to return (foreground) or navigate back automatically (background).
+  false
 }
 
 pub fn group_mismatch_action(
@@ -248,10 +248,10 @@ pub fn group_mismatch_action(
   navigate_recovery_done: bool,
   has_candidate: bool,
 ) -> &'static str {
-  if has_candidate {
-    return "preserve_candidate";
-  }
   if is_foreground {
+    if has_candidate {
+      return "preserve_candidate";
+    }
     if mismatch_ms >= 120_000 {
       "error_foreground"
     } else {
@@ -378,6 +378,7 @@ mod tests {
   #[test]
   fn capture_prefers_js_location_when_anchored_and_native_is_stale() {
     let pats = muse_patterns();
+    // 1. JS formal thread + stale native -> JS
     assert_eq!(
       group_capture_thread_url(
         "https://muse.ai/",
@@ -387,6 +388,7 @@ mod tests {
       ),
       Some("https://muse.ai/thread/real42".into())
     );
+    // 2. JS placeholder + stale old native formal URL -> None (negative evidence)
     assert_eq!(
       group_capture_thread_url(
         "https://muse.ai/thread/old1",
@@ -394,8 +396,17 @@ mod tests {
         true,
         &pats
       ),
+      None
+    );
+    // 3. JS missing -> native fallback
+    assert_eq!(
+      group_capture_thread_url("https://muse.ai/thread/old1", None, true, &pats),
       Some("https://muse.ai/thread/old1".into())
     );
+    // Mismatch with partial candidate in background must still recover instead of finalizing early
+    assert!(!group_mismatch_preserved_done(60_000, 120));
+    assert_eq!(group_mismatch_action(false, 4_000, 0, false, true), "return");
+    assert_eq!(group_mismatch_action(true, 4_000, 0, false, true), "preserve_candidate");
   }
 
   #[test]

@@ -6037,6 +6037,7 @@ impl AppManager {
         true,
         &adapter.thread_url_patterns,
       )
+      .or_else(|| probe.get("url").and_then(|v| v.as_str()).map(String::from))
       .unwrap_or_else(|| wv.url().map(|u| u.to_string()).unwrap_or_default());
       if crate::group_thread::group_bound_thread_url_mismatch(&cur_url, Some(&existing_bound)) {
         let ret_js = muse_scripts::build_group_return_to_thread_js(&existing_bound);
@@ -8151,7 +8152,7 @@ impl AppManager {
         if target_id.is_empty() {
           return json!({ "ok": false, "error": "accountId is required" });
         }
-        match self.select_account(app, &target_id).await {
+        match self.dispatch(app, "selectAccount", vec![json!(target_id)]).await {
           Ok(_) => json!({ "ok": true, "activeAccountId": target_id }),
           Err(e) => json!({ "ok": false, "error": e }),
         }
