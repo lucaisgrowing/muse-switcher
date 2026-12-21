@@ -183,7 +183,8 @@ h1 {
   font-weight: 850;
   letter-spacing: -0.038em;
   line-height: 1.12;
-  max-width: 860px;
+  max-width: 960px;
+  text-wrap: balance;
   margin: 0 auto 18px;
 }
 
