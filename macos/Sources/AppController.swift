@@ -3182,11 +3182,23 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           "currentUrl": currentUrl
         ]
       }
-      let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildInjectComposerJs(text: text, autoSubmit: autoSub, expectedUrl: expectedUrl))) as? String ?? "{\"ok\":false,\"error\":\"注入失败\"}"
+      let rawPre = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayReadChatJs)) as? String ?? "{}"
+      let preObj = (try? JSONSerialization.jsonObject(with: Data(rawPre.utf8)) as? [String: Any]) ?? [:]
+      let preMsgs = (preObj["messages"] as? [[String: Any]]) ?? []
+      let preUserCount = preMsgs.filter { ($0["role"] as? String) == "user" }.count
+      let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildInjectComposerJs(text: text, autoSubmit: false, expectedUrl: expectedUrl))) as? String ?? "{\"ok\":false,\"error\":\"注入失败\"}"
       var resultObj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? ["ok": false]
+      if autoSub, (resultObj["ok"] as? Bool) == true {
+        try? await Task.sleep(nanoseconds: 120_000_000)
+        let subRaw = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildSubmitComposerJs(expectedUrl: expectedUrl))) as? String ?? "{\"ok\":false,\"error\":\"提交失败\"}"
+        resultObj = (try? JSONSerialization.jsonObject(with: Data(subRaw.utf8)) as? [String: Any]) ?? ["ok": false]
+      }
       if autoSub, (resultObj["ok"] as? Bool) == true, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
          let acc = store.accounts.first(where: { $0.id == id }) {
         usageTracker.recordMuseTurn(accountId: id, alias: acc.alias, inputText: text, outputText: "")
+      }
+      if (resultObj["ok"] as? Bool) == true {
+        resultObj["userTurnIndex"] = preUserCount
       }
       if (resultObj["pageUrl"] as? String)?.isEmpty ?? true, !currentUrl.isEmpty {
         resultObj["pageUrl"] = currentUrl
@@ -3207,6 +3219,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let id = ((args.first as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       let matchPrompt = ((args.count > 1 ? args[1] as? String : nil) ?? "")
         .trimmingCharacters(in: .whitespacesAndNewlines)
+      let reqTurnIndex = (args.count > 2 ? (args[2] as? Int ?? (args[2] as? NSNumber)?.intValue) : nil) ?? -1
       guard !id.isEmpty, let entry = warmPool[id] else {
         return ["ok": false, "error": "账号容器尚未启动"]
       }
@@ -3214,25 +3227,52 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
       let msgs = (obj["messages"] as? [[String: Any]]) ?? []
       let pageUrl = ((obj["url"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let userIndices = msgs.indices.filter { (msgs[$0]["role"] as? String) == "user" }
+      let normText: (String) -> String = { s in
+        s.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+          .trimmingCharacters(in: .whitespacesAndNewlines)
+          .lowercased()
+      }
       var startIdx = 0
       var endIdx = msgs.count
       var matchedTurn = true
-      if !matchPrompt.isEmpty {
-        let needle = String(matchPrompt.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression).prefix(60)).lowercased()
-        if let hitIdx = msgs.lastIndex(where: { m in
-          guard (m["role"] as? String) == "user", let c = m["content"] as? String else { return false }
-          let norm = c.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      if reqTurnIndex >= 0 {
+        if reqTurnIndex < userIndices.count {
+          let hitIdx = userIndices[reqTurnIndex]
+          let okPrompt: Bool
+          if !matchPrompt.isEmpty {
+            let expectedNorm = normText(matchPrompt)
+            let actualNorm = normText((msgs[hitIdx]["content"] as? String) ?? "")
+            okPrompt = actualNorm == expectedNorm || actualNorm.contains(expectedNorm.prefix(60)) || expectedNorm.contains(actualNorm.prefix(60))
+          } else {
+            okPrompt = true
+          }
+          if okPrompt {
+            startIdx = hitIdx + 1
+            endIdx = (reqTurnIndex + 1 < userIndices.count) ? userIndices[reqTurnIndex + 1] : msgs.count
+          } else {
+            matchedTurn = false
+            startIdx = msgs.count
+          }
+        } else {
+          matchedTurn = false
+          startIdx = msgs.count
+        }
+      } else if !matchPrompt.isEmpty {
+        let needle = String(normText(matchPrompt).prefix(60))
+        if let hitIdx = userIndices.last(where: { idx in
+          let norm = normText((msgs[idx]["content"] as? String) ?? "")
           return !needle.isEmpty && (norm.contains(needle) || needle.contains(norm.prefix(60)))
         }) {
           startIdx = hitIdx + 1
-          if let nextUser = msgs[startIdx...].firstIndex(where: { ($0["role"] as? String) == "user" }) {
+          if let nextUser = userIndices.first(where: { $0 > hitIdx }) {
             endIdx = nextUser
           }
         } else {
           matchedTurn = false
           startIdx = msgs.count
         }
-      } else if let lastUserIdx = msgs.lastIndex(where: { ($0["role"] as? String) == "user" }) {
+      } else if let lastUserIdx = userIndices.last {
         startIdx = lastUserIdx + 1
       } else if let lastAsstIdx = msgs.lastIndex(where: { ($0["role"] as? String) == "assistant" }) {
         startIdx = lastAsstIdx

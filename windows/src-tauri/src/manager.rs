@@ -2797,19 +2797,43 @@ impl AppManager {
             }));
           }
         }
-        let js = muse_scripts::build_inject_composer_js_with_url(text, auto_sub, &expected_url);
+        let pre_val = Self::eval_json(&wv, muse_scripts::RELAY_READ_CHAT_JS)
+          .await
+          .unwrap_or(Value::Null);
+        let pre_user_count = pre_val
+          .get("messages")
+          .and_then(|v| v.as_array())
+          .map(|arr| {
+            arr
+              .iter()
+              .filter(|m| m.get("role").and_then(|v| v.as_str()) == Some("user"))
+              .count()
+          })
+          .unwrap_or(0);
+        let js = muse_scripts::build_inject_composer_js_with_url(text, false, &expected_url);
         let mut res = Self::eval_json(&wv, &js)
           .await
           .unwrap_or_else(|| json!({ "ok": false, "error": "注入失败" }));
-        if !current_url.is_empty() {
-          if let Some(obj) = res.as_object_mut() {
+        let mut inject_ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+        if inject_ok && auto_sub {
+          tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+          let sub_js = muse_scripts::build_submit_composer_js(&expected_url);
+          res = Self::eval_json(&wv, &sub_js)
+            .await
+            .unwrap_or_else(|| json!({ "ok": false, "error": "提交失败" }));
+          inject_ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+        }
+        if let Some(obj) = res.as_object_mut() {
+          if inject_ok {
+            obj.insert("userTurnIndex".into(), Value::Number(pre_user_count.into()));
+          }
+          if !current_url.is_empty() {
             let has_url = obj.get("pageUrl").and_then(|v| v.as_str()).map(|s| !s.is_empty()).unwrap_or(false);
             if !has_url {
               obj.insert("pageUrl".into(), Value::String(current_url));
             }
           }
         }
-        let inject_ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
         if inject_ok && auto_sub && !text.trim().is_empty() {
           let st = self.inner.lock().await;
           if let Some(acc) = st.store.accounts.iter().find(|a| a.id == target_id) {
@@ -2844,6 +2868,7 @@ impl AppManager {
       "readAccountLatestMedia" => {
         let target_id = arg0.as_str().unwrap_or("").trim().to_string();
         let match_prompt = arg1.as_str().unwrap_or("").trim().to_string();
+        let req_turn_idx = arg2.as_i64().unwrap_or(-1);
         if target_id.is_empty() {
           return Ok(json!({ "ok": false, "error": "缺少目标账号 ID" }));
         }
@@ -2867,38 +2892,76 @@ impl AppManager {
           .trim()
           .to_string();
         let msgs = val.get("messages").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let user_indices: Vec<usize> = msgs
+          .iter()
+          .enumerate()
+          .filter_map(|(i, m)| {
+            if m.get("role").and_then(|v| v.as_str()) == Some("user") {
+              Some(i)
+            } else {
+              None
+            }
+          })
+          .collect();
+        let norm_ws = |s: &str| -> String {
+          s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+        };
         let mut start_idx = 0usize;
         let mut end_idx = msgs.len();
         let mut matched_turn = true;
-        if !match_prompt.is_empty() {
-          let norm_ws = |s: &str| -> String {
-            s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
-          };
-          let needle_full = norm_ws(&match_prompt);
-          let needle: String = needle_full.chars().take(60).collect();
-          if let Some(hit_idx) = msgs.iter().rposition(|m| {
-            if m.get("role").and_then(|v| v.as_str()) != Some("user") {
-              return false;
-            }
-            let c = m.get("content").and_then(|v| v.as_str()).unwrap_or("");
-            let norm = norm_ws(c);
-            let norm_head: String = norm.chars().take(60).collect();
-            !needle.is_empty() && (norm.contains(&needle) || (!norm_head.is_empty() && needle.contains(&norm_head)))
-          }) {
-            start_idx = hit_idx + 1;
-            if let Some(rel_next) = msgs[start_idx..].iter().position(|m| m.get("role").and_then(|v| v.as_str()) == Some("user")) {
-              end_idx = start_idx + rel_next;
+        if req_turn_idx >= 0 {
+          let u_pos = req_turn_idx as usize;
+          if u_pos < user_indices.len() {
+            let hit_idx = user_indices[u_pos];
+            let ok_prompt = if !match_prompt.is_empty() {
+              let exp_norm = norm_ws(&match_prompt);
+              let exp_head: String = exp_norm.chars().take(60).collect();
+              let act_norm = norm_ws(msgs[hit_idx].get("content").and_then(|v| v.as_str()).unwrap_or(""));
+              let act_head: String = act_norm.chars().take(60).collect();
+              act_norm == exp_norm
+                || (!exp_head.is_empty() && act_norm.contains(&exp_head))
+                || (!act_head.is_empty() && exp_norm.contains(&act_head))
+            } else {
+              true
+            };
+            if ok_prompt {
+              start_idx = hit_idx + 1;
+              end_idx = if u_pos + 1 < user_indices.len() {
+                user_indices[u_pos + 1]
+              } else {
+                msgs.len()
+              };
+            } else {
+              matched_turn = false;
+              start_idx = msgs.len();
             }
           } else {
             matched_turn = false;
             start_idx = msgs.len();
           }
+        } else if !match_prompt.is_empty() {
+          let needle_full = norm_ws(&match_prompt);
+          let needle: String = needle_full.chars().take(60).collect();
+          if let Some(&hit_idx) = user_indices.iter().rev().find(|&&idx| {
+            let c = msgs[idx].get("content").and_then(|v| v.as_str()).unwrap_or("");
+            let norm = norm_ws(c);
+            let norm_head: String = norm.chars().take(60).collect();
+            !needle.is_empty() && (norm.contains(&needle) || (!norm_head.is_empty() && needle.contains(&norm_head)))
+          }) {
+            start_idx = hit_idx + 1;
+            if let Some(&next_u) = user_indices.iter().find(|&&idx| idx > hit_idx) {
+              end_idx = next_u;
+            }
+          } else {
+            matched_turn = false;
+            start_idx = msgs.len();
+          }
+        } else if let Some(&last_u) = user_indices.last() {
+          start_idx = last_u + 1;
         } else {
           start_idx = msgs
             .iter()
-            .rposition(|m| m.get("role").and_then(|v| v.as_str()) == Some("user"))
-            .map(|i| i + 1)
-            .or_else(|| msgs.iter().rposition(|m| m.get("role").and_then(|v| v.as_str()) == Some("assistant")))
+            .rposition(|m| m.get("role").and_then(|v| v.as_str()) == Some("assistant"))
             .unwrap_or(0);
         }
         let mut text_parts: Vec<String> = Vec::new();

@@ -221,6 +221,7 @@ struct HotkeyRebindReq {
   id: u64,
   mods: u32,
   vk: u32,
+  cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
   reply: std::sync::mpsc::Sender<bool>,
 }
 
@@ -241,10 +242,20 @@ pub fn update_global_quick_send_hotkey(raw: &str) -> Result<(), String> {
     return Ok(());
   }
   let req_id = HOTKEY_REQ_SEQ.fetch_add(1, Ordering::SeqCst);
+  let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
   let (tx, rx) = std::sync::mpsc::channel::<bool>();
   let lock = HOTKEY_PENDING_REQ.get_or_init(|| std::sync::Mutex::new(None));
   if let Ok(mut guard) = lock.lock() {
-    *guard = Some(HotkeyRebindReq { id: req_id, mods, vk, reply: tx });
+    if let Some(old) = guard.take() {
+      old.cancelled.store(true, Ordering::SeqCst);
+    }
+    *guard = Some(HotkeyRebindReq {
+      id: req_id,
+      mods,
+      vk,
+      cancelled: std::sync::Arc::clone(&cancelled),
+      reply: tx,
+    });
   }
   #[link(name = "user32")]
   extern "system" {
@@ -253,6 +264,7 @@ pub fn update_global_quick_send_hotkey(raw: &str) -> Result<(), String> {
   const WM_APP_REBIND: u32 = 0x8001;
   let posted = unsafe { PostThreadMessageW(tid, WM_APP_REBIND, 0, 0) != 0 };
   if !posted {
+    cancelled.store(true, Ordering::SeqCst);
     if let Ok(mut guard) = lock.lock() {
       if guard.as_ref().map(|r| r.id) == Some(req_id) {
         let _ = guard.take();
@@ -264,7 +276,7 @@ pub fn update_global_quick_send_hotkey(raw: &str) -> Result<(), String> {
     Ok(true) => Ok(()),
     Ok(false) => Err(format!("全局快捷键 {raw} 已被系统或其他应用占用，已恢复原绑定")),
     Err(_) => {
-      // Cancel pending request so a late WM_APP_REBIND cannot silently rebind after timeout
+      cancelled.store(true, Ordering::SeqCst);
       if let Ok(mut guard) = lock.lock() {
         if guard.as_ref().map(|r| r.id) == Some(req_id) {
           let _ = guard.take();
@@ -333,21 +345,31 @@ fn spawn_global_quick_send_hotkey(app: AppHandle) {
         let Some(req) = req_opt else {
           continue;
         };
+        if req.cancelled.load(Ordering::SeqCst) {
+          continue;
+        }
         let _ = UnregisterHotKey(std::ptr::null_mut(), 1);
         let ok = if req.vk != 0 {
           RegisterHotKey(std::ptr::null_mut(), 1, req.mods, req.vk) != 0
         } else {
           false
         };
-        if ok {
+        // Commit ONLY if register succeeded, not cancelled, AND caller still holds rx
+        let committed = ok && !req.cancelled.load(Ordering::SeqCst) && req.reply.send(true).is_ok();
+        if committed {
           cur_mods = req.mods;
           cur_vk = req.vk;
           let next_packed = ((cur_mods as u64) << 32) | (cur_vk as u64);
           HOTKEY_PACKED.store(next_packed, Ordering::SeqCst);
         } else {
+          if ok {
+            let _ = UnregisterHotKey(std::ptr::null_mut(), 1);
+          }
           let _ = RegisterHotKey(std::ptr::null_mut(), 1, cur_mods, cur_vk);
+          if !ok {
+            let _ = req.reply.send(false);
+          }
         }
-        let _ = req.reply.send(ok);
       } else if msg.message == WM_HOTKEY && msg.wparam == 1 {
         if let Some(win) = app.get_window("main") {
           let _ = win.unminimize();

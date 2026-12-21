@@ -14,6 +14,7 @@ import {
   detectQuotaLimitText,
   filterAccountsForSidebar,
   selectNextPipelineAccount,
+  selectTurnSliceFromMessages,
   shouldAcceptGallerySnapshot,
   computeStaggerDelayMs,
   DEFAULT_VIDEO_COOLDOWN_MS,
@@ -340,4 +341,18 @@ test("shouldAcceptGallerySnapshot isolates threads on the same account and prese
     }),
     true
   );
+
+  // Duplicate identical prompts in the same thread must be isolated by userTurnIndex
+  const msgs = [
+    { role: "user", content: "生成一只橘猫视频" },
+    { role: "assistant", content: "batch-1-output" },
+    { role: "user", content: "生成一只橘猫视频" },
+    { role: "assistant", content: "batch-2-output" },
+  ];
+  const turn0 = selectTurnSliceFromMessages(msgs, { matchPrompt: "生成一只橘猫视频", userTurnIndex: 0 });
+  const turn1 = selectTurnSliceFromMessages(msgs, { matchPrompt: "生成一只橘猫视频", userTurnIndex: 1 });
+  assert.equal(turn0.matched, true);
+  assert.equal(turn0.items[0].content, "batch-1-output");
+  assert.equal(turn1.matched, true);
+  assert.equal(turn1.items[0].content, "batch-2-output");
 });

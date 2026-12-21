@@ -46,6 +46,7 @@ export interface PipelineTask {
   replySnippet?: string | null;
   media?: PipelineMediaItem[];
   sourceUrl?: string | null;
+  userTurnIndex?: number | null;
 }
 
 export interface VideoCooldownEntry {
@@ -333,6 +334,48 @@ export function isGenericNewThreadUrl(raw: string | null | undefined): boolean {
   } catch {
     return /\/(?:chat|new|thread\/new)?$/i.test(norm);
   }
+}
+
+export function selectTurnSliceFromMessages<T extends { role: string; content?: string }>(
+  messages: readonly T[],
+  opts: { matchPrompt?: string; userTurnIndex?: number | null }
+): { matched: boolean; items: T[] } {
+  const userIndices: number[] = [];
+  for (let i = 0; i < messages.length; i++) {
+    if (messages[i].role === "user") userIndices.push(i);
+  }
+  const norm = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
+  const promptNorm = norm(opts.matchPrompt || "");
+  if (typeof opts.userTurnIndex === "number" && opts.userTurnIndex >= 0) {
+    if (opts.userTurnIndex >= userIndices.length) return { matched: false, items: [] };
+    const hitIdx = userIndices[opts.userTurnIndex];
+    if (promptNorm) {
+      const actualNorm = norm(messages[hitIdx].content || "");
+      const ok =
+        actualNorm === promptNorm ||
+        actualNorm.includes(promptNorm.slice(0, 60)) ||
+        promptNorm.includes(actualNorm.slice(0, 60));
+      if (!ok) return { matched: false, items: [] };
+    }
+    const endIdx = opts.userTurnIndex + 1 < userIndices.length ? userIndices[opts.userTurnIndex + 1] : messages.length;
+    return { matched: true, items: messages.slice(hitIdx + 1, endIdx) };
+  }
+  if (promptNorm) {
+    const needle = promptNorm.slice(0, 60);
+    for (let u = userIndices.length - 1; u >= 0; u--) {
+      const hitIdx = userIndices[u];
+      const actualNorm = norm(messages[hitIdx].content || "");
+      if (actualNorm.includes(needle) || needle.includes(actualNorm.slice(0, 60))) {
+        const endIdx = u + 1 < userIndices.length ? userIndices[u + 1] : messages.length;
+        return { matched: true, items: messages.slice(hitIdx + 1, endIdx) };
+      }
+    }
+    return { matched: false, items: [] };
+  }
+  if (userIndices.length > 0) {
+    return { matched: true, items: messages.slice(userIndices[userIndices.length - 1] + 1) };
+  }
+  return { matched: true, items: [...messages] };
 }
 
 export function shouldAcceptGallerySnapshot(input: {

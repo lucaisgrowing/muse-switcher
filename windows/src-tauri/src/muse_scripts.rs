@@ -3822,13 +3822,12 @@ pub fn build_inject_composer_js(text: &str, auto_submit: bool) -> String {
   build_inject_composer_js_with_url(text, auto_submit, "")
 }
 
-pub fn build_inject_composer_js_with_url(text: &str, auto_submit: bool, expected_url: &str) -> String {
+pub fn build_inject_composer_js_with_url(text: &str, _auto_submit: bool, expected_url: &str) -> String {
   let t_json = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into());
   let u_json = serde_json::to_string(expected_url).unwrap_or_else(|_| "\"\"".into());
   r####"    (() => {
       try {
         const text = __TEXT__;
-        const autoSubmit = __AUTO_SUBMIT__;
         const expectedUrl = __EXPECTED_URL__;
         const normUrl = (raw) => {
           const s = String(raw || '').trim();
@@ -3841,8 +3840,7 @@ pub fn build_inject_composer_js_with_url(text: &str, auto_submit: bool, expected
             return s.split('#')[0].replace(/\/+$/, '').toLowerCase();
           }
         };
-        const sameSession = () => !expectedUrl || normUrl(location.href) === normUrl(expectedUrl);
-        if (!sameSession()) {
+        if (expectedUrl && normUrl(location.href) !== normUrl(expectedUrl)) {
           return JSON.stringify({ ok: false, error: 'SESSION_MISMATCH', currentUrl: location.href });
         }
         const list = Array.from(document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]'))
@@ -3877,21 +3875,45 @@ pub fn build_inject_composer_js_with_url(text: &str, auto_submit: bool, expected
             }
           }
         }
-        if (autoSubmit) {
-          setTimeout(() => {
-            if (!sameSession()) return;
-            const btn = document.querySelector('button[aria-label*="发送"], button[aria-label*="傳送"], button[aria-label*="送出"], button[aria-label*="發送"], button[aria-label*="Send" i], button[type="submit"]');
-            if (btn && !btn.disabled) btn.click();
-          }, 120);
-        }
         return JSON.stringify({ ok: true, pageUrl: location.href });
       } catch (err) {
         return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
       }
     })();"####
-    .replace("__AUTO_SUBMIT__", if auto_submit { "true" } else { "false" })
     .replace("__EXPECTED_URL__", &u_json)
     .replace("__TEXT__", &t_json)
+}
+
+pub fn build_submit_composer_js(expected_url: &str) -> String {
+  let u_json = serde_json::to_string(expected_url).unwrap_or_else(|_| "\"\"".into());
+  r####"    (() => {
+      try {
+        const expectedUrl = __EXPECTED_URL__;
+        const normUrl = (raw) => {
+          const s = String(raw || '').trim();
+          if (!s) return '';
+          try {
+            const u = new URL(s);
+            const p = u.pathname.replace(/\/+$/, '') || '/';
+            return (u.origin + p + u.search).toLowerCase();
+          } catch (_) {
+            return s.split('#')[0].replace(/\/+$/, '').toLowerCase();
+          }
+        };
+        if (expectedUrl && normUrl(location.href) !== normUrl(expectedUrl)) {
+          return JSON.stringify({ ok: false, error: 'SESSION_MISMATCH', currentUrl: location.href });
+        }
+        const btn = document.querySelector('button[aria-label*="发送"], button[aria-label*="傳送"], button[aria-label*="送出"], button[aria-label*="發送"], button[aria-label*="Send" i], button[type="submit"]');
+        if (!btn || btn.disabled) {
+          return JSON.stringify({ ok: false, error: '发送按钮不可用', pageUrl: location.href });
+        }
+        btn.click();
+        return JSON.stringify({ ok: true, pageUrl: location.href });
+      } catch (err) {
+        return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
+      }
+    })();"####
+    .replace("__EXPECTED_URL__", &u_json)
 }
 
 pub const RELAY_SCROLL_EARLIER_JS: &str = r####"(() => {

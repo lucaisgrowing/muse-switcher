@@ -63,6 +63,7 @@ import {
   isGenericNewThreadUrl,
   isVideoCooldownActive,
   normalizeLatestAssistantMedia,
+  normalizeSessionThreadUrl,
   parseBatchPrompts,
   pruneExpiredVideoCooldowns,
   selectNextPipelineAccount,
@@ -1048,7 +1049,11 @@ const pipelineState: PipelineRuntimeState = {
 async function capturePipelineTaskOutput(task: PipelineTask): Promise<void> {
   if (!task.accountId) return;
   try {
-    const res = await api.readAccountLatestMedia(task.accountId, task.prompt);
+    const res = await api.readAccountLatestMedia(
+      task.accountId,
+      task.prompt,
+      typeof task.userTurnIndex === "number" ? task.userTurnIndex : undefined
+    );
     if (!res?.ok) return;
     const norm = normalizeLatestAssistantMedia(res);
     if (
@@ -1585,6 +1590,7 @@ async function pipelineTick(): Promise<void> {
             candidateTask.status = "running";
             candidateTask.startedAtMs = Date.now();
             candidateTask.sourceUrl = res.pageUrl || null;
+            candidateTask.userTurnIndex = typeof res.userTurnIndex === "number" ? res.userTurnIndex : null;
           } else {
             const errMsg = res?.error || bi("注入 Prompt 失败", "Failed to inject prompt");
             if (detectQuotaLimitText(errMsg)) {
@@ -9252,6 +9258,22 @@ function bindEvents(): void {
       render();
       void (async () => {
         try {
+          if (lm.sourceUrl) {
+            const curSnap = await api.readAccountLatestMedia(lm.accountId);
+            const curUrl = normalizeSessionThreadUrl(curSnap?.pageUrl);
+            const expUrl = normalizeSessionThreadUrl(lm.sourceUrl);
+            if (!curUrl || curUrl !== expUrl) {
+              if (modal === lm) await openModal(null);
+              showToast(
+                bi(
+                  `${lm.accountAlias} 已切换话题，已取消执行本机操作以防串台，请切回原会话`,
+                  `${lm.accountAlias} switched threads — cancelled local tool execution to prevent cross-chat leakage`
+                ),
+                true
+              );
+              return;
+            }
+          }
           const execRes = await api.executeLocalBridgeTool(lm.call.tool, lm.call.args);
           const replyMsg = formatLocalToolResultMessage(lm.call, execRes);
           if (modal === lm) await openModal(null);
