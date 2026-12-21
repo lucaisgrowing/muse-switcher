@@ -2947,6 +2947,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       }
       return true
 
+    case "openDataDir":
+      NSWorkspace.shared.open(userDataDir)
+      return true
+
     case "pickDownloadDir":
       let panel = NSOpenPanel()
       panel.canChooseFiles = false

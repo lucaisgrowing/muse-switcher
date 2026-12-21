@@ -1382,6 +1382,7 @@ impl AppManager {
         let cur = self.mcp_gateway.status().await;
         if let Some(t) = cur.get("token").and_then(|v| v.as_str()) {
           st.store.mcp_gateway_token = t.to_string();
+          let _ = save_store_atomic(&st.store_path, &st.store);
         }
       }
       let final_tok = st.store.mcp_gateway_token.trim().to_string();
@@ -2399,6 +2400,15 @@ impl AppManager {
           let dl = Self::effective_downloads_dir(&custom_dir);
           let _ = open::that(dl);
         }
+        Ok(Value::Bool(true))
+      }
+
+      "openDataDir" => {
+        let dir = {
+          let st = self.inner.lock().await;
+          st.user_data_dir.clone()
+        };
+        let _ = open::that(dir);
         Ok(Value::Bool(true))
       }
 

@@ -1128,14 +1128,43 @@ async function downloadPipelineGalleryItem(item: PipelineGalleryEntry): Promise<
 let pipelineTimerId: number | null = null;
 let mcpGatewayStatusCache: McpGatewayStatus | null = null;
 let mcpGatewayLoaded = false;
-const handledLocalToolCallIds = new Set<string>();
+const LOCAL_BRIDGE_HANDLED_KEY = "muse_local_bridge_handled_v1";
+const handledLocalToolCallIds: Set<string> = (() => {
+  try {
+    const raw = localStorage.getItem(LOCAL_BRIDGE_HANDLED_KEY);
+    if (raw) {
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr)) return new Set<string>(arr.filter((x) => typeof x === "string").slice(-120));
+    }
+  } catch {}
+  return new Set<string>();
+})();
+function rememberHandledLocalToolKey(key: string): void {
+  handledLocalToolCallIds.add(key);
+  while (handledLocalToolCallIds.size > 120) {
+    const first = handledLocalToolCallIds.values().next().value;
+    if (!first) break;
+    handledLocalToolCallIds.delete(first);
+  }
+  try {
+    localStorage.setItem(LOCAL_BRIDGE_HANDLED_KEY, JSON.stringify([...handledLocalToolCallIds]));
+  } catch {}
+}
+function hashLocalReplyText(input: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
 let localBridgeScanBusy = false;
 
 async function pollLocalBridgeToolCall(): Promise<void> {
   if (localBridgeScanBusy || !snapshot || appLocked) return;
   const lb = snapshot.settings.localBridge;
   if (!lb?.enabled || !lb.allowedDirs || lb.allowedDirs.length === 0) return;
-  if (modal?.kind === "local_bridge_approval") return;
+  if (modal) return;
   const activeId = snapshot.activeAccountId;
   if (!activeId) return;
   const botState = (snapshot.accountBotStates || []).find((b) => b.accountId === activeId)?.status || "idle";
@@ -1147,15 +1176,15 @@ async function pollLocalBridgeToolCall(): Promise<void> {
   try {
     const res = await api.readAccountLatestMedia(activeId);
     if (!res?.ok || !res.text) return;
+    const latestLb = snapshot?.settings.localBridge;
+    if (!latestLb?.enabled || modal) return;
     const call = parseLatestLocalToolCall(res.text);
-    if (!call || handledLocalToolCallIds.has(call.id)) return;
-    handledLocalToolCallIds.add(call.id);
-    if (handledLocalToolCallIds.size > 120) {
-      const first = handledLocalToolCallIds.values().next().value;
-      if (first) handledLocalToolCallIds.delete(first);
-    }
+    if (!call) return;
+    const dedupKey = `${activeId}:${hashLocalReplyText(res.text)}:${call.id}`;
+    if (handledLocalToolCallIds.has(dedupKey)) return;
+    rememberHandledLocalToolKey(dedupKey);
 
-    if (isReadOnlyLocalTool(call.tool) && lb.autoApproveReads) {
+    if (isReadOnlyLocalTool(call.tool) && latestLb.autoApproveReads) {
       const execRes = await api.executeLocalBridgeTool(call.tool, call.args);
       const replyText = formatLocalToolResultMessage(call, execRes);
       await api.injectTextToAccount(activeId, replyText, true);
@@ -4929,8 +4958,13 @@ function renderSettingsStage(): string {
           </div>
 
           <div class="panel-card">
-            <div class="panel-card-title">本地数据目录</div>
-            <div class="hint-text">数据目录：<code>${esc(snapshot.userDataDir)}</code><br/>Skills 目录：<code>${esc(snapshot.skillsDir)}</code></div>
+            <div class="panel-card-head">
+              <div>
+                <div class="panel-card-title">${bi("本地数据目录", "Local Data Folder")}</div>
+                <div class="hint-text">数据目录：<code>${esc(snapshot.userDataDir)}</code><br/>Skills 目录：<code>${esc(snapshot.skillsDir)}</code></div>
+              </div>
+              ${api.openDataDir ? `<button class="btn sm" id="btn-open-data-dir">${ICO.folder} ${bi("打开数据目录", "Open Folder")}</button>` : ""}
+            </div>
           </div>
         </div>
       </div>
@@ -7748,6 +7782,17 @@ function bindEvents(): void {
           void openModal(null).then(() => runAction(() => api.setSection("groups")));
         } else if (act === "open_relay") {
           void openModal(null).then(() => document.getElementById("btn-open-relay-modal")?.click());
+        } else if (act === "open_muse_code") {
+          void openModal(null).then(() => runAction(() => api.setSection("muse_code")));
+        } else if (act === "open_quick_send") {
+          void openModal({
+            kind: "quick_send",
+            accountId: "auto",
+            prompt: "",
+            capturedImageDataUrl: null,
+            capturing: false,
+            sending: false,
+          });
         } else if (act === "open_settings") {
           void openModal(null).then(() => runAction(() => api.setSection("settings")));
         } else {
@@ -9057,6 +9102,9 @@ function bindEvents(): void {
       bi("已恢复系统默认下载目录", "Reset to default Downloads folder")
     );
   });
+  document.getElementById("btn-open-data-dir")?.addEventListener("click", () => {
+    void api.openDataDir?.();
+  });
   document.getElementById("btn-export-diagnostics")?.addEventListener("click", () => {
     const rootFs = parseFloat(getComputedStyle(document.documentElement).fontSize || "16") || 16;
     const report = buildRedactedDiagnostics({
@@ -9101,6 +9149,7 @@ function bindEvents(): void {
   });
 
   const closeCurrentModal = () => {
+    if (modal?.kind === "local_bridge_approval" && modal.executing) return;
     if (modal?.kind === "update" && snapshot?.updateState?.hasUpdate && snapshot.updateState.latestVersion) {
       rememberDismissedUpdateVersion(snapshot.updateState.latestVersion);
     }
@@ -9134,7 +9183,7 @@ function bindEvents(): void {
         try {
           const execRes = await api.executeLocalBridgeTool(lm.call.tool, lm.call.args);
           const replyMsg = formatLocalToolResultMessage(lm.call, execRes);
-          await openModal(null);
+          if (modal === lm) await openModal(null);
           await api.injectTextToAccount(lm.accountId, replyMsg, true);
           showToast(
             execRes.ok
@@ -10159,7 +10208,6 @@ function bindEvents(): void {
       }
       void runAction(async () => {
         mcpGatewayStatusCache = await api.updateMcpGatewayConfig({
-          enabled: Boolean(mcpGatewayStatusCache?.enabled),
           port,
         });
         render();
@@ -10519,6 +10567,7 @@ function setupNativeWindowInteractions(): void {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && modal && !appLocked) {
       e.preventDefault();
+      if (modal.kind === "local_bridge_approval" && modal.executing) return;
       if (modal.kind === "update" && snapshot?.updateState?.latestVersion) {
         rememberDismissedUpdateVersion(snapshot.updateState.latestVersion);
       }

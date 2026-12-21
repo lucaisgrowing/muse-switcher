@@ -1,4 +1,10 @@
-export type WhatsNewActionKind = "open_pipeline" | "open_groups" | "open_settings" | "open_relay";
+export type WhatsNewActionKind =
+  | "open_pipeline"
+  | "open_groups"
+  | "open_settings"
+  | "open_relay"
+  | "open_muse_code"
+  | "open_quick_send";
 
 export interface WhatsNewItem {
   id: string;
@@ -27,6 +33,53 @@ export interface WhatsNewRelease {
  * Users upgrading to a matching version see a step-by-step Spotlight Coachmark tour once.
  */
 export const WHATS_NEW_RELEASES: readonly WhatsNewRelease[] = [
+  {
+    version: "1.9.5",
+    headlineZh: "v1.9.5 新功能指引",
+    headlineEn: "What's New in v1.9.5",
+    items: [
+      {
+        id: "local-bridge-and-gateway",
+        badgeZh: "重磅能力",
+        badgeEn: "BRIDGE",
+        titleZh: "本机电脑桥接 & 外部工具直连网关",
+        titleEn: "Local Computer Bridge & Local Gateway",
+        descZh: "让 Muse 在白名单目录内安全读写文件与执行指令（写入/终端强制人工审批），同时支持 Claude Code / Cursor / Codex 直连本机多号。",
+        descEn: "Let Muse safely access whitelisted local folders with explicit approval prompts, and connect Claude Code / Cursor / Codex to your accounts.",
+        targetSelector: '[data-section="muse_code"]',
+        action: "open_muse_code",
+        actionLabelZh: "前往配置",
+        actionLabelEn: "Configure",
+      },
+      {
+        id: "desktop-quick-send-hotkey",
+        badgeZh: "效率提升",
+        badgeEn: "QUICK SEND",
+        titleZh: "桌面快发、截屏直投 & 自定义全局热键",
+        titleEn: "Desktop Quick-Send & Custom Global Hotkey",
+        descZh: "后台任意界面按全局热键（默认 ⌥⇧M / Alt+Shift+M，可在设置自定义）一键唤出快发与区域截屏，秒投给指定 Muse 账号。",
+        descEn: "Summon Quick-Send & region capture from anywhere with a customizable global hotkey (default ⌥⇧M / Alt+Shift+M).",
+        targetSelector: "#btn-open-quick-send-subbar",
+        action: "open_quick_send",
+        actionLabelZh: "立即体验",
+        actionLabelEn: "Try Now",
+      },
+      {
+        id: "pipeline-gallery-and-breaker",
+        badgeZh: "生产线升级",
+        badgeEn: "PIPELINE",
+        titleZh: "集中素材画廊 & 视频通道自适应熔断",
+        titleEn: "Media Gallery & Adaptive Video Circuit-Breaker",
+        descZh: "批量生成的图/视频统一收入画廊支持灯箱预览与批量下载；单号连续撞限额按 1h→6h→24h 阶梯冷却并自动换号接力。",
+        descEn: "Browse & batch-download generated media in one gallery; repeated video limits auto-escalate 1h→6h→24h cooldowns and failover cleanly.",
+        targetSelector: "#btn-open-pipeline-subbar",
+        fallbackSelector: "#btn-open-pipeline",
+        action: "open_pipeline",
+        actionLabelZh: "打开生产线",
+        actionLabelEn: "Open Pipeline",
+      },
+    ],
+  },
   {
     version: "1.9.4",
     headlineZh: "v1.9.4 新功能指引",

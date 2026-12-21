@@ -46,6 +46,10 @@ enum LocalBridgeService {
     if fm.fileExists(atPath: expanded) {
       candidateUrl = URL(fileURLWithPath: expanded).resolvingSymlinksInPath().standardizedFileURL
     } else if allowNonExistentLeaf {
+      var lst = stat()
+      if lstat(expanded, &lst) == 0 {
+        return .failure(BridgeError(message: "访问被拒绝：目标路径是悬空符号链接"))
+      }
       let rawUrl = URL(fileURLWithPath: expanded).standardizedFileURL
       let leaf = rawUrl.lastPathComponent
       guard !leaf.isEmpty, leaf != ".", leaf != "..", !leaf.contains("/") else {
@@ -113,12 +117,26 @@ enum LocalBridgeService {
         return ["ok": false, "tool": tool, "error": err.message]
       case .success(let fileUrl):
         do {
-          let data = try Data(contentsOf: fileUrl)
-          let clipped = data.count > maxReadBytes ? data.prefix(maxReadBytes) : data
-          guard let text = String(data: clipped, encoding: .utf8) else {
+          let handle = try FileHandle(forReadingFrom: fileUrl)
+          defer { try? handle.close() }
+          let raw = (try handle.read(upToCount: maxReadBytes + 4)) ?? Data()
+          let truncated = raw.count > maxReadBytes
+          var clipped = truncated ? Data(raw.prefix(maxReadBytes)) : raw
+          var decoded = String(data: clipped, encoding: .utf8)
+          if decoded == nil && truncated {
+            for trim in 1...3 where clipped.count > trim {
+              let sub = clipped.prefix(clipped.count - trim)
+              if let s = String(data: sub, encoding: .utf8) {
+                decoded = s
+                clipped = Data(sub)
+                break
+              }
+            }
+          }
+          guard let text = decoded else {
             return ["ok": false, "tool": tool, "error": "文件不是有效的 UTF-8 文本"]
           }
-          let note = data.count > maxReadBytes ? "\n...[truncated at 128 KB]" : ""
+          let note = truncated ? "\n...[truncated at 128 KB]" : ""
           return ["ok": true, "tool": tool, "output": text + note]
         } catch {
           return ["ok": false, "tool": tool, "error": error.localizedDescription]
@@ -194,32 +212,50 @@ enum LocalBridgeService {
           cont.resume(returning: ["ok": false, "tool": "shell_run", "error": error.localizedDescription])
           return
         }
+        var timedOut = false
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global())
         timer.schedule(deadline: .now() + 15)
         timer.setEventHandler {
-          if proc.isRunning { proc.terminate() }
+          if proc.isRunning {
+            timedOut = true
+            proc.terminate()
+            let pid = proc.processIdentifier
+            DispatchQueue.global().asyncAfter(deadline: .now() + 1.5) {
+              if proc.isRunning {
+                kill(pid, SIGKILL)
+              }
+            }
+          }
         }
         timer.resume()
 
+        let maxPipeBytes = maxOutputChars * 2
         let readGroup = DispatchGroup()
         var outData = Data()
         var errData = Data()
         readGroup.enter()
         DispatchQueue.global(qos: .utility).async {
-          outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+          outData = (try? outPipe.fileHandleForReading.read(upToCount: maxPipeBytes)) ?? Data()
+          try? outPipe.fileHandleForReading.close()
           readGroup.leave()
         }
         readGroup.enter()
         DispatchQueue.global(qos: .utility).async {
-          errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+          errData = (try? errPipe.fileHandleForReading.read(upToCount: maxPipeBytes)) ?? Data()
+          try? errPipe.fileHandleForReading.close()
           readGroup.leave()
         }
         proc.waitUntilExit()
         timer.cancel()
-        readGroup.wait()
+        _ = readGroup.wait(timeout: .now() + 2)
 
-        let outStr = String(data: outData, encoding: .utf8) ?? ""
-        let errStr = String(data: errData, encoding: .utf8) ?? ""
+        if timedOut {
+          cont.resume(returning: ["ok": false, "tool": "shell_run", "error": "命令执行超时（15 秒）"])
+          return
+        }
+
+        let outStr = String(decoding: outData, as: UTF8.self)
+        let errStr = String(decoding: errData, as: UTF8.self)
         var combined = "exitCode=\(proc.terminationStatus)\n"
         if !outStr.isEmpty { combined += outStr }
         if !errStr.isEmpty { combined += (outStr.isEmpty ? "" : "\n--- stderr ---\n") + errStr }

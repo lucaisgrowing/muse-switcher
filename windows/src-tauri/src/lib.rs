@@ -259,6 +259,7 @@ fn spawn_global_quick_send_hotkey(app: AppHandle) {
     fn RegisterHotKey(hwnd: *mut std::ffi::c_void, id: i32, fs_modifiers: u32, vk: u32) -> i32;
     fn UnregisterHotKey(hwnd: *mut std::ffi::c_void, id: i32) -> i32;
     fn GetMessageW(lp_msg: *mut Msg, hwnd: *mut std::ffi::c_void, min: u32, max: u32) -> i32;
+    fn PeekMessageW(lp_msg: *mut Msg, hwnd: *mut std::ffi::c_void, min: u32, max: u32, remove: u32) -> i32;
   }
   #[link(name = "kernel32")]
   extern "system" {
@@ -268,6 +269,9 @@ fn spawn_global_quick_send_hotkey(app: AppHandle) {
   const WM_APP_REBIND: u32 = 0x8001;
 
   std::thread::spawn(move || unsafe {
+    let mut msg = std::mem::zeroed::<Msg>();
+    // Force Win32 to create this thread's message queue BEFORE publishing thread ID
+    let _ = PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, 0);
     let tid = GetCurrentThreadId();
     HOTKEY_THREAD_ID.store(tid, Ordering::SeqCst);
     let initial = HOTKEY_PACKED.load(Ordering::SeqCst);
@@ -277,7 +281,6 @@ fn spawn_global_quick_send_hotkey(app: AppHandle) {
       (0x4005, 0x4D)
     };
     let _ = RegisterHotKey(std::ptr::null_mut(), 1, mods, vk);
-    let mut msg = std::mem::zeroed::<Msg>();
     while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
       if msg.message == WM_APP_REBIND {
         let _ = UnregisterHotKey(std::ptr::null_mut(), 1);

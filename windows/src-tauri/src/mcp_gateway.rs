@@ -26,6 +26,7 @@ struct GatewayInner {
 
 pub struct McpGatewayServer {
   inner: Arc<Mutex<GatewayInner>>,
+  lifecycle_lock: Mutex<()>,
 }
 
 impl McpGatewayServer {
@@ -42,6 +43,7 @@ impl McpGatewayServer {
         shutdown_tx: None,
         task_handle: None,
       })),
+      lifecycle_lock: Mutex::new(()),
     }
   }
 
@@ -71,6 +73,7 @@ impl McpGatewayServer {
     token: Option<String>,
     handler: ToolCallHandler,
   ) {
+    let _guard = self.lifecycle_lock.lock().await;
     let valid_port = if port >= 1024 { port } else { DEFAULT_MCP_GATEWAY_PORT };
     let need_restart = {
       let mut st = self.inner.lock().await;
@@ -84,15 +87,20 @@ impl McpGatewayServer {
     };
 
     if !enabled {
-      self.stop().await;
+      self.stop_unlocked().await;
       return;
     }
     if need_restart {
-      self.restart(valid_port, handler).await;
+      self.restart_unlocked(valid_port, handler).await;
     }
   }
 
   pub async fn stop(&self) {
+    let _guard = self.lifecycle_lock.lock().await;
+    self.stop_unlocked().await;
+  }
+
+  async fn stop_unlocked(&self) {
     let (tx, handle) = {
       let mut st = self.inner.lock().await;
       st.generation = st.generation.wrapping_add(1);
@@ -108,8 +116,8 @@ impl McpGatewayServer {
     }
   }
 
-  async fn restart(&self, port: u16, handler: ToolCallHandler) {
-    self.stop().await;
+  async fn restart_unlocked(&self, port: u16, handler: ToolCallHandler) {
+    self.stop_unlocked().await;
     let addr = format!("127.0.0.1:{port}");
     match TcpListener::bind(&addr).await {
       Ok(listener) => {

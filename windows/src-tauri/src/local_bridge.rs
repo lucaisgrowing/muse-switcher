@@ -1,11 +1,23 @@
 use crate::models::LocalBridgeConfig;
 use serde_json::{json, Value};
 use std::fs;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 const MAX_READ_BYTES: usize = 128 * 1024;
 const MAX_WRITE_BYTES: usize = 512 * 1024;
 const MAX_OUTPUT_CHARS: usize = 32 * 1024;
+
+fn strip_verbatim_prefix(p: &Path) -> PathBuf {
+  let s = p.to_string_lossy();
+  if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+    return PathBuf::from(format!(r"\\{rest}"));
+  }
+  if let Some(rest) = s.strip_prefix(r"\\?\") {
+    return PathBuf::from(rest);
+  }
+  p.to_path_buf()
+}
 
 pub fn resolve_whitelisted_path(
   raw_path: &str,
@@ -31,6 +43,9 @@ pub fn resolve_whitelisted_path(
   let candidate = if input_path.exists() {
     fs::canonicalize(input_path).map_err(|e| format!("解析路径失败: {e}"))?
   } else if allow_non_existent_leaf {
+    if fs::symlink_metadata(input_path).is_ok() {
+      return Err("访问被拒绝：目标路径是悬空符号链接".into());
+    }
     let parent = input_path
       .parent()
       .ok_or_else(|| "无法解析目标父目录".to_string())?;
@@ -121,16 +136,25 @@ pub async fn execute_local_tool(
         Ok(p) => p,
         Err(e) => return json!({ "ok": false, "tool": tool, "error": e }),
       };
-      match fs::read(&file) {
-        Ok(bytes) => {
-          let truncated = bytes.len() > MAX_READ_BYTES;
-          let slice = if truncated { &bytes[..MAX_READ_BYTES] } else { &bytes[..] };
-          match std::str::from_utf8(slice) {
-            Ok(txt) => {
+      match fs::File::open(&file) {
+        Ok(f) => {
+          let mut buf = Vec::new();
+          if let Err(e) = f.take((MAX_READ_BYTES + 4) as u64).read_to_end(&mut buf) {
+            return json!({ "ok": false, "tool": tool, "error": e.to_string() });
+          }
+          let truncated = buf.len() > MAX_READ_BYTES;
+          let slice = if truncated { &buf[..MAX_READ_BYTES] } else { &buf[..] };
+          let decoded = match std::str::from_utf8(slice) {
+            Ok(txt) => Some(txt),
+            Err(e) if truncated && e.error_len().is_none() => std::str::from_utf8(&slice[..e.valid_up_to()]).ok(),
+            Err(_) => None,
+          };
+          match decoded {
+            Some(txt) => {
               let note = if truncated { "\n...[truncated at 128 KB]" } else { "" };
               json!({ "ok": true, "tool": tool, "output": format!("{txt}{note}") })
             }
-            Err(_) => json!({ "ok": false, "tool": tool, "error": "文件不是有效的 UTF-8 文本" }),
+            None => json!({ "ok": false, "tool": tool, "error": "文件不是有效的 UTF-8 文本" }),
           }
         }
         Err(e) => json!({ "ok": false, "tool": tool, "error": e.to_string() }),
@@ -162,7 +186,7 @@ pub async fn execute_local_tool(
     "sys_open_path" => {
       let raw_path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
       let target = match resolve_whitelisted_path(raw_path, &config.allowed_dirs, false) {
-        Ok(p) => p,
+        Ok(p) => strip_verbatim_prefix(&p),
         Err(e) => return json!({ "ok": false, "tool": tool, "error": e }),
       };
       match open::that(&target) {
@@ -193,12 +217,14 @@ pub async fn execute_local_tool(
         .or_else(|| config.allowed_dirs.first().cloned())
         .unwrap_or_default();
       let cwd = match resolve_whitelisted_path(&raw_cwd, &config.allowed_dirs, false) {
-        Ok(p) => p,
+        Ok(p) if p.is_dir() => strip_verbatim_prefix(&p),
+        Ok(_) => return json!({ "ok": false, "tool": tool, "error": "cwd 必须是有效目录" }),
         Err(e) => return json!({ "ok": false, "tool": tool, "error": e }),
       };
       let child_fut = tokio::process::Command::new("cmd")
         .args(["/C", &cmd])
         .current_dir(&cwd)
+        .kill_on_drop(true)
         .output();
       match tokio::time::timeout(std::time::Duration::from_secs(15), child_fut).await {
         Ok(Ok(out)) => {

@@ -126,7 +126,7 @@ export interface MuseDesktopApi {
     lastError?: string | null;
   }>;
   updateMcpGatewayConfig: (payload: {
-    enabled: boolean;
+    enabled?: boolean;
     port?: number;
   }) => Promise<{
     enabled: boolean;
@@ -277,6 +277,7 @@ export interface MuseDesktopApi {
   resetSiteAdapterOverrides: () => Promise<ManagerSnapshot>;
   updateSettings: (patch: Partial<AppSettings>) => Promise<ManagerSnapshot>;
   pickDownloadDir?: () => Promise<string | null>;
+  openDataDir?: () => Promise<boolean>;
 
   exportEncryptedBackup: (
     passphrase: string
@@ -493,6 +494,7 @@ export function createNativeMuseApi(): MuseDesktopApi {
     resetSiteAdapterOverrides: () => invoke("resetSiteAdapterOverrides"),
     updateSettings: (patch) => invoke("updateSettings", patch),
     pickDownloadDir: () => invoke("pickDownloadDir"),
+    openDataDir: () => invoke("openDataDir"),
 
     exportEncryptedBackup: (passphrase) => invoke("exportEncryptedBackup", passphrase),
     importEncryptedBackup: (passphrase) => invoke("importEncryptedBackup", passphrase),
