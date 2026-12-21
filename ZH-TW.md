@@ -1,6 +1,6 @@
 # Muse Switcher 繁體中文（台灣用語）版
 
-這個分支以上游 `lucaisgrowing/muse-switcher` v1.9.3 為基礎，把 Windows 桌面版介面改成台灣資訊科技用語的繁體中文。
+這個分支以上游 `lucaisgrowing/muse-switcher` v1.9.4 為基礎，把 Windows 桌面版介面改成台灣資訊科技用語的繁體中文。
 
 ## 做法
 
