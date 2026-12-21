@@ -49,6 +49,7 @@ import org.museswitcher.android.data.ReleaseUpdateInfo
 import org.museswitcher.android.data.UpdateInstaller
 import org.museswitcher.android.data.WebDavConfig
 import org.museswitcher.android.data.WebDavSync
+import org.museswitcher.android.net.AccountProxyManager
 import org.museswitcher.android.ui.AccountEditorSheet
 import org.museswitcher.android.ui.AppLang
 import org.museswitcher.android.ui.MainScreen
@@ -321,8 +322,8 @@ class MainActivity : ComponentActivity() {
                         ),
                         isEn = english,
                         onDismiss = { showAccountEditor = false },
-                        onSave = { alias, note, tz, cookieText ->
-                            if (saveAccount(editingAccount, alias, note, tz, cookieText)) {
+                        onSave = { alias, note, tz, proxyText, cookieText ->
+                            if (saveAccount(editingAccount, alias, note, tz, proxyText, cookieText)) {
                                 showAccountEditor = false
                             }
                         },
@@ -625,8 +626,15 @@ class MainActivity : ComponentActivity() {
         alias: String,
         note: String,
         timezone: String?,
+        proxyText: String?,
         cookieText: String,
     ): Boolean {
+        val normalizedProxy = try {
+            AccountProxyManager.normalizeProxyInput(proxyText)
+        } catch (e: Exception) {
+            showMessage(e.message ?: AppLang.bi(isEn(), "代理地址格式无效", "Invalid proxy URL"))
+            return false
+        }
         val parsedCookies = if (cookieText.isNotBlank()) {
             try {
                 CookieParser.parseCookieInput(cookieText)
@@ -639,6 +647,7 @@ class MainActivity : ComponentActivity() {
         }
         val emailHint = CookieParser.extractEmailHint(parsedCookies)
         val expiryMs = CookieParser.summarizeExpiryMs(parsedCookies)
+        val proxyChanged = existing != null && (existing.proxyUrl ?: "") != (normalizedProxy ?: "")
 
         val target: AccountRecord
         if (existing == null) {
@@ -650,6 +659,7 @@ class MainActivity : ComponentActivity() {
                 email = emailHint,
                 note = note,
                 timezone = timezone,
+                proxyUrl = normalizedProxy,
                 avatarColor = color,
                 cookieExpiryMs = expiryMs,
             )
@@ -664,6 +674,7 @@ class MainActivity : ComponentActivity() {
                 alias = alias,
                 note = note,
                 timezone = timezone,
+                proxyUrl = normalizedProxy,
                 email = emailHint ?: existing.email,
                 cookieExpiryMs = expiryMs ?: existing.cookieExpiryMs,
             )
@@ -681,6 +692,9 @@ class MainActivity : ComponentActivity() {
             )
         }
         selectAccount(target)
+        if (proxyChanged) {
+            webViewPool.reloadActive()
+        }
         return true
     }
 

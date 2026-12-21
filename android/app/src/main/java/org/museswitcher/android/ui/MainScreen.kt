@@ -746,6 +746,9 @@ private fun buildAccountSubtitle(acc: AccountRecord, isEn: Boolean): String {
     AccountRouting.remainingQuotaPercent(acc)?.let {
         parts.add(AppLang.bi(isEn, "剩余 $it%", "$it% left"))
     }
+    if (!acc.proxyUrl.isNullOrBlank()) {
+        parts.add(AppLang.bi(isEn, "独立代理", "Proxy"))
+    }
     if (parts.isEmpty() && !acc.email.isNullOrBlank()) {
         parts.add(acc.email)
     }

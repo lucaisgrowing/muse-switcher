@@ -27,6 +27,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -94,11 +95,12 @@ fun AccountEditorSheet(
     defaultAlias: String,
     isEn: Boolean,
     onDismiss: () -> Unit,
-    onSave: (alias: String, note: String, timezone: String?, cookieText: String) -> Unit,
+    onSave: (alias: String, note: String, timezone: String?, proxyUrl: String?, cookieText: String) -> Unit,
 ) {
     var alias by remember(editing) { mutableStateOf(editing?.alias ?: "") }
     var note by remember(editing) { mutableStateOf(editing?.note ?: "") }
     var timezone by remember(editing) { mutableStateOf(editing?.timezone ?: "") }
+    var proxyUrl by remember(editing) { mutableStateOf(editing?.proxyUrl ?: "") }
     var cookieText by remember(editing) { mutableStateOf("") }
     var tzExpanded by remember { mutableStateOf(false) }
 
@@ -179,6 +181,40 @@ fun AccountEditorSheet(
                 }
             }
             OutlinedTextField(
+                value = proxyUrl,
+                onValueChange = { proxyUrl = it },
+                label = { Text(AppLang.bi(isEn, "单账号代理（选填）", "Account Proxy (optional)")) },
+                placeholder = { Text(AppLang.bi(isEn, "http://127.0.0.1:7890 或 socks5://user:pass@host:port", "http://127.0.0.1:7890 or socks5://user:pass@host:port")) },
+                supportingText = {
+                    Text(
+                        AppLang.bi(
+                            isEn,
+                            "支持 HTTP / HTTPS / SOCKS5（含账号密码），切换账号时自动切换代理；留空跟随系统网络。",
+                            "Supports HTTP/HTTPS/SOCKS5 (with auth). Switches automatically when changing accounts; leave blank for system network.",
+                        )
+                    )
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                listOf(
+                    AppLang.bi(isEn, "跟随系统", "Direct") to "",
+                    "Clash 7890" to "http://127.0.0.1:7890",
+                    "v2ray 10808" to "socks5://127.0.0.1:10808",
+                ).forEach { (lbl, preset) ->
+                    FilterChip(
+                        selected = proxyUrl.trim() == preset,
+                        onClick = { proxyUrl = preset },
+                        label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
+                    )
+                }
+            }
+            OutlinedTextField(
                 value = cookieText,
                 onValueChange = { cookieText = it },
                 label = { Text(AppLang.bi(isEn, "粘贴导入 Cookie（可选）", "Paste Cookies (optional)")) },
@@ -200,7 +236,13 @@ fun AccountEditorSheet(
                 Button(
                     onClick = {
                         val cleanAlias = alias.trim().ifEmpty { defaultAlias }
-                        onSave(cleanAlias, note.trim(), timezone.trim().ifEmpty { null }, cookieText.trim())
+                        onSave(
+                            cleanAlias,
+                            note.trim(),
+                            timezone.trim().ifEmpty { null },
+                            proxyUrl.trim().ifEmpty { null },
+                            cookieText.trim(),
+                        )
                     },
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.weight(1.4f),

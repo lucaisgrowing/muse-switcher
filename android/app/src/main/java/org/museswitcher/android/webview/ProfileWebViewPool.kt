@@ -35,6 +35,7 @@ import org.museswitcher.android.data.CookieParser
 import org.museswitcher.android.data.CookieSpec
 import org.museswitcher.android.data.MuseJson
 import org.museswitcher.android.data.QuotaInfo
+import org.museswitcher.android.net.AccountProxyManager
 
 /**
  * Manages isolated multi-account WebViews backed by AndroidX WebKit `ProfileStore`,
@@ -61,6 +62,8 @@ class ProfileWebViewPool(
 
     val isMultiProfileSupported: Boolean =
         WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+
+    private val proxyManager = AccountProxyManager()
 
     val systemWebViewVersion: String =
         WebViewCompat.getCurrentWebViewPackage(context)?.versionName ?: "未知"
@@ -128,13 +131,22 @@ class ProfileWebViewPool(
                     cm.setCookie(url, header)
                 }
                 cm.flush()
-                mountAndShowAccountView(account)
+                proxyManager.applyProxy(account.proxyUrl) { _, warning ->
+                    if (!warning.isNullOrBlank()) onToast(warning)
+                    if (gen != switchGeneration || activeAccountId != account.id) return@applyProxy
+                    mountAndShowAccountView(account)
+                }
             }
             return
         }
 
         activeAccountId = account.id
-        mountAndShowAccountView(account)
+        val gen = ++switchGeneration
+        proxyManager.applyProxy(account.proxyUrl) { _, warning ->
+            if (!warning.isNullOrBlank()) onToast(warning)
+            if (gen != switchGeneration || activeAccountId != account.id) return@applyProxy
+            mountAndShowAccountView(account)
+        }
     }
 
     private fun mountAndShowAccountView(account: AccountRecord) {
@@ -379,6 +391,7 @@ class ProfileWebViewPool(
     fun destroyAll() {
         injectGeneration += 1
         mainHandler.removeCallbacksAndMessages(null)
+        proxyManager.shutdown()
         for (dlg in activePopupDialogs.toList()) {
             try {
                 dlg.dismiss()
