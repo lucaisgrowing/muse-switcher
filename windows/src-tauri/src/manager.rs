@@ -8152,10 +8152,23 @@ impl AppManager {
         if target_id.is_empty() {
           return json!({ "ok": false, "error": "accountId is required" });
         }
-        match self.dispatch(app, "selectAccount", vec![json!(target_id)]).await {
-          Ok(_) => json!({ "ok": true, "activeAccountId": target_id }),
-          Err(e) => json!({ "ok": false, "error": e }),
+        {
+          let mut st = self.inner.lock().await;
+          if !st.store.accounts.iter().any(|a| a.id == target_id) {
+            return json!({ "ok": false, "error": "Account not found" });
+          }
+          let prev_active = st.active_account_id.clone();
+          if st.split_secondary_account_id.as_deref() == Some(target_id.as_str()) {
+            st.split_secondary_account_id = prev_active.filter(|p| p != &target_id);
+          }
+          st.active_account_id = Some(target_id.clone());
+          st.store.last_active_account_id = Some(target_id.clone());
+          st.notice = None;
+          st.active_section = "accounts".into();
         }
+        let _ = self.ensure_account_view(app, &target_id, true).await;
+        let _ = self.persist_and_emit(app).await;
+        json!({ "ok": true, "activeAccountId": target_id })
       }
 
       _ => json!({ "ok": false, "error": format!("Unknown tool: {name}") }),
