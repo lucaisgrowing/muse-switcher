@@ -1,4 +1,4 @@
-export type WhatsNewActionKind = "open_pipeline" | "open_groups" | "open_settings";
+export type WhatsNewActionKind = "open_pipeline" | "open_groups" | "open_settings" | "open_relay";
 
 export interface WhatsNewItem {
   id: string;
@@ -8,6 +8,8 @@ export interface WhatsNewItem {
   titleEn: string;
   descZh: string;
   descEn: string;
+  targetSelector?: string;
+  fallbackSelector?: string;
   action?: WhatsNewActionKind;
   actionLabelZh?: string;
   actionLabelEn?: string;
@@ -22,49 +24,53 @@ export interface WhatsNewRelease {
 
 /**
  * Append new release entries at the top whenever shipping notable user-facing features.
- * Users upgrading to a matching version see this lightweight spotlight modal once.
+ * Users upgrading to a matching version see a step-by-step Spotlight Coachmark tour once.
  */
 export const WHATS_NEW_RELEASES: readonly WhatsNewRelease[] = [
   {
     version: "1.9.4",
-    headlineZh: "v1.9.4 新功能速览",
+    headlineZh: "v1.9.4 新功能指引",
     headlineEn: "What's New in v1.9.4",
     items: [
+      {
+        id: "pipeline-entry-spotlight",
+        badgeZh: "新入口",
+        badgeEn: "NEW",
+        titleZh: "「多号生产线」就在这里",
+        titleEn: "Batch Production Pipeline",
+        descZh: "点这里批量导入 Prompt 错峰派发，撞视频/周限额自动标 7 天冷却并换号接力。",
+        descEn: "Batch-queue prompts with staggered multi-account dispatch and automatic 7-day cooldown failover.",
+        targetSelector: "#btn-open-pipeline-subbar",
+        fallbackSelector: "#btn-open-pipeline",
+        action: "open_pipeline",
+        actionLabelZh: "打开看看",
+        actionLabelEn: "Open now",
+      },
       {
         id: "dedicated-group-threads",
         badgeZh: "群聊升级",
         badgeEn: "GROUPS",
-        titleZh: "专属副聊天室路由 & 防切室污染锁",
-        titleEn: "Dedicated Sub-Threads & Anti-Contamination Lock",
-        descZh: "群聊自动为每位成员绑定专属副聊天室、不污染主聊天；支持繁中界面、前言过滤与 45 秒卡发送自动对账。",
-        descEn: "Routes group prompts to dedicated per-member sub-threads with zh-TW support, preamble filtering, and 45s stall recovery.",
+        titleZh: "专属副聊天室 & 防切室污染锁",
+        titleEn: "Dedicated Sub-Threads & Lock",
+        descZh: "群聊自动为每位成员绑定专属副聊天室不污染主聊，并补齐繁中界面与 45 秒卡发送自恢复。",
+        descEn: "Routes group prompts to dedicated per-member sub-threads with zh-TW support and 45s stall recovery.",
+        targetSelector: '[data-section="groups"]',
         action: "open_groups",
-        actionLabelZh: "去群聊室 →",
-        actionLabelEn: "Open Groups →",
+        actionLabelZh: "去群聊室",
+        actionLabelEn: "Open Groups",
       },
       {
         id: "relay-media-approval",
         badgeZh: "手机互联",
         badgeEn: "RELAY",
-        titleZh: "手机端支持图片/视频/链接、发图与允许/拒绝授权",
-        titleEn: "Mobile Relay Media, Photo Send & Allow/Deny Approval",
-        descZh: "手机互联现可查看生成图片（点击全屏预览）、视频首帧与链接，支持直接发图、查看授权详情并一键允许/拒绝或停止生成。",
-        descEn: "View generated images, video previews, and links on mobile; send photos, inspect approval prompts with Allow/Deny, and stop generation.",
-        action: "open_settings",
-        actionLabelZh: "打开设置 →",
-        actionLabelEn: "Open Settings →",
-      },
-      {
-        id: "pipeline-entry-spotlight",
-        badgeZh: "快捷入口",
-        badgeEn: "PIPELINE",
-        titleZh: "顶栏新增「生产线」文字入口 & 头像修复",
-        titleEn: "Labeled Pipeline Button & Avatar Fix",
-        descZh: "账号顶栏新增「生产线」直达按钮方便批量派发任务；同时修复了头像误抓侧边栏 3D 图标的问题。",
-        descEn: "Added a labeled Pipeline button right in the account subbar and fixed avatar capture grabbing sidebar icons.",
-        action: "open_pipeline",
-        actionLabelZh: "打开生产线 →",
-        actionLabelEn: "Open Pipeline →",
+        titleZh: "手机端支持看图/视频、发图与审批",
+        titleEn: "Mobile Relay Media & Approval",
+        descZh: "扫码连接后可直接查看生成图片（点击全屏）、视频首帧与链接，支持发图、允许/拒绝授权与停止生成。",
+        descEn: "View generated images, video previews & links on mobile; send photos, Allow/Deny tools & stop runs.",
+        targetSelector: "#btn-open-relay-modal",
+        action: "open_relay",
+        actionLabelZh: "扫码配对",
+        actionLabelEn: "Open Relay",
       },
     ],
   },

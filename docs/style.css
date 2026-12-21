@@ -183,7 +183,8 @@ h1 {
   font-weight: 850;
   letter-spacing: -0.038em;
   line-height: 1.12;
-  max-width: 860px;
+  max-width: 960px;
+  text-wrap: balance;
   margin: 0 auto 18px;
 }
 
@@ -209,6 +210,7 @@ h1 {
   max-width: 780px;
   margin: 0 auto 30px;
   line-height: 1.75;
+  text-wrap: balance;
 }
 
 .cta-row {
@@ -1294,8 +1296,9 @@ h2 {
   letter-spacing: -0.03em;
   line-height: 1.2;
   margin-bottom: 10px;
+  text-wrap: balance;
 }
-.sec-sub { color: var(--text-muted); font-size: 15px; }
+.sec-sub { color: var(--text-muted); font-size: 15px; text-wrap: balance; }
 
 .bento {
   display: grid;

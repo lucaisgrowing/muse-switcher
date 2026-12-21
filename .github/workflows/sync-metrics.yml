@@ -1,0 +1,128 @@
+name: Sync Website Metrics
+
+on:
+  schedule:
+    # Daily at 03:00 UTC (11:00 Beijing Time)
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync-metrics:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Fetch GitHub metrics and update docs/metrics.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRAFFIC_TOKEN: ${{ secrets.TRAFFIC_GITHUB_TOKEN }}
+        run: |
+          node - <<'EOF'
+          const fs = require("fs");
+          const path = "docs/metrics.json";
+          let prev = {
+            stars: 151,
+            downloads: { mac: 0, win: 0, android: 0, total: 0 },
+            visitors14d: 1657,
+            views14d: 4101,
+            updatedAt: new Date().toISOString(),
+          };
+          try {
+            prev = JSON.parse(fs.readFileSync(path, "utf8"));
+          } catch (_) {}
+
+          const headers = (token) => ({
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "muse-switcher-metrics-sync",
+            ...(token ? { "Authorization": `Bearer ${token}` } : {}),
+          });
+
+          async function run() {
+            const repoRes = await fetch("https://api.github.com/repos/lucaisgrowing/muse-switcher", {
+              headers: headers(process.env.GH_TOKEN),
+            });
+            let stars = prev.stars;
+            if (repoRes.ok) {
+              const repo = await repoRes.json();
+              if (typeof repo.stargazers_count === "number") stars = repo.stargazers_count;
+            }
+
+            const relRes = await fetch("https://api.github.com/repos/lucaisgrowing/muse-switcher/releases?per_page=100", {
+              headers: headers(process.env.GH_TOKEN),
+            });
+            let downloads = prev.downloads;
+            if (relRes.ok) {
+              const rels = await relRes.json();
+              let mac = 0, win = 0, android = 0;
+              for (const r of rels) {
+                for (const a of (r.assets || [])) {
+                  const n = (a.name || "").toLowerCase();
+                  if (n.endsWith(".dmg") || n.endsWith(".zip")) mac += (a.download_count || 0);
+                  else if (n.endsWith(".exe") || n.endsWith(".msi")) win += (a.download_count || 0);
+                  else if (n.endsWith(".apk")) android += (a.download_count || 0);
+                }
+              }
+              const total = mac + win + android;
+              if (total > 0) downloads = { mac, win, android, total };
+            }
+
+            let visitors14d = prev.visitors14d;
+            let views14d = prev.views14d;
+            if (process.env.TRAFFIC_TOKEN) {
+              const trafficRes = await fetch("https://api.github.com/repos/lucaisgrowing/muse-switcher/traffic/views", {
+                headers: headers(process.env.TRAFFIC_TOKEN),
+              });
+              if (trafficRes.ok) {
+                const traffic = await trafficRes.json();
+                if (typeof traffic.uniques === "number" && traffic.uniques > 0) visitors14d = traffic.uniques;
+                if (typeof traffic.count === "number" && traffic.count > 0) views14d = traffic.count;
+              } else {
+                console.warn(`Traffic API returned ${trafficRes.status}; keeping previous visitors14d=${visitors14d}`);
+              }
+            } else {
+              console.log("TRAFFIC_GITHUB_TOKEN not set; keeping previous visitors14d.");
+            }
+
+            const next = {
+              stars,
+              downloads,
+              visitors14d,
+              views14d,
+              updatedAt: new Date().toISOString(),
+            };
+
+            const sameData =
+              prev.stars === next.stars &&
+              prev.visitors14d === next.visitors14d &&
+              prev.views14d === next.views14d &&
+              JSON.stringify(prev.downloads) === JSON.stringify(next.downloads);
+
+            if (!sameData) {
+              fs.writeFileSync(path, JSON.stringify(next, null, 2) + "\n", "utf8");
+              console.log("Updated docs/metrics.json:", next);
+            } else {
+              console.log("Metrics unchanged; skipping write.");
+            }
+          }
+
+          run().catch((err) => {
+            console.error(err);
+            process.exit(1);
+          });
+          EOF
+
+      - name: Commit and push if changed
+        run: |
+          if git diff --quiet docs/metrics.json; then
+            echo "No changes to docs/metrics.json"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/metrics.json
+          git commit -m "chore(docs): sync live GitHub metrics [skip ci]"
+          git push
