@@ -568,6 +568,7 @@ type ModalState =
   | {
       kind: "whats_new";
       version: string;
+      stepIndex?: number;
     }
   | {
       kind: "pipeline";
@@ -5917,37 +5918,38 @@ function renderModal(): string {
   if (modal.kind === "whats_new") {
     const rel = getWhatsNewForVersion(modal.version) || getLatestWhatsNew();
     const isEn = resolveLang(languagePref) === "en-US";
-    const itemsHtml = rel.items
-      .map(
-        (item) => `
-          <div class="wn-item">
-            <div class="wn-item-head">
-              <span class="badge ok">${esc(isEn ? item.badgeEn : item.badgeZh)}</span>
-              <strong>${esc(isEn ? item.titleEn : item.titleZh)}</strong>
-              <span class="spacer"></span>
-              ${
-                item.action
-                  ? `<button class="btn xs primary" data-whats-new-action="${esc(item.action)}">${esc(isEn ? item.actionLabelEn || "Try it →" : item.actionLabelZh || "去试试 →")}</button>`
-                  : ""
-              }
-            </div>
-            <div class="wn-item-desc">${esc(isEn ? item.descEn : item.descZh)}</div>
-          </div>
-        `
-      )
+    const total = Math.max(1, rel.items.length);
+    const idx = Math.max(0, Math.min(total - 1, modal.stepIndex ?? 0));
+    const item = rel.items[idx];
+    const dotsHtml = rel.items
+      .map((_it, i) => `<span class="wn-dot ${i === idx ? "active" : ""}"></span>`)
       .join("");
     return `
-      <div class="modal-backdrop" id="modal-backdrop">
-        <div class="modal" style="width:min(560px,92vw)">
-          <div class="modal-head">
-            <span>${ICO.sparkles} ${esc(isEn ? rel.headlineEn : rel.headlineZh)}</span>
-            <button class="icon-op" id="btn-modal-close">${ICO.close}</button>
+      <div class="wn-spotlight-layer" id="wn-spotlight-layer">
+        <div class="wn-spotlight-ring" id="wn-spotlight-ring"></div>
+        <div class="wn-popover" id="wn-popover" role="dialog" aria-label="${esc(isEn ? item.titleEn : item.titleZh)}">
+          <div class="wn-popover-head">
+            <span class="badge ok">${esc(isEn ? item.badgeEn : item.badgeZh)}</span>
+            <span class="wn-step-label">${idx + 1} / ${total}</span>
+            <span class="spacer"></span>
+            <button class="icon-op" id="btn-whats-new-skip" title="${bi("跳过指引", "Skip tour")}">${ICO.close}</button>
           </div>
-          <div class="modal-body" style="gap:10px">
-            <div class="hint-text">${bi("已升级到新版本，以下是本次重点新功能与直达入口（仅首次弹出一次）：", "Welcome to the new version — here are the highlights with quick jump buttons:")}</div>
-            ${itemsHtml}
-            <div class="field-row" style="justify-content:flex-end;margin-top:4px">
-              <button class="btn sm primary" id="btn-whats-new-done">${bi("知道了", "Got it")}</button>
+          <div class="wn-popover-title">${esc(isEn ? item.titleEn : item.titleZh)}</div>
+          <div class="wn-popover-desc">${esc(isEn ? item.descEn : item.descZh)}</div>
+          <div class="wn-popover-foot">
+            <div class="wn-step-dots">${dotsHtml}</div>
+            <div class="wn-popover-btns">
+              ${
+                item.action
+                  ? `<button class="btn xs" data-whats-new-action="${esc(item.action)}">${esc(isEn ? item.actionLabelEn || "Try it" : item.actionLabelZh || "打开看看")}</button>`
+                  : ""
+              }
+              ${idx > 0 ? `<button class="btn xs" id="btn-whats-new-prev">${bi("上一步", "Back")}</button>` : ""}
+              ${
+                idx < total - 1
+                  ? `<button class="btn xs primary" id="btn-whats-new-next">${bi("下一步 →", "Next →")}</button>`
+                  : `<button class="btn xs primary" id="btn-whats-new-done">${bi("完成", "Done")}</button>`
+              }
             </div>
           </div>
         </div>
@@ -7022,7 +7024,9 @@ function bindEvents(): void {
   });
   document.getElementById("btn-open-whats-new")?.addEventListener("click", () => {
     const ver = snapshot?.appVersion || getLatestWhatsNew().version;
-    void openModal({ kind: "whats_new", version: ver });
+    void runAction(() => api.setSection("accounts")).then(() => {
+      void openModal({ kind: "whats_new", version: ver, stepIndex: 0 });
+    });
   });
 
   document.getElementById("account-search-input")?.addEventListener("input", (e) => {
@@ -7136,6 +7140,57 @@ function bindEvents(): void {
 
   if (modal?.kind === "whats_new") {
     const wnVersion = modal.version;
+    const rel = getWhatsNewForVersion(wnVersion) || getLatestWhatsNew();
+    const total = Math.max(1, rel.items.length);
+    const curIdx = Math.max(0, Math.min(total - 1, modal.stepIndex ?? 0));
+    const curItem = rel.items[curIdx];
+
+    const positionSpotlight = () => {
+      const ring = document.getElementById("wn-spotlight-ring");
+      const pop = document.getElementById("wn-popover");
+      if (!ring || !pop) return;
+      const findTarget = (): HTMLElement | null => {
+        for (const sel of [curItem.targetSelector, curItem.fallbackSelector]) {
+          if (!sel) continue;
+          const el = document.querySelector<HTMLElement>(sel);
+          if (el) {
+            const r = el.getBoundingClientRect();
+            if (r.width > 0 && r.height > 0) return el;
+          }
+        }
+        return null;
+      };
+      const target = findTarget();
+      const vw = window.innerWidth || 1000;
+      const vh = window.innerHeight || 700;
+      const popW = Math.min(340, vw - 24);
+      pop.style.width = `${popW}px`;
+      if (target) {
+        const r = target.getBoundingClientRect();
+        const pad = 6;
+        const left = Math.max(4, r.left - pad);
+        const top = Math.max(4, r.top - pad);
+        const width = Math.min(vw - left - 4, r.width + pad * 2);
+        const height = Math.min(vh - top - 4, r.height + pad * 2);
+        ring.style.display = "block";
+        ring.style.left = `${left}px`;
+        ring.style.top = `${top}px`;
+        ring.style.width = `${width}px`;
+        ring.style.height = `${height}px`;
+        const popH = pop.offsetHeight || 168;
+        const preferBelow = top + height + 14 + popH <= vh - 12;
+        const popTop = preferBelow ? top + height + 14 : Math.max(12, top - popH - 14);
+        const popLeft = Math.max(12, Math.min(vw - popW - 12, left + width / 2 - popW / 2));
+        pop.style.left = `${popLeft}px`;
+        pop.style.top = `${popTop}px`;
+      } else {
+        ring.style.display = "none";
+        pop.style.left = `${Math.max(12, (vw - popW) / 2)}px`;
+        pop.style.top = `${Math.max(60, vh * 0.25)}px`;
+      }
+    };
+    window.requestAnimationFrame(positionSpotlight);
+
     const markSeenAndClose = () => {
       try {
         const v = normalizeVersionTag(snapshot?.appVersion || wnVersion);
@@ -7144,6 +7199,18 @@ function bindEvents(): void {
       void openModal(null);
     };
     document.getElementById("btn-whats-new-done")?.addEventListener("click", markSeenAndClose);
+    document.getElementById("btn-whats-new-skip")?.addEventListener("click", markSeenAndClose);
+    document.getElementById("wn-spotlight-layer")?.addEventListener("click", (ev) => {
+      if (ev.target === ev.currentTarget) markSeenAndClose();
+    });
+    document.getElementById("btn-whats-new-prev")?.addEventListener("click", () => {
+      modal = { kind: "whats_new", version: wnVersion, stepIndex: Math.max(0, curIdx - 1) };
+      render();
+    });
+    document.getElementById("btn-whats-new-next")?.addEventListener("click", () => {
+      modal = { kind: "whats_new", version: wnVersion, stepIndex: Math.min(total - 1, curIdx + 1) };
+      render();
+    });
     document.querySelectorAll<HTMLElement>("[data-whats-new-action]").forEach((el) => {
       el.onclick = () => {
         const act = el.dataset.whatsNewAction as WhatsNewActionKind | undefined;
@@ -7155,6 +7222,8 @@ function bindEvents(): void {
           void openModal({ kind: "pipeline" });
         } else if (act === "open_groups") {
           void openModal(null).then(() => runAction(() => api.setSection("groups")));
+        } else if (act === "open_relay") {
+          void openModal(null).then(() => document.getElementById("btn-open-relay-modal")?.click());
         } else if (act === "open_settings") {
           void openModal(null).then(() => runAction(() => api.setSection("settings")));
         } else {
