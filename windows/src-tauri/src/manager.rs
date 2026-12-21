@@ -1382,7 +1382,7 @@ impl AppManager {
         let cur = self.mcp_gateway.status().await;
         if let Some(t) = cur.get("token").and_then(|v| v.as_str()) {
           st.store.mcp_gateway_token = t.to_string();
-          let _ = save_store_atomic(&st.store_path, &st.store);
+          save_store_atomic(&st.store, &st.store_path);
         }
       }
       let final_tok = st.store.mcp_gateway_token.trim().to_string();
