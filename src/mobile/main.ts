@@ -80,10 +80,23 @@ interface RelaySnapshot {
   ts: number;
 }
 
+interface ChatVideo {
+  poster?: string;
+  url?: string;
+  isBlob?: boolean;
+}
+
+interface ChatLink {
+  label: string;
+  url: string;
+}
+
 interface ChatMessage {
   role: "user" | "assistant";
   content: string;
   images?: string[];
+  videos?: ChatVideo[];
+  links?: ChatLink[];
 }
 
 interface RelayChatData {
@@ -459,7 +472,8 @@ function buildAccountMessagesHtml(acc: MobileAccount): { html: string; fp: strin
   }
   const isWorking = Boolean(chat?.isGenerating || acc.botState === "working");
   const needsApproval = Boolean(chat?.hasPendingApproval || acc.botState === "needs_auth");
-  const fp = `${acc.id}|${isWorking ? 1 : 0}|${needsApproval ? 1 : 0}|${msgs.length}|${msgs[msgs.length - 1]?.content.slice(-80) || ""}|${chat ? 1 : 0}`;
+  const mediaSig = msgs.reduce((n, m) => n + (m.images?.length || 0) * 100 + (m.videos?.length || 0) * 10 + (m.links?.length || 0), 0);
+  const fp = `${acc.id}|${isWorking ? 1 : 0}|${needsApproval ? 1 : 0}|${msgs.length}|${mediaSig}|${msgs[msgs.length - 1]?.content.slice(-80) || ""}|${chat ? 1 : 0}`;
 
   if (!chat && msgs.length === 0) {
     return {
@@ -497,6 +511,26 @@ function buildAccountMessagesHtml(acc: MobileAccount): { html: string; fp: strin
                     .map((src) => `<img class="msg-img" src="${esc(src)}" alt="" loading="lazy" />`)
                     .join("")}</div>`
                 : "";
+            const videosHtml =
+              Array.isArray(m.videos) && m.videos.length > 0
+                ? `<div class="msg-videos">${m.videos
+                    .map((v) => {
+                      const poster = safeChatImageUrl(v.poster);
+                      const vUrl = v.url && /^https?:\/\/[^\s"'<>]+$/i.test(v.url) ? v.url : "";
+                      if (vUrl) {
+                        return `<div class="msg-video-card"><video class="msg-video" controls playsinline preload="metadata"${poster ? ` poster="${esc(poster)}"` : ""} src="${esc(vUrl)}"></video></div>`;
+                      }
+                      return `<div class="msg-video-card">${poster ? `<img class="msg-img" src="${esc(poster)}" alt="" loading="lazy" />` : ""}<div class="msg-video-badge">🎬 视频已生成 · 可在电脑端查看或下载原片</div></div>`;
+                    })
+                    .join("")}</div>`
+                : "";
+            const linksHtml =
+              Array.isArray(m.links) && m.links.length > 0
+                ? `<div class="msg-links">${m.links
+                    .filter((l) => l && typeof l.url === "string" && /^https?:\/\/[^\s"'<>]+$/i.test(l.url))
+                    .map((l) => `<a class="msg-link-chip" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">🔗 ${esc(l.label || l.url)}</a>`)
+                    .join("")}</div>`
+                : "";
             const textHtml = m.content ? renderMarkdownLite(m.content) : "";
             const roleCls = m.role === "user" ? "user" : "assistant";
             const senderHtml = showSender
@@ -510,7 +544,7 @@ function buildAccountMessagesHtml(acc: MobileAccount): { html: string; fp: strin
             return `
             <div class="msg-row ${roleCls}">
               ${senderHtml}
-              <div class="bubble">${textHtml}${imgsHtml}</div>
+              <div class="bubble">${textHtml}${imgsHtml}${videosHtml}${linksHtml}</div>
             </div>
           `;
           })

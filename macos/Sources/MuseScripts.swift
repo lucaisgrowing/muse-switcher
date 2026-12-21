@@ -4049,21 +4049,113 @@ enum MuseScripts {
         return lines.join('\n').trim();
       };
 
+      const mediaCache = (window.__museRelayMediaCache = window.__museRelayMediaCache || {});
+      let mediaInlineBudget = 360000;
+      const snapshotElementToDataUrl = (el, maxSide = 560) => {
+        try {
+          const isVid = el.tagName === 'VIDEO';
+          const sw = isVid ? el.videoWidth : el.naturalWidth;
+          const sh = isVid ? el.videoHeight : el.naturalHeight;
+          if (!sw || !sh) return '';
+          const scale = Math.min(1, maxSide / Math.max(sw, sh));
+          const cw = Math.max(1, Math.round(sw * scale));
+          const ch = Math.max(1, Math.round(sh * scale));
+          const c = document.createElement('canvas');
+          c.width = cw; c.height = ch;
+          const ctx = c.getContext('2d');
+          if (!ctx) return '';
+          ctx.drawImage(el, 0, 0, cw, ch);
+          const d = c.toDataURL('image/jpeg', 0.76);
+          if (d && d.startsWith('data:image/') && d.length < 130000) return d;
+        } catch (_) {}
+        return '';
+      };
+
       const extractImages = (rootNode) => {
         const imgs = [];
         if (!rootNode || !rootNode.querySelectorAll) return imgs;
-        for (const img of rootNode.querySelectorAll('img')) {
+        const nodes = rootNode.tagName === 'IMG' ? [rootNode] : Array.from(rootNode.querySelectorAll('img'));
+        for (const img of nodes) {
           const src = img.currentSrc || img.src || '';
-          if (!src || (!src.startsWith('http') && !src.startsWith('data:image/'))) continue;
+          if (!src || (!src.startsWith('http') && !src.startsWith('data:image/') && !src.startsWith('blob:'))) continue;
           const r = img.getBoundingClientRect();
           const nw = img.naturalWidth || r.width || 0;
           const nh = img.naturalHeight || r.height || 0;
           // Exclude small circular avatars (<= 56px square)
           if (Math.max(r.width, nw) < 72 || Math.max(r.height, nh) < 56) continue;
-          if (!imgs.includes(src)) imgs.push(src);
+          let finalSrc = '';
+          if (src.startsWith('data:image/')) {
+            finalSrc = src.length < 140000 ? src : '';
+          } else if (mediaCache[src]) {
+            finalSrc = mediaCache[src];
+          } else if (img.complete && img.naturalWidth > 0 && mediaInlineBudget > 0) {
+            const snap = snapshotElementToDataUrl(img, 560);
+            if (snap) {
+              mediaCache[src] = snap;
+              mediaInlineBudget -= snap.length;
+              finalSrc = snap;
+            }
+          }
+          if (!finalSrc && src.startsWith('http')) finalSrc = src;
+          if (finalSrc && !imgs.includes(finalSrc)) imgs.push(finalSrc);
           if (imgs.length >= 4) break;
         }
         return imgs;
+      };
+
+      const extractVideos = (rootNode) => {
+        const vids = [];
+        if (!rootNode || !rootNode.querySelectorAll) return vids;
+        const nodes = rootNode.tagName === 'VIDEO' ? [rootNode] : Array.from(rootNode.querySelectorAll('video'));
+        for (const v of nodes) {
+          const r = v.getBoundingClientRect();
+          if (Math.max(r.width, v.videoWidth || 0) < 64 || Math.max(r.height, v.videoHeight || 0) < 48) continue;
+          const sourceEl = v.querySelector('source[src]');
+          const rawSrc = v.currentSrc || v.src || (sourceEl && sourceEl.src) || '';
+          const isBlob = rawSrc.startsWith('blob:');
+          const safeUrl = rawSrc.startsWith('https://') || rawSrc.startsWith('http://') ? rawSrc : '';
+          let poster = '';
+          const cacheKey = 'vid:' + (rawSrc || v.poster || `${Math.round(r.width)}x${Math.round(r.height)}`);
+          if (mediaCache[cacheKey]) {
+            poster = mediaCache[cacheKey];
+          } else if (v.readyState >= 2 && v.videoWidth > 0 && mediaInlineBudget > 0) {
+            const snap = snapshotElementToDataUrl(v, 520);
+            if (snap) {
+              mediaCache[cacheKey] = snap;
+              mediaInlineBudget -= snap.length;
+              poster = snap;
+            }
+          }
+          if (!poster && v.poster && (v.poster.startsWith('https://') || v.poster.startsWith('http://'))) poster = v.poster;
+          if (!safeUrl && !poster && !isBlob) continue;
+          vids.push({ poster, url: safeUrl, isBlob });
+          if (vids.length >= 2) break;
+        }
+        return vids;
+      };
+
+      const extractLinks = (rootNode) => {
+        const links = [];
+        const seen = new Set();
+        if (!rootNode || !rootNode.querySelectorAll) return links;
+        for (const a of rootNode.querySelectorAll('a[href]')) {
+          if (a.closest && a.closest('nav, aside, header, footer')) continue;
+          let href = a.getAttribute('href') || '';
+          if (!href || href.startsWith('#') || href.startsWith('javascript:')) continue;
+          try {
+            const u = new URL(href, location.href);
+            if (u.protocol !== 'http:' && u.protocol !== 'https:') continue;
+            const host = u.hostname.toLowerCase();
+            if ((host === 'muse.ai' || host.endsWith('.muse.ai')) && /^\/(?:$|c\/|chat\/|thread\/|s\/|settings|spaces|login)/.test(u.pathname)) continue;
+            href = u.href;
+          } catch (_) { continue; }
+          if (seen.has(href)) continue;
+          seen.add(href);
+          const label = ((a.innerText || a.getAttribute('aria-label') || a.getAttribute('title') || '').replace(/\s+/g, ' ').trim() || href).slice(0, 80);
+          links.push({ label, url: href });
+          if (links.length >= 6) break;
+        }
+        return links;
       };
 
       const parseRgb = (bg) => {
@@ -4201,8 +4293,10 @@ enum MuseScripts {
         if (r.top >= compTop) continue;
         const txt = extractCleanText(n);
         const imgs = extractImages(n);
-        if (!txt && imgs.length === 0) continue;
-        rawItems.push({ el: n, probe: n, rect: r, top: r.top, roleHint: detectRoleHint(n, n), content: txt, images: imgs });
+        const vids = extractVideos(n);
+        const links = extractLinks(n);
+        if (!txt && imgs.length === 0 && vids.length === 0 && links.length === 0) continue;
+        rawItems.push({ el: n, probe: n, rect: r, top: r.top, roleHint: detectRoleHint(n, n), content: txt, images: imgs, videos: vids, links });
       }
 
       // Tier 2: Meta Messenger / Muse row-based DOM ([role="row"], [role="listitem"], [role="gridcell"])
@@ -4234,9 +4328,11 @@ enum MuseScripts {
           }
           const txt = extractCleanText(row);
           const imgs = extractImages(row);
-          if (!txt && imgs.length === 0) continue;
+          const vids = extractVideos(row);
+          const links = extractLinks(row);
+          if (!txt && imgs.length === 0 && vids.length === 0 && links.length === 0) continue;
           const pr = innerBubble.getBoundingClientRect();
-          rowItems.push({ el: row, probe: innerBubble, rect: pr, top: rr.top, roleHint: detectRoleHint(row, innerBubble), content: txt, images: imgs });
+          rowItems.push({ el: row, probe: innerBubble, rect: pr, top: rr.top, roleHint: detectRoleHint(row, innerBubble), content: txt, images: imgs, videos: vids, links });
         }
         if (rowItems.length > rawItems.length) {
           rawItems.length = 0;
@@ -4257,15 +4353,17 @@ enum MuseScripts {
             if ((isAccentUserStyle(st) && rad >= 4) || (hasDistinctBg(st) && rad >= 6)) {
               const txt = extractCleanText(el);
               const imgs = extractImages(el);
-              if (txt || imgs.length > 0) {
-                bubbles.push({ el, r, txt, imgs, isAccent: isAccentUserStyle(st) });
+              const vids = extractVideos(el);
+              const links = extractLinks(el);
+              if (txt || imgs.length > 0 || vids.length > 0 || links.length > 0) {
+                bubbles.push({ el, r, txt, imgs, vids, links, isAccent: isAccentUserStyle(st) });
               }
             }
           } catch (_) {}
         }
         const keptBubbles = bubbles.filter((b) => !bubbles.some((o) => o.el !== b.el && o.el.contains(b.el)));
         for (const b of keptBubbles) {
-          rawItems.push({ el: b.el, probe: b.el, rect: b.r, top: b.r.top, roleHint: b.isAccent ? 'user' : detectRoleHint(b.el, b.el), content: b.txt, images: b.imgs });
+          rawItems.push({ el: b.el, probe: b.el, rect: b.r, top: b.r.top, roleHint: b.isAccent ? 'user' : detectRoleHint(b.el, b.el), content: b.txt, images: b.imgs, videos: b.vids, links: b.links });
         }
 
         const textBlocks = [];
@@ -4276,12 +4374,27 @@ enum MuseScripts {
           if (r.top >= compTop) continue;
           const txt = extractCleanText(el);
           const imgs = extractImages(el);
-          if (!txt && imgs.length === 0) continue;
-          textBlocks.push({ el, r, txt, imgs });
+          const vids = extractVideos(el);
+          const links = extractLinks(el);
+          if (!txt && imgs.length === 0 && vids.length === 0 && links.length === 0) continue;
+          textBlocks.push({ el, r, txt, imgs, vids, links });
         }
         const keptBlocks = textBlocks.filter((b) => !textBlocks.some((o) => o.el !== b.el && o.el.contains(b.el)));
         for (const b of keptBlocks) {
-          rawItems.push({ el: b.el, probe: b.el, rect: b.r, top: b.r.top, roleHint: detectRoleHint(b.el, b.el), content: b.txt, images: b.imgs });
+          rawItems.push({ el: b.el, probe: b.el, rect: b.r, top: b.r.top, roleHint: detectRoleHint(b.el, b.el), content: b.txt, images: b.imgs, videos: b.vids, links: b.links });
+        }
+      }
+
+      // Capture any standalone generated images/videos in feedRoot not already inside a scraped item
+      for (const mEl of feedRoot.querySelectorAll('img, video')) {
+        if (isExcluded(mEl)) continue;
+        const r = mEl.getBoundingClientRect();
+        if (r.top >= compTop || r.width < 72 || r.height < 56) continue;
+        if (rawItems.some((it) => it.el && (it.el === mEl || it.el.contains(mEl)))) continue;
+        const imgs = mEl.tagName === 'IMG' ? extractImages(mEl) : [];
+        const vids = mEl.tagName === 'VIDEO' ? extractVideos(mEl) : [];
+        if (imgs.length > 0 || vids.length > 0) {
+          rawItems.push({ el: mEl, probe: mEl, rect: r, top: r.top, roleHint: 'assistant', content: '', images: imgs, videos: vids, links: [] });
         }
       }
 
@@ -4332,18 +4445,32 @@ enum MuseScripts {
       for (const item of rawItems) {
         const content = (item.content || '').trim();
         const images = Array.isArray(item.images) ? item.images : [];
-        if (!content && images.length === 0) continue;
+        const videos = Array.isArray(item.videos) ? item.videos : [];
+        const links = Array.isArray(item.links) ? item.links : [];
+        if (!content && images.length === 0 && videos.length === 0 && links.length === 0) continue;
         const prev = messages[messages.length - 1];
+        // Attach standalone media card directly onto the immediately preceding assistant bubble
+        if (!content && prev && prev.role === item.role && (images.length > 0 || videos.length > 0)) {
+          if (images.length > 0) {
+            prev.images = Array.from(new Set([...(prev.images || []), ...images])).slice(0, 4);
+          }
+          if (videos.length > 0) {
+            prev.videos = [...(prev.videos || []), ...videos].slice(0, 2);
+          }
+          continue;
+        }
         // Avoid exact duplicate of immediately previous item
-        if (prev && prev.role === item.role && prev.content === content && (prev.images || []).join(',') === images.join(',')) {
+        if (prev && prev.role === item.role && prev.content === content && (prev.images || []).join(',') === images.join(',') && (prev.videos || []).length === videos.length) {
           continue;
         }
         // Drop substring duplicate from nested extraction
-        if (prev && prev.role === item.role && content && prev.content && prev.content.includes(content) && images.length === 0) {
+        if (prev && prev.role === item.role && content && prev.content && prev.content.includes(content) && images.length === 0 && videos.length === 0 && links.length === 0) {
           continue;
         }
         const msg = { role: item.role, content };
         if (images.length > 0) msg.images = images;
+        if (videos.length > 0) msg.videos = videos;
+        if (links.length > 0) msg.links = links;
         messages.push(msg);
       }
 
