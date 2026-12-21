@@ -1,6 +1,7 @@
 mod crypto_backup;
 mod group_engine;
 mod group_thread;
+mod local_bridge;
 mod manager;
 mod mcp_gateway;
 mod models;
@@ -164,6 +165,79 @@ pub fn run() {
 }
 
 #[cfg(target_os = "windows")]
+static HOTKEY_THREAD_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+#[cfg(target_os = "windows")]
+static HOTKEY_PACKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(target_os = "windows")]
+pub fn parse_win32_hotkey(raw: &str) -> Option<(u32, u32)> {
+  const MOD_ALT: u32 = 0x0001;
+  const MOD_CONTROL: u32 = 0x0002;
+  const MOD_SHIFT: u32 = 0x0004;
+  const MOD_WIN: u32 = 0x0008;
+  const MOD_NOREPEAT: u32 = 0x4000;
+  let mut mods: u32 = MOD_NOREPEAT;
+  let mut vk: Option<u32> = None;
+  for part in raw.split('+').map(str::trim).filter(|s| !s.is_empty()) {
+    match part.to_ascii_lowercase().as_str() {
+      "ctrl" | "control" => mods |= MOD_CONTROL,
+      "alt" | "option" | "opt" => mods |= MOD_ALT,
+      "shift" => mods |= MOD_SHIFT,
+      "meta" | "cmd" | "command" | "super" | "win" => mods |= MOD_WIN,
+      "space" => vk = Some(0x20),
+      other => {
+        if other.len() == 1 {
+          let b = other.as_bytes()[0].to_ascii_uppercase();
+          if b.is_ascii_uppercase() || b.is_ascii_digit() {
+            vk = Some(b as u32);
+          } else {
+            return None;
+          }
+        } else if let Some(num_s) = other.strip_prefix('f') {
+          if let Ok(n) = num_s.parse::<u32>() {
+            if (1..=12).contains(&n) {
+              vk = Some(0x70 + (n - 1));
+            } else {
+              return None;
+            }
+          } else {
+            return None;
+          }
+        } else {
+          return None;
+        }
+      }
+    }
+  }
+  let has_primary = (mods & (MOD_CONTROL | MOD_ALT | MOD_WIN)) != 0;
+  if !has_primary {
+    return None;
+  }
+  vk.map(|k| (mods, k))
+}
+
+#[cfg(target_os = "windows")]
+pub fn update_global_quick_send_hotkey(raw: &str) {
+  let (mods, vk) = parse_win32_hotkey(raw).unwrap_or((0x4005, 0x4D));
+  let packed = ((mods as u64) << 32) | (vk as u64);
+  HOTKEY_PACKED.store(packed, Ordering::SeqCst);
+  let tid = HOTKEY_THREAD_ID.load(Ordering::SeqCst);
+  if tid != 0 {
+    #[link(name = "user32")]
+    extern "system" {
+      fn PostThreadMessageW(id_thread: u32, msg: u32, wparam: usize, lparam: isize) -> i32;
+    }
+    const WM_APP_REBIND: u32 = 0x8001;
+    unsafe {
+      let _ = PostThreadMessageW(tid, WM_APP_REBIND, 0, 0);
+    }
+  }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn update_global_quick_send_hotkey(_raw: &str) {}
+
+#[cfg(target_os = "windows")]
 fn spawn_global_quick_send_hotkey(app: AppHandle) {
   #[repr(C)]
   struct Point {
@@ -183,21 +257,37 @@ fn spawn_global_quick_send_hotkey(app: AppHandle) {
   #[link(name = "user32")]
   extern "system" {
     fn RegisterHotKey(hwnd: *mut std::ffi::c_void, id: i32, fs_modifiers: u32, vk: u32) -> i32;
+    fn UnregisterHotKey(hwnd: *mut std::ffi::c_void, id: i32) -> i32;
     fn GetMessageW(lp_msg: *mut Msg, hwnd: *mut std::ffi::c_void, min: u32, max: u32) -> i32;
   }
-  const MOD_ALT: u32 = 0x0001;
-  const MOD_SHIFT: u32 = 0x0004;
-  const MOD_NOREPEAT: u32 = 0x4000;
-  const VK_M: u32 = 0x4D;
+  #[link(name = "kernel32")]
+  extern "system" {
+    fn GetCurrentThreadId() -> u32;
+  }
   const WM_HOTKEY: u32 = 0x0312;
+  const WM_APP_REBIND: u32 = 0x8001;
 
   std::thread::spawn(move || unsafe {
-    if RegisterHotKey(std::ptr::null_mut(), 1, MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_M) == 0 {
-      return;
-    }
+    let tid = GetCurrentThreadId();
+    HOTKEY_THREAD_ID.store(tid, Ordering::SeqCst);
+    let initial = HOTKEY_PACKED.load(Ordering::SeqCst);
+    let (mods, vk) = if initial != 0 {
+      ((initial >> 32) as u32, (initial & 0xFFFF_FFFF) as u32)
+    } else {
+      (0x4005, 0x4D)
+    };
+    let _ = RegisterHotKey(std::ptr::null_mut(), 1, mods, vk);
     let mut msg = std::mem::zeroed::<Msg>();
     while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
-      if msg.message == WM_HOTKEY && msg.wparam == 1 {
+      if msg.message == WM_APP_REBIND {
+        let _ = UnregisterHotKey(std::ptr::null_mut(), 1);
+        let p = HOTKEY_PACKED.load(Ordering::SeqCst);
+        let m = (p >> 32) as u32;
+        let k = (p & 0xFFFF_FFFF) as u32;
+        if k != 0 {
+          let _ = RegisterHotKey(std::ptr::null_mut(), 1, m, k);
+        }
+      } else if msg.message == WM_HOTKEY && msg.wparam == 1 {
         if let Some(win) = app.get_window("main") {
           let _ = win.unminimize();
           let _ = win.show();

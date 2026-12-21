@@ -460,11 +460,19 @@ export interface RelayVaultStatus {
   pendingTasks: RelayVaultEmergencyTask[];
 }
 
+export interface LocalBridgeConfig {
+  enabled: boolean;
+  allowedDirs: string[];
+  autoApproveReads: boolean;
+  allowShell: boolean;
+}
+
 export interface AppSettings {
   theme: ThemeMode;
   language?: LanguageMode;
   minimizeToTray: boolean;
   globalShortcut: string;
+  quickSendHotkey?: string;
   autoApprove: boolean;
   isolateSameProxyKeepAlive: boolean;
   sameProxyWarmLimit?: number;
@@ -477,6 +485,7 @@ export interface AppSettings {
   autoCheckUpdates?: boolean;
   relay?: RelayConfig;
   relayVault?: RelayVaultConfig;
+  localBridge?: LocalBridgeConfig;
 }
 
 export type UpdateStatusKind =

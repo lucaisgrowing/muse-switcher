@@ -3299,6 +3299,24 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     case "captureScreenRegion":
       return await captureScreenRegionToDataUrl()
 
+    case "pickLocalBridgeDir":
+      let panel = NSOpenPanel()
+      panel.canChooseFiles = false
+      panel.canChooseDirectories = true
+      panel.allowsMultipleSelection = false
+      panel.prompt = "授权该目录"
+      panel.message = "选择允许 Muse 本机电脑桥接访问的白名单目录"
+      let resp = panel.runModal()
+      if resp == .OK, let url = panel.url {
+        return ["path": url.path]
+      }
+      return ["path": NSNull()]
+
+    case "executeLocalBridgeTool":
+      let toolName = ((args.first as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let toolArgs = (args.count > 1 ? args[1] as? [String: Any] : nil) ?? [:]
+      return await LocalBridgeService.execute(tool: toolName, args: toolArgs, config: store.settings.localBridge)
+
     case "exportActiveConversation":
       if let expPl = store.plugins.first(where: { $0.id == "builtin-conversation-exporter" }), !expPl.enabled {
         throw AppError("请先在「技能插件」中启用「Muse 对话导出 Markdown」插件")
@@ -3880,6 +3898,21 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       if let t = p["theme"] as? String { store.settings.theme = t }
       if let m = p["minimizeToTray"] as? Bool { store.settings.minimizeToTray = m }
       if let g = p["globalShortcut"] as? String { store.settings.globalShortcut = g }
+      if let qh = p["quickSendHotkey"] as? String {
+        let trimmed = qh.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+          store.settings.quickSendHotkey = trimmed
+          registerGlobalQuickSendHotKey()
+        }
+      }
+      if let lb = p["localBridge"] as? [String: Any] {
+        if let en = lb["enabled"] as? Bool { store.settings.localBridge.enabled = en }
+        if let dirs = lb["allowedDirs"] as? [String] {
+          store.settings.localBridge.allowedDirs = Array(NSOrderedSet(array: dirs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })) as? [String] ?? []
+        }
+        if let ar = lb["autoApproveReads"] as? Bool { store.settings.localBridge.autoApproveReads = ar }
+        if let sh = lb["allowShell"] as? Bool { store.settings.localBridge.allowShell = sh }
+      }
       if let a = p["autoApprove"] as? Bool {
         store.settings.autoApprove = a
         if let i = store.plugins.firstIndex(where: { $0.id == "builtin-auto-approve" }) { store.plugins[i].enabled = a }
@@ -5298,32 +5331,74 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     }
   }
 
-  private func registerGlobalQuickSendHotKey() {
-    var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-    let selfPtr = Unmanaged.passUnretained(self).toOpaque()
-    var handlerRef: EventHandlerRef?
-    let status = InstallEventHandler(
-      GetApplicationEventTarget(),
-      { _, _, userData -> OSStatus in
-        guard let userData else { return noErr }
-        let ctrl = Unmanaged<AppController>.fromOpaque(userData).takeUnretainedValue()
-        Task { @MainActor in
-          ctrl.triggerGlobalQuickSend()
-        }
-        return noErr
-      },
-      1,
-      &eventType,
-      selfPtr,
-      &handlerRef
-    )
-    if status == noErr {
-      globalHotKeyHandlerRef = handlerRef
-      let hotKeyID = EventHotKeyID(signature: OSType(0x4D535153), id: 1) // 'MSQS'
-      var hkRef: EventHotKeyRef?
-      if RegisterEventHotKey(UInt32(kVK_ANSI_M), UInt32(optionKey | shiftKey), hotKeyID, GetApplicationEventTarget(), 0, &hkRef) == noErr {
-        globalQuickSendHotKeyRef = hkRef
+  private func parseCarbonHotkey(_ raw: String) -> (keyCode: UInt32, modifiers: UInt32)? {
+    var mods: UInt32 = 0
+    var keyCode: UInt32? = nil
+    let letterMap: [String: UInt32] = [
+      "A": UInt32(kVK_ANSI_A), "B": UInt32(kVK_ANSI_B), "C": UInt32(kVK_ANSI_C), "D": UInt32(kVK_ANSI_D),
+      "E": UInt32(kVK_ANSI_E), "F": UInt32(kVK_ANSI_F), "G": UInt32(kVK_ANSI_G), "H": UInt32(kVK_ANSI_H),
+      "I": UInt32(kVK_ANSI_I), "J": UInt32(kVK_ANSI_J), "K": UInt32(kVK_ANSI_K), "L": UInt32(kVK_ANSI_L),
+      "M": UInt32(kVK_ANSI_M), "N": UInt32(kVK_ANSI_N), "O": UInt32(kVK_ANSI_O), "P": UInt32(kVK_ANSI_P),
+      "Q": UInt32(kVK_ANSI_Q), "R": UInt32(kVK_ANSI_R), "S": UInt32(kVK_ANSI_S), "T": UInt32(kVK_ANSI_T),
+      "U": UInt32(kVK_ANSI_U), "V": UInt32(kVK_ANSI_V), "W": UInt32(kVK_ANSI_W), "X": UInt32(kVK_ANSI_X),
+      "Y": UInt32(kVK_ANSI_Y), "Z": UInt32(kVK_ANSI_Z),
+      "0": UInt32(kVK_ANSI_0), "1": UInt32(kVK_ANSI_1), "2": UInt32(kVK_ANSI_2), "3": UInt32(kVK_ANSI_3),
+      "4": UInt32(kVK_ANSI_4), "5": UInt32(kVK_ANSI_5), "6": UInt32(kVK_ANSI_6), "7": UInt32(kVK_ANSI_7),
+      "8": UInt32(kVK_ANSI_8), "9": UInt32(kVK_ANSI_9),
+      "SPACE": UInt32(kVK_Space),
+      "F1": UInt32(kVK_F1), "F2": UInt32(kVK_F2), "F3": UInt32(kVK_F3), "F4": UInt32(kVK_F4),
+      "F5": UInt32(kVK_F5), "F6": UInt32(kVK_F6), "F7": UInt32(kVK_F7), "F8": UInt32(kVK_F8),
+      "F9": UInt32(kVK_F9), "F10": UInt32(kVK_F10), "F11": UInt32(kVK_F11), "F12": UInt32(kVK_F12)
+    ]
+    for rawPart in raw.split(separator: "+") {
+      let part = rawPart.trimmingCharacters(in: .whitespaces).uppercased()
+      switch part {
+      case "CTRL", "CONTROL": mods |= UInt32(controlKey)
+      case "ALT", "OPTION", "OPT": mods |= UInt32(optionKey)
+      case "SHIFT": mods |= UInt32(shiftKey)
+      case "META", "CMD", "COMMAND", "SUPER", "WIN": mods |= UInt32(cmdKey)
+      default:
+        if let code = letterMap[part] { keyCode = code }
       }
+    }
+    guard let code = keyCode, (mods & UInt32(controlKey | optionKey | cmdKey)) != 0 else { return nil }
+    return (code, mods)
+  }
+
+  private func registerGlobalQuickSendHotKey() {
+    if let old = globalQuickSendHotKeyRef {
+      UnregisterEventHotKey(old)
+      globalQuickSendHotKeyRef = nil
+    }
+    if globalHotKeyHandlerRef == nil {
+      var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+      let selfPtr = Unmanaged.passUnretained(self).toOpaque()
+      var handlerRef: EventHandlerRef?
+      let status = InstallEventHandler(
+        GetApplicationEventTarget(),
+        { _, _, userData -> OSStatus in
+          guard let userData else { return noErr }
+          let ctrl = Unmanaged<AppController>.fromOpaque(userData).takeUnretainedValue()
+          Task { @MainActor in
+            ctrl.triggerGlobalQuickSend()
+          }
+          return noErr
+        },
+        1,
+        &eventType,
+        selfPtr,
+        &handlerRef
+      )
+      if status == noErr {
+        globalHotKeyHandlerRef = handlerRef
+      }
+    }
+    guard globalHotKeyHandlerRef != nil else { return }
+    let parsed = parseCarbonHotkey(store.settings.quickSendHotkey) ?? (UInt32(kVK_ANSI_M), UInt32(optionKey | shiftKey))
+    let hotKeyID = EventHotKeyID(signature: OSType(0x4D535153), id: 1) // 'MSQS'
+    var hkRef: EventHotKeyRef?
+    if RegisterEventHotKey(parsed.keyCode, parsed.modifiers, hotKeyID, GetApplicationEventTarget(), 0, &hkRef) == noErr {
+      globalQuickSendHotKeyRef = hkRef
     }
   }
 

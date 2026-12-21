@@ -31,6 +31,19 @@ import {
   type ProxyCheckCacheEntry,
 } from "../shared/diagnostics";
 import {
+  DEFAULT_QUICK_SEND_HOTKEY,
+  formatHotkeyDisplay,
+  hotkeyFromKeyboardEvent,
+  matchesGlobalHotkeyEvent,
+} from "../shared/hotkeys";
+import {
+  buildLocalBridgeSystemPrompt,
+  formatLocalToolResultMessage,
+  isReadOnlyLocalTool,
+  parseLatestLocalToolCall,
+  type LocalBridgeToolCall,
+} from "../shared/local-bridge";
+import {
   buildClaudeCodeMcpCommand,
   buildCodexMcpToml,
   buildCursorMcpJson,
@@ -143,6 +156,7 @@ let relayVaultPeerSourceId = "";
 let relayVaultManualSourceId = "";
 let skillSearch = "";
 let languagePref: LanguageMode = loadLanguagePref();
+const IS_MAC = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || "");
 const CAP_STORAGE_KEY = "muse_shared_capabilities_v1";
 let sharedCapabilities: SharedCapabilityItem[] = (() => {
   try {
@@ -592,6 +606,13 @@ type ModalState =
       capturedImageDataUrl: string | null;
       capturing: boolean;
       sending: boolean;
+    }
+  | {
+      kind: "local_bridge_approval";
+      accountId: string;
+      accountAlias: string;
+      call: LocalBridgeToolCall;
+      executing: boolean;
     }
   | {
       kind: "group";
@@ -1107,6 +1128,63 @@ async function downloadPipelineGalleryItem(item: PipelineGalleryEntry): Promise<
 let pipelineTimerId: number | null = null;
 let mcpGatewayStatusCache: McpGatewayStatus | null = null;
 let mcpGatewayLoaded = false;
+const handledLocalToolCallIds = new Set<string>();
+let localBridgeScanBusy = false;
+
+async function pollLocalBridgeToolCall(): Promise<void> {
+  if (localBridgeScanBusy || !snapshot || appLocked) return;
+  const lb = snapshot.settings.localBridge;
+  if (!lb?.enabled || !lb.allowedDirs || lb.allowedDirs.length === 0) return;
+  if (modal?.kind === "local_bridge_approval") return;
+  const activeId = snapshot.activeAccountId;
+  if (!activeId) return;
+  const botState = (snapshot.accountBotStates || []).find((b) => b.accountId === activeId)?.status || "idle";
+  if (botState === "working") return;
+  const acc = snapshot.accounts.find((a) => a.id === activeId);
+  if (!acc || acc.authState === "logged_out") return;
+
+  localBridgeScanBusy = true;
+  try {
+    const res = await api.readAccountLatestMedia(activeId);
+    if (!res?.ok || !res.text) return;
+    const call = parseLatestLocalToolCall(res.text);
+    if (!call || handledLocalToolCallIds.has(call.id)) return;
+    handledLocalToolCallIds.add(call.id);
+    if (handledLocalToolCallIds.size > 120) {
+      const first = handledLocalToolCallIds.values().next().value;
+      if (first) handledLocalToolCallIds.delete(first);
+    }
+
+    if (isReadOnlyLocalTool(call.tool) && lb.autoApproveReads) {
+      const execRes = await api.executeLocalBridgeTool(call.tool, call.args);
+      const replyText = formatLocalToolResultMessage(call, execRes);
+      await api.injectTextToAccount(activeId, replyText, true);
+      showToast(
+        execRes.ok
+          ? bi(`本机桥接已自动执行 ${call.tool} 并回传给 ${acc.alias}`, `Local Bridge ran ${call.tool} for ${acc.alias}`)
+          : bi(`本机桥接执行失败：${execRes.error || ""}`, `Local Bridge failed: ${execRes.error || ""}`),
+        !execRes.ok
+      );
+      return;
+    }
+
+    await openModal({
+      kind: "local_bridge_approval",
+      accountId: activeId,
+      accountAlias: acc.alias,
+      call,
+      executing: false,
+    });
+  } catch {
+    // non-fatal
+  } finally {
+    localBridgeScanBusy = false;
+  }
+}
+
+window.setInterval(() => {
+  void pollLocalBridgeToolCall();
+}, 2600);
 
 async function ensureMcpGatewayStatus(force: boolean = false): Promise<void> {
   if (mcpGatewayLoaded && !force) return;
@@ -2354,7 +2432,7 @@ function renderAccountsStage(): string {
             : ""
         }
         <div class="spacer"></div>
-        <button class="btn sm" id="btn-open-quick-send-subbar" title="${bi("桌面快发与截屏直投 (全局热键 ⌥⇧M / Alt+Shift+M)", "Quick Send & Screen Capture (Global ⌥⇧M / Alt+Shift+M)")}">${ICO.send} ${bi("快发", "Quick")}</button>
+        <button class="btn sm" id="btn-open-quick-send-subbar" title="${esc(bi(`桌面快发与截屏直投 (全局热键 ${formatHotkeyDisplay(snapshot.settings.quickSendHotkey, IS_MAC)})`, `Quick Send & Screen Capture (Global ${formatHotkeyDisplay(snapshot.settings.quickSendHotkey, IS_MAC)})`))} ">${ICO.send} ${bi("快发", "Quick")}</button>
         <button class="btn sm ${pipelineState.running ? "primary" : ""}" id="btn-open-pipeline-subbar" title="${bi("打开多号生产线（批量视频/内容队列派发）", "Open Batch Production Pipeline")}">${ICO.layers} ${
           pipelineState.tasks.length > 0
             ? bi(
@@ -3455,6 +3533,56 @@ function renderMuseCodeStage(): string {
                      <button class="btn xs" id="btn-mcp-copy-cursor">${bi("复制 Cursor JSON", "Copy Cursor JSON")}</button>
                      <button class="btn xs" id="btn-mcp-copy-codex">${bi("复制 Codex TOML", "Copy Codex TOML")}</button>
                      <button class="btn xs ghost" id="btn-mcp-rotate-token">${bi("重置 Token", "Rotate Token")}</button>`
+                  : ""
+              }
+            </div>
+          </div>
+
+          <div class="card mc-status-card" style="margin-top:12px">
+            <div class="mc-status-head">
+              <span class="mc-status-label">${bi("本机电脑桥接（让 Muse 安全操作本机目录）", "Local Computer Bridge (Let Muse Access Whitelisted Folders)")}</span>
+              <span class="pill ${snapshot?.settings.localBridge?.enabled ? "ok" : ""}">
+                ${snapshot?.settings.localBridge?.enabled ? bi("● 已开启 · 沙箱保护", "● Active · Sandboxed") : bi("已关闭（按需开启）", "Off (Opt-in)")}
+              </span>
+            </div>
+            <div class="hint-text" style="font-size:12px;line-height:1.55;margin-top:4px">
+              ${bi(
+                "仅允许在下方白名单目录内执行（符号链接防逃逸校验）；写入文件与终端命令默认每次弹窗人工审批，执行结果自动回传给 Muse 对话。",
+                "Strictly sandboxed to whitelisted folders (symlink-checked); file writes and shell commands always require explicit confirmation before returning results to Muse."
+              )}
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">
+              ${
+                (snapshot?.settings.localBridge?.allowedDirs || []).length > 0
+                  ? (snapshot?.settings.localBridge?.allowedDirs || [])
+                      .map(
+                        (dir) => `<span class="badge muted mono" style="display:inline-flex;align-items:center;gap:5px;padding:3px 8px">
+                          <span>${esc(dir)}</span>
+                          <button type="button" data-lb-remove-dir="${esc(dir)}" style="border:0;background:transparent;color:inherit;cursor:pointer;padding:0;font-weight:700" title="${bi("移除目录", "Remove")}">×</button>
+                        </span>`
+                      )
+                      .join("")
+                  : `<span class="hint-text">${bi("尚未添加白名单目录", "No whitelisted folder added yet")}</span>`
+              }
+            </div>
+            <div class="row" style="padding-top:10px;gap:12px;flex-wrap:wrap;align-items:center">
+              <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;margin:0;cursor:pointer">
+                <input type="checkbox" id="cb-lb-auto-read" ${snapshot?.settings.localBridge?.autoApproveReads ? "checked" : ""} />
+                <span>${bi("只读工具自动执行（列目录/读文件）", "Auto-run read-only tools")}</span>
+              </label>
+              <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;margin:0;cursor:pointer">
+                <input type="checkbox" id="cb-lb-allow-shell" ${snapshot?.settings.localBridge?.allowShell ? "checked" : ""} />
+                <span>${bi("允许终端命令（shell_run，仍需每次人工审批）", "Allow shell_run (always prompts)")}</span>
+              </label>
+            </div>
+            <div class="row" style="padding-top:10px;gap:6px;flex-wrap:wrap;align-items:center">
+              <button class="btn xs ${snapshot?.settings.localBridge?.enabled ? "" : "primary"}" id="btn-lb-toggle">
+                ${snapshot?.settings.localBridge?.enabled ? bi("关闭本机桥接", "Disable Bridge") : bi("开启本机桥接", "Enable Bridge")}
+              </button>
+              <button class="btn xs" id="btn-lb-add-dir">${ICO.folder} ${bi("+ 添加白名单目录", "+ Add Folder")}</button>
+              ${
+                snapshot?.settings.localBridge?.enabled && (snapshot?.settings.localBridge?.allowedDirs || []).length > 0
+                  ? `<button class="btn xs primary" id="btn-lb-mount-active">${ICO.send} ${bi("挂载到当前 Muse 对话", "Mount into Active Muse")}</button>`
                   : ""
               }
             </div>
@@ -4689,6 +4817,23 @@ function renderSettingsStage(): string {
                 <small>保留菜单栏快捷入口与后台保活状态。</small>
               </div>
               <input type="checkbox" class="switch" id="set-tray" ${st.minimizeToTray ? "checked" : ""} />
+            </div>
+            <div class="toggle-row">
+              <div>
+                <strong>${bi("全局快发快捷键（系统级）", "Global Quick-Send Hotkey")}</strong>
+                <small>${bi("点击右侧输入框后按下组合键即可自定义（需含 Ctrl/Alt/⌘ + 按键，避开系统保留键）。", "Click input and press a modifier+key combo to customize.")}</small>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px">
+                <input
+                  id="set-quick-send-hotkey"
+                  class="input mono"
+                  readonly
+                  style="width:136px;text-align:center;cursor:pointer"
+                  value="${esc(formatHotkeyDisplay(st.quickSendHotkey, IS_MAC))}"
+                  title="${esc(st.quickSendHotkey || DEFAULT_QUICK_SEND_HOTKEY)}"
+                />
+                <button class="btn xs ghost" id="btn-reset-quick-send-hotkey" type="button">${bi("默认", "Reset")}</button>
+              </div>
             </div>
             <div class="toggle-row">
               <div>
@@ -5990,6 +6135,38 @@ function renderModal(): string {
           <div class="modal-foot">
             <button class="btn" id="btn-cancel-modal">${bi("取消", "Cancel")}</button>
             <button class="btn primary" id="btn-submit-pin">${bi("保存 PIN", "Save PIN")}</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  if (modal.kind === "local_bridge_approval") {
+    const lm = modal;
+    const isDangerTool = lm.call.tool === "shell_run" || lm.call.tool === "fs_write_file";
+    const argsPretty = JSON.stringify(lm.call.args, null, 2);
+    return `
+      <div class="${modalBackdropCls}" id="modal-backdrop">
+        <div class="${modalBoxCls}" style="max-width:600px;width:92vw">
+          <div class="modal-head">
+            <span>${ICO.shield} ${bi("本机电脑桥接 · 操作审批", "Local Computer Bridge · Approval Required")}</span>
+            <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
+          </div>
+          <div class="modal-body" style="display:flex;flex-direction:column;gap:12px">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <span class="badge ${isDangerTool ? "danger" : ""}">${esc(lm.call.tool)}</span>
+              <span class="badge muted">${esc(lm.accountAlias)}</span>
+              <span class="hint-text">${
+                isDangerTool
+                  ? bi("涉及本机写入或命令执行，请仔细核对下方参数后再批准", "Modifies local files or runs a shell command — inspect carefully")
+                  : bi("请求读取已授权白名单目录内的本地信息", "Requests read access within whitelisted folders")
+              }</span>
+            </div>
+            <pre class="mono" style="margin:0;padding:10px 12px;border-radius:8px;background:var(--panel-subtle);border:1px solid var(--border);max-height:260px;overflow:auto;font-size:12px;white-space:pre-wrap;word-break:break-all">${esc(argsPretty)}</pre>
+            <div class="field-row" style="gap:8px;justify-content:flex-end">
+              <button class="btn sm" id="btn-lb-deny" type="button" ${lm.executing ? "disabled" : ""}>${bi("拒绝并告知 Muse", "Deny")}</button>
+              <button class="btn sm ${isDangerTool ? "danger" : "primary"}" id="btn-lb-approve" type="button" ${lm.executing ? "disabled" : ""}>${lm.executing ? bi("执行并回传中…", "Running…") : bi("批准执行并回传结果", "Approve & Send Result")}</button>
+            </div>
           </div>
         </div>
       </div>
@@ -8819,6 +8996,26 @@ function bindEvents(): void {
   document.getElementById("set-tray")?.addEventListener("change", (e) => {
     void runAction(() => api.updateSettings({ minimizeToTray: (e.target as HTMLInputElement).checked }));
   });
+  document.getElementById("set-quick-send-hotkey")?.addEventListener("keydown", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (["Shift", "Control", "Alt", "Meta"].includes(e.key)) return;
+    const combo = hotkeyFromKeyboardEvent(e);
+    if (!combo) {
+      showToast(bi("无效或系统保留快捷键，请使用 Ctrl / Alt / ⌘ + 字母/数字/空格", "Invalid or reserved shortcut; use Ctrl/Alt/Cmd + key"), true);
+      return;
+    }
+    void runAction(
+      () => api.updateSettings({ quickSendHotkey: combo }),
+      bi(`已更新全局快发快捷键为 ${formatHotkeyDisplay(combo, IS_MAC)}`, `Global hotkey updated to ${formatHotkeyDisplay(combo, IS_MAC)}`)
+    );
+  });
+  document.getElementById("btn-reset-quick-send-hotkey")?.addEventListener("click", () => {
+    void runAction(
+      () => api.updateSettings({ quickSendHotkey: DEFAULT_QUICK_SEND_HOTKEY }),
+      bi(`已恢复默认快捷键 ${formatHotkeyDisplay(DEFAULT_QUICK_SEND_HOTKEY, IS_MAC)}`, `Reset to ${formatHotkeyDisplay(DEFAULT_QUICK_SEND_HOTKEY, IS_MAC)}`)
+    );
+  });
   document.getElementById("set-sync-interval")?.addEventListener("change", (e) => {
     void runAction(() =>
       api.updateSettings({ silentSyncIntervalMins: Number((e.target as HTMLSelectElement).value) })
@@ -8914,6 +9111,43 @@ function bindEvents(): void {
   document.getElementById("modal-backdrop")?.addEventListener("click", (e) => {
     if (e.target === e.currentTarget) closeCurrentModal();
   });
+
+  if (modal?.kind === "local_bridge_approval") {
+    const lm = modal;
+    document.getElementById("btn-lb-deny")?.addEventListener("click", () => {
+      void (async () => {
+        const denyMsg = formatLocalToolResultMessage(lm.call, {
+          ok: false,
+          tool: lm.call.tool,
+          error: "User denied this local bridge action.",
+        });
+        await openModal(null);
+        await api.injectTextToAccount(lm.accountId, denyMsg, true);
+        showToast(bi("已拒绝并告知 Muse", "Denied and notified Muse"));
+      })();
+    });
+    document.getElementById("btn-lb-approve")?.addEventListener("click", () => {
+      if (lm.executing) return;
+      lm.executing = true;
+      render();
+      void (async () => {
+        try {
+          const execRes = await api.executeLocalBridgeTool(lm.call.tool, lm.call.args);
+          const replyMsg = formatLocalToolResultMessage(lm.call, execRes);
+          await openModal(null);
+          await api.injectTextToAccount(lm.accountId, replyMsg, true);
+          showToast(
+            execRes.ok
+              ? bi(`已执行 ${lm.call.tool} 并自动回传给 ${lm.accountAlias}`, `Executed ${lm.call.tool} & sent result to ${lm.accountAlias}`)
+              : bi(`执行失败（已回传错误信息）：${execRes.error || ""}`, `Failed (error sent to Muse): ${execRes.error || ""}`),
+            !execRes.ok
+          );
+        } finally {
+          lm.executing = false;
+        }
+      })();
+    });
+  }
 
   if (modal?.kind === "quick_send") {
     const qm = modal;
@@ -9952,6 +10186,65 @@ function bindEvents(): void {
       navigator.clipboard?.writeText(buildCodexMcpToml(mcpGatewayStatusCache.port, mcpGatewayStatusCache.token)).catch(() => {});
       showToast(bi("已复制 Codex config.toml 配置", "Copied Codex config.toml"));
     });
+    const currentLb = () => ({
+      enabled: Boolean(snapshot?.settings.localBridge?.enabled),
+      allowedDirs: [...(snapshot?.settings.localBridge?.allowedDirs || [])],
+      autoApproveReads: Boolean(snapshot?.settings.localBridge?.autoApproveReads),
+      allowShell: Boolean(snapshot?.settings.localBridge?.allowShell),
+    });
+    document.getElementById("btn-lb-toggle")?.addEventListener("click", () => {
+      const next = currentLb();
+      next.enabled = !next.enabled;
+      void runAction(
+        () => api.updateSettings({ localBridge: next }),
+        next.enabled ? bi("已开启本机电脑桥接", "Local Computer Bridge enabled") : bi("已关闭本机电脑桥接", "Local Computer Bridge disabled")
+      );
+    });
+    document.getElementById("cb-lb-auto-read")?.addEventListener("change", (e) => {
+      const next = currentLb();
+      next.autoApproveReads = (e.target as HTMLInputElement).checked;
+      void runAction(() => api.updateSettings({ localBridge: next }));
+    });
+    document.getElementById("cb-lb-allow-shell")?.addEventListener("change", (e) => {
+      const next = currentLb();
+      next.allowShell = (e.target as HTMLInputElement).checked;
+      void runAction(() => api.updateSettings({ localBridge: next }));
+    });
+    document.getElementById("btn-lb-add-dir")?.addEventListener("click", () => {
+      void (async () => {
+        const picked = await api.pickLocalBridgeDir();
+        if (!picked?.path) return;
+        const next = currentLb();
+        if (!next.allowedDirs.includes(picked.path)) next.allowedDirs.push(picked.path);
+        await runAction(() => api.updateSettings({ localBridge: next }), bi("已添加白名单目录", "Whitelisted folder added"));
+      })();
+    });
+    document.querySelectorAll<HTMLElement>("[data-lb-remove-dir]").forEach((btn) => {
+      btn.onclick = () => {
+        const targetDir = btn.dataset.lbRemoveDir || "";
+        const next = currentLb();
+        next.allowedDirs = next.allowedDirs.filter((d) => d !== targetDir);
+        void runAction(() => api.updateSettings({ localBridge: next }), bi("已移除白名单目录", "Folder removed"));
+      };
+    });
+    document.getElementById("btn-lb-mount-active")?.addEventListener("click", () => {
+      const activeId = snapshot?.activeAccountId;
+      if (!activeId) {
+        showToast(bi("请先在工作台选中一个 Muse 账号", "Select a Muse account first"), true);
+        return;
+      }
+      const promptText = buildLocalBridgeSystemPrompt(currentLb(), resolveLang(languagePref) === "en-US");
+      void (async () => {
+        await runAction(() => api.setSection("accounts"));
+        const res = await api.injectTextToAccount(activeId, promptText, true);
+        showToast(
+          res?.ok
+            ? bi("已将本机电脑桥接协议挂载到当前 Muse 对话，直接吩咐它干活即可", "Mounted Local Bridge into active Muse chat")
+            : res?.error || bi("挂载失败，请确认当前账号页面已加载", "Failed to mount into active Muse chat"),
+          !res?.ok
+        );
+      })();
+    });
     document.getElementById("btn-mc-add")?.addEventListener("click", () => openMuseCodeProviderModal("openrouter"));
     document.getElementById("btn-mc-refresh")?.addEventListener("click", () => {
       void runAction(async () => {
@@ -10232,7 +10525,7 @@ function setupNativeWindowInteractions(): void {
       void openModal(null);
       return;
     }
-    if (e.altKey && e.shiftKey && !e.metaKey && !e.ctrlKey && !appLocked && e.code === "KeyM") {
+    if (!appLocked && document.activeElement?.id !== "set-quick-send-hotkey" && matchesGlobalHotkeyEvent(e, snapshot?.settings.quickSendHotkey)) {
       e.preventDefault();
       if (modal?.kind === "quick_send") void openModal(null);
       else (window as unknown as { __museOpenQuickSend?: () => void }).__museOpenQuickSend?.();

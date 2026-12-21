@@ -1443,6 +1443,10 @@ impl AppManager {
     }
     self.configure_muse_code_proxy(app).await;
     self.configure_mcp_gateway(app).await;
+    {
+      let hk = self.inner.lock().await.store.settings.quick_send_hotkey.clone();
+      crate::update_global_quick_send_hotkey(&hk);
+    }
 
     // 5s live probe loop (foreground + lightweight background needs_auth check)
     let mgr_probe = Arc::clone(self);
@@ -2961,6 +2965,25 @@ impl AppManager {
         Ok(json!({ "ok": true, "clipboardHint": true }))
       }
 
+      "pickLocalBridgeDir" => {
+        let picked = tokio::task::spawn_blocking(|| {
+          rfd::FileDialog::new()
+            .set_title("选择允许 Muse 本机电脑桥接访问的白名单目录")
+            .pick_folder()
+            .map(|p| p.to_string_lossy().to_string())
+        })
+        .await
+        .ok()
+        .flatten();
+        Ok(json!({ "path": picked }))
+      }
+
+      "executeLocalBridgeTool" => {
+        let tool = arg0.as_str().unwrap_or("").trim().to_string();
+        let cfg = { self.inner.lock().await.store.settings.local_bridge.clone() };
+        Ok(crate::local_bridge::execute_local_tool(&tool, &arg1, &cfg).await)
+      }
+
       "exportActiveConversation" => {
         let Some(wv) = self.active_muse_webview(app).await else {
           return Err("请先打开一个 Muse 账号会话".into());
@@ -3912,6 +3935,35 @@ impl AppManager {
           if let Some(m) = arg0.get("minimizeToTray").and_then(|v| v.as_bool()) {
             st.store.settings.minimize_to_tray = m;
             self.minimize_to_tray_flag.store(m, Ordering::Relaxed);
+          }
+          if let Some(qh) = arg0.get("quickSendHotkey").and_then(|v| v.as_str()) {
+            let trimmed = qh.trim();
+            if !trimmed.is_empty() {
+              st.store.settings.quick_send_hotkey = trimmed.to_string();
+              crate::update_global_quick_send_hotkey(trimmed);
+            }
+          }
+          if let Some(lb) = arg0.get("localBridge").and_then(|v| v.as_object()) {
+            if let Some(en) = lb.get("enabled").and_then(|v| v.as_bool()) {
+              st.store.settings.local_bridge.enabled = en;
+            }
+            if let Some(arr) = lb.get("allowedDirs").and_then(|v| v.as_array()) {
+              let mut dirs: Vec<String> = Vec::new();
+              for item in arr {
+                if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                  if !dirs.iter().any(|x| x == s) {
+                    dirs.push(s.to_string());
+                  }
+                }
+              }
+              st.store.settings.local_bridge.allowed_dirs = dirs;
+            }
+            if let Some(ar) = lb.get("autoApproveReads").and_then(|v| v.as_bool()) {
+              st.store.settings.local_bridge.auto_approve_reads = ar;
+            }
+            if let Some(sh) = lb.get("allowShell").and_then(|v| v.as_bool()) {
+              st.store.settings.local_bridge.allow_shell = sh;
+            }
           }
           if let Some(a) = arg0.get("autoApprove").and_then(|v| v.as_bool()) {
             st.store.settings.auto_approve = a;

@@ -664,6 +664,19 @@ pub struct RelayVaultStatus {
   pub pending_tasks: Vec<RelayVaultEmergencyTask>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalBridgeConfig {
+  #[serde(default)]
+  pub enabled: bool,
+  #[serde(default)]
+  pub allowed_dirs: Vec<String>,
+  #[serde(default)]
+  pub auto_approve_reads: bool,
+  #[serde(default)]
+  pub allow_shell: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -673,6 +686,8 @@ pub struct AppSettings {
   pub minimize_to_tray: bool,
   #[serde(default = "default_shortcut")]
   pub global_shortcut: String,
+  #[serde(default = "default_quick_send_hotkey")]
+  pub quick_send_hotkey: String,
   #[serde(default)]
   pub auto_approve: bool,
   #[serde(default)]
@@ -697,6 +712,8 @@ pub struct AppSettings {
   pub relay: RelayConfig,
   #[serde(default)]
   pub relay_vault: RelayVaultConfig,
+  #[serde(default)]
+  pub local_bridge: LocalBridgeConfig,
 }
 
 fn default_system() -> String {
@@ -704,6 +721,9 @@ fn default_system() -> String {
 }
 fn default_shortcut() -> String {
   "CommandOrControl+Shift+M".to_string()
+}
+fn default_quick_send_hotkey() -> String {
+  "Alt+Shift+M".to_string()
 }
 fn default_warm_limit() -> i32 {
   2
@@ -718,6 +738,7 @@ impl Default for AppSettings {
       theme: default_system(),
       minimize_to_tray: true,
       global_shortcut: default_shortcut(),
+      quick_send_hotkey: default_quick_send_hotkey(),
       auto_approve: false,
       isolate_same_proxy_keep_alive: false,
       same_proxy_warm_limit: 2,
@@ -730,6 +751,7 @@ impl Default for AppSettings {
       auto_check_updates: true,
       relay: RelayConfig::default(),
       relay_vault: RelayVaultConfig::default(),
+      local_bridge: LocalBridgeConfig::default(),
     }
   }
 }

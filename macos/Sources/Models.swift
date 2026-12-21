@@ -740,10 +740,37 @@ struct RelayVaultStatus: Codable, Equatable {
   }
 }
 
+struct LocalBridgeConfig: Codable, Equatable {
+  var enabled: Bool = false
+  var allowedDirs: [String] = []
+  var autoApproveReads: Bool = false
+  var allowShell: Bool = false
+
+  enum CodingKeys: String, CodingKey {
+    case enabled, allowedDirs, autoApproveReads, allowShell
+  }
+
+  init(enabled: Bool = false, allowedDirs: [String] = [], autoApproveReads: Bool = false, allowShell: Bool = false) {
+    self.enabled = enabled
+    self.allowedDirs = allowedDirs
+    self.autoApproveReads = autoApproveReads
+    self.allowShell = allowShell
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+    allowedDirs = try c.decodeIfPresent([String].self, forKey: .allowedDirs) ?? []
+    autoApproveReads = try c.decodeIfPresent(Bool.self, forKey: .autoApproveReads) ?? false
+    allowShell = try c.decodeIfPresent(Bool.self, forKey: .allowShell) ?? false
+  }
+}
+
 struct AppSettings: Codable, Equatable {
   var theme: String // "system" | "light" | "dark"
   var minimizeToTray: Bool
   var globalShortcut: String
+  var quickSendHotkey: String = "Alt+Shift+M"
   var autoApprove: Bool
   var isolateSameProxyKeepAlive: Bool
   var sameProxyWarmLimit: Int = 2
@@ -756,17 +783,19 @@ struct AppSettings: Codable, Equatable {
   var autoCheckUpdates: Bool = true
   var relay: RelayConfig = RelayConfig()
   var relayVault: RelayVaultConfig = RelayVaultConfig()
+  var localBridge: LocalBridgeConfig = LocalBridgeConfig()
 
   enum CodingKeys: String, CodingKey {
-    case theme, minimizeToTray, globalShortcut, autoApprove, isolateSameProxyKeepAlive
+    case theme, minimizeToTray, globalShortcut, quickSendHotkey, autoApprove, isolateSameProxyKeepAlive
     case sameProxyWarmLimit, pauseBackgroundConnections, desktopNotifications
-    case silentSyncIntervalMins, skillsWatchDir, downloadDir, webdav, autoCheckUpdates, relay, relayVault
+    case silentSyncIntervalMins, skillsWatchDir, downloadDir, webdav, autoCheckUpdates, relay, relayVault, localBridge
   }
 
   init(
     theme: String,
     minimizeToTray: Bool,
     globalShortcut: String,
+    quickSendHotkey: String = "Alt+Shift+M",
     autoApprove: Bool,
     isolateSameProxyKeepAlive: Bool,
     sameProxyWarmLimit: Int = 2,
@@ -778,11 +807,13 @@ struct AppSettings: Codable, Equatable {
     webdav: WebDavConfig,
     autoCheckUpdates: Bool = true,
     relay: RelayConfig = RelayConfig(),
-    relayVault: RelayVaultConfig = RelayVaultConfig()
+    relayVault: RelayVaultConfig = RelayVaultConfig(),
+    localBridge: LocalBridgeConfig = LocalBridgeConfig()
   ) {
     self.theme = theme
     self.minimizeToTray = minimizeToTray
     self.globalShortcut = globalShortcut
+    self.quickSendHotkey = quickSendHotkey
     self.autoApprove = autoApprove
     self.isolateSameProxyKeepAlive = isolateSameProxyKeepAlive
     self.sameProxyWarmLimit = sameProxyWarmLimit
@@ -795,6 +826,7 @@ struct AppSettings: Codable, Equatable {
     self.autoCheckUpdates = autoCheckUpdates
     self.relay = relay
     self.relayVault = relayVault
+    self.localBridge = localBridge
   }
 
   init(from decoder: Decoder) throws {
@@ -802,6 +834,7 @@ struct AppSettings: Codable, Equatable {
     theme = try c.decodeIfPresent(String.self, forKey: .theme) ?? "system"
     minimizeToTray = try c.decodeIfPresent(Bool.self, forKey: .minimizeToTray) ?? true
     globalShortcut = try c.decodeIfPresent(String.self, forKey: .globalShortcut) ?? "CommandOrControl+Shift+M"
+    quickSendHotkey = try c.decodeIfPresent(String.self, forKey: .quickSendHotkey) ?? "Alt+Shift+M"
     autoApprove = try c.decodeIfPresent(Bool.self, forKey: .autoApprove) ?? false
     let iso = try c.decodeIfPresent(Bool.self, forKey: .isolateSameProxyKeepAlive) ?? false
     isolateSameProxyKeepAlive = iso
@@ -815,6 +848,7 @@ struct AppSettings: Codable, Equatable {
     autoCheckUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? true
     relay = try c.decodeIfPresent(RelayConfig.self, forKey: .relay) ?? RelayConfig()
     relayVault = try c.decodeIfPresent(RelayVaultConfig.self, forKey: .relayVault) ?? RelayVaultConfig()
+    localBridge = try c.decodeIfPresent(LocalBridgeConfig.self, forKey: .localBridge) ?? LocalBridgeConfig()
   }
 }
 

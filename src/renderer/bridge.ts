@@ -152,6 +152,11 @@ export interface MuseDesktopApi {
     cancelled?: boolean;
     error?: string;
   }>;
+  pickLocalBridgeDir: () => Promise<{ path: string | null }>;
+  executeLocalBridgeTool: (
+    tool: string,
+    args: Record<string, unknown>
+  ) => Promise<{ ok: boolean; tool: string; output?: string; error?: string }>;
   exportActiveConversation: () => Promise<{ savedPath?: string; messageCount: number }>;
 
   selectGroupChat: (groupId: string | null) => Promise<ManagerSnapshot>;
@@ -427,6 +432,8 @@ export function createNativeMuseApi(): MuseDesktopApi {
     updateMcpGatewayConfig: (payload) => invoke("updateMcpGatewayConfig", payload),
     rotateMcpGatewayToken: () => invoke("rotateMcpGatewayToken"),
     captureScreenRegion: () => invoke("captureScreenRegion"),
+    pickLocalBridgeDir: () => invoke("pickLocalBridgeDir"),
+    executeLocalBridgeTool: (tool, args) => invoke("executeLocalBridgeTool", tool, args),
     exportActiveConversation: () => invoke("exportActiveConversation"),
 
     selectGroupChat: (groupId) => invoke("selectGroupChat", groupId),
