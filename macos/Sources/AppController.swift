@@ -3143,6 +3143,88 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let text = ((latest?["content"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       return ["ok": !text.isEmpty, "text": text, "accountId": id]
 
+    case "readAccountLatestMedia":
+      let id = ((args.first as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !id.isEmpty, let entry = warmPool[id] else {
+        return ["ok": false, "error": "账号容器尚未启动"]
+      }
+      let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayReadChatJs)) as? String ?? "{}"
+      let obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
+      let msgs = (obj["messages"] as? [[String: Any]]) ?? []
+      var startIdx = 0
+      if let lastUserIdx = msgs.lastIndex(where: { ($0["role"] as? String) == "user" }) {
+        startIdx = lastUserIdx + 1
+      } else if let lastAsstIdx = msgs.lastIndex(where: { ($0["role"] as? String) == "assistant" }) {
+        startIdx = lastAsstIdx
+      }
+      var textParts: [String] = []
+      var images: [String] = []
+      var videos: [[String: Any]] = []
+      if startIdx < msgs.count {
+        for msg in msgs[startIdx...] {
+          if let c = msg["content"] as? String {
+            let t = c.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !t.isEmpty { textParts.append(t) }
+          }
+          if let imgs = msg["images"] as? [String] {
+            for img in imgs where !img.isEmpty && !images.contains(img) {
+              images.append(img)
+              if images.count >= 6 { break }
+            }
+          }
+          if let vids = msg["videos"] as? [[String: Any]] {
+            for v in vids {
+              videos.append(v)
+              if videos.count >= 4 { break }
+            }
+          }
+        }
+      }
+      let combinedText = textParts.joined(separator: "\n")
+      return [
+        "ok": true,
+        "accountId": id,
+        "text": combinedText,
+        "images": images,
+        "videos": videos
+      ]
+
+    case "triggerAccountMediaDownload":
+      let id = ((args.first as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let mediaUrl = ((args.count > 1 ? args[1] as? String : nil) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let suggestedName = ((args.count > 2 ? args[2] as? String : nil) ?? "muse-output").trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !id.isEmpty, let entry = warmPool[id] else {
+        return ["ok": false, "error": "账号容器尚未启动"]
+      }
+      let lower = mediaUrl.lowercased()
+      guard lower.hasPrefix("https://") || lower.hasPrefix("http://") || lower.hasPrefix("data:image/") else {
+        return ["ok": false, "error": "不支持的媒体链接协议"]
+      }
+      let urlJson = String(data: (try? JSONSerialization.data(withJSONObject: [mediaUrl])) ?? Data("[\"\"]".utf8), encoding: .utf8) ?? "[\"\"]"
+      let nameJson = String(data: (try? JSONSerialization.data(withJSONObject: [suggestedName.isEmpty ? "muse-output" : suggestedName])) ?? Data("[\"muse-output\"]".utf8), encoding: .utf8) ?? "[\"muse-output\"]"
+      let js = """
+      (() => {
+        try {
+          const url = (\(urlJson))[0];
+          const name = (\(nameJson))[0];
+          if (!url) return JSON.stringify({ ok: false, error: 'empty url' });
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = name;
+          a.rel = 'noopener';
+          a.style.display = 'none';
+          document.body.appendChild(a);
+          a.click();
+          setTimeout(() => a.remove(), 1200);
+          return JSON.stringify({ ok: true });
+        } catch (err) {
+          return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
+        }
+      })();
+      """
+      let raw = (try? await entry.webView.evaluateJavaScript(js)) as? String ?? "{\"ok\":false,\"error\":\"触发下载失败\"}"
+      return (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) ?? ["ok": false]
+
     case "exportActiveConversation":
       if let expPl = store.plugins.first(where: { $0.id == "builtin-conversation-exporter" }), !expPl.enabled {
         throw AppError("请先在「技能插件」中启用「Muse 对话导出 Markdown」插件")

@@ -1,9 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  collectPipelineGalleryItems,
   parseBatchPrompts,
   createPipelineTasks,
+  isSafePipelineMediaUrl,
   isVideoCooldownActive,
+  normalizeLatestAssistantMedia,
   pruneExpiredVideoCooldowns,
   formatVideoCooldownRemaining,
   detectQuotaLimitText,
@@ -204,4 +207,40 @@ test("detectQuotaLimitText, computeStaggerDelayMs, and createPipelineTasks uniqu
   assert.equal(t1[0].index, 1);
   assert.equal(t2[0].index, 3);
   assert.notEqual(t1[0].id, t2[0].id);
+});
+
+test("normalizeLatestAssistantMedia & collectPipelineGalleryItems filter unsafe URLs and deduplicate", () => {
+  assert.equal(isSafePipelineMediaUrl("https://cdn.muse.ai/out.mp4"), true);
+  assert.equal(isSafePipelineMediaUrl("data:image/jpeg;base64,AAAA"), true);
+  assert.equal(isSafePipelineMediaUrl("javascript:alert(1)"), false);
+  assert.equal(isSafePipelineMediaUrl("file:///etc/passwd"), false);
+
+  const norm = normalizeLatestAssistantMedia({
+    text: "  视频已生成完毕  ",
+    videos: [
+      { url: "https://cdn.muse.ai/v1.mp4", poster: "data:image/jpeg;base64,P1", isBlob: false },
+      { url: "https://cdn.muse.ai/v1.mp4", poster: "data:image/jpeg;base64,P1", isBlob: false },
+      { url: "javascript:evil()", poster: "", isBlob: false },
+    ],
+    images: [
+      "data:image/png;base64,IMG1",
+      "javascript:alert(1)",
+      "data:image/png;base64,IMG1",
+    ],
+  });
+  assert.equal(norm.replySnippet, "视频已生成完毕");
+  assert.equal(norm.media.length, 2);
+  assert.equal(norm.media[0].kind, "video");
+  assert.equal(norm.media[1].kind, "image");
+
+  const tasks = createPipelineTasks(["赛博朋克夜景"], 1);
+  tasks[0].accountId = "acc-1";
+  tasks[0].accountAlias = "主力号";
+  tasks[0].status = "done";
+  tasks[0].media = norm.media;
+
+  const gallery = collectPipelineGalleryItems(tasks);
+  assert.equal(gallery.length, 2);
+  assert.equal(gallery[0].accountAlias, "主力号");
+  assert.equal(gallery[0].taskIndex, 1);
 });

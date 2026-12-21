@@ -2764,6 +2764,125 @@ impl AppManager {
         Ok(json!({ "ok": !text.is_empty(), "text": text, "accountId": active_id }))
       }
 
+      "readAccountLatestMedia" => {
+        let target_id = arg0.as_str().unwrap_or("").trim().to_string();
+        if target_id.is_empty() {
+          return Ok(json!({ "ok": false, "error": "缺少目标账号 ID" }));
+        }
+        let label_opt = {
+          let st = self.inner.lock().await;
+          st.warm_pool.get(&target_id).map(|e| e.webview_label.clone())
+        };
+        let Some(label) = label_opt else {
+          return Ok(json!({ "ok": false, "error": "账号容器尚未启动" }));
+        };
+        let Some(wv) = app.get_webview(&label) else {
+          return Ok(json!({ "ok": false, "error": "账号视图不可用" }));
+        };
+        let val = Self::eval_json(&wv, muse_scripts::RELAY_READ_CHAT_JS)
+          .await
+          .unwrap_or(Value::Null);
+        let msgs = val.get("messages").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let start_idx = msgs
+          .iter()
+          .rposition(|m| m.get("role").and_then(|v| v.as_str()) == Some("user"))
+          .map(|i| i + 1)
+          .or_else(|| msgs.iter().rposition(|m| m.get("role").and_then(|v| v.as_str()) == Some("assistant")))
+          .unwrap_or(0);
+        let mut text_parts: Vec<String> = Vec::new();
+        let mut images: Vec<String> = Vec::new();
+        let mut videos: Vec<Value> = Vec::new();
+        if start_idx < msgs.len() {
+          for msg in &msgs[start_idx..] {
+            if let Some(c) = msg.get("content").and_then(|v| v.as_str()) {
+              let t = c.trim();
+              if !t.is_empty() {
+                text_parts.push(t.to_string());
+              }
+            }
+            if let Some(arr) = msg.get("images").and_then(|v| v.as_array()) {
+              for item in arr {
+                if let Some(s) = item.as_str() {
+                  if !s.is_empty() && !images.iter().any(|x| x == s) {
+                    images.push(s.to_string());
+                    if images.len() >= 6 {
+                      break;
+                    }
+                  }
+                }
+              }
+            }
+            if let Some(arr) = msg.get("videos").and_then(|v| v.as_array()) {
+              for item in arr {
+                if item.is_object() {
+                  videos.push(item.clone());
+                  if videos.len() >= 4 {
+                    break;
+                  }
+                }
+              }
+            }
+          }
+        }
+        Ok(json!({
+          "ok": true,
+          "accountId": target_id,
+          "text": text_parts.join("\n"),
+          "images": images,
+          "videos": videos
+        }))
+      }
+
+      "triggerAccountMediaDownload" => {
+        let target_id = arg0.as_str().unwrap_or("").trim().to_string();
+        let media_url = arg1.as_str().unwrap_or("").trim().to_string();
+        let suggested_name = arg2.as_str().unwrap_or("muse-output").trim();
+        let safe_name = if suggested_name.is_empty() { "muse-output" } else { suggested_name };
+        if target_id.is_empty() {
+          return Ok(json!({ "ok": false, "error": "缺少目标账号 ID" }));
+        }
+        let lower = media_url.to_ascii_lowercase();
+        if !(lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("data:image/")) {
+          return Ok(json!({ "ok": false, "error": "不支持的媒体链接协议" }));
+        }
+        let label_opt = {
+          let st = self.inner.lock().await;
+          st.warm_pool.get(&target_id).map(|e| e.webview_label.clone())
+        };
+        let Some(label) = label_opt else {
+          return Ok(json!({ "ok": false, "error": "账号容器尚未启动" }));
+        };
+        let Some(wv) = app.get_webview(&label) else {
+          return Ok(json!({ "ok": false, "error": "账号视图不可用" }));
+        };
+        let url_json = serde_json::to_string(&media_url).unwrap_or_else(|_| "\"\"".into());
+        let name_json = serde_json::to_string(safe_name).unwrap_or_else(|_| "\"muse-output\"".into());
+        let js = format!(
+          r#"(() => {{
+            try {{
+              const url = {url_json};
+              const name = {name_json};
+              if (!url) return JSON.stringify({{ ok: false, error: 'empty url' }});
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = name;
+              a.rel = 'noopener';
+              a.style.display = 'none';
+              document.body.appendChild(a);
+              a.click();
+              setTimeout(() => a.remove(), 1200);
+              return JSON.stringify({{ ok: true }});
+            }} catch (err) {{
+              return JSON.stringify({{ ok: false, error: String(err && (err.message || err)) }});
+            }}
+          }})()"#
+        );
+        let res = Self::eval_json(&wv, &js)
+          .await
+          .unwrap_or_else(|| json!({ "ok": false, "error": "触发下载失败" }));
+        Ok(res)
+      }
+
       "exportActiveConversation" => {
         let Some(wv) = self.active_muse_webview(app).await else {
           return Err("请先打开一个 Muse 账号会话".into());

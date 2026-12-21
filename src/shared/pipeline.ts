@@ -12,6 +12,23 @@ export type PipelineTaskStatus =
   | "failed"
   | "canceled";
 
+export interface PipelineMediaItem {
+  kind: "image" | "video";
+  url: string;
+  poster?: string;
+  isBlob?: boolean;
+}
+
+export interface PipelineGalleryEntry extends PipelineMediaItem {
+  key: string;
+  taskId: string;
+  taskIndex: number;
+  accountId: string | null;
+  accountAlias: string;
+  prompt: string;
+  finishedAtMs: number | null;
+}
+
 export interface PipelineTask {
   id: string;
   index: number;
@@ -26,6 +43,8 @@ export interface PipelineTask {
   error: string | null;
   sawWorking: boolean;
   preExistingError?: string | null;
+  replySnippet?: string | null;
+  media?: PipelineMediaItem[];
 }
 
 export interface VideoCooldownEntry {
@@ -243,4 +262,84 @@ export function computeStaggerDelayMs(minSec: number, maxSec: number, rand: () =
   const lo = Math.max(0, Math.min(60, Number.isFinite(minSec) ? minSec : 3));
   const hi = Math.max(lo, Math.min(120, Number.isFinite(maxSec) ? maxSec : 8));
   return Math.round((lo + rand() * (hi - lo)) * 1000);
+}
+
+export function isSafePipelineMediaUrl(raw: unknown): raw is string {
+  if (typeof raw !== "string") return false;
+  const s = raw.trim();
+  if (!s) return false;
+  return /^https?:\/\//i.test(s) || /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(s);
+}
+
+export function normalizeLatestAssistantMedia(payload: {
+  text?: unknown;
+  images?: unknown;
+  videos?: unknown;
+} | null | undefined): { replySnippet: string; media: PipelineMediaItem[] } {
+  if (!payload || typeof payload !== "object") {
+    return { replySnippet: "", media: [] };
+  }
+  const replySnippet = typeof payload.text === "string" ? payload.text.trim().slice(0, 260) : "";
+  const media: PipelineMediaItem[] = [];
+  const seen = new Set<string>();
+
+  if (Array.isArray(payload.videos)) {
+    for (const rawVid of payload.videos) {
+      if (!rawVid || typeof rawVid !== "object") continue;
+      const v = rawVid as { url?: unknown; poster?: unknown; isBlob?: unknown };
+      const url = isSafePipelineMediaUrl(v.url) ? v.url.trim() : "";
+      const poster = isSafePipelineMediaUrl(v.poster) ? v.poster.trim() : "";
+      const isBlob = Boolean(v.isBlob);
+      if (!url && !poster && !isBlob) continue;
+      const key = `v:${url || poster || "blob"}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      media.push({ kind: "video", url, poster: poster || undefined, isBlob });
+      if (media.length >= 6) break;
+    }
+  }
+
+  if (Array.isArray(payload.images)) {
+    for (const rawImg of payload.images) {
+      if (!isSafePipelineMediaUrl(rawImg)) continue;
+      const url = rawImg.trim();
+      const key = `i:${url}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      media.push({ kind: "image", url });
+      if (media.length >= 10) break;
+    }
+  }
+
+  return { replySnippet, media };
+}
+
+export function collectPipelineGalleryItems(tasks: PipelineTask[]): PipelineGalleryEntry[] {
+  const out: PipelineGalleryEntry[] = [];
+  const seen = new Set<string>();
+  for (const task of tasks) {
+    if (!Array.isArray(task.media) || task.media.length === 0) continue;
+    for (const item of task.media) {
+      const safeUrl = isSafePipelineMediaUrl(item.url) ? item.url.trim() : "";
+      const safePoster = isSafePipelineMediaUrl(item.poster) ? item.poster.trim() : "";
+      if (!safeUrl && !safePoster && !item.isBlob) continue;
+      const key = `${task.id}:${item.kind}:${safeUrl || safePoster || "blob"}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        key,
+        kind: item.kind,
+        url: safeUrl,
+        poster: safePoster || undefined,
+        isBlob: item.isBlob,
+        taskId: task.id,
+        taskIndex: task.index,
+        accountId: task.accountId,
+        accountAlias: task.accountAlias || "Muse",
+        prompt: task.prompt,
+        finishedAtMs: task.finishedAtMs,
+      });
+    }
+  }
+  return out;
 }

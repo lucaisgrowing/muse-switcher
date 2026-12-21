@@ -103,6 +103,19 @@ export interface MuseDesktopApi {
     text: string,
     autoSubmit?: boolean
   ) => Promise<{ ok: boolean; error?: string }>;
+  readAccountLatestMedia: (accountId: string) => Promise<{
+    ok: boolean;
+    accountId?: string;
+    text?: string;
+    images?: string[];
+    videos?: Array<{ url?: string; poster?: string; isBlob?: boolean }>;
+    error?: string;
+  }>;
+  triggerAccountMediaDownload: (
+    accountId: string,
+    mediaUrl: string,
+    suggestedName?: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   exportActiveConversation: () => Promise<{ savedPath?: string; messageCount: number }>;
 
   selectGroupChat: (groupId: string | null) => Promise<ManagerSnapshot>;
@@ -371,6 +384,9 @@ export function createNativeMuseApi(): MuseDesktopApi {
     injectTextToActiveMuse: (text, autoSubmit) => invoke("injectTextToActiveMuse", text, Boolean(autoSubmit)),
     injectTextToAccount: (accountId, text, autoSubmit) =>
       invoke("injectTextToAccount", accountId, text, Boolean(autoSubmit)),
+    readAccountLatestMedia: (accountId) => invoke("readAccountLatestMedia", accountId),
+    triggerAccountMediaDownload: (accountId, mediaUrl, suggestedName) =>
+      invoke("triggerAccountMediaDownload", accountId, mediaUrl, suggestedName ?? ""),
     exportActiveConversation: () => invoke("exportActiveConversation"),
 
     selectGroupChat: (groupId) => invoke("selectGroupChat", groupId),

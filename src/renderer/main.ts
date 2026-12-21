@@ -31,6 +31,7 @@ import {
   type ProxyCheckCacheEntry,
 } from "../shared/diagnostics";
 import {
+  collectPipelineGalleryItems,
   computeStaggerDelayMs,
   createPipelineTasks,
   DEFAULT_VIDEO_COOLDOWN_MS,
@@ -38,10 +39,12 @@ import {
   filterAccountsForSidebar,
   formatVideoCooldownRemaining,
   isVideoCooldownActive,
+  normalizeLatestAssistantMedia,
   parseBatchPrompts,
   pruneExpiredVideoCooldowns,
   selectNextPipelineAccount,
   type PipelineDispatchStrategy,
+  type PipelineGalleryEntry,
   type PipelineSplitMode,
   type PipelineTask,
   type VideoCooldownMap,
@@ -964,6 +967,9 @@ interface PipelineRuntimeState {
   nextTaskIndex: number;
   tasks: PipelineTask[];
   idleSinceByTask: Record<string, number>;
+  activeTab: "tasks" | "gallery";
+  capturingGallery: boolean;
+  lightboxKey: string | null;
 }
 
 const pipelineState: PipelineRuntimeState = {
@@ -984,7 +990,93 @@ const pipelineState: PipelineRuntimeState = {
   nextTaskIndex: 1,
   tasks: [],
   idleSinceByTask: {},
+  activeTab: "tasks",
+  capturingGallery: false,
+  lightboxKey: null,
 };
+
+async function capturePipelineTaskOutput(task: PipelineTask): Promise<void> {
+  if (!task.accountId) return;
+  try {
+    const res = await api.readAccountLatestMedia(task.accountId);
+    if (!res?.ok) return;
+    const norm = normalizeLatestAssistantMedia(res);
+    if (norm.media.length > 0 || norm.replySnippet) {
+      task.media = norm.media;
+      if (norm.replySnippet) task.replySnippet = norm.replySnippet;
+      refreshPipelineUi();
+    }
+  } catch {
+    // non-fatal: user can still click Open -> to view in account container
+  }
+}
+
+async function refreshAllPipelineGallery(): Promise<void> {
+  if (pipelineState.capturingGallery) return;
+  const latestTaskByAccount = new Map<string, PipelineTask>();
+  for (const t of pipelineState.tasks) {
+    if (!t.accountId) continue;
+    if (t.status === "done" || t.status === "running" || t.status === "canceled") {
+      latestTaskByAccount.set(t.accountId, t);
+    }
+  }
+  if (latestTaskByAccount.size === 0) {
+    showToast(bi("暂无已派发到账号的任务可抓取", "No dispatched tasks to scan yet"));
+    return;
+  }
+  pipelineState.capturingGallery = true;
+  if (modal?.kind === "pipeline") render();
+  try {
+    await Promise.all(Array.from(latestTaskByAccount.values()).map((t) => capturePipelineTaskOutput(t)));
+    const count = collectPipelineGalleryItems(pipelineState.tasks).length;
+    showToast(
+      count > 0
+        ? bi(`已汇总 ${count} 个成品素材`, `Collected ${count} media output(s)`)
+        : bi("暂未检测到新图片或视频（任务可能还在渲染中）", "No images/videos detected yet (may still be rendering)")
+    );
+  } finally {
+    pipelineState.capturingGallery = false;
+    if (modal?.kind === "pipeline") render();
+  }
+}
+
+function triggerDataUrlDownload(dataUrl: string, filename: string): void {
+  const a = document.createElement("a");
+  a.href = dataUrl;
+  a.download = filename;
+  a.rel = "noopener";
+  a.style.display = "none";
+  document.body.appendChild(a);
+  a.click();
+  window.setTimeout(() => a.remove(), 1200);
+}
+
+async function downloadPipelineGalleryItem(item: PipelineGalleryEntry): Promise<boolean> {
+  const ext = item.kind === "video" ? "mp4" : "jpg";
+  const safeAlias = item.accountAlias.replace(/[^\w\u4e00-\u9fa5-]+/g, "_").slice(0, 20) || "muse";
+  const filename = `muse-${item.taskIndex}-${safeAlias}.${ext}`;
+  if (item.url && item.url.startsWith("data:image/")) {
+    triggerDataUrlDownload(item.url, filename);
+    return true;
+  }
+  if (item.url && item.accountId) {
+    try {
+      const res = await api.triggerAccountMediaDownload(item.accountId, item.url, filename);
+      if (res?.ok) return true;
+    } catch {
+      // fall through
+    }
+  }
+  if (item.accountId) {
+    showToast(
+      bi("该视频为受保护流媒体，已为你跳转到对应账号点击原生下载", "Protected stream video — opening account for native download")
+    );
+    await openModal(null);
+    await runAction(() => api.selectAccount(item.accountId!));
+    return false;
+  }
+  return false;
+}
 
 let pipelineTimerId: number | null = null;
 
@@ -1043,6 +1135,20 @@ function renderPipelineTaskListHtml(): string {
               ${elapsedSec !== null ? `<span class="hint-text mono">${elapsedSec}s</span>` : ""}
             </div>
             <div class="pipe-task-prompt">${esc(t.prompt.slice(0, 140))}${t.prompt.length > 140 ? "…" : ""}</div>
+            ${
+              t.media && t.media.length > 0
+                ? `<div class="pipe-task-thumbs">${t.media
+                    .slice(0, 4)
+                    .map((m) => {
+                      const src = m.kind === "video" ? (m.poster || "") : m.url;
+                      const key = `${t.id}:${m.kind}:${m.url || m.poster || "blob"}`;
+                      return src
+                        ? `<button class="pipe-mini-thumb" type="button" data-pipe-preview-key="${esc(key)}" title="${esc(bi("点击放大预览", "Preview"))}"><img src="${esc(src)}" alt="" />${m.kind === "video" ? `<span class="pipe-mini-vid">▶</span>` : ""}</button>`
+                        : `<button class="pipe-mini-thumb is-placeholder" type="button" data-pipe-preview-key="${esc(key)}">▶</button>`;
+                    })
+                    .join("")}</div>`
+                : ""
+            }
             ${t.error ? `<div class="hint-text" style="color:var(--danger);margin-top:2px">${esc(t.error)}</div>` : ""}
           </div>
           <div class="pipe-task-ops">
@@ -1162,6 +1268,7 @@ async function pipelineTick(): Promise<void> {
         task.error = null;
         delete pipelineState.idleSinceByTask[task.id];
         changed = true;
+        void capturePipelineTaskOutput(task);
         continue;
       }
       if (!task.sawWorking && elapsedMs >= 60_000 && idleForMs >= 5000) {
@@ -5820,15 +5927,78 @@ function renderModal(): string {
       .join("");
 
     const tasksHtml = renderPipelineTaskListHtml();
+    const galleryItems = collectPipelineGalleryItems(pipelineState.tasks);
+    const lightboxItem = pipelineState.lightboxKey
+      ? galleryItems.find((it) => it.key === pipelineState.lightboxKey) || null
+      : null;
+
+    const galleryHtml =
+      galleryItems.length === 0
+        ? `<div class="hint-text" style="padding:26px 16px;text-align:center">
+            ${bi("暂无已抓取的成品视频或图片。任务完成后会自动采集到此处，也可以点击上方「刷新成品」立即扫描各账号容器。", "No captured videos or images yet. Outputs appear here automatically when tasks finish, or click Refresh Outputs to scan accounts.")}
+          </div>`
+        : `<div class="pipe-gallery-grid">${galleryItems
+            .map((item) => {
+              const thumbSrc = item.kind === "video" ? (item.poster || "") : item.url;
+              return `
+                <div class="pipe-gallery-card">
+                  <button class="pipe-gallery-thumb" type="button" data-pipe-preview-key="${esc(item.key)}" title="${esc(bi("点击放大预览", "Click to preview"))}">
+                    ${
+                      thumbSrc
+                        ? `<img src="${esc(thumbSrc)}" alt="" loading="lazy" />`
+                        : `<div class="pipe-gallery-empty-vid">▶ ${bi("视频成品", "Video Output")}</div>`
+                    }
+                    <span class="pipe-gallery-badge ${item.kind === "video" ? "is-video" : ""}">${item.kind === "video" ? "VIDEO" : "IMG"}</span>
+                  </button>
+                  <div class="pipe-gallery-meta">
+                    <div class="pipe-gallery-head">
+                      <span class="mono" style="opacity:.7">#${item.taskIndex}</span>
+                      <span class="badge muted">${esc(item.accountAlias)}</span>
+                    </div>
+                    <div class="pipe-gallery-prompt" title="${esc(item.prompt)}">${esc(item.prompt.slice(0, 56))}${item.prompt.length > 56 ? "…" : ""}</div>
+                    <div class="pipe-gallery-ops">
+                      <button class="btn xs primary" type="button" data-pipe-dl-key="${esc(item.key)}">${bi("下载", "Save")}</button>
+                      ${item.accountId ? `<button class="btn xs" type="button" data-pipe-open-account="${esc(item.accountId)}">${bi("去账号", "Open")}</button>` : ""}
+                    </div>
+                  </div>
+                </div>
+              `;
+            })
+            .join("")}</div>`;
+
+    const lightboxHtml = lightboxItem
+      ? `<div class="pipe-lightbox" id="pipe-lightbox">
+          <div class="pipe-lightbox-card">
+            <div class="pipe-lightbox-head">
+              <span>#${lightboxItem.taskIndex} · ${esc(lightboxItem.accountAlias)} · ${lightboxItem.kind === "video" ? "VIDEO" : "IMAGE"}</span>
+              <button class="icon-op" id="btn-pipe-lightbox-close">${ICO.close}</button>
+            </div>
+            <div class="pipe-lightbox-media">
+              ${
+                lightboxItem.kind === "video" && lightboxItem.url
+                  ? `<video src="${esc(lightboxItem.url)}" ${lightboxItem.poster ? `poster="${esc(lightboxItem.poster)}"` : ""} controls playsinline></video>`
+                  : lightboxItem.poster || lightboxItem.url
+                  ? `<img src="${esc(lightboxItem.poster || lightboxItem.url)}" alt="" />`
+                  : `<div class="hint-text" style="padding:36px">${bi("受保护视频流，请点击下方按钮前往对应账号观看与下载", "Protected video stream — click Open Account below to view or download")}</div>`
+              }
+            </div>
+            <div class="pipe-lightbox-foot">
+              <div class="hint-text" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(lightboxItem.prompt)}">${esc(lightboxItem.prompt)}</div>
+              <button class="btn sm primary" type="button" data-pipe-dl-key="${esc(lightboxItem.key)}">${bi("下载素材", "Download")}</button>
+              ${lightboxItem.accountId ? `<button class="btn sm" type="button" data-pipe-open-account="${esc(lightboxItem.accountId)}">${bi("前往该账号 →", "Open Account →")}</button>` : ""}
+            </div>
+          </div>
+        </div>`
+      : "";
 
     return `
       <div class="${modalBackdropCls}" id="modal-backdrop">
-        <div class="${modalBoxCls}" style="max-width:780px;width:92vw">
+        <div class="${modalBoxCls}" style="max-width:820px;width:93vw;position:relative">
           <div class="modal-head">
             <span>${ICO.layers} ${bi("多号生产线 · 批量视频/内容队列派发", "Batch Production Pipeline · Multi-Account Queue")}</span>
             <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
           </div>
-          <div class="modal-body" style="max-height:76vh;overflow-y:auto;display:flex;flex-direction:column;gap:12px">
+          <div class="modal-body" style="max-height:78vh;overflow-y:auto;display:flex;flex-direction:column;gap:12px">
             <div class="hint-text">
               ${bi("100% 走真实原生隔离容器 + 单号独立代理与时区，自动错峰轮询派发给有额度的空闲账号；撞周/视频限额时自动标记 7 天冷却并换号接力。", "Dispatches via real OS-isolated containers + per-account proxies/timezones with staggered timing; automatically marks 7-day video cooldown and requeues when a limit is hit.")}
             </div>
@@ -5908,8 +6078,28 @@ function renderModal(): string {
               <span class="hint-text mono" id="pipe-summary-text">${bi(`完成 ${doneTasks}/${totalTasks} · 进行中 ${runningTasks}`, `${doneTasks}/${totalTasks} done · ${runningTasks} active`)}</span>
             </div>
 
-            <div class="pipe-task-list" id="pipe-task-list">${tasksHtml}</div>
+            <div class="pipe-tabs-bar">
+              <div class="pipe-tabs">
+                <button class="pipe-tab ${pipelineState.activeTab === "tasks" ? "active" : ""}" id="btn-pipe-tab-tasks" type="button">${bi(`任务队列 (${totalTasks})`, `Tasks (${totalTasks})`)}</button>
+                <button class="pipe-tab ${pipelineState.activeTab === "gallery" ? "active" : ""}" id="btn-pipe-tab-gallery" type="button">${bi(`成品画廊 (${galleryItems.length})`, `Media Gallery (${galleryItems.length})`)}</button>
+              </div>
+              <div style="display:flex;gap:6px;align-items:center">
+                <button class="btn xs" id="btn-pipe-refresh-gallery" type="button" ${pipelineState.capturingGallery ? "disabled" : ""}>${pipelineState.capturingGallery ? bi("抓取中…", "Scanning…") : bi("刷新成品", "Refresh Outputs")}</button>
+                ${
+                  galleryItems.length > 0
+                    ? `<button class="btn xs primary" id="btn-pipe-download-all" type="button">${bi(`批量下载 (${galleryItems.length})`, `Download All (${galleryItems.length})`)}</button>`
+                    : ""
+                }
+              </div>
+            </div>
+
+            ${
+              pipelineState.activeTab === "gallery"
+                ? `<div class="pipe-task-list" id="pipe-gallery-wrap">${galleryHtml}</div>`
+                : `<div class="pipe-task-list" id="pipe-task-list">${tasksHtml}</div>`
+            }
           </div>
+          ${lightboxHtml}
         </div>
       </div>
     `;
@@ -8691,9 +8881,65 @@ function bindEvents(): void {
       if (pipelineState.tasks.length === 0) pipelineState.nextTaskIndex = 1;
       render();
     });
+    document.getElementById("btn-pipe-tab-tasks")?.addEventListener("click", () => {
+      pipelineState.activeTab = "tasks";
+      render();
+    });
+    document.getElementById("btn-pipe-tab-gallery")?.addEventListener("click", () => {
+      pipelineState.activeTab = "gallery";
+      render();
+    });
+    document.getElementById("btn-pipe-refresh-gallery")?.addEventListener("click", () => {
+      void refreshAllPipelineGallery();
+    });
+    document.getElementById("btn-pipe-download-all")?.addEventListener("click", () => {
+      const items = collectPipelineGalleryItems(pipelineState.tasks);
+      const downloadable = items.filter((it) => Boolean(it.url));
+      if (downloadable.length === 0) {
+        showToast(bi("当前画廊素材均为受保护视频流，请点卡片「去账号」下载", "Items are protected streams; open each account to save"));
+        return;
+      }
+      void (async () => {
+        let triggered = 0;
+        for (const it of downloadable) {
+          const ok = await downloadPipelineGalleryItem(it);
+          if (ok) triggered += 1;
+          await new Promise((r) => window.setTimeout(r, 320));
+        }
+        showToast(bi(`已触发 ${triggered} 个素材下载（请到顶部下载图标或系统下载目录查看）`, `Triggered ${triggered} download(s)`));
+      })();
+    });
+    document.querySelectorAll<HTMLElement>("[data-pipe-preview-key]").forEach((el) => {
+      el.onclick = () => {
+        pipelineState.lightboxKey = el.dataset.pipePreviewKey || null;
+        render();
+      };
+    });
+    document.querySelectorAll<HTMLElement>("[data-pipe-dl-key]").forEach((btn) => {
+      btn.onclick = () => {
+        const key = btn.dataset.pipeDlKey || "";
+        const found = collectPipelineGalleryItems(pipelineState.tasks).find((it) => it.key === key);
+        if (found) {
+          void downloadPipelineGalleryItem(found).then((ok) => {
+            if (ok) showToast(bi("已开始下载素材", "Download started"));
+          });
+        }
+      };
+    });
+    document.getElementById("btn-pipe-lightbox-close")?.addEventListener("click", () => {
+      pipelineState.lightboxKey = null;
+      render();
+    });
+    document.getElementById("pipe-lightbox")?.addEventListener("click", (e) => {
+      if (e.target === e.currentTarget) {
+        pipelineState.lightboxKey = null;
+        render();
+      }
+    });
     document.querySelectorAll<HTMLElement>("[data-pipe-open-account]").forEach((btn) => {
       btn.onclick = () => {
         const accId = btn.dataset.pipeOpenAccount!;
+        pipelineState.lightboxKey = null;
         void (async () => {
           await openModal(null);
           await runAction(() => api.selectAccount(accId));
