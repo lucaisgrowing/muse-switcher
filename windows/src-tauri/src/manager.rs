@@ -21,7 +21,7 @@ use crate::models::{
   MuseStoreFile, PluginSlashCommand, QuickPromptRecord, QuotaDetail, RelayState,
   RelayVaultAccountProfile, RelayVaultConfig, RelayVaultEmergencyTask, RelayVaultStatus,
   SiteAdapterConfig, SiteAdaptersSnapshot, SkillRecord, SyncImportSummary, UpdateState,
-  WebDavConfig,
+  WebDavConfig, WindowBounds,
 };
 use crate::muse_code;
 use crate::muse_scripts;
