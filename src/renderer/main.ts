@@ -953,6 +953,7 @@ function applyTheme(): void {
 }
 
 async function openModal(next: ModalState): Promise<void> {
+  if (next) topbarToolsMenuOpen = false;
   modalNeedsAnim = Boolean(next) && (!modal || modal.kind !== next?.kind);
   modal = next;
   await api.setModalOpen(Boolean(next));
@@ -2195,7 +2196,7 @@ function renderTopBar(): string {
       <div class="topbar-right">
         ${updateBtnHtml}
         <div class="topbar-tools-wrap" data-no-drag="1">
-          <button type="button" class="topbar-tools-btn ${topbarToolsMenuOpen || isSplitViewActive() || sec === "usage" || sec === "sync" ? "active" : ""} ${snapshot.relayState?.running ? "has-online-dot" : ""}" id="btn-topbar-tools-menu" aria-expanded="${topbarToolsMenuOpen ? "true" : "false"}" title="${bi("分屏、用量统计、定时任务、迷你窗、手机互联与备份迁移", "Split view, usage, tasks, mini mode, mobile relay & backup")}">
+          <button type="button" class="topbar-tools-btn ${topbarToolsMenuOpen ? "open " : ""}${topbarToolsMenuOpen || isSplitViewActive() || sec === "usage" || sec === "sync" ? "active" : ""} ${snapshot.relayState?.running ? "has-online-dot" : ""}" id="btn-topbar-tools-menu" aria-expanded="${topbarToolsMenuOpen ? "true" : "false"}" title="${bi("分屏、用量统计、定时任务、迷你窗、手机互联与备份迁移", "Split view, usage, tasks, mini mode, mobile relay & backup")}">
             ${ICO.layers}
             <span>${bi("工具", "Tools")}</span>
             <span class="topbar-tools-chev">▾</span>
@@ -3960,7 +3961,7 @@ function renderMuseCodeStage(): string {
             <button type="button" role="tab" aria-selected="${museCodeSubTab === "cli" ? "true" : "false"}" class="mc-subtab-btn ${museCodeSubTab === "cli" ? "active" : ""}" data-mc-subtab="cli">${ICO.terminal}<span>${bi("终端模型热切（Muse Code）", "CLI Model Switcher")}</span></button>
             <button type="button" role="tab" aria-selected="${museCodeSubTab === "automation" ? "true" : "false"}" class="mc-subtab-btn ${museCodeSubTab === "automation" ? "active" : ""}" data-mc-subtab="automation">${ICO.zap}<span>${bi("外部连接与自动化（MCP / 桥接 / MuseLink）", "MCP Gateway & Automation")}</span></button>
           </div>
-          <div style="${museCodeSubTab === "cli" ? "" : "display:none"}">
+          <div class="mc-subtab-pane" style="${museCodeSubTab === "cli" ? "" : "display:none"}">
             ${onboardingStrip}
 
             <div class="mc-status-grid">
@@ -4029,7 +4030,7 @@ function renderMuseCodeStage(): string {
           </div>
           </div>
 
-          <div style="${museCodeSubTab === "automation" ? "" : "display:none"}">
+          <div class="mc-subtab-pane" style="${museCodeSubTab === "automation" ? "" : "display:none"}">
           <div class="card mc-status-card ui-accordion ${isAccordionOpen("auto-mcp", true) ? "open" : ""}" data-accordion-box="auto-mcp" style="margin-top:0">
             <button type="button" class="ui-acc-head" data-accordion-toggle="auto-mcp" aria-expanded="${isAccordionOpen("auto-mcp", true) ? "true" : "false"}">
               <span class="ui-acc-head-left">
@@ -4113,7 +4114,7 @@ function renderMuseCodeStage(): string {
             }
             const curBind = museLinkSelectedAccountId ? mlBindings[museLinkSelectedAccountId] : undefined;
             const boundCount = Object.keys(mlBindings).length;
-            return `<div class="card mc-status-card ui-accordion ${isAccordionOpen("auto-muselink", false) ? "open" : ""}" data-accordion-box="auto-muselink" style="margin-top:12px">
+            return `<div class="card mc-status-card ui-accordion ${isAccordionOpen("auto-muselink", false) ? "open" : ""}" data-accordion-box="auto-muselink">
               <button type="button" class="ui-acc-head" data-accordion-toggle="auto-muselink" aria-expanded="${isAccordionOpen("auto-muselink", false) ? "true" : "false"}">
                 <span class="ui-acc-head-left">
                   <span class="mc-status-label">${bi("MuseLink 生态协同（MIT 开源联动 · 防冷启动）", "MuseLink Synergy (MIT Ecosystem · Zero Cold-Start)")}</span>
@@ -4160,7 +4161,7 @@ function renderMuseCodeStage(): string {
             </div>`;
           })()}
 
-          <div class="card mc-status-card ui-accordion ${isAccordionOpen("auto-bridge", Boolean(snapshot?.settings.localBridge?.enabled)) ? "open" : ""}" data-accordion-box="auto-bridge" style="margin-top:12px">
+          <div class="card mc-status-card ui-accordion ${isAccordionOpen("auto-bridge", Boolean(snapshot?.settings.localBridge?.enabled)) ? "open" : ""}" data-accordion-box="auto-bridge">
             <button type="button" class="ui-acc-head" data-accordion-toggle="auto-bridge" aria-expanded="${isAccordionOpen("auto-bridge", Boolean(snapshot?.settings.localBridge?.enabled)) ? "true" : "false"}">
               <span class="ui-acc-head-left">
                 <span class="mc-status-label">${bi("本机电脑桥接（让 Muse 安全操作本机目录）", "Local Computer Bridge (Let Muse Access Whitelisted Folders)")}</span>
@@ -4218,7 +4219,7 @@ function renderMuseCodeStage(): string {
           </div>
           </div>
 
-          <div style="${museCodeSubTab === "cli" ? "" : "display:none"}">
+          <div class="mc-subtab-pane" style="${museCodeSubTab === "cli" ? "" : "display:none"}">
           <div class="mc-block">
             <div class="mc-block-head">
               <h2>${bi("我的供应商", "My Providers")}</h2>
@@ -4239,7 +4240,7 @@ function renderMuseCodeStage(): string {
           </div>
           </div>
 
-          <div style="${museCodeSubTab === "cli" ? "" : "display:none"}">
+          <div class="mc-subtab-pane" style="${museCodeSubTab === "cli" ? "" : "display:none"}">
           <div class="mc-block">
             <div class="mc-block-head">
               <h2>${bi("一键添加常用预设", "Quick-Add Presets")}</h2>
@@ -7969,8 +7970,8 @@ function bindGroupFeedEvents(): void {
 function bindEvents(): void {
   document.querySelectorAll<HTMLElement>("[data-nav]").forEach((el) => {
     el.onclick = () => {
-      setTopbarToolsMenuOpen(false);
       const sec = el.dataset.nav as AppSection;
+      setTopbarToolsMenuOpen(false, sec !== "accounts");
       if (sec !== "sync") {
         relayVaultDraftDirty = false;
         relayVaultDraft = null;
@@ -8074,6 +8075,7 @@ function bindEvents(): void {
   };
   const lockAppNow = () => {
     if (!privacyPin) return;
+    topbarToolsMenuOpen = false;
     appLocked = true;
     lockError = "";
     void api.setModalOpen(true);

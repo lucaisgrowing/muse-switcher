@@ -2261,13 +2261,20 @@ button {
 
 .mc-subtabs {
   display: inline-flex;
+  align-self: flex-start;
+  width: fit-content;
   align-items: center;
   gap: 8px;
   padding: 4px;
-  margin-bottom: 16px;
+  margin-bottom: 4px;
   border-radius: 12px;
   background: var(--seg-track);
   border: 1px solid var(--border);
+}
+.mc-subtab-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
 }
 .mc-subtab-btn {
   display: inline-flex;

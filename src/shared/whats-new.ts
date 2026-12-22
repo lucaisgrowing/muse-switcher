@@ -46,7 +46,7 @@ export const WHATS_NEW_RELEASES: readonly WhatsNewRelease[] = [
         titleEn: "Visual Quote Reply & Shared Spaces Handoff",
         descZh: "在单聊里划选文字即可弹出精致的卡片式「引用回复」（发送时自动带入引用上下文）；单聊顶栏新增「空间接力」，一键把官方 Shared Space 丢给另一个账号继续协作，零社交图谱关联。",
         descEn: "Select any text in Muse chat for a sleek floating Quote Card above the composer; use Space Handoff in the chat bar to open a Shared Space in another isolated account.",
-        targetSelector: "#btn-space-handoff",
+        targetSelector: "#btn-handoff-space",
         fallbackSelector: '[data-nav="accounts"]',
         actionLabelZh: "知道了",
         actionLabelEn: "Got it",

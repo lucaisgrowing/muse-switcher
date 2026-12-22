@@ -1226,8 +1226,13 @@ enum MuseScripts {
             return best;
           };
           let __pendingQuote = '';
+          let __quoteHref = '';
+          let __quoteResending = false;
+          let __quoteRepositionTimer = null;
           const clearPendingQuote = () => {
             __pendingQuote = '';
+            __quoteHref = '';
+            if (__quoteRepositionTimer) { clearInterval(__quoteRepositionTimer); __quoteRepositionTimer = null; }
             const chip = document.getElementById('__muse_quote_chip__');
             if (chip) {
               chip.style.opacity = '0';
@@ -1236,8 +1241,10 @@ enum MuseScripts {
             }
           };
           const positionQuoteChip = (chip) => {
+            if (!chip || !__pendingQuote) return;
+            if (__quoteHref && location.href !== __quoteHref) { clearPendingQuote(); return; }
             const composer = findComposer();
-            if (!composer || !chip) return;
+            if (!composer) { clearPendingQuote(); return; }
             const anchor = composer.closest('form') || composer.parentElement?.parentElement || composer;
             const r = anchor.getBoundingClientRect();
             const width = Math.max(240, Math.min(720, r.width > 120 ? r.width : window.innerWidth - 48));
@@ -1273,7 +1280,7 @@ enum MuseScripts {
               closeBtn.type = 'button';
               closeBtn.textContent = '×';
               closeBtn.setAttribute('aria-label', 'Cancel quote');
-              closeBtn.style.cssText = 'border:none;background:transparent;width:22px;height:22px;border-radius:6px;cursor:pointer;font-size:16px;line-height:1;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;opacity:0.7;';
+              closeBtn.style.cssText = 'border:none;background:transparent;color:inherit;width:22px;height:22px;border-radius:6px;cursor:pointer;font-size:16px;line-height:1;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;opacity:0.72;';
               closeBtn.addEventListener('mousedown', (ev) => ev.preventDefault());
               closeBtn.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); clearPendingQuote(); });
               chip.appendChild(bar);
@@ -1289,6 +1296,13 @@ enum MuseScripts {
             if (titleEl) titleEl.textContent = lang.startsWith('en') ? '↩ Replying to' : '↩ 引用回复';
             if (snipEl) snipEl.textContent = text;
             positionQuoteChip(chip);
+            if (!__quoteRepositionTimer) {
+              __quoteRepositionTimer = setInterval(() => {
+                const c = document.getElementById('__muse_quote_chip__');
+                if (c && __pendingQuote) positionQuoteChip(c);
+                else if (__quoteRepositionTimer) { clearInterval(__quoteRepositionTimer); __quoteRepositionTimer = null; }
+              }, 350);
+            }
             requestAnimationFrame(() => {
               if (chip && __pendingQuote) {
                 chip.style.opacity = '1';
@@ -1296,8 +1310,20 @@ enum MuseScripts {
               }
             });
           };
+          const findQuoteSendBtn = (composer) => {
+            const scope = composer ? (composer.closest('form') || composer.parentElement?.parentElement || document) : document;
+            const btns = Array.from(scope.querySelectorAll('button, [role="button"]')).filter((b) => {
+              if (!b || b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
+              if (b.closest?.('#__muse_quote_chip__, #__muse_quote_pop__')) return false;
+              const lbl = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.getAttribute('data-testid') || '') + ' ' + (b.textContent || '')).toLowerCase();
+              if (/stop|停止|attach|upload|voice|mic|record|menu|model|search|think|上传|附件|语音|模型|搜索|思考/.test(lbl)) return false;
+              return b.type === 'submit' || /\b(?:send|submit)\b|发送|提交/.test(lbl);
+            });
+            return btns[btns.length - 1] || null;
+          };
           const commitQuoteIntoComposer = (composer) => {
             if (!__pendingQuote || !composer) return false;
+            if (__quoteHref && location.href !== __quoteHref) { clearPendingQuote(); return false; }
             const quoteBlock = __pendingQuote.split('\n').map((l) => '> ' + l).join('\n') + '\n\n';
             clearPendingQuote();
             if (composer.tagName === 'TEXTAREA') {
@@ -1311,17 +1337,17 @@ enum MuseScripts {
             } else {
               const cur = (composer.innerText || composer.textContent || '');
               if (cur.trim().startsWith('> ')) return false;
-              const nextVal = quoteBlock + cur;
               let applied = false;
               try {
-                const selRange = document.createRange();
-                selRange.selectNodeContents(composer);
+                const startRange = document.createRange();
+                startRange.setStart(composer, 0);
+                startRange.collapse(true);
                 const sel = window.getSelection();
-                if (sel) { sel.removeAllRanges(); sel.addRange(selRange); }
-                applied = document.execCommand('insertText', false, nextVal);
+                if (sel) { sel.removeAllRanges(); sel.addRange(startRange); }
+                applied = document.execCommand('insertText', false, quoteBlock);
               } catch (_) {}
               if (!applied) {
-                composer.textContent = nextVal;
+                composer.textContent = quoteBlock + cur;
                 composer.dispatchEvent(new Event('input', { bubbles: true }));
               }
               return true;
@@ -1332,6 +1358,7 @@ enum MuseScripts {
             if (!cleaned) return;
             const clipped = cleaned.length > 500 ? cleaned.slice(0, 500) + '…' : cleaned;
             __pendingQuote = clipped;
+            __quoteHref = location.href;
             try { window.getSelection()?.removeAllRanges(); } catch (_) {}
             renderQuoteChip(clipped);
             const composer = findComposer();
@@ -1341,28 +1368,51 @@ enum MuseScripts {
             const chip = document.getElementById('__muse_quote_chip__');
             if (chip && __pendingQuote) positionQuoteChip(chip);
           });
+          window.addEventListener('popstate', clearPendingQuote);
+          window.addEventListener('hashchange', clearPendingQuote);
           document.addEventListener('keydown', (ev) => {
-            if (!__pendingQuote) return;
+            if (!__pendingQuote || __quoteResending) return;
             if (ev.key === 'Escape') { clearPendingQuote(); return; }
-            if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && !ev.metaKey && !ev.ctrlKey) {
+            if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && ev.keyCode !== 229 && !ev.metaKey && !ev.ctrlKey) {
               const composer = findComposer();
               if (composer && (ev.target === composer || composer.contains(ev.target))) {
-                commitQuoteIntoComposer(composer);
+                ev.preventDefault();
+                ev.stopPropagation();
+                if (commitQuoteIntoComposer(composer)) {
+                  __quoteResending = true;
+                  setTimeout(() => {
+                    try {
+                      const sendBtn = findQuoteSendBtn(composer);
+                      if (sendBtn) {
+                        sendBtn.click();
+                      } else {
+                        composer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+                      }
+                    } finally {
+                      setTimeout(() => { __quoteResending = false; }, 100);
+                    }
+                  }, 45);
+                }
               }
             }
           }, true);
-          document.addEventListener('mousedown', (ev) => {
-            if (!__pendingQuote) return;
+          document.addEventListener('click', (ev) => {
+            if (!__pendingQuote || __quoteResending) return;
             const btn = ev.target && ev.target.closest?.('button, [role="button"]');
             if (!btn || btn.closest?.('#__muse_quote_chip__, #__muse_quote_pop__')) return;
             const composer = findComposer();
             if (!composer) return;
-            const form = composer.closest('form') || composer.parentElement?.parentElement;
-            if (form && form.contains(btn)) {
-              const lbl = ((btn.getAttribute('aria-label') || '') + ' ' + (btn.getAttribute('title') || '') + ' ' + (btn.textContent || '')).toLowerCase();
-              if (/stop|停止|attach|upload|voice|mic|上传|附件|语音/.test(lbl)) return;
-              if (btn.type === 'submit' || /send|submit|发送|提交/.test(lbl) || btn.querySelector('svg')) {
-                commitQuoteIntoComposer(composer);
+            const sendBtn = findQuoteSendBtn(composer);
+            if (sendBtn && btn === sendBtn) {
+              ev.preventDefault();
+              ev.stopPropagation();
+              if (commitQuoteIntoComposer(composer)) {
+                __quoteResending = true;
+                setTimeout(() => {
+                  try { sendBtn.click(); } finally {
+                    setTimeout(() => { __quoteResending = false; }, 100);
+                  }
+                }, 45);
               }
             }
           }, true);
