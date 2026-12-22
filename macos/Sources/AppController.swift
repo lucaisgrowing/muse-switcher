@@ -2842,10 +2842,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     case "copyActiveMuseUrl":
       guard let id = activeAccountId, let wv = warmPool[id]?.webView else { throw AppError("请先选中一个 Muse 账号") }
       let url = wv.url?.absoluteString ?? "https://muse.ai/"
-      NSPasteboard.general.clearContents()
-      NSPasteboard.general.setString(url, forType: .string)
-      notice = "已复制当前 Muse 页面链接"
-      emitSnapshot()
+      let writeClipboard = (args.first as? Bool) ?? true
+      if writeClipboard {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(url, forType: .string)
+        notice = "已复制当前 Muse 页面链接"
+        emitSnapshot()
+      }
       return ["url": url]
 
     case "switchToBestQuotaAccount":

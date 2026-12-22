@@ -83,7 +83,7 @@ export interface MuseDesktopApi {
   testProxy: (proxyUrl: string) => Promise<ProxyTestResult>;
   reloadActiveMuse: () => Promise<void>;
   navigateActiveMuse: (action: "back" | "forward" | "home") => Promise<void>;
-  copyActiveMuseUrl: () => Promise<{ url: string }>;
+  copyActiveMuseUrl: (writeClipboard?: boolean) => Promise<{ url: string }>;
   switchToBestQuotaAccount: () => Promise<ManagerSnapshot>;
   continueConversationOnBestAccount: () => Promise<ManagerSnapshot>;
   upsertQuickPrompt: (payload: { id?: string; label: string; content: string }) => Promise<ManagerSnapshot>;
@@ -420,7 +420,10 @@ export function createNativeMuseApi(): MuseDesktopApi {
     testProxy: (proxyUrl) => invoke("testProxy", proxyUrl),
     reloadActiveMuse: () => invoke("reloadActiveMuse"),
     navigateActiveMuse: (action) => invoke("navigateActiveMuse", action),
-    copyActiveMuseUrl: () => invoke("copyActiveMuseUrl"),
+    copyActiveMuseUrl: (writeClipboard) =>
+      writeClipboard === undefined
+        ? invoke("copyActiveMuseUrl")
+        : invoke("copyActiveMuseUrl", writeClipboard),
     switchToBestQuotaAccount: () => invoke("switchToBestQuotaAccount"),
     continueConversationOnBestAccount: () => invoke("continueConversationOnBestAccount"),
     upsertQuickPrompt: (payload) => invoke("upsertQuickPrompt", payload),

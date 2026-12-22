@@ -115,6 +115,7 @@ struct InnerState {
   relay_vault_last_scan_ms: i64,
   proxy_relays: HashMap<String, ProxyRelay>,
   window_bounds_save_seq: u64,
+  window_bounds_dirty: bool,
 }
 
 pub struct AppManager {
@@ -270,6 +271,7 @@ impl AppManager {
         relay_vault_last_scan_ms: 0,
         proxy_relays: HashMap::new(),
         window_bounds_save_seq: 0,
+        window_bounds_dirty: false,
       }),
     }
   }
@@ -284,6 +286,59 @@ impl AppManager {
       .try_lock()
       .ok()
       .and_then(|st| st.store.settings.window_bounds.clone())
+  }
+
+  pub fn flush_window_bounds_sync(&self, app: &AppHandle) {
+    let Ok(mut st) = self.inner.try_lock() else {
+      return;
+    };
+    if !st.mini_mode {
+      if let Some(win) = app.get_window("main") {
+        if !win.is_minimized().unwrap_or(false) && win.is_visible().unwrap_or(true) {
+          let maximized = win.is_maximized().unwrap_or(false);
+          let next_opt = if maximized {
+            Some(if let Some(mut existing) = st.store.settings.window_bounds.clone() {
+              existing.maximized = true;
+              existing
+            } else {
+              WindowBounds {
+                x: 100,
+                y: 80,
+                width: 1360,
+                height: 880,
+                maximized: true,
+              }
+            })
+          } else if let (Ok(pos), Ok(size)) = (win.outer_position(), win.inner_size()) {
+            if size.width >= 980 && size.height >= 640 && pos.x > -10000 && pos.y > -10000 {
+              Some(WindowBounds {
+                x: pos.x,
+                y: pos.y,
+                width: size.width,
+                height: size.height,
+                maximized: false,
+              })
+            } else {
+              None
+            }
+          } else {
+            None
+          };
+          if let Some(next) = next_opt {
+            if st.store.settings.window_bounds.as_ref() != Some(&next) {
+              st.store.settings.window_bounds = Some(next);
+              st.window_bounds_dirty = true;
+            }
+          }
+        }
+      }
+    }
+    if st.window_bounds_dirty {
+      st.window_bounds_save_seq = st.window_bounds_save_seq.wrapping_add(1);
+      if save_store_atomic(&st.store, &st.store_path).is_ok() {
+        st.window_bounds_dirty = false;
+      }
+    }
   }
 
   pub async fn save_window_bounds_from_window(&self, app: &AppHandle, flush_now: bool) {
@@ -330,19 +385,26 @@ impl AppManager {
           maximized: false,
         }
       };
-      if st.store.settings.window_bounds.as_ref() == Some(&next) {
+      let unchanged = st.store.settings.window_bounds.as_ref() == Some(&next);
+      if unchanged && (!flush_now || !st.window_bounds_dirty) {
         return;
       }
       st.store.settings.window_bounds = Some(next.clone());
+      st.window_bounds_dirty = true;
       st.window_bounds_save_seq = st.window_bounds_save_seq.wrapping_add(1);
       (next, st.window_bounds_save_seq)
     };
     if !flush_now {
       tokio::time::sleep(Duration::from_millis(600)).await;
     }
-    let st = self.inner.lock().await;
-    if st.window_bounds_save_seq == seq && st.store.settings.window_bounds.as_ref() == Some(&next_bounds) {
-      let _ = save_store_atomic(&st.store, &st.store_path);
+    let mut st = self.inner.lock().await;
+    if st.window_bounds_dirty
+      && st.window_bounds_save_seq == seq
+      && st.store.settings.window_bounds.as_ref() == Some(&next_bounds)
+    {
+      if save_store_atomic(&st.store, &st.store_path).is_ok() {
+        st.window_bounds_dirty = false;
+      }
     }
   }
 
@@ -2273,14 +2335,17 @@ impl AppManager {
           .and_then(|wv| wv.url().ok())
           .map(|u| u.to_string())
           .unwrap_or_else(|| "https://muse.ai/".into());
-        if let Ok(mut cb) = arboard::Clipboard::new() {
-          let _ = cb.set_text(url_str.clone());
+        let write_clipboard = arg0.as_bool().unwrap_or(true);
+        if write_clipboard {
+          if let Ok(mut cb) = arboard::Clipboard::new() {
+            let _ = cb.set_text(url_str.clone());
+          }
+          {
+            let mut st = self.inner.lock().await;
+            st.notice = Some("已复制当前 Muse 页面链接".into());
+          }
+          self.emit_snapshot(app).await;
         }
-        {
-          let mut st = self.inner.lock().await;
-          st.notice = Some("已复制当前 Muse 页面链接".into());
-        }
-        self.emit_snapshot(app).await;
         Ok(json!({ "url": url_str }))
       }
 
@@ -2474,8 +2539,7 @@ impl AppManager {
         }
         let lbl = self.ensure_account_view(app, &id, true).await?;
         if let Some(wv) = app.get_webview(&lbl) {
-          let js_url = serde_json::to_string(parsed.as_str()).unwrap_or_else(|_| "\"https://muse.ai/spaces\"".into());
-          let _ = wv.eval(&format!("location.href = {js_url};"));
+          let _ = wv.navigate(parsed);
         }
         Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
       }

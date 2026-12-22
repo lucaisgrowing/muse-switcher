@@ -178,11 +178,7 @@ pub fn run() {
           });
         }
         tauri::WindowEvent::CloseRequested { api, .. } => {
-          let a = app_for_ev.clone();
-          let m = Arc::clone(&mgr_for_ev);
-          tauri::async_runtime::spawn(async move {
-            m.save_window_bounds_from_window(&a, true).await;
-          });
+          mgr_for_ev.flush_window_bounds_sync(&app_for_ev);
           if !QUIT_REQUESTED.load(Ordering::SeqCst) {
             let minimize = mgr_for_ev.minimize_to_tray_enabled_fast();
             if minimize {

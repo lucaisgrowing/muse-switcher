@@ -1380,7 +1380,7 @@ async function openSharedSpacesModal(groupId: string | null = null): Promise<voi
     }
   } else if (snapshot?.activeAccountId) {
     try {
-      const res = await api.copyActiveMuseUrl();
+      const res = await api.copyActiveMuseUrl(false);
       const norm = normalizeMuseSpaceUrl(res?.url || "");
       if (norm) {
         urlDraft = norm;
@@ -8412,6 +8412,7 @@ function bindEvents(): void {
       groupCompressingCountByGroup.delete(gid);
       groupQuoteByGroup.delete(gid);
       groupRoundsByGroup.delete(gid);
+      setGroupBoundSpace(gid, null);
       selectedGroupTargets = [];
       selectedAutoChannels = [];
       void runAction(() => api.deleteGroupChat(gid));
