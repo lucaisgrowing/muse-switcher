@@ -1180,6 +1180,18 @@ function isAccordionOpen(id: string, defaultOpen: boolean = false): boolean {
 }
 let lastAnimatedSection: string | null = null;
 let topbarToolsMenuOpen = false;
+function setTopbarToolsMenuOpen(open: boolean, skipNativeSync: boolean = false): void {
+  if (topbarToolsMenuOpen === open) return;
+  topbarToolsMenuOpen = open;
+  const btn = document.getElementById("btn-topbar-tools-menu");
+  const pop = document.getElementById("topbar-tools-popover");
+  btn?.setAttribute("aria-expanded", open ? "true" : "false");
+  btn?.classList.toggle("open", open);
+  pop?.classList.toggle("open", open);
+  if (!skipNativeSync && snapshot?.activeSection === "accounts" && !appLocked) {
+    void api.setModalOpen(open || Boolean(modal));
+  }
+}
 const groupMsgActiveStartMs = new Map<string, number>();
 
 function refreshGroupTelemetryTimers(): void {
@@ -1218,21 +1230,11 @@ document.addEventListener("click", (ev) => {
   if (!topbarToolsMenuOpen) return;
   const target = ev.target as HTMLElement | null;
   if (target?.closest?.(".topbar-tools-wrap")) return;
-  topbarToolsMenuOpen = false;
-  const btn = document.getElementById("btn-topbar-tools-menu");
-  const pop = document.getElementById("topbar-tools-popover");
-  btn?.setAttribute("aria-expanded", "false");
-  btn?.classList.remove("open");
-  pop?.classList.remove("open");
+  setTopbarToolsMenuOpen(false);
 });
 document.addEventListener("keydown", (ev) => {
   if (ev.key === "Escape" && topbarToolsMenuOpen) {
-    topbarToolsMenuOpen = false;
-    const btn = document.getElementById("btn-topbar-tools-menu");
-    const pop = document.getElementById("topbar-tools-popover");
-    btn?.setAttribute("aria-expanded", "false");
-    btn?.classList.remove("open");
-    pop?.classList.remove("open");
+    setTopbarToolsMenuOpen(false);
   }
 });
 const LOCAL_BRIDGE_HANDLED_KEY = "muse_local_bridge_handled_v1";
@@ -3954,9 +3956,9 @@ function renderMuseCodeStage(): string {
           </div>
 
           ${noticeHtml}
-          <div class="seg-group" style="margin-bottom:12px;width:fit-content">
-            <button class="seg-btn ${museCodeSubTab === "cli" ? "active" : ""}" data-mc-subtab="cli">${ICO.terminal} ${bi("终端模型热切（Muse Code）", "CLI Model Switcher")}</button>
-            <button class="seg-btn ${museCodeSubTab === "automation" ? "active" : ""}" data-mc-subtab="automation">${ICO.zap} ${bi("外部连接与自动化（MCP / 桥接 / MuseLink）", "MCP Gateway & Automation")}</button>
+          <div class="mc-subtabs" role="tablist">
+            <button type="button" role="tab" aria-selected="${museCodeSubTab === "cli" ? "true" : "false"}" class="mc-subtab-btn ${museCodeSubTab === "cli" ? "active" : ""}" data-mc-subtab="cli">${ICO.terminal}<span>${bi("终端模型热切（Muse Code）", "CLI Model Switcher")}</span></button>
+            <button type="button" role="tab" aria-selected="${museCodeSubTab === "automation" ? "true" : "false"}" class="mc-subtab-btn ${museCodeSubTab === "automation" ? "active" : ""}" data-mc-subtab="automation">${ICO.zap}<span>${bi("外部连接与自动化（MCP / 桥接 / MuseLink）", "MCP Gateway & Automation")}</span></button>
           </div>
           <div style="${museCodeSubTab === "cli" ? "" : "display:none"}">
             ${onboardingStrip}
@@ -7967,7 +7969,7 @@ function bindGroupFeedEvents(): void {
 function bindEvents(): void {
   document.querySelectorAll<HTMLElement>("[data-nav]").forEach((el) => {
     el.onclick = () => {
-      topbarToolsMenuOpen = false;
+      setTopbarToolsMenuOpen(false);
       const sec = el.dataset.nav as AppSection;
       if (sec !== "sync") {
         relayVaultDraftDirty = false;
@@ -7981,17 +7983,15 @@ function bindEvents(): void {
   const toolsPop = document.getElementById("topbar-tools-popover");
   toolsBtn?.addEventListener("click", (ev) => {
     ev.stopPropagation();
-    topbarToolsMenuOpen = !topbarToolsMenuOpen;
-    toolsBtn.setAttribute("aria-expanded", topbarToolsMenuOpen ? "true" : "false");
-    toolsBtn.classList.toggle("open", topbarToolsMenuOpen);
-    toolsPop?.classList.toggle("open", topbarToolsMenuOpen);
+    setTopbarToolsMenuOpen(!topbarToolsMenuOpen);
   });
   toolsPop?.querySelectorAll("button").forEach((item) => {
     item.addEventListener("click", () => {
-      topbarToolsMenuOpen = false;
-      toolsBtn?.setAttribute("aria-expanded", "false");
-      toolsBtn?.classList.remove("open");
-      toolsPop.classList.remove("open");
+      const opensModal =
+        item.id === "btn-open-tasks-modal" ||
+        item.id === "btn-open-relay-modal" ||
+        item.id === "btn-lock-now";
+      setTopbarToolsMenuOpen(false, opensModal);
     });
   });
 
