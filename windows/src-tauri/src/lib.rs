@@ -55,6 +55,7 @@ pub fn run() {
   let mgr = Arc::new(AppManager::new(&app_version));
 
   tauri::Builder::default()
+    .plugin(tauri_plugin_notification::init())
     .manage(Arc::clone(&mgr))
     .setup(move |app| {
       let show_item = MenuItemBuilder::with_id("tray_toggle", "显示 / 隐藏 Muse Switcher").build(app)?;

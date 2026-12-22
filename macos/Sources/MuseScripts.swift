@@ -2548,12 +2548,13 @@ enum MuseScripts {
           baselineMarkerCount, baselineNeedleCount, baselineHeadCount, baselineStatusBusyCount,
           netStartSeq: (window.__museNet && window.__museNet.seq) || 0,
           netStartAt: Date.now(), startedAt: Date.now(), lastDomMutAt: Date.now(),
+          sawGenerating: false, consecutiveIdlePolls: 0,
           observer: null, lastText: '', lastChangedAt: Date.now(), lockedThreadPath: '', startPath: location.pathname || '', startThreadId: (() => { const m = (location.pathname || '').match(/^\/(?:c|chat|thread|s)\/([^/]+)/); const id = m ? m[1] : ''; return /^(?:new|new-chat|new_chat|create|draft|undefined|null)$/i.test(id) ? '' : id; })()
         };
         try {
           if (!preserveExistingJob && typeof MutationObserver === 'function') {
             const obs = new MutationObserver(() => { jobRec.lastDomMutAt = Date.now(); });
-            obs.observe(getSearchRoot(), { childList: true, subtree: true, characterData: true });
+            obs.observe(getSearchRoot(), { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['aria-busy', 'class', 'data-state'] });
             jobRec.observer = obs;
           }
         } catch (_) {}
@@ -3165,16 +3166,7 @@ enum MuseScripts {
           diagState.candidateSourceThreadIdMasked = maskThreadId(expectedThreadId || sampledThreadId);
           const nowMs = Date.now();
           const stableMs = nowMs - (job.lastChangedAt || job.startedAt || nowMs);
-          const isAsync = Boolean(adapter.asyncAgent);
-          const mismatchDoneMs = isAsync
-            ? ((job.lastText || '').length < 80 ? 45000 : 30000)
-            : 22000;
           const diag = makeDiag(['url_mismatch'], stableMs, false);
-          if (job.lastText && stableMs >= mismatchDoneMs) {
-            if (job.observer) { try { job.observer.disconnect(); } catch (_) {} }
-            delete window.__museGroupJobs[jobId];
-            return JSON.stringify({ state: 'done', text: job.lastText, error: '', diag });
-          }
           return JSON.stringify({ state: 'streaming', text: job.lastText || '', transient: true, error: '', diag });
         }
 
@@ -3372,9 +3364,12 @@ enum MuseScripts {
           const joined = lines.join(' ');
           if (/(?:成功了|完成了|已完成|結論是|结论是|答案是|結果是|结果是|可以|不行|是|否)[。！？.!?]?$/.test(joined) && joined.length <= 40) return false;
           if (/^-?\d+(?:[.,]\d+)?(?:\s*(?:元|%|秒|分鐘|分钟|小時|小时))?[。！？.!?]?$/.test(joined)) return false;
-          return /^(?:我先|我來|我来|讓我先|让我先|先來|先来)[^。！？!?]{2,120}(?:再|然後|然后|接著|接着|之後|之后|並|并|，|,)[^。！？!?]{2,100}[。！？.!?]?$/.test(joined)
-            || /^(?:我先|我來|我来|讓我先|让我先)(?:對照|对照|查看|檢查|检查|確認|确认|分析|整理|搜尋|搜索|查詢|查询|讀取|读取|閱讀|阅读|處理|处理|核對|核对|審查|审查|研究|比較|比较)[^。！？!?]{2,140}[。！？.!?]?$/.test(joined)
-            || /^(?:Let me first|I'll first|I will first|First,? let me)\b[^.!?]{4,160}(?:then|and then|before)\b[^.!?]{2,120}[.!?]?$/i.test(joined);
+          const optAddr = '(?:(?:好的|收到|明白|了解|沒問題|没问题|好|行|OK|Okay|老闆|老板|大佬|指揮官|指挥官|[\u4e00-\u9fa5A-Za-z0-9_]{1,8})[，,、:：\\s]+)?';
+          const leadRe = new RegExp('^' + optAddr + '(?:我先|我來|我来|讓我先|让我先|先來|先来|我現在先|我现在先|我會先|我会先|馬上先|马上先)[^。！？!?]{2,120}(?:再|然後|然后|接著|接着|之後|之后|並|并|，|,)[^。！？!?]{2,100}[。！？.!?…]*$');
+          const verbRe = new RegExp('^' + optAddr + '(?:我|現在|现在|馬上|马上)?(?:會先|会先|先|來|来|讓我先|让我先|先來|先来|正在)(?:對照|对照|查看|檢查|检查|確認|确认|分析|整理|搜尋|搜索|查詢|查询|讀取|读取|閱讀|阅读|處理|处理|核對|核对|覆核|複核|復核|復查|复查|核查|審查|审查|研究|比較|比较|比對|比对|盤點|盘点|梳理|查證|查证|驗證|验证|翻查|排查|調閱|调阅|檢視|检视|逐條|逐条|拉取)[^。！？!?]{1,140}[。！？.!?…]*$');
+          return leadRe.test(joined)
+            || verbRe.test(joined)
+            || /^(?:(?:Sure|Got it|Understood|Okay|OK|Boss)[,:\s]+)?(?:Let me first|I'll first|I will first|First,? let me|I'm going to first|Let me check|Let me verify|Let me review)\b[^.!?]{4,160}[.!?…]*$/i.test(joined);
         };
         const stripLeadingPreamble = (txt) => {
           const s = (txt || '').trim();
@@ -3468,6 +3463,13 @@ enum MuseScripts {
           const nested = el.querySelectorAll('[data-message-author-role], [data-role], [data-testid="message-bubble"], [data-testid="message-text"], article').length;
           return nested > 1;
         };
+        const isShortUiRoleButton = (el) => {
+          const rb = el && el.closest ? el.closest('[role="button"]') : null;
+          if (!rb) return false;
+          if (rb.querySelector && rb.querySelector('p, pre, table, li, blockquote')) return false;
+          const txt = (rb.textContent || '').trim();
+          return txt.length <= 80;
+        };
         const extractCleanText = (rootNode, skipChrome) => {
           if (!rootNode) return '';
           const skipSel = skipChrome
@@ -3483,7 +3485,7 @@ enum MuseScripts {
               const v = n.nodeValue;
               if (!v || !v.trim()) continue;
               const p = n.parentElement;
-              if (!p || (skipChrome && composerBar && composerBar.contains(p)) || (p.closest && p.closest(skipSel))) continue;
+              if (!p || (skipChrome && composerBar && composerBar.contains(p)) || (p.closest && p.closest(skipSel)) || (skipChrome && isShortUiRoleButton(p))) continue;
               if (skipChrome && isOutOfColBounds(p)) continue;
               const row = p.closest ? p.closest('tr') : null;
               const cell = p.closest ? p.closest('td, th') : null;
@@ -3627,14 +3629,6 @@ enum MuseScripts {
             cur = cur.parentElement;
           }
         }
-
-        const isShortUiRoleButton = (el) => {
-          const rb = el && el.closest ? el.closest('[role="button"]') : null;
-          if (!rb) return false;
-          if (rb.querySelector && rb.querySelector('p, pre, table, li, blockquote')) return false;
-          const txt = (rb.textContent || '').trim();
-          return txt.length <= 80;
-        };
 
         const extractAfterUserTurn = (rootNode, turnBox) => {
           if (!rootNode || !turnBox) return { text: '', hasFreshDom: false };
@@ -3796,14 +3790,6 @@ enum MuseScripts {
           const nowMs2 = Date.now();
           const stableMs2 = nowMs2 - (job.lastChangedAt || job.startedAt || nowMs2);
           const diag2 = makeDiag(['url_mismatch'], stableMs2, false);
-          const mismatchDoneMs2 = adapter.asyncAgent
-            ? ((job.lastText || '').length < 80 ? 45000 : 30000)
-            : 22000;
-          if (job.lastText && stableMs2 >= mismatchDoneMs2) {
-            if (job.observer) { try { job.observer.disconnect(); } catch (_) {} }
-            delete window.__museGroupJobs[jobId];
-            return JSON.stringify({ state: 'done', text: job.lastText, error: '', diag: diag2 });
-          }
           return JSON.stringify({ state: 'streaming', text: job.lastText || '', transient: true, error: '', diag: diag2 });
         }
         // v6.2: stillUnsent must not permanently block sampling. The
@@ -3935,6 +3921,15 @@ enum MuseScripts {
         const effectiveGenerating = isGenerating || recentDomMut;
         diagState.generating = effectiveGenerating;
 
+        const composerEnabled = Boolean(activeComposer && !activeComposer.disabled && activeComposer.getAttribute('aria-disabled') !== 'true' && activeComposer.getAttribute('aria-busy') !== 'true');
+        const positiveIdle = !strongGenerating && !netGenerating && (sendBtns.length > 0 || composerEnabled);
+        if (strongGenerating || weakGenerating || netGenerating) {
+          job.sawGenerating = true;
+          job.consecutiveIdlePolls = 0;
+        } else if (positiveIdle) {
+          job.consecutiveIdlePolls = (job.consecutiveIdlePolls || 0) + 1;
+        }
+
         if (job.lastText) {
           const trimmedLines = job.lastText.trim().split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
           const lastLine = trimmedLines.length ? trimmedLines[trimmedLines.length - 1] : '';
@@ -3944,23 +3939,27 @@ enum MuseScripts {
           const neededStableMs = isAsyncAgent
             ? (looksIncomplete ? 15000 : (job.lastText.length < 80 ? 12000 : 6000))
             : (looksIncomplete ? 3600 : (job.lastText.length < 24 ? 1800 : 1400));
-          // v6.1 escape hatches: job.lastText is never preamble-only
-          // (cleanChrome treats preamble as transient), so a stable
-          // non-preamble candidate may finish despite weak signals, and
-          // even a possibly-false-positive strong signal cannot block
-          // forever. Short answers keep longer windows than long finals.
+          // v7.2: require positive idle evidence before weak/strong escapes on
+          // async agents so a >60s tool call after a short preamble never
+          // finalizes prematurely; keep a 180s deadlock guard for real finals.
           const weakEscapeMs = isAsyncAgent
             ? Math.max(neededStableMs, job.lastText.length < 80 ? 20000 : 15000)
             : Math.max(neededStableMs + 3000, 4200);
           const strongEscapeMs = isAsyncAgent
             ? (job.lastText.length < 80 ? 60000 : 45000)
             : 22000;
+          const deadlockEscapeMs = 180000;
           const diag = makeDiag(genSignals, stableMs, anchorConfirmed);
-          if (
+          const canFinishAsync =
+            (!effectiveGenerating && (positiveIdle || !activeComposer) && stableMs >= neededStableMs)
+            || (!strongGenerating && !netGenerating && positiveIdle && stableMs >= weakEscapeMs)
+            || (!strongGenerating && !netGenerating && stableMs >= strongEscapeMs)
+            || (stableMs >= deadlockEscapeMs && !recentDomMut && !netGenerating && job.lastText.length >= 80 && !isPreambleProgressOnly(job.lastText));
+          const canFinishSync =
             (!effectiveGenerating && stableMs >= neededStableMs)
             || (!strongGenerating && stableMs >= weakEscapeMs)
-            || stableMs >= strongEscapeMs
-          ) {
+            || stableMs >= strongEscapeMs;
+          if (isAsyncAgent ? canFinishAsync : canFinishSync) {
             cleanupJob();
             return JSON.stringify({ state: 'done', text: job.lastText, error: '', diag });
           }

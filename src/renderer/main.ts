@@ -5461,10 +5461,13 @@ function renderSettingsStage(): string {
             </div>
             <div class="toggle-row">
               <div>
-                <strong>后台任务完成与授权提醒（macOS 系统通知）</strong>
-                <small>当后台或最小化的 Muse 账号完成回复，或等待授权确认时，发送系统通知，点击直达对应账号。</small>
+                <strong>${bi("后台任务完成与授权提醒（系统桌面通知）", "Background Completion & Approval Alerts (Desktop Notification)")}</strong>
+                <small>${bi("当后台或最小化的 Muse 账号完成回复，或等待授权确认时，发送系统原生通知（支持 macOS 与 Windows）。", "Send native macOS / Windows desktop notifications when a background or minimized Muse account finishes replying or waits for approval.")}</small>
               </div>
-              <input type="checkbox" class="switch" id="set-desktop-notify" ${st.desktopNotifications !== false ? "checked" : ""} />
+              <div style="display:flex;align-items:center;gap:8px">
+                <button class="btn xs ghost" id="btn-test-desktop-notify" type="button">${bi("测试通知", "Test")}</button>
+                <input type="checkbox" class="switch" id="set-desktop-notify" ${st.desktopNotifications !== false ? "checked" : ""} />
+              </div>
             </div>
             <div class="toggle-row">
               <div>
@@ -9869,6 +9872,16 @@ function bindEvents(): void {
     void runAction(() =>
       api.updateSettings({ desktopNotifications: (e.target as HTMLInputElement).checked })
     );
+  });
+  document.getElementById("btn-test-desktop-notify")?.addEventListener("click", () => {
+    void runAction(async () => {
+      const res = await api.sendTestNotification();
+      if (res?.ok) {
+        showToast(bi("已发送测试系统通知，请留意系统通知中心", "Test desktop notification sent"));
+      } else {
+        showToast(res?.error || bi("发送测试通知失败，请检查系统通知权限", "Failed to send test notification"));
+      }
+    });
   });
   document.getElementById("set-tray")?.addEventListener("change", (e) => {
     void runAction(() => api.updateSettings({ minimizeToTray: (e.target as HTMLInputElement).checked }));

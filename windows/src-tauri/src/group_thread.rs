@@ -250,7 +250,11 @@ pub fn group_mismatch_action(
 ) -> &'static str {
   if is_foreground {
     if has_candidate {
-      return "preserve_candidate";
+      return if mismatch_ms >= 180_000 {
+        "error_foreground"
+      } else {
+        "preserve_candidate"
+      };
     }
     if mismatch_ms >= 120_000 {
       "error_foreground"
@@ -407,6 +411,7 @@ mod tests {
     assert!(!group_mismatch_preserved_done(60_000, 120));
     assert_eq!(group_mismatch_action(false, 4_000, 0, false, true), "return");
     assert_eq!(group_mismatch_action(true, 4_000, 0, false, true), "preserve_candidate");
+    assert_eq!(group_mismatch_action(true, 180_000, 0, false, true), "error_foreground");
   }
 
   #[test]

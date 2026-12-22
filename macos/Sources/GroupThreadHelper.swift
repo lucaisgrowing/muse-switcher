@@ -162,7 +162,9 @@ enum GroupThreadHelper {
     hasCandidate: Bool
   ) -> String {
     if isForeground {
-      if hasCandidate { return "preserve_candidate" }
+      if hasCandidate {
+        return mismatchMs >= 180_000 ? "error_foreground" : "preserve_candidate"
+      }
       return mismatchMs >= 120_000 ? "error_foreground" : "wait_foreground"
     }
     if navigateRecoveryDone {

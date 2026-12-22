@@ -28,6 +28,7 @@ use crate::muse_scripts;
 use crate::proxy_relay::{parse_authenticated_upstream, ProxyRelay};
 use crate::relay_vault;
 use crate::updater::{download_and_launch_windows_installer, fetch_latest_github_release};
+use tauri_plugin_notification::NotificationExt;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
@@ -92,6 +93,7 @@ struct InnerState {
   account_errors: HashMap<String, String>,
   account_bot_states: HashMap<String, String>,
   account_auto_approve_counts: HashMap<String, u32>,
+  last_notified_at_ms: HashMap<String, i64>,
   syncing_account_ids: HashSet<String>,
   typed_email_hints: HashMap<String, String>,
   busy_members: HashSet<String>,
@@ -248,6 +250,7 @@ impl AppManager {
         account_errors: HashMap::new(),
         account_bot_states: HashMap::new(),
         account_auto_approve_counts: HashMap::new(),
+        last_notified_at_ms: HashMap::new(),
         syncing_account_ids: HashSet::new(),
         typed_email_hints: HashMap::new(),
         busy_members: HashSet::new(),
@@ -1347,9 +1350,12 @@ impl AppManager {
         .get("botStatus")
         .and_then(|v| v.as_str())
         .unwrap_or("idle");
-      if st.account_bot_states.get(account_id).map(String::as_str) != Some(bot_status) {
+      let prev_bot_status = st.account_bot_states.get(account_id).cloned().unwrap_or_else(|| "idle".into());
+      if prev_bot_status != bot_status {
+        let alias = st.store.accounts[idx].alias.clone();
         st.account_bot_states.insert(account_id.into(), bot_status.into());
         changed = true;
+        Self::maybe_notify_bot_transition_locked(app, &mut st, account_id, &alias, &prev_bot_status, bot_status);
       }
       if let Some(cnt) = obj.get("autoApproveCount").and_then(|v| v.as_u64()).map(|n| n as u32) {
         if st.account_auto_approve_counts.get(account_id).copied() != Some(cnt) {
@@ -1487,9 +1493,20 @@ impl AppManager {
     let changed = {
       let mut st = self.inner.lock().await;
       let mut c = false;
-      if valid_status && st.account_bot_states.get(account_id).map(String::as_str) != Some(status_owned.as_str()) {
-        st.account_bot_states.insert(account_id.into(), status_owned);
-        c = true;
+      if valid_status {
+        let prev_status = st.account_bot_states.get(account_id).cloned().unwrap_or_else(|| "idle".into());
+        if prev_status != status_owned {
+          let alias = st
+            .store
+            .accounts
+            .iter()
+            .find(|a| a.id == account_id)
+            .map(|a| a.alias.clone())
+            .unwrap_or_else(|| account_id.to_string());
+          st.account_bot_states.insert(account_id.into(), status_owned.clone());
+          c = true;
+          Self::maybe_notify_bot_transition_locked(app, &mut st, account_id, &alias, &prev_status, &status_owned);
+        }
       }
       if let Some(cnt) = cnt_opt {
         if st.account_auto_approve_counts.get(account_id).copied() != Some(cnt) {
@@ -1502,6 +1519,56 @@ impl AppManager {
     if changed {
       self.emit_snapshot(app).await;
     }
+  }
+
+  fn maybe_notify_bot_transition_locked(
+    app: &AppHandle,
+    st: &mut InnerState,
+    account_id: &str,
+    alias: &str,
+    prev: &str,
+    next: &str,
+  ) {
+    if !st.store.settings.desktop_notifications {
+      return;
+    }
+    let is_completion = prev == "working" && next == "idle";
+    let is_auth = prev != "needs_auth" && next == "needs_auth";
+    if !is_completion && !is_auth {
+      return;
+    }
+    let is_fg_account = st.active_account_id.as_deref() == Some(account_id) && st.active_section == "muse";
+    let window_hidden_or_unfocused = app
+      .get_window("main")
+      .map(|w| {
+        !w.is_visible().unwrap_or(false)
+          || w.is_minimized().unwrap_or(false)
+          || !w.is_focused().unwrap_or(false)
+      })
+      .unwrap_or(true);
+    if is_fg_account && !window_hidden_or_unfocused {
+      return;
+    }
+    let now = now_ms();
+    let throttle_key = format!("{account_id}:{next}");
+    if let Some(&last_ts) = st.last_notified_at_ms.get(&throttle_key) {
+      if now - last_ts < 15_000 {
+        return;
+      }
+    }
+    st.last_notified_at_ms.insert(throttle_key, now);
+    let (title, body) = if is_auth {
+      (
+        "Muse 等待授权确认",
+        format!("{alias} 需要你前往页面点击确认"),
+      )
+    } else {
+      (
+        "Muse 任务已完成",
+        format!("{alias} 已完成当前回复"),
+      )
+    };
+    let _ = app.notification().builder().title(title).body(body).show();
   }
 
   pub async fn configure_mcp_gateway(self: &Arc<Self>, app: &AppHandle) {
@@ -1890,6 +1957,19 @@ impl AppManager {
           let _ = self.emit_snapshot(app).await;
         }
         Ok(json!({ "freed": freed, "warmCount": warm_count }))
+      }
+
+      "sendTestNotification" => {
+        match app
+          .notification()
+          .builder()
+          .title("Muse Switcher 测试通知")
+          .body("Windows 系统桌面通知已正常工作，后台任务完成或等待授权时会在这里提醒你。")
+          .show()
+        {
+          Ok(_) => Ok(json!({ "ok": true })),
+          Err(e) => Ok(json!({ "ok": false, "error": format!("系统通知发送失败：{e}") })),
+        }
       }
 
       "scanScheduledTasks" => {
@@ -6674,6 +6754,7 @@ impl AppManager {
     let mut bound_locked_or_sampled = false;
     let mut mismatch_since: Option<std::time::Instant> = None;
     let mut return_attempts: u32 = 0;
+    let mut last_return_attempt_at: Option<std::time::Instant> = None;
     let mut navigate_recovery_done = false;
     let mut send_retries: u32 = 0;
     let mut sending_stall_reconcile_done = false;
@@ -6797,10 +6878,16 @@ impl AppManager {
         );
         match action {
           "return" => {
-            if let Some(ref bu) = bound_thread_url {
-              return_attempts += 1;
-              let ret_js = muse_scripts::build_group_return_to_thread_js(bu);
-              let _ = Self::eval_json(&wv, &ret_js).await;
+            let cooldown_ok = last_return_attempt_at
+              .map(|t| t.elapsed().as_millis() >= 5_000)
+              .unwrap_or(true);
+            if cooldown_ok {
+              if let Some(ref bu) = bound_thread_url {
+                return_attempts += 1;
+                last_return_attempt_at = Some(std::time::Instant::now());
+                let ret_js = muse_scripts::build_group_return_to_thread_js(bu);
+                let _ = Self::eval_json(&wv, &ret_js).await;
+              }
             }
           }
           "navigate_recover" => {

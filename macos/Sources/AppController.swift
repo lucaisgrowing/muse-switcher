@@ -1047,8 +1047,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
   }
 
-  private func postDesktopNotification(title: String, body: String, accountId: String) {
-    guard store.settings.desktopNotifications,
+  private func postDesktopNotification(title: String, body: String, accountId: String, force: Bool = false) {
+    guard (force || store.settings.desktopNotifications),
           Bundle.main.bundleURL.pathExtension == "app",
           Bundle.main.bundleIdentifier != nil else { return }
     let content = UNMutableNotificationContent()
@@ -2541,6 +2541,18 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     case "freeBackgroundMemory":
       let freed = reclaimIdleBackgroundViews(forceAll: true)
       return ["freed": freed, "warmCount": warmPool.count]
+
+    case "sendTestNotification":
+      guard Bundle.main.bundleURL.pathExtension == "app", Bundle.main.bundleIdentifier != nil else {
+        return ["ok": false, "error": "仅在 .app 安装包运行时支持 macOS 系统通知"]
+      }
+      postDesktopNotification(
+        title: "Muse Switcher 测试通知",
+        body: "系统桌面通知已正常工作，后台任务完成或等待授权时会在这里提醒你。",
+        accountId: activeAccountId ?? "test",
+        force: true
+      )
+      return ["ok": true]
 
     case "scanScheduledTasks":
       var results: [[String: Any]] = []
@@ -5073,7 +5085,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           jsLocationHref: probe["url"] as? String,
           anchored: true,
           patterns: adapter.threadUrlPatterns
-        ) ?? wvUrlStr
+        ) ?? GroupThreadHelper.probeThreadUrl(probe: probe, patterns: adapter.threadUrlPatterns)
+          ?? (probe["url"] as? String)
+          ?? wvUrlStr
         if GroupThreadHelper.boundThreadUrlMismatch(currentUrl: curUrl, boundThreadUrl: existingBound) {
           let retJs = MuseScripts.buildGroupReturnToThreadJs(boundThreadUrl: existingBound)
           var arrived = false
@@ -5087,7 +5101,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
               jsLocationHref: p2["url"] as? String,
               anchored: true,
               patterns: adapter.threadUrlPatterns
-            ) ?? ""
+            ) ?? GroupThreadHelper.probeThreadUrl(probe: p2, patterns: adapter.threadUrlPatterns)
+              ?? (p2["url"] as? String)
+              ?? ""
             if !GroupThreadHelper.boundThreadUrlMismatch(currentUrl: u2, boundThreadUrl: existingBound) {
               arrived = true
               break
@@ -5172,6 +5188,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       var boundLockedOrSampled = false
       var mismatchSinceMs: Int64? = nil
       var returnAttempts = 0
+      var lastReturnAttemptMs: Int64 = 0
       var navigateRecoveryDone = false
       var sendRetries = 0
       var sendingStallReconcileDone = false
@@ -5277,8 +5294,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
             hasCandidate: !lastRealText.isEmpty
           )
           if action == "return", let bu = boundThreadUrl {
-            returnAttempts += 1
-            _ = await evalJsonObj(MuseScripts.buildGroupReturnToThreadJs(boundThreadUrl: bu))
+            if nowTs - lastReturnAttemptMs >= 5_000 {
+              returnAttempts += 1
+              lastReturnAttemptMs = nowTs
+              _ = await evalJsonObj(MuseScripts.buildGroupReturnToThreadJs(boundThreadUrl: bu))
+            }
           } else if action == "navigate_recover", let bu = boundThreadUrl, let targetUrl = URL(string: bu) {
             navigateRecoveryDone = true
             entry.ready = false
