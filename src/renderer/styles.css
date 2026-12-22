@@ -2565,6 +2565,79 @@ button {
   background: var(--panel-subtle);
 }
 
+.member-check-block {
+  border-radius: 8px;
+}
+.member-check-block.is-commander {
+  background: var(--primary-soft);
+  border: 1px solid var(--primary-soft-border);
+}
+.member-check-block.is-commander .member-check-item.is-commander {
+  background: transparent;
+  border: none;
+}
+.member-quick-roles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 0 8px 7px 30px;
+}
+.chip.xs {
+  padding: 2px 8px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+.grp-starter-section {
+  width: 100%;
+  text-align: left;
+  margin-bottom: 6px;
+}
+.grp-starter-label {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--text-sub);
+  margin-bottom: 7px;
+  text-align: left;
+}
+.grp-starter-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+}
+.grp-starter-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--card-bg);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.12s ease;
+}
+.grp-starter-card:hover {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  transform: translateY(-1px);
+}
+.grp-starter-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+.grp-starter-desc {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-sub);
+}
+@media (max-width: 760px) {
+  .grp-starter-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 .member-check-item {
   display: flex;
   align-items: center;

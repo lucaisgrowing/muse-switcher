@@ -626,6 +626,8 @@ type ModalState =
       templateId?: string | null;
       workflowMode?: GroupWorkflowMode;
       sharedContext?: string;
+      memberRoles?: Record<string, string>;
+      rolesDirty?: boolean;
     }
   | {
       kind: "group_share";
@@ -1225,7 +1227,87 @@ async function deliverLocalBridgeReply(
   showToast(successToast, isErrorToast);
 }
 
+const QUICK_GROUP_ROLES: Array<{ id: string; labelZh: string; labelEn: string; prompt: string }> = [
+  { id: "none", labelZh: "不设角色（纯算力）", labelEn: "No Role (Pure Compute)", prompt: "" },
+  {
+    id: "researcher",
+    labelZh: "调研员",
+    labelEn: "Researcher",
+    prompt: "负责信息检索、资料整理与事实核查，给出结构化要点",
+  },
+  {
+    id: "writer",
+    labelZh: "策划/文案",
+    labelEn: "Writer",
+    prompt: "负责方案策划、结构拆解与自然流畅的成稿输出",
+  },
+  {
+    id: "engineer",
+    labelZh: "代码实现",
+    labelEn: "Engineer",
+    prompt: "负责技术方案设计、边界校验与可直接运行的代码实现",
+  },
+  {
+    id: "reviewer",
+    labelZh: "挑刺审核",
+    labelEn: "Reviewer",
+    prompt: "负责从反方与边界角度挑刺，找出漏洞、风险与可优化点",
+  },
+];
+
+const GROUP_STARTER_TASKS: Array<{
+  id: string;
+  titleZh: string;
+  titleEn: string;
+  descZh: string;
+  descEn: string;
+  promptZh: string;
+  promptEn: string;
+}> = [
+  {
+    id: "compare-research",
+    titleZh: "多角度调研对比",
+    titleEn: "Multi-Angle Research",
+    descZh: "拆分维度并行查资料，最后汇总成优缺点与避坑清单",
+    descEn: "Split research dimensions in parallel and synthesize a clear comparison",
+    promptZh: "帮我调研对比主流方案的优缺点、适用场景和避坑点，最后汇总成一份可直接落地的推荐清单：",
+    promptEn: "Compare the leading options on pros, cons, fit, and pitfalls, then synthesize an actionable recommendation list for: ",
+  },
+  {
+    id: "split-draft",
+    titleZh: "需求拆解与并行出稿",
+    titleEn: "Task Split & Parallel Draft",
+    descZh: "总指挥先拆任务，各账号认领一块并行产出，最后合并定稿",
+    descEn: "Commander splits the goal, members draft parts in parallel, then merges",
+    promptZh: "请把下面这个目标拆成可执行子任务，各自认领一块并行产出，最后由总指挥汇总成一版完整方案：",
+    promptEn: "Break this goal into clear subtasks, draft each part in parallel, and synthesize one cohesive deliverable: ",
+  },
+  {
+    id: "cross-review",
+    titleZh: "代码 / 文案交叉挑刺",
+    titleEn: "Cross-Review & Polish",
+    descZh: "不同账号分别找漏洞、补边界、给优化写法，最后合并最优版",
+    descEn: "Each member audits for gaps and edge cases, then merges the best revision",
+    promptZh: "请从不同视角审阅下面这段内容，分别指出逻辑漏洞、边界问题和改进写法，最后合并成最优版本：",
+    promptEn: "Review the content below from different angles—flag logic gaps, edge cases, and better phrasing—then merge into the best version:\n",
+  },
+];
+
+function applyGroupStarterPrompt(promptText: string): void {
+  const g = getActiveGroup();
+  if (!g) return;
+  groupDraftByGroup.set(g.id, promptText);
+  groupDraftVersionByGroup.set(g.id, (groupDraftVersionByGroup.get(g.id) || 0) + 1);
+  const input = document.getElementById("group-input") as HTMLTextAreaElement | null;
+  if (input) {
+    input.value = promptText;
+    input.focus();
+    input.setSelectionRange(promptText.length, promptText.length);
+  }
+}
+
 async function pollLocalBridgeToolCall(): Promise<void> {
+  if (document.hidden) return;
   if (localBridgeScanBusy || !snapshot || appLocked) return;
   const lb = snapshot.settings.localBridge;
   if (!lb?.enabled || !lb.allowedDirs || lb.allowedDirs.length === 0) return;
@@ -2786,8 +2868,22 @@ function renderGroupStage(): string {
   const messagesHtml =
     g.messages.length === 0
       ? `
-        <div class="stage-empty-simple" style="max-width:660px">
-          <p style="margin-bottom:6px">${bi("在下方输入问题（支持粘贴/上传截图），可点名特定成员、使用「@Muse 自动选号」，或一键套用下方协作模板：", "Ask a question below (paste/drop images supported), @mention members, or apply a scenario template to this room:")}</p>
+        <div class="stage-empty-simple" style="max-width:720px">
+          <p style="margin-bottom:10px">${bi("默认采用「指挥官派工」：#1 成员自动拆解任务并分派给其余账号并行执行，最后汇总给你；所有协作均在独立副聊天室运行，不污染日常主聊。", "Commander mode by default: #1 splits your task, other accounts execute in parallel, and #1 synthesizes the result—all in isolated side threads.")}</p>
+          <div class="grp-starter-section">
+            <div class="grp-starter-label">${bi("一键派活试跑（点选自动填入下方输入框）", "Quick Starter Tasks (click to fill composer)")}</div>
+            <div class="grp-starter-grid">
+              ${GROUP_STARTER_TASKS.map(
+                (st) => `
+                  <button class="grp-starter-card" data-starter-prompt="${esc(isEn ? st.promptEn : st.promptZh)}">
+                    <div class="grp-starter-title">${esc(isEn ? st.titleEn : st.titleZh)}</div>
+                    <div class="grp-starter-desc">${esc(isEn ? st.descEn : st.descZh)}</div>
+                  </button>
+                `
+              ).join("")}
+            </div>
+          </div>
+          <div class="grp-starter-label" style="margin-top:12px">${bi("或一键套用专业场景模板：", "Or apply a scenario template:")}</div>
           <div class="grp-tpl-grid compact">
             ${GROUP_SCENARIO_TEMPLATES.map(
               (tpl) => `
@@ -2825,6 +2921,7 @@ function renderGroupStage(): string {
         <div class="subbar">
           <span class="subbar-title">${esc(g.name)}</span>
           <span class="badge muted">${g.members.length} ${bi("成员", "members")}</span>
+          <span class="badge ok" title="${bi("每个群成员都在独立副聊天室中执行任务，不会打乱各自的日常单聊记录", "Each member runs in an isolated side thread without mixing with your main chats")}">${ICO.shield} ${bi("独立副聊天室 · 不混主聊", "Isolated Side Threads")}</span>
           <div class="spacer"></div>
           ${
             hasGenerating
@@ -5605,20 +5702,33 @@ function renderModal(): string {
                           const mid = memberId(c.key);
                           const orderIdx = modal!.kind === "group" ? modal!.members.findIndex((m) => memberId(m) === mid) : -1;
                           const checked = orderIdx >= 0;
+                          const curRole = modal!.kind === "group" ? (modal!.memberRoles?.[mid] || "") : "";
                           return `
-                            <label class="member-check-item ${orderIdx === 0 ? "is-commander" : ""}">
-                              <input type="checkbox" data-grp-member="${esc(mid)}" ${checked ? "checked" : ""} />
-                              <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.label)}</span>
-                              <span class="badge muted">${c.tag}</span>
+                            <div class="member-check-block ${orderIdx === 0 ? "is-commander" : ""}">
+                              <label class="member-check-item ${orderIdx === 0 ? "is-commander" : ""}">
+                                <input type="checkbox" data-grp-member="${esc(mid)}" ${checked ? "checked" : ""} />
+                                <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.label)}</span>
+                                <span class="badge muted">${c.tag}</span>
+                                ${
+                                  orderIdx === 0
+                                    ? `<span class="badge member-order-badge">#1 ${bi("指挥官", "Commander")}</span>`
+                                    : checked
+                                      ? `<span class="badge muted member-order-badge">#${orderIdx + 1}</span>
+                                         <button type="button" class="btn xs ghost member-promote-btn" data-promote-member="${esc(mid)}" title="${bi("设为第 1 位（总指挥官）", "Set as #1 Commander")}">${bi("设为指挥", "Make #1")}</button>`
+                                      : ""
+                                }
+                              </label>
                               ${
-                                orderIdx === 0
-                                  ? `<span class="badge member-order-badge">#1 ${bi("指挥官", "Commander")}</span>`
-                                  : checked
-                                    ? `<span class="badge muted member-order-badge">#${orderIdx + 1}</span>
-                                       <button type="button" class="btn xs ghost member-promote-btn" data-promote-member="${esc(mid)}" title="${bi("设为第 1 位（总指挥官）", "Set as #1 Commander")}">${bi("设为指挥", "Make #1")}</button>`
-                                    : ""
+                                checked
+                                  ? `<div class="member-quick-roles">
+                                       ${QUICK_GROUP_ROLES.map((qr) => {
+                                         const active = qr.prompt === "" ? curRole.trim() === "" : curRole.trim() === qr.prompt;
+                                         return `<button type="button" class="chip xs ${active ? "active" : ""}" data-quick-role="${esc(mid)}" data-role-val="${esc(qr.prompt)}">${esc(isEn ? qr.labelEn : qr.labelZh)}</button>`;
+                                       }).join("")}
+                                     </div>`
+                                  : ""
                               }
-                            </label>
+                            </div>
                           `;
                         })
                         .join("")
@@ -6960,14 +7070,22 @@ function openCreateGroupModal(template?: GroupScenarioTemplate): Promise<void> {
       id: e.id,
     })) || []),
   ].slice(0, template ? 3 : 2);
+  const initialRoles: Record<string, string> = {};
+  if (template) {
+    for (const r of applyGroupTemplateToMembers(template, defaultMembers)) {
+      initialRoles[memberId(r.member)] = r.role;
+    }
+  }
   return openModal({
     kind: "group",
     editingId: null,
     name: template ? (isEn ? template.nameEn : template.nameZh) : "",
     members: defaultMembers,
     templateId: template?.id || null,
-    workflowMode: template?.workflowMode,
+    workflowMode: template?.workflowMode || "commander",
     sharedContext: template?.sharedContext,
+    memberRoles: initialRoles,
+    rolesDirty: false,
   });
 }
 
@@ -7046,6 +7164,12 @@ function openNewSkillModal(): Promise<void> {
 }
 
 function bindGroupFeedEvents(): void {
+  document.querySelectorAll<HTMLElement>("[data-starter-prompt]").forEach((el) => {
+    el.onclick = () => {
+      const text = el.dataset.starterPrompt || "";
+      if (text) applyGroupStarterPrompt(text);
+    };
+  });
   document.querySelectorAll<HTMLElement>("[data-apply-live-tpl]").forEach((el) => {
     el.onclick = () => {
       const g = getActiveGroup();
@@ -8011,6 +8135,12 @@ function bindEvents(): void {
       void openCreateGroupModal(tpl);
     };
   });
+  document.querySelectorAll<HTMLElement>("[data-starter-prompt]").forEach((el) => {
+    el.onclick = () => {
+      const text = el.dataset.starterPrompt || "";
+      if (text) applyGroupStarterPrompt(text);
+    };
+  });
   document.querySelectorAll<HTMLElement>("[data-apply-live-tpl]").forEach((el) => {
     el.onclick = () => {
       const g = getActiveGroup();
@@ -8056,11 +8186,15 @@ function bindEvents(): void {
     el.onclick = () => {
       const g = snapshot?.groupChats.find((x) => x.id === el.dataset.editGroup);
       if (!g) return;
+      const rolesMap: Record<string, string> = {};
+      for (const r of g.memberRoles) rolesMap[memberId(r.member)] = r.role;
       void openModal({
         kind: "group",
         editingId: g.id,
         name: g.name,
         members: [...g.members],
+        memberRoles: rolesMap,
+        rolesDirty: false,
       });
     };
   });
@@ -9995,6 +10129,18 @@ function bindEvents(): void {
         render();
       };
     });
+    document.querySelectorAll<HTMLElement>("[data-quick-role]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        syncNameDraft();
+        const mid = btn.dataset.quickRole!;
+        const roleVal = btn.dataset.roleVal ?? "";
+        m.memberRoles = { ...(m.memberRoles || {}), [mid]: roleVal };
+        m.rolesDirty = true;
+        render();
+      };
+    });
     document.querySelectorAll<HTMLElement>("[data-modal-tpl]").forEach((el) => {
       el.onclick = () => {
         const tpl = GROUP_SCENARIO_TEMPLATES.find((t) => t.id === el.dataset.modalTpl);
@@ -10004,14 +10150,21 @@ function bindEvents(): void {
         m.members = syncOrderedMembers();
         if (m.templateId === tpl.id) {
           m.templateId = null;
-          m.workflowMode = undefined;
+          m.workflowMode = "commander";
           m.sharedContext = undefined;
+          m.memberRoles = {};
         } else {
           m.templateId = tpl.id;
           m.name = isEn ? tpl.nameEn : tpl.nameZh;
           m.workflowMode = tpl.workflowMode;
           m.sharedContext = tpl.sharedContext;
+          const mapped: Record<string, string> = {};
+          for (const r of applyGroupTemplateToMembers(tpl, m.members)) {
+            mapped[memberId(r.member)] = r.role;
+          }
+          m.memberRoles = mapped;
         }
+        m.rolesDirty = true;
         render();
       };
     });
@@ -10021,23 +10174,48 @@ function bindEvents(): void {
       const tpl = m.templateId
         ? GROUP_SCENARIO_TEMPLATES.find((t) => t.id === m.templateId) || null
         : null;
+      const customRoles = members
+        .map((member) => ({
+          member,
+          role: (m.memberRoles?.[memberId(member)] || "").trim(),
+        }))
+        .filter((r) => r.role.length > 0);
       void runAction(async () => {
         if (m.editingId) {
+          const existing = snapshot?.groupChats.find((x) => x.id === m.editingId);
           await api.updateGroupChat(m.editingId, name, members);
+          if (m.rolesDirty && existing) {
+            await api.updateGroupKnowledge({
+              groupId: m.editingId,
+              sharedContext: existing.sharedContext,
+              sharedSkills: existing.sharedSkills,
+              memberRoles: customRoles,
+            });
+          }
         } else {
           selectedGroupTargets = [];
           selectedAutoChannels = [];
           const nextSnap = await api.createGroupChat(name, members);
-          if (tpl) {
-            const newId =
-              nextSnap.activeGroupId || nextSnap.groupChats[nextSnap.groupChats.length - 1]?.id;
-            if (newId) {
+          const newId =
+            nextSnap.activeGroupId || nextSnap.groupChats[nextSnap.groupChats.length - 1]?.id;
+          if (newId) {
+            if (tpl) {
               await api.updateGroupWorkflow(newId, tpl.workflowMode, 2);
               await api.updateGroupKnowledge({
                 groupId: newId,
                 sharedContext: tpl.sharedContext,
                 sharedSkills: [],
-                memberRoles: applyGroupTemplateToMembers(tpl, members),
+                memberRoles:
+                  customRoles.length > 0 || m.rolesDirty
+                    ? customRoles
+                    : applyGroupTemplateToMembers(tpl, members),
+              });
+            } else if (customRoles.length > 0) {
+              await api.updateGroupKnowledge({
+                groupId: newId,
+                sharedContext: "",
+                sharedSkills: [],
+                memberRoles: customRoles,
               });
             }
           }

@@ -114,6 +114,7 @@ struct InnerState {
   dispatched_emergency_files: VecDeque<String>,
   relay_vault_last_scan_ms: i64,
   proxy_relays: HashMap<String, ProxyRelay>,
+  window_bounds_save_seq: u64,
 }
 
 pub struct AppManager {
@@ -268,12 +269,81 @@ impl AppManager {
         dispatched_emergency_files: VecDeque::new(),
         relay_vault_last_scan_ms: 0,
         proxy_relays: HashMap::new(),
+        window_bounds_save_seq: 0,
       }),
     }
   }
 
   pub fn minimize_to_tray_enabled_fast(&self) -> bool {
     self.minimize_to_tray_flag.load(Ordering::Relaxed)
+  }
+
+  pub fn saved_window_bounds_sync(&self) -> Option<WindowBounds> {
+    self
+      .inner
+      .try_lock()
+      .ok()
+      .and_then(|st| st.store.settings.window_bounds.clone())
+  }
+
+  pub async fn save_window_bounds_from_window(&self, app: &AppHandle, flush_now: bool) {
+    let Some(win) = app.get_window("main") else {
+      return;
+    };
+    if win.is_minimized().unwrap_or(false) || !win.is_visible().unwrap_or(true) {
+      return;
+    }
+    let maximized = win.is_maximized().unwrap_or(false);
+    let (next_bounds, seq) = {
+      let mut st = self.inner.lock().await;
+      if st.mini_mode {
+        return;
+      }
+      let next = if maximized {
+        if let Some(mut existing) = st.store.settings.window_bounds.clone() {
+          existing.maximized = true;
+          existing
+        } else {
+          WindowBounds {
+            x: 100,
+            y: 80,
+            width: 1360,
+            height: 880,
+            maximized: true,
+          }
+        }
+      } else {
+        let Ok(pos) = win.outer_position() else {
+          return;
+        };
+        let Ok(size) = win.inner_size() else {
+          return;
+        };
+        if size.width < 980 || size.height < 640 || pos.x <= -10000 || pos.y <= -10000 {
+          return;
+        }
+        WindowBounds {
+          x: pos.x,
+          y: pos.y,
+          width: size.width,
+          height: size.height,
+          maximized: false,
+        }
+      };
+      if st.store.settings.window_bounds.as_ref() == Some(&next) {
+        return;
+      }
+      st.store.settings.window_bounds = Some(next.clone());
+      st.window_bounds_save_seq = st.window_bounds_save_seq.wrapping_add(1);
+      (next, st.window_bounds_save_seq)
+    };
+    if !flush_now {
+      tokio::time::sleep(Duration::from_millis(600)).await;
+    }
+    let st = self.inner.lock().await;
+    if st.window_bounds_save_seq == seq && st.store.settings.window_bounds.as_ref() == Some(&next_bounds) {
+      let _ = save_store_atomic(&st.store, &st.store_path);
+    }
   }
 
   fn make_snapshot_locked(
@@ -1449,13 +1519,18 @@ impl AppManager {
       let _ = crate::update_global_quick_send_hotkey(&hk);
     }
 
-    // 5s live probe loop (foreground + lightweight background needs_auth check)
+    // 5s live probe loop (foreground + lightweight background needs_auth check; throttles 4x when hidden & idle)
     let mgr_probe = Arc::clone(self);
     let app_probe = app.clone();
     tauri::async_runtime::spawn(async move {
+      let mut idle_ticks: u32 = 0;
       loop {
         tokio::time::sleep(Duration::from_secs(5)).await;
-        let (fg, bg_ids) = {
+        let window_hidden = app_probe
+          .get_window("main")
+          .map(|w| !w.is_visible().unwrap_or(true) || w.is_minimized().unwrap_or(false))
+          .unwrap_or(true);
+        let (fg, bg_ids, has_active_work) = {
           let st = mgr_probe.inner.lock().await;
           let fg = st.active_account_id.clone();
           let bgs: Vec<String> = st
@@ -1464,8 +1539,21 @@ impl AppManager {
             .filter(|(k, e)| Some((*k).clone()) != fg && e.ready)
             .map(|(k, _)| k.clone())
             .collect();
-          (fg, bgs)
+          let active_work = st.in_flight_group_counts.values().any(|&c| c > 0)
+            || st
+              .account_bot_states
+              .values()
+              .any(|s| s == "working" || s == "needs_auth");
+          (fg, bgs, active_work)
         };
+        if window_hidden && !has_active_work {
+          idle_ticks = idle_ticks.wrapping_add(1);
+          if idle_ticks % 4 != 0 {
+            continue;
+          }
+        } else {
+          idle_ticks = 0;
+        }
         if let Some(id) = fg {
           mgr_probe.probe_account_view(&app_probe, &id).await;
         }
@@ -3275,7 +3363,7 @@ impl AppManager {
               shared_context: String::new(),
               shared_skills: vec![],
               member_roles: vec![],
-              workflow_mode: "parallel".into(),
+              workflow_mode: "commander".into(),
               max_relay_hops: 2,
               thread_bindings: HashMap::new(),
             },

@@ -591,6 +591,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   private var groupContextSynced: [String: String] = [:]
 
   private var probeTimer: Timer?
+  private var probeIdleTickCount: Int = 0
   private var silentSyncTimer: Timer?
   private var updateCheckTimer: Timer?
   private var relayVaultTimer: Timer?
@@ -1284,10 +1285,17 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     window.titleVisibility = .hidden
     window.titlebarAppearsTransparent = true
     window.minSize = NSSize(width: 980, height: 640)
-    window.center()
+    if !window.setFrameUsingName("MuseSwitcherMainWindow") {
+      window.center()
+    }
+    window.setFrameAutosaveName("MuseSwitcherMainWindow")
     window.delegate = self
 
-    containerView = NSView(frame: rect)
+    let initialContentRect = NSRect(
+      origin: .zero,
+      size: window.contentRect(forFrameRect: window.frame).size
+    )
+    containerView = NSView(frame: initialContentRect)
     containerView.wantsLayer = true
     containerView.autoresizingMask = [.width, .height]
     window.contentView = containerView
@@ -2207,9 +2215,21 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
   private func startTimers() {
     probeTimer?.invalidate()
+    probeIdleTickCount = 0
     probeTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
       Task { @MainActor in
         guard let self else { return }
+        let windowHidden = (self.window == nil) || !self.window.isVisible || self.window.isMiniaturized
+        let hasActiveWork = !self.activeGroupTasks.isEmpty
+          || self.accountBotStates.values.contains(where: { $0 == "working" || $0 == "needs_auth" })
+        if windowHidden && !hasActiveWork {
+          self.probeIdleTickCount += 1
+          if self.probeIdleTickCount % 4 != 0 {
+            return
+          }
+        } else {
+          self.probeIdleTickCount = 0
+        }
         if let id = self.activeAccountId, self.warmPool[id] != nil {
           await self.probeAccountView(id, forceQuota: false)
         }
@@ -2455,6 +2475,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       if next != miniMode {
         miniMode = next
         if miniMode {
+          window.saveFrame(usingName: "MuseSwitcherMainWindow")
+          window.setFrameAutosaveName("")
           preMiniFrame = window.frame
           window.minSize = NSSize(width: 360, height: 500)
           window.level = .floating
@@ -2470,6 +2492,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           if let saved = preMiniFrame {
             window.setFrame(saved, display: true, animate: true)
           }
+          window.setFrameAutosaveName("MuseSwitcherMainWindow")
         }
         positionTrafficLights()
         layoutWebViews()
@@ -3488,7 +3511,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       store.groupChats.append(GroupChatRecord(
         id: gid, name: String(name.prefix(32)), members: members, createdAtMs: nowMs(),
         messages: [], sharedContext: "", sharedSkills: [], memberRoles: [],
-        workflowMode: "parallel", maxRelayHops: 2, threadBindings: []
+        workflowMode: "commander", maxRelayHops: 2, threadBindings: []
       ))
       activeGroupId = gid
       activeSection = "groups"

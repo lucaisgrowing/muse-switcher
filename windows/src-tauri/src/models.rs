@@ -679,6 +679,17 @@ pub struct LocalBridgeConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct WindowBounds {
+  pub x: i32,
+  pub y: i32,
+  pub width: u32,
+  pub height: u32,
+  #[serde(default)]
+  pub maximized: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppSettings {
   #[serde(default = "default_system")]
   pub theme: String,
@@ -714,6 +725,8 @@ pub struct AppSettings {
   pub relay_vault: RelayVaultConfig,
   #[serde(default)]
   pub local_bridge: LocalBridgeConfig,
+  #[serde(default)]
+  pub window_bounds: Option<WindowBounds>,
 }
 
 fn default_system() -> String {
@@ -752,6 +765,7 @@ impl Default for AppSettings {
       relay: RelayConfig::default(),
       relay_vault: RelayVaultConfig::default(),
       local_bridge: LocalBridgeConfig::default(),
+      window_bounds: None,
     }
   }
 }

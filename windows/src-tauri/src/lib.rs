@@ -107,6 +107,46 @@ pub fn run() {
         .min_inner_size(980.0, 640.0)
         .build()?;
 
+      if let Some(saved) = mgr.saved_window_bounds_sync() {
+        let w = saved.width.max(980);
+        let h = saved.height.max(640);
+        let visible_on_monitor = main_window
+          .available_monitors()
+          .ok()
+          .map(|mons| {
+            mons.iter().any(|mon| {
+              let mp = mon.position();
+              let ms = mon.size();
+              let mx1 = mp.x;
+              let my1 = mp.y;
+              let mx2 = mp.x.saturating_add(ms.width as i32);
+              let my2 = mp.y.saturating_add(ms.height as i32);
+              let wx1 = saved.x;
+              let wy1 = saved.y;
+              let wx2 = saved.x.saturating_add(w as i32);
+              let wy2 = saved.y.saturating_add(h as i32);
+              let overlap_w = wx2.min(mx2) - wx1.max(mx1);
+              let overlap_h = wy2.min(my2) - wy1.max(my1);
+              overlap_w >= 120 && overlap_h >= 80
+            })
+          })
+          .unwrap_or(false);
+        let _ = main_window.set_size(tauri::PhysicalSize::new(w, h));
+        if visible_on_monitor {
+          let _ = main_window.set_position(tauri::PhysicalPosition::new(saved.x, saved.y));
+        }
+        if saved.maximized {
+          let _ = main_window.maximize();
+        }
+      }
+
+      let init_scale = main_window.scale_factor().unwrap_or(1.0);
+      let init_phys = main_window
+        .inner_size()
+        .unwrap_or(tauri::PhysicalSize::new(1360, 880));
+      let init_w = (init_phys.width as f64 / init_scale).max(980.0);
+      let init_h = (init_phys.height as f64 / init_scale).max(640.0);
+
       let manager_builder =
         tauri::webview::WebviewBuilder::new("manager", tauri::WebviewUrl::App("index.html".into()))
           .disable_drag_drop_handler()
@@ -119,7 +159,7 @@ pub fn run() {
       let _manager_wv = main_window.add_child(
         manager_builder,
         LogicalPosition::new(0.0, 0.0),
-        LogicalSize::new(1360.0, 880.0),
+        LogicalSize::new(init_w, init_h),
       )?;
 
       spawn_global_quick_send_hotkey(app.handle().clone());
@@ -134,9 +174,15 @@ pub fn run() {
           let m = Arc::clone(&mgr_for_ev);
           tauri::async_runtime::spawn(async move {
             m.recompute_bounds(&a).await;
+            m.save_window_bounds_from_window(&a, false).await;
           });
         }
         tauri::WindowEvent::CloseRequested { api, .. } => {
+          let a = app_for_ev.clone();
+          let m = Arc::clone(&mgr_for_ev);
+          tauri::async_runtime::spawn(async move {
+            m.save_window_bounds_from_window(&a, true).await;
+          });
           if !QUIT_REQUESTED.load(Ordering::SeqCst) {
             let minimize = mgr_for_ev.minimize_to_tray_enabled_fast();
             if minimize {
