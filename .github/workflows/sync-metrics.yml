@@ -87,11 +87,40 @@ jobs:
               console.log("TRAFFIC_GITHUB_TOKEN not set; keeping previous visitors14d.");
             }
 
+            let starHistory = Array.isArray(prev.starHistory) ? prev.starHistory : [];
+            try {
+              const starDates = [];
+              const maxPages = Math.max(1, Math.min(20, Math.ceil((stars || 1) / 100)));
+              for (let p = 1; p <= maxPages; p++) {
+                const sRes = await fetch(`https://api.github.com/repos/lucaisgrowing/muse-switcher/stargazers?per_page=100&page=${p}`, {
+                  headers: { ...headers(process.env.GH_TOKEN), "Accept": "application/vnd.github.star+json" },
+                });
+                if (!sRes.ok) break;
+                const list = await sRes.json();
+                if (!Array.isArray(list) || list.length === 0) break;
+                for (const item of list) {
+                  if (item && typeof item.starred_at === "string") starDates.push(item.starred_at.slice(0, 10));
+                }
+              }
+              if (starDates.length > 0) {
+                const counts = new Map();
+                for (const d of starDates) counts.set(d, (counts.get(d) || 0) + 1);
+                let cum = 0;
+                const built = [];
+                for (const d of [...counts.keys()].sort()) {
+                  cum += counts.get(d);
+                  if (d >= "2026-12-01") built.push({ date: d, stars: cum });
+                }
+                if (built.length >= 2) starHistory = built;
+              }
+            } catch (_) {}
+
             const next = {
               stars,
               downloads,
               visitors14d,
               views14d,
+              starHistory,
               updatedAt: new Date().toISOString(),
             };
 
