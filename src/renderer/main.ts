@@ -2197,7 +2197,7 @@ function renderTopBar(): string {
         ${updateBtnHtml}
         <div class="topbar-tools-wrap" data-no-drag="1">
           <button type="button" class="topbar-tools-btn ${topbarToolsMenuOpen ? "open " : ""}${topbarToolsMenuOpen || isSplitViewActive() || sec === "usage" || sec === "sync" ? "active" : ""} ${snapshot.relayState?.running ? "has-online-dot" : ""}" id="btn-topbar-tools-menu" aria-expanded="${topbarToolsMenuOpen ? "true" : "false"}" title="${bi("分屏、用量统计、定时任务、迷你窗、手机互联与备份迁移", "Split view, usage, tasks, mini mode, mobile relay & backup")}">
-            ${ICO.layers}
+            ${ICO.wrench}
             <span>${bi("工具", "Tools")}</span>
             <span class="topbar-tools-chev">▾</span>
           </button>
@@ -2628,7 +2628,7 @@ function renderSidebar(): string {
             <span class="search-box-ico">${ICO.search}</span>
             <input class="search-input" id="account-search-input" placeholder="筛选账号 / 邮箱 / 标签…" value="${esc(accountSearch)}" />
           </div>
-          <button class="icon-op ${pipelineState.running ? "active" : ""}" id="btn-open-pipeline" title="${bi("多号生产线（批量视频/内容队列派发）", "Batch Production Pipeline (Multi-Account Queue)")}">${ICO.layers}</button>
+          <button class="icon-op ${pipelineState.running ? "active" : ""}" id="btn-open-pipeline" title="${bi("多号生产线（批量视频/内容队列派发）", "Batch Production Pipeline (Multi-Account Queue)")}">${ICO.pipeline}</button>
           <button class="icon-op" id="btn-refresh-all" title="刷新所有账号额度">${ICO.refresh}</button>
         </div>
         ${tagBarHtml}
@@ -2833,7 +2833,7 @@ function renderAccountsStage(): string {
         }
         <div class="spacer"></div>
         <button class="btn sm" id="btn-open-quick-send-subbar" title="${esc(bi(`桌面快发与截屏直投 (全局热键 ${formatHotkeyDisplay(snapshot.settings.quickSendHotkey, IS_MAC)})`, `Quick Send & Screen Capture (Global ${formatHotkeyDisplay(snapshot.settings.quickSendHotkey, IS_MAC)})`))} ">${ICO.send} ${bi("快发", "Quick")}</button>
-        <button class="btn sm ${pipelineState.running ? "primary" : ""}" id="btn-open-pipeline-subbar" title="${bi("打开多号生产线（批量视频/内容队列派发）", "Open Batch Production Pipeline")}">${ICO.layers} ${
+        <button class="btn sm ${pipelineState.running ? "primary" : ""}" id="btn-open-pipeline-subbar" title="${bi("打开多号生产线（批量视频/内容队列派发）", "Open Batch Production Pipeline")}">${ICO.pipeline} ${
           pipelineState.tasks.length > 0
             ? bi(
                 `生产线 ${pipelineState.tasks.filter((t) => t.status === "done").length}/${pipelineState.tasks.length}`,
@@ -3067,7 +3067,7 @@ function renderGroupStage(): string {
                 ${msg.content ? `<button class="btn xs ghost" data-adopt-msg="${esc(msg.id)}" title="${bi("采纳为下一轮共享基准上下文", "Adopt as baseline context for next round")}">★ ${bi(isAdopted ? "已采纳" : "采纳", isAdopted ? "Adopted" : "Adopt")}</button>` : ""}
                 ${msg.content ? `<button class="btn xs ghost" data-quote-msg="${esc(msg.id)}">${ICO.quote} ${bi("引用追问", "Quote")}</button>` : ""}
                 ${msg.content ? `<button class="btn xs ghost" data-pin-msg="${esc(msg.id)}">${ICO.pin} ${bi("沉淀", "Pin")}</button>` : ""}
-                ${msg.content ? `<button class="btn xs ghost" data-send-pipeline-msg="${esc(msg.id)}" title="${bi("提取 Prompt 送入多号生产线批量生成", "Extract prompts into Batch Production Pipeline")}">${ICO.layers} ${bi("送入生产线", "To Pipeline")}</button>` : ""}
+                ${msg.content ? `<button class="btn xs ghost" data-send-pipeline-msg="${esc(msg.id)}" title="${bi("提取 Prompt 送入多号生产线批量生成", "Extract prompts into Batch Production Pipeline")}">${ICO.pipeline} ${bi("送入生产线", "To Pipeline")}</button>` : ""}
                 ${museAccId ? `<button class="btn xs ghost" data-open-dm-msg="${esc(museAccId)}" title="${bi("跳转到该号单聊窗口继续操作或下载产物", "Switch to this account's single chat")}">↪ ${bi("转入单聊", "Open Chat")}</button>` : ""}
                 ${isPending ? `<button class="btn xs ghost" data-skip-msg="${esc(msg.id)}" title="${bi("跳过该成员，不阻塞整轮", "Skip this member without stopping the room")}">${bi("跳过", "Skip")}</button>` : ""}
                 ${canReroute ? `<button class="btn xs" data-reroute-msg="${esc(msg.id)}" title="${bi("自动切换到另一可用 Muse 号补发", "Reroute to another healthy Muse account")}">${ICO.zap} ${bi("换号补发", "Reroute")}</button>` : ""}
@@ -7084,7 +7084,7 @@ function renderModal(): string {
       <div class="${modalBackdropCls}" id="modal-backdrop">
         <div class="${modalBoxCls}" style="max-width:820px;width:93vw;position:relative">
           <div class="modal-head">
-            <span>${ICO.layers} ${bi("多号生产线 · 批量视频/内容队列派发", "Batch Production Pipeline · Multi-Account Queue")}</span>
+            <span>${ICO.pipeline} ${bi("多号生产线 · 批量视频/内容队列派发", "Batch Production Pipeline · Multi-Account Queue")}</span>
             <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
           </div>
           <div class="modal-body" style="max-height:78vh;overflow-y:auto;display:flex;flex-direction:column;gap:12px">
