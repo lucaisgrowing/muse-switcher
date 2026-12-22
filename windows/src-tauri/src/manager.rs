@@ -335,9 +335,8 @@ impl AppManager {
     }
     if st.window_bounds_dirty {
       st.window_bounds_save_seq = st.window_bounds_save_seq.wrapping_add(1);
-      if save_store_atomic(&st.store, &st.store_path).is_ok() {
-        st.window_bounds_dirty = false;
-      }
+      save_store_atomic(&st.store, &st.store_path);
+      st.window_bounds_dirty = false;
     }
   }
 
@@ -402,9 +401,8 @@ impl AppManager {
       && st.window_bounds_save_seq == seq
       && st.store.settings.window_bounds.as_ref() == Some(&next_bounds)
     {
-      if save_store_atomic(&st.store, &st.store_path).is_ok() {
-        st.window_bounds_dirty = false;
-      }
+      save_store_atomic(&st.store, &st.store_path);
+      st.window_bounds_dirty = false;
     }
   }
 
