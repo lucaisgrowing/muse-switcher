@@ -969,6 +969,7 @@ impl AppManager {
       label.clone(),
       tauri::WebviewUrl::External(url),
     )
+    .disable_drag_drop_handler()
     .data_directory(profile_dir)
     .focused(foreground)
     .additional_browser_args("--disable-popup-blocking --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection")

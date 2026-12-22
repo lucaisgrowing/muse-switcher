@@ -102,6 +102,16 @@ class MainActivity : ComponentActivity() {
         pendingFileCallback = null
         if (cb == null) return@registerForActivityResult
         val uris = WebChromeClient.FileChooserParams.parseResult(res.resultCode, res.data)
+            ?: if (res.resultCode == RESULT_OK) {
+                val clip = res.data?.clipData
+                if (clip != null && clip.itemCount > 0) {
+                    Array(clip.itemCount) { i -> clip.getItemAt(i).uri }
+                } else {
+                    res.data?.data?.let { arrayOf(it) }
+                }
+            } else {
+                null
+            }
         cb.onReceiveValue(uris)
     }
 
