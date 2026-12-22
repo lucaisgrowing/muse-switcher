@@ -101,13 +101,16 @@
     .mk-split-bar i { display: block; height: 100%; border-radius: 99px; transition: width .45s ease; }
     .mk-split-bar i.win { background: var(--primary); }
     .mk-split-bar i.mac { background: var(--ok); }
-    .mk-split-legend { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-    .mk-split-item { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; color: var(--text-sub); }
+    .mk-split-bar i.and { background: #f59e0b; }
+    .mk-split-legend { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .mk-split-item { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; color: var(--text-sub); }
     .mk-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
     .mk-dot.win { background: var(--primary); }
     .mk-dot.mac { background: var(--ok); }
+    .mk-dot.and { background: #f59e0b; }
     .mk-win-txt { color: var(--primary); }
     .mk-mac-txt { color: var(--ok); }
+    .mk-and-txt { color: #d97706; }
 
     .mk-list { margin: 2px 0 0; padding-left: 18px; color: var(--text-sub); font-size: 13.5px; line-height: 1.75; }
     .mk-list li + li { margin-top: 4px; }
@@ -337,23 +340,23 @@
     <div class="mk-grid" aria-label="Live repository metrics">
       <div class="mk-stat">
         <div class="k">GitHub Stars</div>
-        <div class="v" id="mk-stars">126+</div>
+        <div class="v" id="mk-stars">156</div>
         <div class="s">Organic growth · active releases</div>
       </div>
       <div class="mk-stat">
         <div class="k">Installer Downloads</div>
-        <div class="v" id="mk-downloads">1,340+</div>
-        <div class="s">GitHub Releases (excl. CN mirrors)</div>
+        <div class="v" id="mk-downloads">3,508+</div>
+        <div class="s">Installers only (excl. .sha256 &amp; CN mirrors)</div>
       </div>
       <div class="mk-stat">
         <div class="k">Platform Split</div>
-        <div class="v" id="mk-split"><span class="mk-win-txt">68%</span> <span style="opacity:.35;font-weight:400">/</span> <span class="mk-mac-txt">32%</span></div>
-        <div class="mk-split-bar" aria-hidden="true"><i class="win" id="mk-split-bar-win" style="width:68%"></i><i class="mac" id="mk-split-bar-mac" style="width:32%"></i></div>
-        <div class="s mk-split-legend" id="mk-split-sub"><span class="mk-split-item"><i class="mk-dot win"></i>Windows 68%</span><span class="mk-split-item"><i class="mk-dot mac"></i>macOS 32%</span></div>
+        <div class="v" id="mk-split" style="font-size:24px"><span class="mk-win-txt">60%</span> <span style="opacity:.35;font-weight:400">/</span> <span class="mk-mac-txt">31%</span> <span style="opacity:.35;font-weight:400">/</span> <span class="mk-and-txt">9%</span></div>
+        <div class="mk-split-bar" aria-hidden="true"><i class="win" id="mk-split-bar-win" style="width:60%"></i><i class="mac" id="mk-split-bar-mac" style="width:31%"></i><i class="and" id="mk-split-bar-and" style="width:9%"></i></div>
+        <div class="s mk-split-legend" id="mk-split-sub"><span class="mk-split-item"><i class="mk-dot win"></i>Win 60%</span><span class="mk-split-item"><i class="mk-dot mac"></i>macOS 31%</span><span class="mk-split-item"><i class="mk-dot and"></i>Android 9%</span></div>
       </div>
       <div class="mk-stat">
         <div class="k">14-Day Unique Visitors</div>
-        <div class="v" id="mk-visitors">1,650+</div>
+        <div class="v" id="mk-visitors">1,799+</div>
         <div class="s">Google Search · X · GitHub · Meta</div>
       </div>
     </div>
@@ -504,17 +507,20 @@
 
   <script>
     (async function () {
-      const applySplit = (win, mac) => {
-        const deskTot = win + mac;
-        if (deskTot <= 0) return;
-        const wp = Math.round((win / deskTot) * 100);
-        const mp = 100 - wp;
-        document.getElementById("mk-split").innerHTML = `<span class="mk-win-txt">${wp}%</span> <span style="opacity:.35;font-weight:400">/</span> <span class="mk-mac-txt">${mp}%</span>`;
-        document.getElementById("mk-split-sub").innerHTML = `<span class="mk-split-item"><i class="mk-dot win"></i>Windows ${wp}%</span><span class="mk-split-item"><i class="mk-dot mac"></i>macOS ${mp}%</span>`;
+      const applySplit = (win, mac, android) => {
+        const tot = win + mac + android;
+        if (tot <= 0) return;
+        const wp = Math.round((win / tot) * 100);
+        const ap = android > 0 ? Math.max(1, Math.round((android / tot) * 100)) : 0;
+        const mp = Math.max(0, 100 - wp - ap);
+        document.getElementById("mk-split").innerHTML = `<span class="mk-win-txt">${wp}%</span> <span style="opacity:.35;font-weight:400">/</span> <span class="mk-mac-txt">${mp}%</span> <span style="opacity:.35;font-weight:400">/</span> <span class="mk-and-txt">${ap}%</span>`;
+        document.getElementById("mk-split-sub").innerHTML = `<span class="mk-split-item"><i class="mk-dot win"></i>Win ${wp}%</span><span class="mk-split-item"><i class="mk-dot mac"></i>macOS ${mp}%</span><span class="mk-split-item"><i class="mk-dot and"></i>Android ${ap}%</span>`;
         const bw = document.getElementById("mk-split-bar-win");
         const bm = document.getElementById("mk-split-bar-mac");
+        const ba = document.getElementById("mk-split-bar-and");
         if (bw) bw.style.width = `${wp}%`;
         if (bm) bm.style.width = `${mp}%`;
+        if (ba) ba.style.width = `${ap}%`;
       };
 
       try {
@@ -532,7 +538,7 @@
           }
           if (metricsRes.downloads && typeof metricsRes.downloads.total === "number" && metricsRes.downloads.total > 0) {
             document.getElementById("mk-downloads").textContent = metricsRes.downloads.total.toLocaleString() + "+";
-            applySplit(metricsRes.downloads.win || 0, metricsRes.downloads.mac || 0);
+            applySplit(metricsRes.downloads.win || 0, metricsRes.downloads.mac || 0, metricsRes.downloads.android || 0);
           }
           if (typeof metricsRes.visitors14d === "number" && metricsRes.visitors14d > 0) {
             const vEl = document.getElementById("mk-visitors");
@@ -561,7 +567,7 @@
           if (tot > 0) {
             document.getElementById("mk-downloads").textContent = tot.toLocaleString() + "+";
           }
-          applySplit(win, mac);
+          applySplit(win, mac, android);
         }
       } catch (_) {}
     })();
