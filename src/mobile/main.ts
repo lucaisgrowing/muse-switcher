@@ -10,6 +10,7 @@ import {
   type ConnectionConfig,
   type TransportStatus,
 } from "./transport";
+import { setTaiwanChineseEnabled } from "../renderer/zh-tw";
 
 interface QuotaDetail {
   planLabel: string;
@@ -3058,6 +3059,9 @@ if ("serviceWorker" in navigator && window.location.protocol !== "file:") {
       .catch(() => {});
   });
 }
+
+// zh-TW: show every Chinese UI string in Taiwan Traditional Chinese (display layer only).
+setTaiwanChineseEnabled(true);
 
 const fromHash = consumeUrlPairing();
 const saved = fromHash || loadSavedConnection();
