@@ -914,8 +914,9 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
           });
         }
 
-        // Auto-approve watcher (v2.1: audited MutationObserver + React PointerEvent click + strict modal safety + ancestor visibility)
+        // Auto-approve watcher (v2.2: audited MutationObserver + React PointerEvent click + strict modal safety + Muse Network privacy guard)
         const ACCOUNT_SAFETY_RE = /注销|退出登录|退出账户|确认退出|支付|付款|购买|订阅|充值|转账|更改邮箱|停用|封禁|删除账号|永久删除|额度恢复后自动生成|logout|log out|sign out|payment|purchase|billing|checkout|subscribe|charge|transfer|deactivate|delete\s+account|auto[- ]?generate\s+when|schedule\s+when\s+quota/i;
+        const NETWORK_PRIVACY_RE = /muse\s*network|connect\s+(?:your\s+)?muse\s+with|accept\s+(?:network\s+)?invite|share\s+(?:with|to)\s+(?:friends?|contacts?|others?|family|colleagues?)|send\s+(?:your\s+)?(?:calendar|schedule|personal|private)\s+(?:info|data|details)|external\s+contact|网络邀请|好友邀请|对外共享|对外发送|外部联系人|共享给.{0,12}(?:好友|联系人|同事|家人|对方)|发送给.{0,12}(?:好友|联系人|同事|家人|对方)/i;
         const DESTRUCTIVE_BTN_RE = /删除|移除|清空|清除|重置|销毁|格式化|注销|退出|支付|付款|购买|断开|撤销|delete|remove|clear|reset|destroy|drop|erase|wipe|format|logout|sign out|pay|purchase|disconnect|revoke/i;
         const MODAL_DESTRUCTIVE_RE = /删除|移除|清空|清除|重置|断开|撤销|销毁|格式化|delete|remove|clear\s+(?:all|chat|history|data)|reset|disconnect|revoke|destroy|erase|wipe/i;
         const DESTRUCTIVE_CMD_RE = /\brm\s+-[a-z]*r[a-z]*f|\bdrop\s+(?:table|database)\b|\btruncate\s+table\b|\bmkfs\b|\bformat\s+[a-z]:|清空全部|永久删除|删除所有|重置密码|修改密码/i;
@@ -931,7 +932,7 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
         const isBtnDisabled = (b) => Boolean(b.disabled) || b.getAttribute?.('aria-disabled') === 'true';
         const isDanger = (txt, isButtonLabel, isDialogScope) => {
           const s = String(txt || '');
-          if (ACCOUNT_SAFETY_RE.test(s)) return true;
+          if (ACCOUNT_SAFETY_RE.test(s) || NETWORK_PRIVACY_RE.test(s)) return true;
           if (isButtonLabel && DESTRUCTIVE_BTN_RE.test(s)) return true;
           if (isDialogScope && MODAL_DESTRUCTIVE_RE.test(s)) return true;
           const allowAll = window.__museAutoApproveAllPermissions === true;

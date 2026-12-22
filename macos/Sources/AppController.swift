@@ -2955,6 +2955,23 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       layoutWebViews()
       return try toJsonObj(persistAndEmit())
 
+    case "openAccountUrl":
+      guard let id = args.first as? String,
+            let rawUrl = (args.count > 1 ? args[1] as? String : nil)?.trimmingCharacters(in: .whitespacesAndNewlines),
+            let u = URL(string: rawUrl),
+            let scheme = u.scheme?.lowercased(), scheme == "https",
+            let host = u.host?.lowercased(),
+            host == "muse.ai" || host.hasSuffix(".muse.ai")
+      else {
+        throw AppError("仅支持在账号容器内打开 https://muse.ai 域名的 Shared Space 或页面链接")
+      }
+      activeAccountId = id
+      activeSection = "accounts"
+      let entry = try await ensureAccountView(id, foreground: true)
+      entry.webView.load(URLRequest(url: u))
+      layoutWebViews()
+      return try toJsonObj(persistAndEmit())
+
     case "openExternalUrl":
       if let s = args.first as? String, let u = URL(string: s), isSafeExternalHttpUrl(u) {
         NSWorkspace.shared.open(u)

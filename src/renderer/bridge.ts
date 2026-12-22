@@ -90,6 +90,7 @@ export interface MuseDesktopApi {
   deleteQuickPrompt: (id: string) => Promise<ManagerSnapshot>;
   openMetaAccountCenter: (accountId: string) => Promise<ManagerSnapshot>;
   openMuseSpaces: (accountId: string) => Promise<ManagerSnapshot>;
+  openAccountUrl: (accountId: string, url: string) => Promise<ManagerSnapshot>;
   openExternalUrl: (url: string) => Promise<void>;
   revealDownload: (path?: string) => Promise<boolean>;
   cancelDownload: (id: string) => Promise<ManagerSnapshot>;
@@ -426,6 +427,7 @@ export function createNativeMuseApi(): MuseDesktopApi {
     deleteQuickPrompt: (id) => invoke("deleteQuickPrompt", id),
     openMetaAccountCenter: (accountId) => invoke("openMetaAccountCenter", accountId),
     openMuseSpaces: (accountId) => invoke("openMuseSpaces", accountId),
+    openAccountUrl: (accountId, url) => invoke("openAccountUrl", accountId, url),
     openExternalUrl: (url) => invoke("openExternalUrl", url),
     revealDownload: (path) => invoke("revealDownload", path ?? ""),
     cancelDownload: (id) => invoke("cancelDownload", id),

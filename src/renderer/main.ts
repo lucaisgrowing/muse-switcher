@@ -44,6 +44,14 @@ import {
   type LocalBridgeToolCall,
 } from "../shared/local-bridge";
 import {
+  deriveSpaceTitle,
+  normalizeMuseSpaceUrl,
+  removeSharedSpaceBookmark,
+  upsertSharedSpaceBookmark,
+  type GroupBoundSpace,
+  type SharedSpaceBookmark,
+} from "../shared/shared-spaces";
+import {
   buildClaudeCodeMcpCommand,
   buildCodexMcpToml,
   buildCursorMcpJson,
@@ -617,6 +625,12 @@ type ModalState =
       sourceUrl: string;
       call: LocalBridgeToolCall;
       executing: boolean;
+    }
+  | {
+      kind: "shared_spaces";
+      urlDraft: string;
+      titleDraft: string;
+      groupId?: string | null;
     }
   | {
       kind: "group";
@@ -1304,6 +1318,84 @@ function applyGroupStarterPrompt(promptText: string): void {
     input.focus();
     input.setSelectionRange(promptText.length, promptText.length);
   }
+}
+
+const SHARED_SPACES_KEY = "muse_shared_spaces_v1";
+const GROUP_BOUND_SPACES_KEY = "muse_group_bound_spaces_v1";
+
+function loadSharedSpaceBookmarks(): SharedSpaceBookmark[] {
+  try {
+    const raw = localStorage.getItem(SHARED_SPACES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveSharedSpaceBookmarks(list: SharedSpaceBookmark[]): void {
+  try {
+    localStorage.setItem(SHARED_SPACES_KEY, JSON.stringify(list));
+  } catch {
+    // ignore
+  }
+}
+
+function loadGroupBoundSpacesMap(): Record<string, GroupBoundSpace> {
+  try {
+    const raw = localStorage.getItem(GROUP_BOUND_SPACES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function getGroupBoundSpace(groupId: string): GroupBoundSpace | null {
+  const map = loadGroupBoundSpacesMap();
+  return map[groupId] || null;
+}
+
+function setGroupBoundSpace(groupId: string, space: GroupBoundSpace | null): void {
+  const map = loadGroupBoundSpacesMap();
+  if (space) map[groupId] = space;
+  else delete map[groupId];
+  try {
+    localStorage.setItem(GROUP_BOUND_SPACES_KEY, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+}
+
+async function openSharedSpacesModal(groupId: string | null = null): Promise<void> {
+  let urlDraft = "";
+  let titleDraft = "";
+  if (groupId) {
+    const bound = getGroupBoundSpace(groupId);
+    if (bound) {
+      urlDraft = bound.url;
+      titleDraft = bound.title;
+    }
+  } else if (snapshot?.activeAccountId) {
+    try {
+      const res = await api.copyActiveMuseUrl();
+      const norm = normalizeMuseSpaceUrl(res?.url || "");
+      if (norm) {
+        urlDraft = norm;
+        titleDraft = deriveSpaceTitle(norm);
+      }
+    } catch {
+      // ignore
+    }
+  }
+  await openModal({
+    kind: "shared_spaces",
+    urlDraft,
+    titleDraft,
+    groupId,
+  });
 }
 
 async function pollLocalBridgeToolCall(): Promise<void> {
@@ -2631,6 +2723,7 @@ function renderAccountsStage(): string {
             : ""
         }
         <button class="btn sm" id="btn-open-spaces" title="打开 Muse Spaces">${ICO.layout} Spaces</button>
+        <button class="btn sm" id="btn-handoff-space" title="${bi("跨号打开当前页面或 Shared Space（零好友关联）", "Open current page or Shared Space in another account")}">${ICO.share} ${bi("空间接力", "Space Handoff")}</button>
         <button class="btn sm" id="btn-export-md" title="导出当前 Muse 对话为 Markdown">${ICO.download} 导出</button>
         <button class="btn sm" id="btn-refresh-cur-quota" title="同步当前账号额度">${ICO.zap} 额度</button>
         <button class="icon-op" id="btn-muse-copy-url" title="复制当前页面链接">${ICO.link}</button>
@@ -2922,6 +3015,12 @@ function renderGroupStage(): string {
           <span class="subbar-title">${esc(g.name)}</span>
           <span class="badge muted">${g.members.length} ${bi("成员", "members")}</span>
           <span class="badge ok" title="${bi("每个群成员都在独立副聊天室中执行任务，不会打乱各自的日常单聊记录", "Each member runs in an isolated side thread without mixing with your main chats")}">${ICO.shield} ${bi("独立副聊天室 · 不混主聊", "Isolated Side Threads")}</span>
+          ${(() => {
+            const boundSpace = getGroupBoundSpace(g.id);
+            return boundSpace
+              ? `<button class="btn xs primary" id="btn-group-bind-space" title="${esc(boundSpace.url)}">${ICO.pin} ${esc(boundSpace.title)}</button>`
+              : `<button class="btn xs ghost" id="btn-group-bind-space" title="${bi("绑定一个官方 Shared Space 链接到群聊顶栏，方便各成员一键打开", "Pin an official Shared Space URL to this group")}">${ICO.layout} ${bi("绑定 Space", "Pin Space")}</button>`;
+          })()}
           <div class="spacer"></div>
           ${
             hasGenerating
@@ -5642,6 +5741,101 @@ function renderModal(): string {
     `;
   }
 
+  if (modal.kind === "shared_spaces") {
+    const bookmarks = loadSharedSpaceBookmarks();
+    const accounts = snapshot.accounts;
+    const boundForGroup = modal.groupId ? getGroupBoundSpace(modal.groupId) : null;
+    return `
+      <div class="${modalBackdropCls}" id="modal-backdrop">
+        <div class="modal-box" style="width:620px">
+          <div class="modal-head">
+            <span>${modal.groupId ? bi("群聊共享 Space 白板与跨号接力", "Group Shared Space & Account Handoff") : bi("Shared Spaces 跨号接力与收藏", "Shared Spaces Cross-Account Handoff")}</span>
+            <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
+          </div>
+          <div class="modal-body">
+            <div class="space-safety-note">
+              ${ICO.shield} ${bi("直接通过 Shared Space 链接在目标账号独立容器内打开，无需通过官方 Muse Network 互加好友，避免多号社交图谱关联。", "Opens Shared Space links directly inside any account's isolated container—no Muse Network friend linking required.")}
+            </div>
+            <div class="field">
+              <label>${bi("Muse Space / 页面链接（仅支持 https://muse.ai）", "Muse Space / Page URL (https://muse.ai only)")}</label>
+              <input id="m-space-url" class="input" placeholder="https://muse.ai/spaces/..." value="${esc(modal.urlDraft)}" />
+            </div>
+            <div class="field">
+              <label>${bi("空间备注名（可选）", "Space Label (optional)")}</label>
+              <div style="display:flex;gap:8px">
+                <input id="m-space-title" class="input" style="flex:1" placeholder="${bi("例如：产品发布看板 / 旅行行程 Space", "e.g. Launch Roadmap / Trip Space")}" value="${esc(modal.titleDraft)}" />
+                <button class="btn sm" id="btn-save-space-bookmark">${ICO.pin} ${bi("收藏空间", "Bookmark")}</button>
+                ${
+                  modal.groupId
+                    ? `<button class="btn sm primary" id="btn-bind-group-space">${bi("钉到本群", "Pin to Group")}</button>`
+                    : ""
+                }
+                ${
+                  modal.groupId && boundForGroup
+                    ? `<button class="btn sm danger-btn" id="btn-unbind-group-space">${bi("解绑", "Unpin")}</button>`
+                    : ""
+                }
+              </div>
+            </div>
+            <div class="field">
+              <label>${bi("一键在以下账号的隔离容器内打开上方链接", "Open the URL above in any account container")}</label>
+              <div class="space-acc-chips">
+                ${
+                  accounts.length === 0
+                    ? `<span class="hint-text">${bi("暂无账号", "No accounts yet")}</span>`
+                    : accounts
+                        .map((a) => {
+                          const rem = a.quotaPercent != null ? ` · ${a.quotaPercent}%` : "";
+                          return `<button type="button" class="chip ${a.id === snapshot!.activeAccountId ? "active" : ""}" data-handoff-draft-acc="${esc(a.id)}">${esc(a.alias)}${rem}</button>`;
+                        })
+                        .join("")
+                }
+              </div>
+            </div>
+            <div class="field">
+              <label>${bi(`已收藏的共享空间（${bookmarks.length}）`, `Saved Shared Spaces (${bookmarks.length})`)}</label>
+              <div class="space-bookmark-list">
+                ${
+                  bookmarks.length === 0
+                    ? `<div class="hint-text">${bi("暂无收藏。打开任意 Muse Shared Space 后点顶栏「空间接力」即可一键收藏并跨号切换。", "No saved spaces yet. Open any Muse Shared Space and click Space Handoff to bookmark it.")}</div>`
+                    : bookmarks
+                        .map(
+                          (bm) => `
+                            <div class="space-bookmark-item">
+                              <div class="space-bookmark-head">
+                                <strong class="space-bookmark-title">${esc(bm.title)}</strong>
+                                <span class="space-bookmark-url">${esc(bm.url.replace(/^https?:\/\//, ""))}</span>
+                                <button type="button" class="icon-op" data-del-space-id="${esc(bm.id)}" title="${bi("移除收藏", "Remove")}">${ICO.close}</button>
+                              </div>
+                              <div class="space-acc-chips">
+                                ${accounts
+                                  .map(
+                                    (a) =>
+                                      `<button type="button" class="chip xs" data-open-space-acc="${esc(a.id)}" data-open-space-url="${esc(bm.url)}">↗ ${esc(a.alias)}</button>`
+                                  )
+                                  .join("")}
+                                ${
+                                  modal!.kind === "shared_spaces" && modal!.groupId
+                                    ? `<button type="button" class="chip xs active" data-pick-group-space-url="${esc(bm.url)}" data-pick-group-space-title="${esc(bm.title)}">${ICO.pin} ${bi("钉到本群", "Pin")}</button>`
+                                    : ""
+                                }
+                              </div>
+                            </div>
+                          `
+                        )
+                        .join("")
+                }
+              </div>
+            </div>
+          </div>
+          <div class="modal-foot">
+            <button class="btn" id="btn-cancel-modal">${bi("关闭", "Close")}</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   if (modal.kind === "group") {
     const isEn = resolveLang(languagePref) === "en-US";
     const allCandidates: Array<{ key: MemberKey; label: string; tag: string }> = [
@@ -8102,6 +8296,13 @@ function bindEvents(): void {
   document.getElementById("btn-open-spaces")?.addEventListener("click", () => {
     if (snapshot?.activeAccountId) void runAction(() => api.openMuseSpaces(snapshot!.activeAccountId!));
   });
+  document.getElementById("btn-handoff-space")?.addEventListener("click", () => {
+    void openSharedSpacesModal(null);
+  });
+  document.getElementById("btn-group-bind-space")?.addEventListener("click", () => {
+    const g = getActiveGroup();
+    if (g) void openSharedSpacesModal(g.id);
+  });
   document.getElementById("btn-export-md")?.addEventListener("click", () => {
     void runAction(() => api.exportActiveConversation());
   });
@@ -10095,6 +10296,103 @@ function bindEvents(): void {
         m.content = "";
         render();
       });
+    });
+  }
+
+  if (modal?.kind === "shared_spaces") {
+    const m = modal;
+    const readDraft = () => {
+      const urlEl = document.getElementById("m-space-url") as HTMLInputElement | null;
+      const titleEl = document.getElementById("m-space-title") as HTMLInputElement | null;
+      if (urlEl) m.urlDraft = urlEl.value;
+      if (titleEl) m.titleDraft = titleEl.value;
+    };
+    document.getElementById("btn-save-space-bookmark")?.addEventListener("click", () => {
+      readDraft();
+      const norm = normalizeMuseSpaceUrl(m.urlDraft);
+      if (!norm) {
+        showToast(bi("请输入有效的 https://muse.ai 链接", "Please enter a valid https://muse.ai URL"), true);
+        return;
+      }
+      const next = upsertSharedSpaceBookmark(loadSharedSpaceBookmarks(), {
+        url: norm,
+        title: m.titleDraft,
+        sourceAccountId: snapshot?.activeAccountId || undefined,
+      });
+      saveSharedSpaceBookmarks(next);
+      m.urlDraft = norm;
+      m.titleDraft = deriveSpaceTitle(norm, m.titleDraft);
+      showToast(bi("已收藏到共享空间列表", "Saved to Shared Spaces"));
+      render();
+    });
+    document.getElementById("btn-bind-group-space")?.addEventListener("click", () => {
+      readDraft();
+      if (!m.groupId) return;
+      const norm = normalizeMuseSpaceUrl(m.urlDraft);
+      if (!norm) {
+        showToast(bi("请输入有效的 https://muse.ai 链接", "Please enter a valid https://muse.ai URL"), true);
+        return;
+      }
+      const title = deriveSpaceTitle(norm, m.titleDraft);
+      setGroupBoundSpace(m.groupId, { title, url: norm, updatedAtMs: Date.now() });
+      saveSharedSpaceBookmarks(
+        upsertSharedSpaceBookmark(loadSharedSpaceBookmarks(), {
+          url: norm,
+          title,
+          sourceAccountId: snapshot?.activeAccountId || undefined,
+        })
+      );
+      showToast(bi(`已将「${title}」钉到群聊顶栏`, `Pinned "${title}" to group`));
+      void openModal(null);
+    });
+    document.getElementById("btn-unbind-group-space")?.addEventListener("click", () => {
+      if (!m.groupId) return;
+      setGroupBoundSpace(m.groupId, null);
+      showToast(bi("已解除群聊共享空间绑定", "Unpinned group Shared Space"));
+      void openModal(null);
+    });
+    document.querySelectorAll<HTMLElement>("[data-handoff-draft-acc]").forEach((btn) => {
+      btn.onclick = () => {
+        readDraft();
+        const accId = btn.dataset.handoffDraftAcc!;
+        const norm = normalizeMuseSpaceUrl(m.urlDraft);
+        if (!norm) {
+          showToast(bi("请先填入有效的 https://muse.ai 链接", "Enter a valid https://muse.ai URL first"), true);
+          return;
+        }
+        void runAction(async () => {
+          await api.openAccountUrl(accId, norm);
+          await openModal(null);
+        }, bi("已在目标账号隔离容器内打开空间", "Opened space in target account"));
+      };
+    });
+    document.querySelectorAll<HTMLElement>("[data-open-space-acc]").forEach((btn) => {
+      btn.onclick = () => {
+        const accId = btn.dataset.openSpaceAcc!;
+        const url = btn.dataset.openSpaceUrl!;
+        void runAction(async () => {
+          await api.openAccountUrl(accId, url);
+          await openModal(null);
+        }, bi("已在目标账号隔离容器内打开空间", "Opened space in target account"));
+      };
+    });
+    document.querySelectorAll<HTMLElement>("[data-pick-group-space-url]").forEach((btn) => {
+      btn.onclick = () => {
+        if (!m.groupId) return;
+        const url = btn.dataset.pickGroupSpaceUrl!;
+        const title = btn.dataset.pickGroupSpaceTitle || deriveSpaceTitle(url);
+        setGroupBoundSpace(m.groupId, { title, url, updatedAtMs: Date.now() });
+        showToast(bi(`已将「${title}」钉到群聊顶栏`, `Pinned "${title}" to group`));
+        void openModal(null);
+      };
+    });
+    document.querySelectorAll<HTMLElement>("[data-del-space-id]").forEach((btn) => {
+      btn.onclick = () => {
+        readDraft();
+        const next = removeSharedSpaceBookmark(loadSharedSpaceBookmarks(), btn.dataset.delSpaceId!);
+        saveSharedSpaceBookmarks(next);
+        render();
+      };
     });
   }
 

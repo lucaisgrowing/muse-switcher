@@ -2458,6 +2458,28 @@ impl AppManager {
         Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
       }
 
+      "openAccountUrl" => {
+        let id = arg0.as_str().ok_or("缺少账号 ID")?.to_string();
+        let raw_url = arg1.as_str().unwrap_or("").trim().to_string();
+        let parsed = url::Url::parse(&raw_url)
+          .map_err(|_| "链接格式无效".to_string())?;
+        let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+        if parsed.scheme() != "https" || (host != "muse.ai" && !host.ends_with(".muse.ai")) {
+          return Err("仅支持在账号容器内打开 https://muse.ai 域名的 Shared Space 或页面链接".into());
+        }
+        {
+          let mut st = self.inner.lock().await;
+          st.active_account_id = Some(id.clone());
+          st.active_section = "accounts".into();
+        }
+        let lbl = self.ensure_account_view(app, &id, true).await?;
+        if let Some(wv) = app.get_webview(&lbl) {
+          let js_url = serde_json::to_string(parsed.as_str()).unwrap_or_else(|_| "\"https://muse.ai/spaces\"".into());
+          let _ = wv.eval(&format!("location.href = {js_url};"));
+        }
+        Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
+      }
+
       "openExternalUrl" => {
         if let Some(u) = arg0.as_str().filter(|s| is_safe_external_http_url(s)) {
           let _ = open::that(u.trim());
