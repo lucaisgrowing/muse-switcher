@@ -102,7 +102,7 @@
     .mk-split-bar i.win { background: var(--primary); }
     .mk-split-bar i.mac { background: var(--ok); }
     .mk-split-bar i.and { background: #f59e0b; }
-    .mk-split-legend { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; white-space: nowrap; font-size: 11.5px; }
+    .mk-split-legend { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: nowrap; white-space: nowrap; font-size: 12px; }
     .mk-split-item { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; color: var(--text-sub); }
     .mk-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
     .mk-dot.win { background: var(--primary); }
@@ -346,13 +346,13 @@
       <div class="mk-stat">
         <div class="k">Installer Downloads</div>
         <div class="v" id="mk-downloads">3,508+</div>
-        <div class="s">Installers only (excl. .sha256 &amp; CN mirrors)</div>
+        <div class="s">Installers only (excl. CN mirrors)</div>
       </div>
       <div class="mk-stat">
         <div class="k">Platform Split</div>
         <div class="v" id="mk-split" style="font-size:24px"><span class="mk-win-txt">60%</span> <span style="opacity:.35;font-weight:400">/</span> <span class="mk-mac-txt">31%</span> <span style="opacity:.35;font-weight:400">/</span> <span class="mk-and-txt">9%</span></div>
         <div class="mk-split-bar" aria-hidden="true"><i class="win" id="mk-split-bar-win" style="width:60%"></i><i class="mac" id="mk-split-bar-mac" style="width:31%"></i><i class="and" id="mk-split-bar-and" style="width:9%"></i></div>
-        <div class="s mk-split-legend" id="mk-split-sub"><span class="mk-split-item"><i class="mk-dot win"></i>Win 60%</span><span class="mk-split-item"><i class="mk-dot mac"></i>macOS 31%</span><span class="mk-split-item"><i class="mk-dot and"></i>Android 9%</span></div>
+        <div class="s mk-split-legend" id="mk-split-sub"><span class="mk-split-item"><i class="mk-dot win"></i>Windows</span><span class="mk-split-item"><i class="mk-dot mac"></i>macOS</span><span class="mk-split-item"><i class="mk-dot and"></i>Android</span></div>
       </div>
       <div class="mk-stat">
         <div class="k">14-Day Unique Visitors</div>
@@ -510,7 +510,7 @@
         const ap = android > 0 ? Math.max(1, Math.round((android / tot) * 100)) : 0;
         const mp = Math.max(0, 100 - wp - ap);
         document.getElementById("mk-split").innerHTML = `<span class="mk-win-txt">${wp}%</span> <span style="opacity:.35;font-weight:400">/</span> <span class="mk-mac-txt">${mp}%</span> <span style="opacity:.35;font-weight:400">/</span> <span class="mk-and-txt">${ap}%</span>`;
-        document.getElementById("mk-split-sub").innerHTML = `<span class="mk-split-item"><i class="mk-dot win"></i>Win ${wp}%</span><span class="mk-split-item"><i class="mk-dot mac"></i>macOS ${mp}%</span><span class="mk-split-item"><i class="mk-dot and"></i>Android ${ap}%</span>`;
+        document.getElementById("mk-split-sub").innerHTML = `<span class="mk-split-item"><i class="mk-dot win"></i>Windows</span><span class="mk-split-item"><i class="mk-dot mac"></i>macOS</span><span class="mk-split-item"><i class="mk-dot and"></i>Android</span>`;
         const bw = document.getElementById("mk-split-bar-win");
         const bm = document.getElementById("mk-split-bar-mac");
         const ba = document.getElementById("mk-split-bar-and");
