@@ -4603,3 +4603,158 @@ code {
 .grp-tel-pill.done .grp-tel-state {
   color: #16a34a;
 }
+
+/* ---- Smooth UI Motion, Micro-Interactions & Collapsible Accordions ---- */
+@keyframes museStageEnter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes museModalPop {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes museBackdropFade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes grpDotPulse {
+  0%, 100% { box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.22); }
+  50% { box-shadow: 0 0 0 5px rgba(59, 130, 246, 0.08); }
+}
+
+@keyframes grpStallPulse {
+  0%, 100% { box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.28); }
+  50% { box-shadow: 0 0 0 5px rgba(239, 68, 68, 0.06); }
+}
+
+.centered-canvas {
+  animation: museStageEnter 220ms var(--ease-out);
+}
+
+.modal-backdrop {
+  animation: museBackdropFade 160ms var(--ease-out);
+}
+
+.modal {
+  animation: museModalPop 220ms var(--ease-out);
+}
+
+.btn {
+  transition: background 150ms var(--ease-out), border-color 150ms var(--ease-out), color 150ms var(--ease-out), transform 110ms var(--ease-out), box-shadow 150ms var(--ease-out);
+}
+.btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.nav-pill,
+.seg-btn,
+.top-icon-btn,
+.acc-card,
+.panel-card,
+.card {
+  transition: background 160ms var(--ease-out), border-color 160ms var(--ease-out), box-shadow 180ms var(--ease-out), transform 160ms var(--ease-out), color 150ms var(--ease-out);
+}
+
+.grp-tel-pill.working .grp-tel-dot {
+  animation: grpDotPulse 1.8s ease-in-out infinite;
+}
+.grp-tel-pill.stalled .grp-tel-dot {
+  animation: grpStallPulse 1.4s ease-in-out infinite;
+}
+
+.ui-accordion {
+  overflow: hidden;
+}
+.ui-acc-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ui-acc-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.ui-acc-head-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.ui-acc-chev {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  color: var(--text-muted);
+  transition: transform 240ms var(--ease-out), color 160ms var(--ease-out);
+}
+.ui-acc-head:hover .ui-acc-chev {
+  color: var(--text-main);
+}
+.ui-accordion.open .ui-acc-chev {
+  transform: rotate(180deg);
+}
+.ui-acc-body {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 260ms var(--ease-out), opacity 200ms var(--ease-out), margin-top 240ms var(--ease-out);
+  margin-top: 0;
+}
+.ui-accordion.open .ui-acc-body {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  margin-top: 10px;
+}
+.ui-acc-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .centered-canvas,
+  .modal-backdrop,
+  .modal,
+  .grp-tel-pill.working .grp-tel-dot,
+  .grp-tel-pill.stalled .grp-tel-dot {
+    animation: none !important;
+  }
+  .btn,
+  .nav-pill,
+  .seg-btn,
+  .top-icon-btn,
+  .acc-card,
+  .panel-card,
+  .card,
+  .ui-acc-chev,
+  .ui-acc-body {
+    transition: none !important;
+  }
+}

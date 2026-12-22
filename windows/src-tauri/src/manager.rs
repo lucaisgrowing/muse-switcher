@@ -9097,11 +9097,27 @@ impl AppManager {
           (false, true, false, false)
         } else {
           let limit = Self::effective_warm_limit(&st);
-          let tp = Self::normalized_proxy_key(&st, id);
+          let tp = st
+            .store
+            .accounts
+            .iter()
+            .find(|a| a.id == *id)
+            .map(Self::normalized_proxy_key)
+            .unwrap_or_default();
           let same_cnt = st
             .warm_pool
             .keys()
-            .filter(|k| *k != id && Self::normalized_proxy_key(&st, k) == tp)
+            .filter(|k| {
+              *k != id
+                && st
+                  .store
+                  .accounts
+                  .iter()
+                  .find(|a| a.id == **k)
+                  .map(Self::normalized_proxy_key)
+                  .unwrap_or_default()
+                  == tp
+            })
             .count();
           let fg = st.active_account_id.as_deref() == Some(id.as_str())
             || st.split_secondary_account_id.as_deref() == Some(id.as_str());

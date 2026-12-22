@@ -1174,6 +1174,10 @@ let museLinkDetectLoaded = false;
 let warmupInProgress = false;
 let museLinkSelectedAccountId = "";
 let museCodeSubTab: "cli" | "automation" = "cli";
+const expandedAccordions = new Set<string>(["auto-mcp"]);
+function isAccordionOpen(id: string): boolean {
+  return expandedAccordions.has(id);
+}
 const LOCAL_BRIDGE_HANDLED_KEY = "muse_local_bridge_handled_v1";
 const handledLocalToolCallIds: Set<string> = (() => {
   try {
@@ -3924,19 +3928,25 @@ function renderMuseCodeStage(): string {
           </div>
 
           <div style="${museCodeSubTab === "automation" ? "" : "display:none"}">
-          <div class="card mc-status-card" style="margin-top:0">
-            <div class="mc-status-head">
-              <span class="mc-status-label">${bi("外部开发工具直连网关（Local MCP Gateway）", "External Dev Tool Gateway (Local MCP)")}</span>
-              <span class="pill ${mcpGatewayStatusCache?.running ? "ok" : ""}">
-                ${
-                  mcpGatewayStatusCache?.enabled
-                    ? mcpGatewayStatusCache.running
-                      ? bi("● 监听中 · 127.0.0.1", "● Listening · 127.0.0.1")
-                      : bi("启动中…", "Starting…")
-                    : bi("已关闭（按需开启）", "Off (Opt-in)")
-                }
+          <div class="card mc-status-card ui-accordion ${isAccordionOpen("auto-mcp") ? "open" : ""}" data-accordion-box="auto-mcp" style="margin-top:0">
+            <button type="button" class="ui-acc-head" data-accordion-toggle="auto-mcp">
+              <span class="ui-acc-head-left">
+                <span class="mc-status-label">${bi("外部开发工具直连网关（Local MCP Gateway）", "External Dev Tool Gateway (Local MCP)")}</span>
               </span>
-            </div>
+              <span class="ui-acc-head-right">
+                <span class="pill ${mcpGatewayStatusCache?.running ? "ok" : ""}">
+                  ${
+                    mcpGatewayStatusCache?.enabled
+                      ? mcpGatewayStatusCache.running
+                        ? bi("● 监听中 · 127.0.0.1", "● Listening · 127.0.0.1")
+                        : bi("启动中…", "Starting…")
+                      : bi("已关闭（按需开启）", "Off (Opt-in)")
+                  }
+                </span>
+                <span class="ui-acc-chev">▾</span>
+              </span>
+            </button>
+            <div class="ui-acc-body"><div class="ui-acc-inner">
             <div class="mc-status-value" style="font-family:var(--mono);font-size:13px">
               ${
                 mcpGatewayStatusCache?.enabled
@@ -3982,6 +3992,7 @@ function renderMuseCodeStage(): string {
                   : ""
               }
             </div>
+            </div></div>
           </div>
 
           ${(() => {
@@ -4000,12 +4011,18 @@ function renderMuseCodeStage(): string {
             }
             const curBind = museLinkSelectedAccountId ? mlBindings[museLinkSelectedAccountId] : undefined;
             const boundCount = Object.keys(mlBindings).length;
-            return `<div class="card mc-status-card" style="margin-top:12px">
-              <div class="mc-status-head">
-                <span class="mc-status-label">${bi("MuseLink 生态协同（MIT 开源联动 · 防冷启动）", "MuseLink Synergy (MIT Ecosystem · Zero Cold-Start)")}</span>
-                <span class="pill ${ml?.running ? "ok" : ""}">${mlStatusLabel}</span>
-              </div>
-              <div class="hint-text" style="font-size:12px;line-height:1.55;margin-top:4px">
+            return `<div class="card mc-status-card ui-accordion ${isAccordionOpen("auto-muselink") ? "open" : ""}" data-accordion-box="auto-muselink" style="margin-top:12px">
+              <button type="button" class="ui-acc-head" data-accordion-toggle="auto-muselink">
+                <span class="ui-acc-head-left">
+                  <span class="mc-status-label">${bi("MuseLink 生态协同（MIT 开源联动 · 防冷启动）", "MuseLink Synergy (MIT Ecosystem · Zero Cold-Start)")}</span>
+                </span>
+                <span class="ui-acc-head-right">
+                  <span class="pill ${ml?.running ? "ok" : ""}">${mlStatusLabel}</span>
+                  <span class="ui-acc-chev">▾</span>
+                </span>
+              </button>
+              <div class="ui-acc-body"><div class="ui-acc-inner">
+              <div class="hint-text" style="font-size:12px;line-height:1.55">
                 ${bi(
                   "Muse Switcher 负责多号容器隔离、自动预热与本地 MCP 网关；搭配开源项目 Aenvo/MuseLink（官方自定义连接器 + 沙箱命令），可实现「多号常驻预热 + 双向文件收发」。开启上方「启动时自动预热」可彻底消除脚本/连接器首次调用冷启动超时。",
                   "Muse Switcher handles isolated multi-account containers, pre-warming, and local MCP; pair with Aenvo/MuseLink for official custom connector file/sandbox access without cold-start delays."
@@ -4037,17 +4054,24 @@ function renderMuseCodeStage(): string {
                     </div>`
                   : ""
               }
+              </div></div>
             </div>`;
           })()}
 
-          <div class="card mc-status-card" style="margin-top:12px">
-            <div class="mc-status-head">
-              <span class="mc-status-label">${bi("本机电脑桥接（让 Muse 安全操作本机目录）", "Local Computer Bridge (Let Muse Access Whitelisted Folders)")}</span>
-              <span class="pill ${snapshot?.settings.localBridge?.enabled ? "ok" : ""}">
-                ${snapshot?.settings.localBridge?.enabled ? bi("● 已开启 · 沙箱保护", "● Active · Sandboxed") : bi("已关闭（按需开启）", "Off (Opt-in)")}
+          <div class="card mc-status-card ui-accordion ${isAccordionOpen("auto-bridge") || snapshot?.settings.localBridge?.enabled ? "open" : ""}" data-accordion-box="auto-bridge" style="margin-top:12px">
+            <button type="button" class="ui-acc-head" data-accordion-toggle="auto-bridge">
+              <span class="ui-acc-head-left">
+                <span class="mc-status-label">${bi("本机电脑桥接（让 Muse 安全操作本机目录）", "Local Computer Bridge (Let Muse Access Whitelisted Folders)")}</span>
               </span>
-            </div>
-            <div class="hint-text" style="font-size:12px;line-height:1.55;margin-top:4px">
+              <span class="ui-acc-head-right">
+                <span class="pill ${snapshot?.settings.localBridge?.enabled ? "ok" : ""}">
+                  ${snapshot?.settings.localBridge?.enabled ? bi("● 已开启 · 沙箱保护", "● Active · Sandboxed") : bi("已关闭（按需开启）", "Off (Opt-in)")}
+                </span>
+                <span class="ui-acc-chev">▾</span>
+              </span>
+            </button>
+            <div class="ui-acc-body"><div class="ui-acc-inner">
+            <div class="hint-text" style="font-size:12px;line-height:1.55">
               ${bi(
                 "仅允许在下方白名单目录内执行（符号链接防逃逸校验）；写入文件与终端命令默认每次弹窗人工审批，执行结果自动回传给 Muse 对话。",
                 "Strictly sandboxed to whitelisted folders (symlink-checked); file writes and shell commands always require explicit confirmation before returning results to Muse."
@@ -4088,6 +4112,7 @@ function renderMuseCodeStage(): string {
                   : ""
               }
             </div>
+            </div></div>
           </div>
           </div>
 
@@ -5148,8 +5173,17 @@ function renderSyncStage(): string {
             </div>
           </div>
 
-          <div class="panel-card">
-            <div class="panel-card-title">${ICO.sync} WebDAV 端到端加密云同步</div>
+          <div class="panel-card ui-accordion ${isAccordionOpen("sync-webdav") || Boolean(wd.url) ? "open" : ""}" data-accordion-box="sync-webdav">
+            <button type="button" class="ui-acc-head" data-accordion-toggle="sync-webdav">
+              <span class="ui-acc-head-left">
+                <span class="panel-card-title" style="margin:0">${ICO.sync} WebDAV 端到端加密云同步</span>
+              </span>
+              <span class="ui-acc-head-right">
+                <span class="pill ${wd.url ? "ok" : ""}">${wd.url ? bi("已配置", "Configured") : bi("展开配置", "Expand")}</span>
+                <span class="ui-acc-chev">▾</span>
+              </span>
+            </button>
+            <div class="ui-acc-body"><div class="ui-acc-inner">
             <div class="panel-card-desc">兼容坚果云、Nextcloud、AList / OpenList、NAS 等标准 WebDAV 服务（公网强制 HTTPS，局域网支持 HTTP）。</div>
             <div class="field">
               <label>WebDAV 目录地址</label>
@@ -5174,12 +5208,23 @@ function renderSyncStage(): string {
               <button class="btn primary" id="btn-wd-push">${ICO.upload} 加密上传</button>
               <button class="btn" id="btn-wd-pull">${ICO.download} 拉取合并</button>
             </div>
+            </div></div>
           </div>
 
-          <div class="panel-card">
-            <div class="panel-card-title">${ICO.puzzle} 从旧版 Chrome 扩展迁移</div>
+          <div class="panel-card ui-accordion ${isAccordionOpen("sync-legacy") ? "open" : ""}" data-accordion-box="sync-legacy">
+            <button type="button" class="ui-acc-head" data-accordion-toggle="sync-legacy">
+              <span class="ui-acc-head-left">
+                <span class="panel-card-title" style="margin:0">${ICO.puzzle} 从旧版 Chrome 扩展迁移</span>
+              </span>
+              <span class="ui-acc-head-right">
+                <span class="pill">${bi("可选迁移", "Optional")}</span>
+                <span class="ui-acc-chev">▾</span>
+              </span>
+            </button>
+            <div class="ui-acc-body"><div class="ui-acc-inner">
             <div class="panel-card-desc">选择旧版扩展导出的 <code>muse-accounts-YYYY-MM-DD.json</code>，一键迁移全部账号与登录态到独立桌面容器。</div>
             <div><button class="btn" id="btn-import-legacy-chrome">${ICO.upload} 导入旧版扩展 JSON</button></div>
+            </div></div>
           </div>
         </div>
       </div>
@@ -7837,6 +7882,18 @@ function bindEvents(): void {
       const url = el.dataset.openUrl;
       if (url) void runAction(() => api.openExternalUrl(url));
     };
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-accordion-toggle]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.accordionToggle;
+      if (!id) return;
+      const box = btn.closest<HTMLElement>(`[data-accordion-box="${CSS.escape(id)}"]`);
+      const nextOpen = box ? !box.classList.contains("open") : !expandedAccordions.has(id);
+      if (nextOpen) expandedAccordions.add(id);
+      else expandedAccordions.delete(id);
+      if (box) box.classList.toggle("open", nextOpen);
+    });
   });
 
   document.getElementById("btn-back-workspace")?.addEventListener("click", () => {
