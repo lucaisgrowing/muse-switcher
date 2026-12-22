@@ -1174,10 +1174,45 @@ let museLinkDetectLoaded = false;
 let warmupInProgress = false;
 let museLinkSelectedAccountId = "";
 let museCodeSubTab: "cli" | "automation" = "cli";
-const expandedAccordions = new Set<string>(["auto-mcp"]);
-function isAccordionOpen(id: string): boolean {
-  return expandedAccordions.has(id);
+const accordionOverrides = new Map<string, boolean>();
+function isAccordionOpen(id: string, defaultOpen: boolean = false): boolean {
+  return accordionOverrides.has(id) ? Boolean(accordionOverrides.get(id)) : defaultOpen;
 }
+let lastAnimatedSection: string | null = null;
+const groupMsgActiveStartMs = new Map<string, number>();
+
+function refreshGroupTelemetryTimers(): void {
+  if (document.hidden || snapshot?.activeSection !== "groups") return;
+  const pills = document.querySelectorAll<HTMLElement>(".grp-tel-pill[data-active-since]");
+  if (!pills.length) return;
+  const now = Date.now();
+  const isEn = resolveLang(languagePref) === "en-US";
+  pills.forEach((pill) => {
+    const since = Number(pill.dataset.activeSince || 0);
+    if (!since) return;
+    const elapsedSec = Math.max(0, Math.floor((now - since) / 1000));
+    const kind = pill.dataset.activeKind || "streaming";
+    const hasContent = pill.dataset.hasContent === "1";
+    const botWorking = pill.dataset.botWorking === "1";
+    const stalled = elapsedSec >= 45 && !hasContent && !botWorking;
+    const stateEl = pill.querySelector<HTMLElement>(".grp-tel-state");
+    if (stalled) {
+      pill.classList.remove("working");
+      pill.classList.add("stalled");
+      if (stateEl) stateEl.textContent = isEn ? `Stalled ${elapsedSec}s` : `疑似假死 ${elapsedSec}s`;
+    } else {
+      pill.classList.remove("stalled");
+      pill.classList.add("working");
+      if (stateEl) {
+        stateEl.textContent =
+          kind === "sending"
+            ? isEn ? `Sending ${elapsedSec}s` : `派发中 ${elapsedSec}s`
+            : isEn ? `Working ${elapsedSec}s` : `干活中 ${elapsedSec}s`;
+      }
+    }
+  });
+}
+window.setInterval(refreshGroupTelemetryTimers, 1000);
 const LOCAL_BRIDGE_HANDLED_KEY = "muse_local_bridge_handled_v1";
 const handledLocalToolCallIds: Set<string> = (() => {
   try {
@@ -3136,8 +3171,8 @@ function renderGroupStage(): string {
             }
           }
           const nowMs = Date.now();
+          const activeMsgIds = new Set<string>();
           const coldMuseIds: string[] = [];
-          let stalledCount = 0;
 
           const pillsHtml = membersList.map(({ key, name }) => {
             const mk = memberId(key);
@@ -3162,13 +3197,13 @@ function renderGroupStage(): string {
                     : bi("未预热", "Cold"))
               : bi("就绪", "Ready");
             let tip = accErr ? `${name}: ${accErr}` : name;
+            let liveAttrs = "";
 
             if (isMuse && acc?.authState === "logged_out") {
               cls = "danger";
             } else if (isMuse && accErr) {
               cls = "danger";
             } else if (msg) {
-              const elapsedSec = Math.max(0, Math.floor((nowMs - (msg.createdAtMs || nowMs)) / 1000));
               if (msg.status === "needs_auth" || (isMuse && bs?.status === "needs_auth")) {
                 cls = "danger";
                 stateText = bi("待确认", "Approve");
@@ -3181,18 +3216,16 @@ function renderGroupStage(): string {
                 cls = "queued";
                 stateText = bi("排队等接力", "Queued");
               } else if (msg.status === "sending" || msg.status === "streaming") {
-                const looksStalled = elapsedSec >= 45 && !msg.content.trim() && (!isMuse || bs?.status !== "working");
-                if (looksStalled) {
-                  stalledCount++;
-                  cls = "stalled";
-                  stateText = bi(`疑似假死 ${elapsedSec}s`, `Stalled ${elapsedSec}s`);
-                  tip = bi(`${name} 已等待 ${elapsedSec} 秒无响应，可点击前往检查网络或在下方「换号补发/重试」`, `${name} stalled for ${elapsedSec}s — click to inspect or reroute below`);
-                } else {
-                  cls = "working";
-                  stateText = msg.status === "sending"
-                    ? bi(`派发中 ${elapsedSec}s`, `Sending ${elapsedSec}s`)
-                    : bi(`干活中 ${elapsedSec}s`, `Working ${elapsedSec}s`);
+                activeMsgIds.add(msg.id);
+                if (!groupMsgActiveStartMs.has(msg.id)) {
+                  groupMsgActiveStartMs.set(msg.id, nowMs);
                 }
+                const since = groupMsgActiveStartMs.get(msg.id)!;
+                const hasContent = msg.content.trim().length > 0;
+                const botWorking = !isMuse || bs?.status === "working";
+                cls = "working";
+                stateText = msg.status === "sending" ? bi("派发中…", "Sending…") : bi("干活中…", "Working…");
+                liveAttrs = `data-active-since="${since}" data-active-kind="${esc(msg.status)}" data-has-content="${hasContent ? "1" : "0"}" data-bot-working="${botWorking ? "1" : "0"}"`;
               } else if (msg.status === "done") {
                 cls = "done";
                 stateText = bi("已完成", "Done");
@@ -3204,22 +3237,27 @@ function renderGroupStage(): string {
               cls = "ready";
             }
 
-            const clickAttr = isMuse ? `data-jump-auth-acc="${esc(key.id)}"` : "";
-            return `<button class="grp-tel-pill ${cls}" ${clickAttr} title="${esc(tip)}">
+            if (isMuse) {
+              return `<button type="button" class="grp-tel-pill ${cls}" data-jump-auth-acc="${esc(key.id)}" ${liveAttrs} title="${esc(tip)}">
+                <span class="grp-tel-dot"></span>
+                <span class="grp-tel-name">${esc(name)}</span>
+                <span class="grp-tel-state">${esc(stateText)}</span>
+              </button>`;
+            }
+            return `<span class="grp-tel-pill static ${cls}" ${liveAttrs} title="${esc(tip)}">
               <span class="grp-tel-dot"></span>
               <span class="grp-tel-name">${esc(name)}</span>
               <span class="grp-tel-state">${esc(stateText)}</span>
-            </button>`;
+            </span>`;
           }).join("");
+
+          for (const trackedId of Array.from(groupMsgActiveStartMs.keys())) {
+            if (!activeMsgIds.has(trackedId)) groupMsgActiveStartMs.delete(trackedId);
+          }
 
           return `<div class="group-telemetry-bar" id="group-telemetry-bar">
             <span class="grp-tel-label">${bi("成员状态", "Status")}</span>
             <div class="grp-tel-list">${pillsHtml}</div>
-            ${
-              stalledCount > 0
-                ? `<span class="badge danger" style="flex-shrink:0">${bi(`${stalledCount} 个疑似无响应`, `${stalledCount} stalled`)}</span>`
-                : ""
-            }
             ${
               coldMuseIds.length > 0
                 ? `<button class="btn xs" id="btn-group-warmup-cold" data-cold-ids="${esc(coldMuseIds.join(","))}" ${warmupInProgress ? "disabled" : ""} title="${bi("立即预热本群尚未加载的 Muse 账号，防止派活丢单", "Pre-warm cold Muse accounts in this group")}">⚡ ${warmupInProgress ? bi("预热中…", "Warming…") : bi(`预热本群 (${coldMuseIds.length})`, `Warm (${coldMuseIds.length})`)}</button>`
@@ -3928,8 +3966,8 @@ function renderMuseCodeStage(): string {
           </div>
 
           <div style="${museCodeSubTab === "automation" ? "" : "display:none"}">
-          <div class="card mc-status-card ui-accordion ${isAccordionOpen("auto-mcp") ? "open" : ""}" data-accordion-box="auto-mcp" style="margin-top:0">
-            <button type="button" class="ui-acc-head" data-accordion-toggle="auto-mcp">
+          <div class="card mc-status-card ui-accordion ${isAccordionOpen("auto-mcp", true) ? "open" : ""}" data-accordion-box="auto-mcp" style="margin-top:0">
+            <button type="button" class="ui-acc-head" data-accordion-toggle="auto-mcp" aria-expanded="${isAccordionOpen("auto-mcp", true) ? "true" : "false"}">
               <span class="ui-acc-head-left">
                 <span class="mc-status-label">${bi("外部开发工具直连网关（Local MCP Gateway）", "External Dev Tool Gateway (Local MCP)")}</span>
               </span>
@@ -4011,8 +4049,8 @@ function renderMuseCodeStage(): string {
             }
             const curBind = museLinkSelectedAccountId ? mlBindings[museLinkSelectedAccountId] : undefined;
             const boundCount = Object.keys(mlBindings).length;
-            return `<div class="card mc-status-card ui-accordion ${isAccordionOpen("auto-muselink") ? "open" : ""}" data-accordion-box="auto-muselink" style="margin-top:12px">
-              <button type="button" class="ui-acc-head" data-accordion-toggle="auto-muselink">
+            return `<div class="card mc-status-card ui-accordion ${isAccordionOpen("auto-muselink", false) ? "open" : ""}" data-accordion-box="auto-muselink" style="margin-top:12px">
+              <button type="button" class="ui-acc-head" data-accordion-toggle="auto-muselink" aria-expanded="${isAccordionOpen("auto-muselink", false) ? "true" : "false"}">
                 <span class="ui-acc-head-left">
                   <span class="mc-status-label">${bi("MuseLink 生态协同（MIT 开源联动 · 防冷启动）", "MuseLink Synergy (MIT Ecosystem · Zero Cold-Start)")}</span>
                 </span>
@@ -4058,8 +4096,8 @@ function renderMuseCodeStage(): string {
             </div>`;
           })()}
 
-          <div class="card mc-status-card ui-accordion ${isAccordionOpen("auto-bridge") || snapshot?.settings.localBridge?.enabled ? "open" : ""}" data-accordion-box="auto-bridge" style="margin-top:12px">
-            <button type="button" class="ui-acc-head" data-accordion-toggle="auto-bridge">
+          <div class="card mc-status-card ui-accordion ${isAccordionOpen("auto-bridge", Boolean(snapshot?.settings.localBridge?.enabled)) ? "open" : ""}" data-accordion-box="auto-bridge" style="margin-top:12px">
+            <button type="button" class="ui-acc-head" data-accordion-toggle="auto-bridge" aria-expanded="${isAccordionOpen("auto-bridge", Boolean(snapshot?.settings.localBridge?.enabled)) ? "true" : "false"}">
               <span class="ui-acc-head-left">
                 <span class="mc-status-label">${bi("本机电脑桥接（让 Muse 安全操作本机目录）", "Local Computer Bridge (Let Muse Access Whitelisted Folders)")}</span>
               </span>
@@ -5173,8 +5211,8 @@ function renderSyncStage(): string {
             </div>
           </div>
 
-          <div class="panel-card ui-accordion ${isAccordionOpen("sync-webdav") || Boolean(wd.url) ? "open" : ""}" data-accordion-box="sync-webdav">
-            <button type="button" class="ui-acc-head" data-accordion-toggle="sync-webdav">
+          <div class="panel-card ui-accordion ${isAccordionOpen("sync-webdav", Boolean(wd.url)) ? "open" : ""}" data-accordion-box="sync-webdav">
+            <button type="button" class="ui-acc-head" data-accordion-toggle="sync-webdav" aria-expanded="${isAccordionOpen("sync-webdav", Boolean(wd.url)) ? "true" : "false"}">
               <span class="ui-acc-head-left">
                 <span class="panel-card-title" style="margin:0">${ICO.sync} WebDAV 端到端加密云同步</span>
               </span>
@@ -5211,8 +5249,8 @@ function renderSyncStage(): string {
             </div></div>
           </div>
 
-          <div class="panel-card ui-accordion ${isAccordionOpen("sync-legacy") ? "open" : ""}" data-accordion-box="sync-legacy">
-            <button type="button" class="ui-acc-head" data-accordion-toggle="sync-legacy">
+          <div class="panel-card ui-accordion ${isAccordionOpen("sync-legacy", false) ? "open" : ""}" data-accordion-box="sync-legacy">
+            <button type="button" class="ui-acc-head" data-accordion-toggle="sync-legacy" aria-expanded="${isAccordionOpen("sync-legacy", false) ? "true" : "false"}">
               <span class="ui-acc-head-left">
                 <span class="panel-card-title" style="margin:0">${ICO.puzzle} 从旧版 Chrome 扩展迁移</span>
               </span>
@@ -7889,12 +7927,20 @@ function bindEvents(): void {
       const id = btn.dataset.accordionToggle;
       if (!id) return;
       const box = btn.closest<HTMLElement>(`[data-accordion-box="${CSS.escape(id)}"]`);
-      const nextOpen = box ? !box.classList.contains("open") : !expandedAccordions.has(id);
-      if (nextOpen) expandedAccordions.add(id);
-      else expandedAccordions.delete(id);
+      const nextOpen = box ? !box.classList.contains("open") : !isAccordionOpen(id, false);
+      accordionOverrides.set(id, nextOpen);
+      btn.setAttribute("aria-expanded", nextOpen ? "true" : "false");
       if (box) box.classList.toggle("open", nextOpen);
     });
   });
+
+  if (snapshot && snapshot.activeSection !== lastAnimatedSection) {
+    lastAnimatedSection = snapshot.activeSection;
+    document.querySelectorAll<HTMLElement>(".centered-canvas").forEach((el) => {
+      el.classList.add("stage-enter");
+    });
+  }
+  refreshGroupTelemetryTimers();
 
   document.getElementById("btn-back-workspace")?.addEventListener("click", () => {
     void runAction(() => api.setSection("accounts"));
@@ -8920,7 +8966,11 @@ function bindEvents(): void {
     void runAction(async () => {
       try {
         const res = await api.warmupAccounts(ids);
-        showToast(bi(`已预热本群 ${res.warmedCount} 个账号容器`, `Warmed ${res.warmedCount} group account(s)`));
+        const skipped = Array.isArray((res as { skippedSameProxy?: string[] }).skippedSameProxy)
+          ? (res as { skippedSameProxy?: string[] }).skippedSameProxy!.length
+          : 0;
+        const skipNote = skipped > 0 ? bi(`（${skipped} 个因同代理并发上限跳过）`, ` (${skipped} skipped by same-proxy limit)`) : "";
+        showToast(bi(`已预热本群 ${res.warmedCount} 个账号容器${skipNote}`, `Warmed ${res.warmedCount} group account(s)${skipNote}`));
       } finally {
         warmupInProgress = false;
         render();

@@ -4545,6 +4545,12 @@ code {
 .grp-tel-pill:hover {
   border-color: var(--primary);
 }
+.grp-tel-pill.static {
+  cursor: default;
+}
+.grp-tel-pill.static:hover {
+  border-color: var(--border);
+}
 .grp-tel-dot {
   width: 6px;
   height: 6px;
@@ -4642,16 +4648,8 @@ code {
   50% { box-shadow: 0 0 0 5px rgba(239, 68, 68, 0.06); }
 }
 
-.centered-canvas {
+.centered-canvas.stage-enter {
   animation: museStageEnter 220ms var(--ease-out);
-}
-
-.modal-backdrop {
-  animation: museBackdropFade 160ms var(--ease-out);
-}
-
-.modal {
-  animation: museModalPop 220ms var(--ease-out);
 }
 
 .btn {
@@ -4725,12 +4723,15 @@ code {
   display: grid;
   grid-template-rows: 0fr;
   opacity: 0;
-  transition: grid-template-rows 260ms var(--ease-out), opacity 200ms var(--ease-out), margin-top 240ms var(--ease-out);
+  visibility: hidden;
+  transition: grid-template-rows 260ms var(--ease-out), opacity 200ms var(--ease-out), margin-top 240ms var(--ease-out), visibility 0s linear 260ms;
   margin-top: 0;
 }
 .ui-accordion.open .ui-acc-body {
   grid-template-rows: 1fr;
   opacity: 1;
+  visibility: visible;
+  transition: grid-template-rows 260ms var(--ease-out), opacity 200ms var(--ease-out), margin-top 240ms var(--ease-out), visibility 0s linear 0s;
   margin-top: 10px;
 }
 .ui-acc-inner {
@@ -4739,9 +4740,7 @@ code {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .centered-canvas,
-  .modal-backdrop,
-  .modal,
+  .centered-canvas.stage-enter,
   .grp-tel-pill.working .grp-tel-dot,
   .grp-tel-pill.stalled .grp-tel-dot {
     animation: none !important;

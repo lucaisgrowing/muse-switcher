@@ -93,7 +93,6 @@ struct InnerState {
   account_bot_states: HashMap<String, String>,
   account_auto_approve_counts: HashMap<String, u32>,
   syncing_account_ids: HashSet<String>,
-  warmup_inflight: bool,
   typed_email_hints: HashMap<String, String>,
   busy_members: HashSet<String>,
   in_flight_group_counts: HashMap<String, usize>,
@@ -250,7 +249,6 @@ impl AppManager {
         account_bot_states: HashMap::new(),
         account_auto_approve_counts: HashMap::new(),
         syncing_account_ids: HashSet::new(),
-        warmup_inflight: false,
         typed_email_hints: HashMap::new(),
         busy_members: HashSet::new(),
         in_flight_group_counts: HashMap::new(),
@@ -8991,18 +8989,35 @@ impl AppManager {
     let Ok(u) = url::Url::parse(raw.trim()) else {
       return false;
     };
-    let Some(host) = u.host_str().map(|s| s.to_ascii_lowercase()) else {
+    let Some(raw_host) = u.host_str().map(|s| s.to_ascii_lowercase()) else {
       return false;
     };
+    let host = raw_host.trim_matches(|c| c == '[' || c == ']');
     if host.is_empty()
       || host == "localhost"
-      || host == "127.0.0.1"
+      || host.ends_with(".localhost")
+      || host.ends_with(".local")
+      || host == "0.0.0.0"
       || host == "::1"
+      || host == "::"
+      || host.starts_with("127.")
       || host.starts_with("10.")
       || host.starts_with("192.168.")
       || host.starts_with("169.254.")
+      || host.starts_with("fc")
+      || host.starts_with("fd")
+      || host.starts_with("fe80:")
     {
       return false;
+    }
+    if let Some(rest) = host.strip_prefix("172.") {
+      if let Some(oct2_str) = rest.split('.').next() {
+        if let Ok(oct2) = oct2_str.parse::<u8>() {
+          if (16..=31).contains(&oct2) {
+            return false;
+          }
+        }
+      }
     }
     true
   }
@@ -9058,17 +9073,30 @@ impl AppManager {
     app: &AppHandle,
     requested_ids: Option<Vec<String>>,
   ) -> Value {
-    let targets: Vec<(String, String)> = {
-      let mut st = self.inner.lock().await;
-      if st.warmup_inflight {
-        return json!({
-          "ok": true,
-          "warmedCount": st.warm_pool.len(),
-          "accounts": [],
-          "inProgress": true
-        });
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static WARMUP_INFLIGHT: AtomicBool = AtomicBool::new(false);
+    struct WarmupGuard;
+    impl Drop for WarmupGuard {
+      fn drop(&mut self) {
+        WARMUP_INFLIGHT.store(false, Ordering::SeqCst);
       }
-      st.warmup_inflight = true;
+    }
+    if WARMUP_INFLIGHT
+      .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+      .is_err()
+    {
+      let warm_cnt = self.inner.lock().await.warm_pool.len();
+      return json!({
+        "ok": true,
+        "warmedCount": warm_cnt,
+        "accounts": [],
+        "inProgress": true
+      });
+    }
+    let _guard = WarmupGuard;
+
+    let targets: Vec<(String, String)> = {
+      let st = self.inner.lock().await;
       if let Some(ids) = requested_ids.filter(|v| !v.is_empty()) {
         let set: HashSet<String> = ids.into_iter().collect();
         st.store
@@ -9147,8 +9175,7 @@ impl AppManager {
       }
     }
     let warmed: Vec<Value> = {
-      let mut st = self.inner.lock().await;
-      st.warmup_inflight = false;
+      let st = self.inner.lock().await;
       targets
         .iter()
         .filter_map(|(id, alias)| {

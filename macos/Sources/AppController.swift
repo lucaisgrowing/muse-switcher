@@ -7370,11 +7370,30 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       || lower.hasPrefix("data:image/gif;base64,") {
       return true
     }
-    guard lower.hasPrefix("https://"), let u = URL(string: raw), let host = u.host?.lowercased(), !host.isEmpty else {
+    guard lower.hasPrefix("https://"), let u = URL(string: raw), let rawHost = u.host?.lowercased(), !rawHost.isEmpty else {
       return false
     }
-    if host == "localhost" || host == "127.0.0.1" || host == "::1" || host.hasPrefix("10.") || host.hasPrefix("192.168.") || host.hasPrefix("169.254.") {
+    let host = rawHost.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+    if host == "localhost"
+      || host.hasSuffix(".localhost")
+      || host.hasSuffix(".local")
+      || host == "0.0.0.0"
+      || host == "::1"
+      || host == "::"
+      || host.hasPrefix("127.")
+      || host.hasPrefix("10.")
+      || host.hasPrefix("192.168.")
+      || host.hasPrefix("169.254.")
+      || host.hasPrefix("fc")
+      || host.hasPrefix("fd")
+      || host.hasPrefix("fe80:") {
       return false
+    }
+    if host.hasPrefix("172.") {
+      let parts = host.split(separator: ".")
+      if parts.count == 4, let oct2 = Int(parts[1]), (16...31).contains(oct2) {
+        return false
+      }
     }
     return true
   }
