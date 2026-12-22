@@ -1179,6 +1179,7 @@ function isAccordionOpen(id: string, defaultOpen: boolean = false): boolean {
   return accordionOverrides.has(id) ? Boolean(accordionOverrides.get(id)) : defaultOpen;
 }
 let lastAnimatedSection: string | null = null;
+let topbarToolsMenuOpen = false;
 const groupMsgActiveStartMs = new Map<string, number>();
 
 function refreshGroupTelemetryTimers(): void {
@@ -1213,6 +1214,27 @@ function refreshGroupTelemetryTimers(): void {
   });
 }
 window.setInterval(refreshGroupTelemetryTimers, 1000);
+document.addEventListener("click", (ev) => {
+  if (!topbarToolsMenuOpen) return;
+  const target = ev.target as HTMLElement | null;
+  if (target?.closest?.(".topbar-tools-wrap")) return;
+  topbarToolsMenuOpen = false;
+  const btn = document.getElementById("btn-topbar-tools-menu");
+  const pop = document.getElementById("topbar-tools-popover");
+  btn?.setAttribute("aria-expanded", "false");
+  btn?.classList.remove("open");
+  pop?.classList.remove("open");
+});
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape" && topbarToolsMenuOpen) {
+    topbarToolsMenuOpen = false;
+    const btn = document.getElementById("btn-topbar-tools-menu");
+    const pop = document.getElementById("topbar-tools-popover");
+    btn?.setAttribute("aria-expanded", "false");
+    btn?.classList.remove("open");
+    pop?.classList.remove("open");
+  }
+});
 const LOCAL_BRIDGE_HANDLED_KEY = "muse_local_bridge_handled_v1";
 const handledLocalToolCallIds: Set<string> = (() => {
   try {
@@ -2170,13 +2192,53 @@ function renderTopBar(): string {
 
       <div class="topbar-right">
         ${updateBtnHtml}
-        ${snapshot.accounts.length > 1 ? `<button class="top-icon-btn ${isSplitViewActive() ? "active" : ""}" id="btn-toggle-split-view" data-no-drag="1" title="${bi(`双号分屏对照 (${modKeyLabel()}⇧\\)`, `Split View (${modKeyLabel()}Shift+\\)`)}">${ICO.columns}</button>` : ""}
-        <button class="top-icon-btn ${sec === "usage" ? "active" : ""}" data-nav="usage" data-no-drag="1" title="${bi("用量统计看板", "Usage & Token Analytics")}">${ICO.chart}</button>
-        <button class="top-icon-btn" id="btn-open-tasks-modal" data-no-drag="1" title="${t("tasksTitle", languagePref)}">${ICO.calendar}</button>
-        <button class="top-icon-btn" id="btn-toggle-mini-mode" data-no-drag="1" title="${t("miniModeTitle", languagePref)}">${ICO.miniWin}</button>
-        ${privacyPin ? `<button class="top-icon-btn" id="btn-lock-now" data-no-drag="1" title="${t("settingsPinLockNow", languagePref)}">${ICO.lock}</button>` : ""}
-        <button class="top-icon-btn ${snapshot.relayState?.running ? "has-online-dot" : ""}" id="btn-open-relay-modal" data-no-drag="1" title="${snapshot.relayState?.running ? bi("手机互联运行中 · 点击查看扫码配对", "Mobile Relay running") : bi("手机互联（Muse Relay）· 手机扫码连接多个 Muse 账号", "Mobile Relay Pairing")}">${ICO.phone}</button>
-        <button class="top-icon-btn ${sec === "sync" ? "active" : ""}" data-nav="sync" data-no-drag="1" title="加密备份与 WebDAV 同步">${ICO.sync}</button>
+        <div class="topbar-tools-wrap" data-no-drag="1">
+          <button type="button" class="topbar-tools-btn ${topbarToolsMenuOpen || isSplitViewActive() || sec === "usage" || sec === "sync" ? "active" : ""} ${snapshot.relayState?.running ? "has-online-dot" : ""}" id="btn-topbar-tools-menu" aria-expanded="${topbarToolsMenuOpen ? "true" : "false"}" title="${bi("分屏、用量统计、定时任务、迷你窗、手机互联与备份迁移", "Split view, usage, tasks, mini mode, mobile relay & backup")}">
+            ${ICO.layers}
+            <span>${bi("工具", "Tools")}</span>
+            <span class="topbar-tools-chev">▾</span>
+          </button>
+          <div class="topbar-tools-popover ${topbarToolsMenuOpen ? "open" : ""}" id="topbar-tools-popover">
+            ${
+              snapshot.accounts.length > 1
+                ? `<button type="button" class="tools-menu-item ${isSplitViewActive() ? "active" : ""}" id="btn-toggle-split-view">
+                    <span class="tools-menu-ico">${ICO.columns}</span>
+                    <span class="tools-menu-label">${bi("双号分屏对照", "Split View")}</span>
+                    <span class="tools-menu-hint">${modKeyLabel()}⇧\\</span>
+                  </button>`
+                : ""
+            }
+            <button type="button" class="tools-menu-item ${sec === "usage" ? "active" : ""}" data-nav="usage">
+              <span class="tools-menu-ico">${ICO.chart}</span>
+              <span class="tools-menu-label">${bi("用量统计看板", "Usage Analytics")}</span>
+            </button>
+            <button type="button" class="tools-menu-item" id="btn-open-tasks-modal">
+              <span class="tools-menu-ico">${ICO.calendar}</span>
+              <span class="tools-menu-label">${t("tasksTitle", languagePref)}</span>
+            </button>
+            <button type="button" class="tools-menu-item" id="btn-toggle-mini-mode">
+              <span class="tools-menu-ico">${ICO.miniWin}</span>
+              <span class="tools-menu-label">${t("miniModeTitle", languagePref)}</span>
+            </button>
+            <button type="button" class="tools-menu-item ${snapshot.relayState?.running ? "active" : ""}" id="btn-open-relay-modal">
+              <span class="tools-menu-ico">${ICO.phone}</span>
+              <span class="tools-menu-label">${bi("手机互联", "Mobile Relay")}</span>
+              ${snapshot.relayState?.running ? `<span class="badge ok">${bi("运行中", "Live")}</span>` : ""}
+            </button>
+            <button type="button" class="tools-menu-item ${sec === "sync" ? "active" : ""}" data-nav="sync">
+              <span class="tools-menu-ico">${ICO.sync}</span>
+              <span class="tools-menu-label">${bi("跨设备备份与迁移", "Backup & Migrate")}</span>
+            </button>
+            ${
+              privacyPin
+                ? `<button type="button" class="tools-menu-item" id="btn-lock-now">
+                    <span class="tools-menu-ico">${ICO.lock}</span>
+                    <span class="tools-menu-label">${t("settingsPinLockNow", languagePref)}</span>
+                  </button>`
+                : ""
+            }
+          </div>
+        </div>
         <button class="top-icon-btn ${sec === "settings" ? "active" : ""}" data-nav="settings" data-no-drag="1" title="偏好设置与检查更新">${ICO.settings}</button>
         <button class="top-icon-btn top-lang-btn" id="btn-toggle-lang" data-no-drag="1" data-no-i18n="1" title="${resolveLang(languagePref) === "zh-CN" ? "Switch to English" : "切换为简体中文"}">${resolveLang(languagePref) === "zh-CN" ? "EN" : "中"}</button>
         <button class="top-icon-btn" id="btn-toggle-theme" data-no-drag="1" title="切换深浅色主题">${isDark ? ICO.sun : ICO.moon}</button>
@@ -3260,7 +3322,7 @@ function renderGroupStage(): string {
             <div class="grp-tel-list">${pillsHtml}</div>
             ${
               coldMuseIds.length > 0
-                ? `<button class="btn xs" id="btn-group-warmup-cold" data-cold-ids="${esc(coldMuseIds.join(","))}" ${warmupInProgress ? "disabled" : ""} title="${bi("立即预热本群尚未加载的 Muse 账号，防止派活丢单", "Pre-warm cold Muse accounts in this group")}">⚡ ${warmupInProgress ? bi("预热中…", "Warming…") : bi(`预热本群 (${coldMuseIds.length})`, `Warm (${coldMuseIds.length})`)}</button>`
+                ? `<button type="button" class="grp-warmup-btn ${warmupInProgress ? "warming" : ""}" id="btn-group-warmup-cold" data-cold-ids="${esc(coldMuseIds.join(","))}" ${warmupInProgress ? "disabled" : ""} title="${bi("立即预热本群尚未加载的 Muse 账号，防止派活丢单", "Pre-warm cold Muse accounts in this group")}">${ICO.zap}<span>${warmupInProgress ? bi("正在预热…", "Warming…") : bi("预热本群", "Warm Group")}</span><span class="grp-warmup-cnt">${coldMuseIds.length}</span></button>`
                 : ""
             }
           </div>`;
@@ -7905,6 +7967,7 @@ function bindGroupFeedEvents(): void {
 function bindEvents(): void {
   document.querySelectorAll<HTMLElement>("[data-nav]").forEach((el) => {
     el.onclick = () => {
+      topbarToolsMenuOpen = false;
       const sec = el.dataset.nav as AppSection;
       if (sec !== "sync") {
         relayVaultDraftDirty = false;
@@ -7912,6 +7975,24 @@ function bindEvents(): void {
       }
       void runAction(() => api.setSection(sec));
     };
+  });
+
+  const toolsBtn = document.getElementById("btn-topbar-tools-menu");
+  const toolsPop = document.getElementById("topbar-tools-popover");
+  toolsBtn?.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    topbarToolsMenuOpen = !topbarToolsMenuOpen;
+    toolsBtn.setAttribute("aria-expanded", topbarToolsMenuOpen ? "true" : "false");
+    toolsBtn.classList.toggle("open", topbarToolsMenuOpen);
+    toolsPop?.classList.toggle("open", topbarToolsMenuOpen);
+  });
+  toolsPop?.querySelectorAll("button").forEach((item) => {
+    item.addEventListener("click", () => {
+      topbarToolsMenuOpen = false;
+      toolsBtn?.setAttribute("aria-expanded", "false");
+      toolsBtn?.classList.remove("open");
+      toolsPop.classList.remove("open");
+    });
   });
 
   document.querySelectorAll<HTMLElement>("[data-open-url]").forEach((el) => {
@@ -11150,6 +11231,7 @@ function bindEvents(): void {
         const next = btn.dataset.mcSubtab === "automation" ? "automation" : "cli";
         if (museCodeSubTab !== next) {
           museCodeSubTab = next;
+          lastAnimatedSection = null;
           render();
         }
       });

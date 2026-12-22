@@ -1166,7 +1166,7 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
           const isInsideEditable = (node) => {
             let cur = node && node.nodeType === 1 ? node : node?.parentElement;
             while (cur) {
-              if (cur.id === '__muse_quote_pop__' || cur.id === '__muse_slash_palette__') return true;
+              if (cur.id === '__muse_quote_pop__' || cur.id === '__muse_quote_chip__' || cur.id === '__muse_slash_palette__') return true;
               const tag = (cur.tagName || '').toUpperCase();
               if (tag === 'INPUT' || tag === 'TEXTAREA') return true;
               if (cur.getAttribute?.('contenteditable') === 'true' || cur.getAttribute?.('role') === 'textbox') return true;
@@ -1179,7 +1179,7 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
             let best = null;
             let bestScore = -1;
             for (const el of cands) {
-              if (el.closest?.('#__muse_quote_pop__, #__muse_slash_palette__')) continue;
+              if (el.closest?.('#__muse_quote_pop__, #__muse_quote_chip__, #__muse_slash_palette__')) continue;
               const r = el.getBoundingClientRect();
               if (r.width < 80 || r.height < 18 || r.bottom <= 0 || r.top >= window.innerHeight) continue;
               const score = r.top * 2 + r.width;
@@ -1187,25 +1187,93 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
             }
             return best;
           };
-          const insertQuotedText = (raw) => {
-            const cleaned = String(raw || '').replace(/\r\n/g, '\n').split('\n').map((l) => l.trim()).filter(Boolean).join('\n');
-            if (!cleaned) return;
-            const clipped = cleaned.length > 600 ? cleaned.slice(0, 600) + '…' : cleaned;
-            const quoteBlock = clipped.split('\n').map((l) => '> ' + l).join('\n') + '\n\n';
+          let __pendingQuote = '';
+          const clearPendingQuote = () => {
+            __pendingQuote = '';
+            const chip = document.getElementById('__muse_quote_chip__');
+            if (chip) {
+              chip.style.opacity = '0';
+              chip.style.transform = 'translateY(6px) scale(0.98)';
+              setTimeout(() => { if (!__pendingQuote && chip.parentNode) chip.remove(); }, 180);
+            }
+          };
+          const positionQuoteChip = (chip) => {
             const composer = findComposer();
-            if (!composer) return;
-            composer.focus();
+            if (!composer || !chip) return;
+            const anchor = composer.closest('form') || composer.parentElement?.parentElement || composer;
+            const r = anchor.getBoundingClientRect();
+            const width = Math.max(240, Math.min(720, r.width > 120 ? r.width : window.innerWidth - 48));
+            const left = Math.max(12, Math.min(window.innerWidth - width - 12, r.left + (r.width - width) / 2));
+            const bottom = Math.max(12, window.innerHeight - r.top + 8);
+            chip.style.left = Math.round(left) + 'px';
+            chip.style.bottom = Math.round(bottom) + 'px';
+            chip.style.width = Math.round(width) + 'px';
+          };
+          const renderQuoteChip = (text) => {
+            let chip = document.getElementById('__muse_quote_chip__');
+            const isDark = document.documentElement.classList.contains('dark')
+              || (document.documentElement.getAttribute('data-theme') || '').toLowerCase() === 'dark'
+              || (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+            const lang = (document.documentElement.lang || navigator.language || '').toLowerCase();
+            if (!chip) {
+              chip = document.createElement('div');
+              chip.id = '__muse_quote_chip__';
+              chip.style.cssText = 'position:fixed;z-index:2147483645;border-radius:12px;padding:8px 10px 8px 12px;display:flex;align-items:flex-start;gap:10px;backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);box-shadow:0 8px 26px rgba(15,23,42,0.14);opacity:0;transform:translateY(6px) scale(0.98);transition:opacity 180ms cubic-bezier(0.23,1,0.32,1),transform 180ms cubic-bezier(0.23,1,0.32,1);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;pointer-events:auto;';
+              const bar = document.createElement('div');
+              bar.style.cssText = 'width:3px;align-self:stretch;border-radius:99px;background:#3b82f6;flex-shrink:0;';
+              const body = document.createElement('div');
+              body.style.cssText = 'flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;';
+              const title = document.createElement('div');
+              title.className = '__mq_title';
+              title.style.cssText = 'font-size:11px;font-weight:600;color:#3b82f6;line-height:1.3;';
+              const snip = document.createElement('div');
+              snip.className = '__mq_snip';
+              snip.style.cssText = 'font-size:12px;line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word;';
+              body.appendChild(title);
+              body.appendChild(snip);
+              const closeBtn = document.createElement('button');
+              closeBtn.type = 'button';
+              closeBtn.textContent = '×';
+              closeBtn.setAttribute('aria-label', 'Cancel quote');
+              closeBtn.style.cssText = 'border:none;background:transparent;width:22px;height:22px;border-radius:6px;cursor:pointer;font-size:16px;line-height:1;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;opacity:0.7;';
+              closeBtn.addEventListener('mousedown', (ev) => ev.preventDefault());
+              closeBtn.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); clearPendingQuote(); });
+              chip.appendChild(bar);
+              chip.appendChild(body);
+              chip.appendChild(closeBtn);
+              document.documentElement.appendChild(chip);
+            }
+            chip.style.background = isDark ? 'rgba(26,30,40,0.92)' : 'rgba(255,255,255,0.94)';
+            chip.style.border = isDark ? '1px solid rgba(255,255,255,0.12)' : '1px solid rgba(15,23,42,0.12)';
+            chip.style.color = isDark ? '#e5e7eb' : '#1f2937';
+            const titleEl = chip.querySelector('.__mq_title');
+            const snipEl = chip.querySelector('.__mq_snip');
+            if (titleEl) titleEl.textContent = lang.startsWith('en') ? '↩ Replying to' : '↩ 引用回复';
+            if (snipEl) snipEl.textContent = text;
+            positionQuoteChip(chip);
+            requestAnimationFrame(() => {
+              if (chip && __pendingQuote) {
+                chip.style.opacity = '1';
+                chip.style.transform = 'translateY(0) scale(1)';
+              }
+            });
+          };
+          const commitQuoteIntoComposer = (composer) => {
+            if (!__pendingQuote || !composer) return false;
+            const quoteBlock = __pendingQuote.split('\n').map((l) => '> ' + l).join('\n') + '\n\n';
+            clearPendingQuote();
             if (composer.tagName === 'TEXTAREA') {
               const cur = composer.value || '';
-              const nextVal = cur.trim() ? (quoteBlock + cur) : quoteBlock;
+              if (cur.trim().startsWith('> ')) return false;
+              const nextVal = quoteBlock + cur;
               const desc = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
               if (desc && desc.set) desc.set.call(composer, nextVal); else composer.value = nextVal;
               composer.dispatchEvent(new Event('input', { bubbles: true }));
-              try { window.getSelection()?.removeAllRanges(); } catch (_) {}
-              try { composer.setSelectionRange(nextVal.length, nextVal.length); } catch (_) {}
+              return true;
             } else {
-              const cur = (composer.innerText || composer.textContent || '').trim();
-              const nextVal = cur ? (quoteBlock + cur) : quoteBlock;
+              const cur = (composer.innerText || composer.textContent || '');
+              if (cur.trim().startsWith('> ')) return false;
+              const nextVal = quoteBlock + cur;
               let applied = false;
               try {
                 const selRange = document.createRange();
@@ -1214,19 +1282,52 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
                 if (sel) { sel.removeAllRanges(); sel.addRange(selRange); }
                 applied = document.execCommand('insertText', false, nextVal);
               } catch (_) {}
-              if (!applied || !(composer.textContent || '').includes(clipped.slice(0, 12))) {
+              if (!applied) {
                 composer.textContent = nextVal;
                 composer.dispatchEvent(new Event('input', { bubbles: true }));
               }
-              try {
-                const range = document.createRange();
-                range.selectNodeContents(composer);
-                range.collapse(false);
-                const sel = window.getSelection();
-                if (sel) { sel.removeAllRanges(); sel.addRange(range); }
-              } catch (_) {}
+              return true;
             }
           };
+          const insertQuotedText = (raw) => {
+            const cleaned = String(raw || '').replace(/\r\n/g, '\n').split('\n').map((l) => l.trim()).filter(Boolean).join('\n');
+            if (!cleaned) return;
+            const clipped = cleaned.length > 500 ? cleaned.slice(0, 500) + '…' : cleaned;
+            __pendingQuote = clipped;
+            try { window.getSelection()?.removeAllRanges(); } catch (_) {}
+            renderQuoteChip(clipped);
+            const composer = findComposer();
+            if (composer) composer.focus();
+          };
+          window.addEventListener('resize', () => {
+            const chip = document.getElementById('__muse_quote_chip__');
+            if (chip && __pendingQuote) positionQuoteChip(chip);
+          });
+          document.addEventListener('keydown', (ev) => {
+            if (!__pendingQuote) return;
+            if (ev.key === 'Escape') { clearPendingQuote(); return; }
+            if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && !ev.metaKey && !ev.ctrlKey) {
+              const composer = findComposer();
+              if (composer && (ev.target === composer || composer.contains(ev.target))) {
+                commitQuoteIntoComposer(composer);
+              }
+            }
+          }, true);
+          document.addEventListener('mousedown', (ev) => {
+            if (!__pendingQuote) return;
+            const btn = ev.target && ev.target.closest?.('button, [role="button"]');
+            if (!btn || btn.closest?.('#__muse_quote_chip__, #__muse_quote_pop__')) return;
+            const composer = findComposer();
+            if (!composer) return;
+            const form = composer.closest('form') || composer.parentElement?.parentElement;
+            if (form && form.contains(btn)) {
+              const lbl = ((btn.getAttribute('aria-label') || '') + ' ' + (btn.getAttribute('title') || '') + ' ' + (btn.textContent || '')).toLowerCase();
+              if (/stop|停止|attach|upload|voice|mic|上传|附件|语音/.test(lbl)) return;
+              if (btn.type === 'submit' || /send|submit|发送|提交/.test(lbl) || btn.querySelector('svg')) {
+                commitQuoteIntoComposer(composer);
+              }
+            }
+          }, true);
           const updateQuotePop = () => {
             try {
               const sel = window.getSelection();
