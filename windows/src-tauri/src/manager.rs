@@ -93,6 +93,7 @@ struct InnerState {
   account_bot_states: HashMap<String, String>,
   account_auto_approve_counts: HashMap<String, u32>,
   syncing_account_ids: HashSet<String>,
+  warmup_inflight: bool,
   typed_email_hints: HashMap<String, String>,
   busy_members: HashSet<String>,
   in_flight_group_counts: HashMap<String, usize>,
@@ -249,6 +250,7 @@ impl AppManager {
         account_bot_states: HashMap::new(),
         account_auto_approve_counts: HashMap::new(),
         syncing_account_ids: HashSet::new(),
+        warmup_inflight: false,
         typed_email_hints: HashMap::new(),
         busy_members: HashSet::new(),
         in_flight_group_counts: HashMap::new(),
@@ -8697,8 +8699,9 @@ impl AppManager {
           .trim()
           .to_string();
 
-        let (allowed_dirs, target_opt) = {
+        let (bridge_enabled, allowed_dirs, target_opt) = {
           let st = self.inner.lock().await;
+          let enabled = st.store.settings.local_bridge.enabled;
           let dirs = st.store.settings.local_bridge.allowed_dirs.clone();
           let tgt = if !requested_id.is_empty() {
             st.store
@@ -8728,9 +8731,12 @@ impl AppManager {
               .max_by_key(|a| a.quota_percent.map(|u| 100 - u).unwrap_or(50))
               .map(|a| (a.id.clone(), a.alias.clone()))
           };
-          (dirs, tgt)
+          (enabled, dirs, tgt)
         };
 
+        if !bridge_enabled {
+          return json!({ "ok": false, "error": "请先在「Muse Code → 外部连接与自动化」中开启「本机电脑桥接」并配置白名单目录" });
+        }
         if allowed_dirs.is_empty() {
           return json!({ "ok": false, "error": "请先在「本机电脑桥接」中添加至少一个允许访问的白名单目录，以保护本机文件安全" });
         }
@@ -8738,14 +8744,43 @@ impl AppManager {
           Ok(p) => p,
           Err(e) => return json!({ "ok": false, "error": e }),
         };
-        let bytes = match std::fs::read(&resolved) {
-          Ok(b) if !b.is_empty() => b,
-          _ => return json!({ "ok": false, "error": "无法读取目标文件或文件为空" }),
-        };
         const MAX_UPLOAD_BYTES: usize = 20 * 1024 * 1024;
-        if bytes.len() > MAX_UPLOAD_BYTES {
-          return json!({ "ok": false, "error": "文件体积超过 20 MB 上限" });
-        }
+        let resolved_clone = resolved.clone();
+        let read_res: Result<String, String> = tokio::task::spawn_blocking(move || {
+          use base64::Engine;
+          use std::io::Read;
+          let meta = std::fs::metadata(&resolved_clone)
+            .map_err(|e| format!("读取文件信息失败: {e}"))?;
+          if !meta.is_file() {
+            return Err("目标路径不是普通文件".into());
+          }
+          if meta.len() == 0 {
+            return Err("目标文件为空".into());
+          }
+          if meta.len() > MAX_UPLOAD_BYTES as u64 {
+            return Err("文件体积超过 20 MB 上限".into());
+          }
+          let file = std::fs::File::open(&resolved_clone)
+            .map_err(|e| format!("打开文件失败: {e}"))?;
+          let mut buf = Vec::with_capacity((meta.len() as usize).min(MAX_UPLOAD_BYTES));
+          file
+            .take((MAX_UPLOAD_BYTES + 1) as u64)
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("读取文件失败: {e}"))?;
+          if buf.is_empty() {
+            return Err("目标文件为空".into());
+          }
+          if buf.len() > MAX_UPLOAD_BYTES {
+            return Err("文件体积超过 20 MB 上限".into());
+          }
+          Ok(base64::engine::general_purpose::STANDARD.encode(&buf))
+        })
+        .await
+        .unwrap_or_else(|_| Err("后台读取文件任务失败".into()));
+        let b64 = match read_res {
+          Ok(s) => s,
+          Err(e) => return json!({ "ok": false, "error": e }),
+        };
         let Some((target_id, alias)) = target_opt else {
           return json!({ "ok": false, "error": "No eligible Muse account found" });
         };
@@ -8755,6 +8790,16 @@ impl AppManager {
             || st.split_secondary_account_id.as_deref() == Some(target_id.as_str())
         };
         let _ = self.ensure_account_view(app, &target_id, is_fg).await;
+        for _ in 0..15 {
+          let is_ready = {
+            let st = self.inner.lock().await;
+            st.warm_pool.get(&target_id).map(|e| e.ready).unwrap_or(false)
+          };
+          if is_ready {
+            break;
+          }
+          tokio::time::sleep(Duration::from_millis(400)).await;
+        }
         let label_opt = {
           let st = self.inner.lock().await;
           st.warm_pool.get(&target_id).map(|e| e.webview_label.clone())
@@ -8773,8 +8818,6 @@ impl AppManager {
           .and_then(|s| s.to_str())
           .unwrap_or("");
         let mime = Self::guess_mime_type(ext);
-        use base64::Engine;
-        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
         let js = muse_scripts::build_upload_local_file_js(&file_name, mime, &b64, &prompt, auto_submit);
         let mut res = Self::eval_json(&wv, &js)
           .await
@@ -8799,7 +8842,7 @@ impl AppManager {
           .unwrap_or(true);
         let max_items = arguments
           .get("maxItems")
-          .and_then(|v| v.as_u64())
+          .and_then(|v| v.as_i64())
           .map(|n| n.clamp(1, 8) as usize)
           .unwrap_or(4);
         let (target_id, label_opt) = {
@@ -8837,7 +8880,7 @@ impl AppManager {
             if let Some(arr) = msg.get("images").and_then(|v| v.as_array()) {
               for item in arr {
                 if let Some(s) = item.as_str() {
-                  if !s.is_empty() && !images.iter().any(|x| x == s) && images.len() < max_items {
+                  if Self::is_safe_media_download_url(s) && !images.iter().any(|x| x == s) && images.len() < max_items {
                     images.push(s.to_string());
                     if !candidates.iter().any(|x| x == s) {
                       candidates.push(s.to_string());
@@ -8849,14 +8892,16 @@ impl AppManager {
             if let Some(arr) = msg.get("videos").and_then(|v| v.as_array()) {
               for item in arr {
                 if item.is_object() && videos.len() < max_items {
-                  videos.push(item.clone());
                   if let Some(u) = item
                     .get("url")
                     .or_else(|| item.get("src"))
                     .and_then(|v| v.as_str())
                   {
-                    if !u.is_empty() && !candidates.iter().any(|x| x == u) {
-                      candidates.push(u.to_string());
+                    if Self::is_safe_media_download_url(u) {
+                      videos.push(item.clone());
+                      if !candidates.iter().any(|x| x == u) {
+                        candidates.push(u.to_string());
+                      }
                     }
                   }
                 }
@@ -8867,13 +8912,10 @@ impl AppManager {
         let mut triggered_urls: Vec<String> = Vec::new();
         if trigger_download {
           for (idx, media_url) in candidates.iter().take(max_items).enumerate() {
-            let lower = media_url.to_ascii_lowercase();
-            if !(lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("data:image/")) {
-              continue;
-            }
+            let ext = Self::infer_media_extension(media_url);
             let url_json = serde_json::to_string(&media_url).unwrap_or_else(|_| "\"\"".into());
-            let name_json = serde_json::to_string(&format!("muse-output-{}", idx + 1))
-              .unwrap_or_else(|_| "\"muse-output\"".into());
+            let name_json = serde_json::to_string(&format!("muse-output-{}.{ext}", idx + 1))
+              .unwrap_or_else(|_| "\"muse-output.bin\"".into());
             let dl_js = format!(
               r#"(() => {{
                 try {{
@@ -8883,7 +8925,8 @@ impl AppManager {
                   const a = document.createElement('a');
                   a.href = url;
                   a.download = name;
-                  a.rel = 'noopener';
+                  a.target = '_blank';
+                  a.rel = 'noopener noreferrer';
                   a.style.display = 'none';
                   document.body.appendChild(a);
                   a.click();
@@ -8932,6 +8975,63 @@ impl AppManager {
     }
   }
 
+  fn is_safe_media_download_url(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.starts_with("data:image/png;base64,")
+      || lower.starts_with("data:image/jpeg;base64,")
+      || lower.starts_with("data:image/jpg;base64,")
+      || lower.starts_with("data:image/webp;base64,")
+      || lower.starts_with("data:image/gif;base64,")
+    {
+      return true;
+    }
+    if !lower.starts_with("https://") {
+      return false;
+    }
+    let Ok(u) = url::Url::parse(raw.trim()) else {
+      return false;
+    };
+    let Some(host) = u.host_str().map(|s| s.to_ascii_lowercase()) else {
+      return false;
+    };
+    if host.is_empty()
+      || host == "localhost"
+      || host == "127.0.0.1"
+      || host == "::1"
+      || host.starts_with("10.")
+      || host.starts_with("192.168.")
+      || host.starts_with("169.254.")
+    {
+      return false;
+    }
+    true
+  }
+
+  fn infer_media_extension(raw: &str) -> &'static str {
+    let lower = raw.to_ascii_lowercase();
+    if lower.starts_with("data:image/png") {
+      return "png";
+    }
+    if lower.starts_with("data:image/jpeg") || lower.starts_with("data:image/jpg") {
+      return "jpg";
+    }
+    if lower.starts_with("data:image/webp") {
+      return "webp";
+    }
+    if lower.starts_with("data:image/gif") {
+      return "gif";
+    }
+    if let Ok(u) = url::Url::parse(raw.trim()) {
+      let path = u.path().to_ascii_lowercase();
+      for ext in ["mp4", "webm", "mov", "png", "jpg", "jpeg", "webp", "gif"] {
+        if path.ends_with(&format!(".{ext}")) {
+          return if ext == "jpeg" { "jpg" } else { ext };
+        }
+      }
+    }
+    "png"
+  }
+
   fn guess_mime_type(ext: &str) -> &'static str {
     match ext.to_ascii_lowercase().as_str() {
       "png" => "image/png",
@@ -8959,7 +9059,16 @@ impl AppManager {
     requested_ids: Option<Vec<String>>,
   ) -> Value {
     let targets: Vec<(String, String)> = {
-      let st = self.inner.lock().await;
+      let mut st = self.inner.lock().await;
+      if st.warmup_inflight {
+        return json!({
+          "ok": true,
+          "warmedCount": st.warm_pool.len(),
+          "accounts": [],
+          "inProgress": true
+        });
+      }
+      st.warmup_inflight = true;
       if let Some(ids) = requested_ids.filter(|v| !v.is_empty()) {
         let set: HashSet<String> = ids.into_iter().collect();
         st.store
@@ -8973,49 +9082,76 @@ impl AppManager {
           .accounts
           .iter()
           .filter(|a| a.auth_state != "logged_out")
-          .take(6)
+          .take(MAX_WARM_VIEWS)
           .map(|a| (a.id.clone(), a.alias.clone()))
           .collect()
       }
     };
-    let mut warmed: Vec<Value> = Vec::new();
+    let mut skipped_same_proxy: Vec<String> = Vec::new();
     for (idx, (id, alias)) in targets.iter().enumerate() {
-      let is_fg = {
+      let (should_skip_already, should_skip_limit, should_skip_proxy, is_fg) = {
         let st = self.inner.lock().await;
-        st.active_account_id.as_deref() == Some(id.as_str())
-          || st.split_secondary_account_id.as_deref() == Some(id.as_str())
+        if st.warm_pool.contains_key(id) {
+          (true, false, false, false)
+        } else if st.warm_pool.len() >= MAX_WARM_VIEWS {
+          (false, true, false, false)
+        } else {
+          let limit = Self::effective_warm_limit(&st);
+          let tp = Self::normalized_proxy_key(&st, id);
+          let same_cnt = st
+            .warm_pool
+            .keys()
+            .filter(|k| *k != id && Self::normalized_proxy_key(&st, k) == tp)
+            .count();
+          let fg = st.active_account_id.as_deref() == Some(id.as_str())
+            || st.split_secondary_account_id.as_deref() == Some(id.as_str());
+          (false, false, same_cnt >= limit, fg)
+        }
       };
+      if should_skip_already {
+        continue;
+      }
+      if should_skip_limit {
+        break;
+      }
+      if should_skip_proxy {
+        skipped_same_proxy.push(alias.clone());
+        continue;
+      }
       let _ = self.ensure_account_view(app, id, is_fg).await;
-      let (ready, bot_state, label_opt) = {
+      let label_opt = {
         let st = self.inner.lock().await;
-        let e = st.warm_pool.get(id);
-        (
-          e.map(|x| x.ready).unwrap_or(false),
-          st.account_bot_states
-            .get(id)
-            .cloned()
-            .unwrap_or_else(|| "idle".into()),
-          e.map(|x| x.webview_label.clone()),
-        )
+        st.warm_pool.get(id).map(|x| x.webview_label.clone())
       };
       if let Some(wv) = label_opt.and_then(|l| app.get_webview(&l)) {
         let _ = wv.eval("window.__museSetBgSuspended && window.__museSetBgSuspended(false);");
       }
-      warmed.push(json!({
-        "id": id,
-        "alias": alias,
-        "ready": ready,
-        "botState": bot_state
-      }));
       if idx + 1 < targets.len() {
         tokio::time::sleep(Duration::from_millis(650)).await;
       }
     }
+    let warmed: Vec<Value> = {
+      let mut st = self.inner.lock().await;
+      st.warmup_inflight = false;
+      targets
+        .iter()
+        .filter_map(|(id, alias)| {
+          let e = st.warm_pool.get(id)?;
+          Some(json!({
+            "id": id,
+            "alias": alias,
+            "ready": e.ready,
+            "botState": st.account_bot_states.get(id).cloned().unwrap_or_else(|| "idle".into())
+          }))
+        })
+        .collect()
+    };
     let _ = self.emit_snapshot(app).await;
     json!({
       "ok": true,
       "warmedCount": warmed.len(),
-      "accounts": warmed
+      "accounts": warmed,
+      "skippedSameProxy": skipped_same_proxy
     })
   }
 
@@ -9024,10 +9160,13 @@ impl AppManager {
       let mut app_path: Option<String> = None;
       let mut candidates: Vec<std::path::PathBuf> = Vec::new();
       if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+        candidates.push(std::path::PathBuf::from(&local_app).join("MuseLink").join("MuseLink.exe"));
         candidates.push(std::path::PathBuf::from(&local_app).join("MuseLink").join("muse-connector.exe"));
+        candidates.push(std::path::PathBuf::from(&local_app).join("Programs").join("MuseLink").join("MuseLink.exe"));
         candidates.push(std::path::PathBuf::from(&local_app).join("Programs").join("MuseLink").join("muse-connector.exe"));
       }
       if let Ok(pf) = std::env::var("ProgramFiles") {
+        candidates.push(std::path::PathBuf::from(&pf).join("MuseLink").join("MuseLink.exe"));
         candidates.push(std::path::PathBuf::from(pf).join("MuseLink").join("muse-connector.exe"));
       }
       for p in candidates {
@@ -9041,14 +9180,17 @@ impl AppManager {
       {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
-        if let Ok(out) = std::process::Command::new("tasklist")
-          .args(["/FI", "IMAGENAME eq muse-connector.exe", "/NH"])
-          .creation_flags(CREATE_NO_WINDOW)
-          .output()
-        {
-          let txt = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
-          if txt.contains("muse-connector.exe") {
-            running = true;
+        for exe in ["MuseLink.exe", "muse-connector.exe"] {
+          if let Ok(out) = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("IMAGENAME eq {exe}"), "/NH"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+          {
+            let txt = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+            if txt.contains(&exe.to_ascii_lowercase()) {
+              running = true;
+              break;
+            }
           }
         }
       }

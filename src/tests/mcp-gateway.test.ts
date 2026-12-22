@@ -4,6 +4,9 @@ import {
   DEFAULT_MCP_GATEWAY_PORT,
   normalizeMcpGatewayPort,
   maskMcpGatewayToken,
+  buildClaudeCodeMcpCommand,
+  buildCursorMcpJson,
+  buildCodexMcpToml,
   normalizeMuseLinkConnectorUrl,
   loadMuseLinkBindings,
   saveMuseLinkBinding,
@@ -30,7 +33,7 @@ function installMockStorage(): void {
   };
 }
 
-test("mcp-gateway normalizes ports and masks tokens safely", () => {
+test("mcp-gateway normalizes ports, masks tokens, and generates CLI client configs", () => {
   assert.equal(normalizeMcpGatewayPort(18422), 18422);
   assert.equal(normalizeMcpGatewayPort(80), DEFAULT_MCP_GATEWAY_PORT);
   assert.equal(normalizeMcpGatewayPort(99999), DEFAULT_MCP_GATEWAY_PORT);
@@ -39,6 +42,18 @@ test("mcp-gateway normalizes ports and masks tokens safely", () => {
   assert.equal(maskMcpGatewayToken("abcdef1234567890"), "abcd••••••••7890");
   assert.equal(maskMcpGatewayToken("short"), "••••••••");
   assert.equal(maskMcpGatewayToken(""), "");
+
+  const claudeCmd = buildClaudeCodeMcpCommand(18422, "tok_1234567890ab");
+  assert.ok(claudeCmd.includes("http://127.0.0.1:18422/mcp"));
+  assert.ok(claudeCmd.includes("Bearer tok_1234567890ab"));
+
+  const cursorObj = JSON.parse(buildCursorMcpJson(18422, "tok_1234567890ab"));
+  assert.equal(cursorObj.mcpServers["muse-switcher"].url, "http://127.0.0.1:18422/mcp");
+  assert.equal(cursorObj.mcpServers["muse-switcher"].headers.Authorization, "Bearer tok_1234567890ab");
+
+  const codexToml = buildCodexMcpToml(18422, "tok_1234567890ab");
+  assert.ok(codexToml.includes("[mcp_servers.muse_switcher]"));
+  assert.ok(codexToml.includes('url = "http://127.0.0.1:18422/mcp"'));
 });
 
 test("muselink validates connector URLs and persists per-account bindings", () => {
@@ -52,9 +67,18 @@ test("muselink validates connector URLs and persists per-account bindings", () =
 
   saveMuseLinkBinding("acc-1", "https://my-pc.ts.net/agent/v1", "tok_hint_01");
   const loaded = loadMuseLinkBindings();
-  assert.equal(loaded["acc-1"]?.connectorUrl, "https://my-pc.ts.net/agent/v1");
-  assert.equal(loaded["acc-1"]?.tokenHint, "tok_hint_01");
+  expectBinding(loaded["acc-1"], "https://my-pc.ts.net/agent/v1", "tok_hint_01");
 
   deleteMuseLinkBinding("acc-1");
   assert.equal(loadMuseLinkBindings()["acc-1"], undefined);
 });
+
+function expectBinding(
+  b: { connectorUrl: string; tokenHint: string } | undefined,
+  url: string,
+  hint: string
+): void {
+  assert.ok(b);
+  assert.equal(b.connectorUrl, url);
+  assert.equal(b.tokenHint, hint);
+}

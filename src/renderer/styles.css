@@ -4482,3 +4482,124 @@ code {
   align-items: center;
   gap: 6px;
 }
+
+.sidebar-foot-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--panel-subtle);
+  color: var(--text-main);
+  font-size: 11px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s;
+}
+.sidebar-foot-link:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+.sidebar-foot-link svg {
+  width: 12px;
+  height: 12px;
+}
+
+.group-telemetry-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel-subtle);
+  flex-wrap: wrap;
+}
+.grp-tel-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-sub);
+  flex-shrink: 0;
+}
+.grp-tel-list {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex: 1;
+  min-width: 0;
+}
+.grp-tel-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--card-bg);
+  color: var(--text-main);
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 0.14s, background 0.14s;
+}
+.grp-tel-pill:hover {
+  border-color: var(--primary);
+}
+.grp-tel-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  flex-shrink: 0;
+}
+.grp-tel-name {
+  font-weight: 600;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.grp-tel-state {
+  color: var(--text-sub);
+  font-size: 10.5px;
+}
+.grp-tel-pill.ready .grp-tel-dot,
+.grp-tel-pill.done .grp-tel-dot {
+  background: #22c55e;
+}
+.grp-tel-pill.working {
+  border-color: rgba(59, 130, 246, 0.45);
+  background: rgba(59, 130, 246, 0.08);
+}
+.grp-tel-pill.working .grp-tel-dot {
+  background: #3b82f6;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.22);
+}
+.grp-tel-pill.working .grp-tel-state {
+  color: #2563eb;
+  font-weight: 600;
+}
+.grp-tel-pill.queued {
+  border-color: rgba(245, 158, 11, 0.4);
+  background: rgba(245, 158, 11, 0.08);
+}
+.grp-tel-pill.queued .grp-tel-dot {
+  background: #f59e0b;
+}
+.grp-tel-pill.stalled,
+.grp-tel-pill.danger {
+  border-color: rgba(239, 68, 68, 0.5);
+  background: rgba(239, 68, 68, 0.09);
+}
+.grp-tel-pill.stalled .grp-tel-dot,
+.grp-tel-pill.danger .grp-tel-dot {
+  background: #ef4444;
+}
+.grp-tel-pill.stalled .grp-tel-state,
+.grp-tel-pill.danger .grp-tel-state {
+  color: #dc2626;
+  font-weight: 600;
+}
+.grp-tel-pill.done .grp-tel-state {
+  color: #16a34a;
+}

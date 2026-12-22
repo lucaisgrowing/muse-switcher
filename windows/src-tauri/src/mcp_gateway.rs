@@ -512,7 +512,7 @@ mod tests {
     assert!(!constant_time_eq("Bearer abc123", "Bearer abc124"));
     assert!(!constant_time_eq("", ""));
     let defs = tool_definitions();
-    assert_eq!(defs.as_array().unwrap().len(), 4);
+    assert_eq!(defs.as_array().unwrap().len(), 7);
     let chunked = b"7\r\n{\"a\":1}\r\n0\r\n\r\n";
     assert_eq!(decode_chunked_body(chunked).unwrap(), br#"{"a":1}"#);
   }

@@ -618,6 +618,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   private var metaEmailProbeInflight: Set<String> = []
   private var coldSyncInflight: Bool = false
   private var prewarmInflight: Bool = false
+  private var warmupInflight: Bool = false
   private var mouseDownMonitor: Any?
   private var lastWindowMouseDown: NSEvent?
   private var isQuitting = false
@@ -7185,6 +7186,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let autoSubmit = (arguments["autoSubmit"] as? Bool) ?? !prompt.isEmpty
       let requestedId = ((arguments["accountId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
+      guard store.settings.localBridge.enabled else {
+        return ["ok": false, "error": "请先在「Muse Code → 外部连接与自动化」中开启「本机电脑桥接」并配置白名单目录"]
+      }
       let allowedDirs = store.settings.localBridge.allowedDirs
       guard !allowedDirs.isEmpty else {
         return ["ok": false, "error": "请先在「本机电脑桥接」中添加至少一个允许访问的白名单目录，以保护本机文件安全"]
@@ -7197,11 +7201,38 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         resolvedUrl = u
       }
       let maxUploadBytes = 20 * 1024 * 1024
-      guard let fileData = try? Data(contentsOf: resolvedUrl), !fileData.isEmpty else {
-        return ["ok": false, "error": "无法读取目标文件或文件为空"]
-      }
-      guard fileData.count <= maxUploadBytes else {
-        return ["ok": false, "error": "文件体积超过 20 MB 上限"]
+      let readResult: Result<(String, Int), LocalBridgeService.BridgeError> = await Task.detached(priority: .userInitiated) {
+        let vals = try? resolvedUrl.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        guard vals?.isRegularFile == true else {
+          return .failure(LocalBridgeService.BridgeError(message: "目标路径不是普通文件"))
+        }
+        let sz = vals?.fileSize ?? -1
+        guard sz > 0 else {
+          return .failure(LocalBridgeService.BridgeError(message: "目标文件为空或无法读取大小"))
+        }
+        guard sz <= maxUploadBytes else {
+          return .failure(LocalBridgeService.BridgeError(message: "文件体积超过 20 MB 上限"))
+        }
+        do {
+          let fh = try FileHandle(forReadingFrom: resolvedUrl)
+          defer { try? fh.close() }
+          guard let data = try fh.read(upToCount: maxUploadBytes + 1), !data.isEmpty else {
+            return .failure(LocalBridgeService.BridgeError(message: "无法读取目标文件或文件为空"))
+          }
+          if data.count > maxUploadBytes {
+            return .failure(LocalBridgeService.BridgeError(message: "文件体积超过 20 MB 上限"))
+          }
+          return .success((data.base64EncodedString(), data.count))
+        } catch {
+          return .failure(LocalBridgeService.BridgeError(message: "读取文件失败：\(error.localizedDescription)"))
+        }
+      }.value
+      let base64Data: String
+      switch readResult {
+      case .failure(let err):
+        return ["ok": false, "error": err.message]
+      case .success(let pair):
+        base64Data = pair.0
       }
 
       let targetAcc: MuseAccountRecord?
@@ -7220,12 +7251,19 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         return ["ok": false, "error": "Failed to initialize account container"]
       }
       setBackgroundSuspended(entry, false)
+      // Wait up to 6s if container was cold-started
+      if !entry.ready {
+        for _ in 0..<15 {
+          if isQuitting || entry.ready { break }
+          try? await Task.sleep(nanoseconds: 400_000_000)
+        }
+      }
       let fileName = resolvedUrl.lastPathComponent
       let mime = guessMimeType(for: resolvedUrl.pathExtension)
       let js = MuseScripts.buildUploadLocalFileJs(
         fileName: fileName,
         mimeType: mime,
-        base64Data: fileData.base64EncodedString(),
+        base64Data: base64Data,
         prompt: prompt,
         autoSubmit: autoSubmit
       )
@@ -7256,15 +7294,17 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         for msg in msgs[startIdx...] {
           if let imgs = msg["images"] as? [String] {
             for img in imgs where !img.isEmpty && !images.contains(img) && images.count < maxItems {
-              images.append(img)
-              if !candidateUrls.contains(img) { candidateUrls.append(img) }
+              if Self.isSafeMediaDownloadUrl(img) {
+                images.append(img)
+                if !candidateUrls.contains(img) { candidateUrls.append(img) }
+              }
             }
           }
           if let vids = msg["videos"] as? [[String: Any]] {
             for v in vids where videos.count < maxItems {
-              videos.append(v)
-              if let u = (v["url"] as? String) ?? (v["src"] as? String), !u.isEmpty, !candidateUrls.contains(u) {
-                candidateUrls.append(u)
+              if let u = (v["url"] as? String) ?? (v["src"] as? String), !u.isEmpty, Self.isSafeMediaDownloadUrl(u) {
+                videos.append(v)
+                if !candidateUrls.contains(u) { candidateUrls.append(u) }
               }
             }
           }
@@ -7273,10 +7313,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       var triggeredUrls: [String] = []
       if triggerDownload {
         for (idx, mediaUrl) in candidateUrls.prefix(maxItems).enumerated() {
-          let lower = mediaUrl.lowercased()
-          guard lower.hasPrefix("https://") || lower.hasPrefix("http://") || lower.hasPrefix("data:image/") else { continue }
+          let ext = Self.inferMediaExtension(mediaUrl)
           let urlJson = String(data: (try? JSONSerialization.data(withJSONObject: [mediaUrl])) ?? Data("[\"\"]".utf8), encoding: .utf8) ?? "[\"\"]"
-          let nameJson = String(data: (try? JSONSerialization.data(withJSONObject: ["muse-output-\(idx + 1)"])) ?? Data("[\"muse-output\"]".utf8), encoding: .utf8) ?? "[\"muse-output\"]"
+          let nameJson = String(data: (try? JSONSerialization.data(withJSONObject: ["muse-output-\(idx + 1).\(ext)"])) ?? Data("[\"muse-output.bin\"]".utf8), encoding: .utf8) ?? "[\"muse-output.bin\"]"
           let dlJs = """
           (() => {
             try {
@@ -7286,7 +7325,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
               const a = document.createElement('a');
               a.href = url;
               a.download = name;
-              a.rel = 'noopener';
+              a.target = '_blank';
+              a.rel = 'noopener noreferrer';
               a.style.display = 'none';
               document.body.appendChild(a);
               a.click();
@@ -7321,6 +7361,38 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     }
   }
 
+  private static func isSafeMediaDownloadUrl(_ raw: String) -> Bool {
+    let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if lower.hasPrefix("data:image/png;base64,")
+      || lower.hasPrefix("data:image/jpeg;base64,")
+      || lower.hasPrefix("data:image/jpg;base64,")
+      || lower.hasPrefix("data:image/webp;base64,")
+      || lower.hasPrefix("data:image/gif;base64,") {
+      return true
+    }
+    guard lower.hasPrefix("https://"), let u = URL(string: raw), let host = u.host?.lowercased(), !host.isEmpty else {
+      return false
+    }
+    if host == "localhost" || host == "127.0.0.1" || host == "::1" || host.hasPrefix("10.") || host.hasPrefix("192.168.") || host.hasPrefix("169.254.") {
+      return false
+    }
+    return true
+  }
+
+  private static func inferMediaExtension(_ raw: String) -> String {
+    let lower = raw.lowercased()
+    if lower.hasPrefix("data:image/png") { return "png" }
+    if lower.hasPrefix("data:image/jpeg") || lower.hasPrefix("data:image/jpg") { return "jpg" }
+    if lower.hasPrefix("data:image/webp") { return "webp" }
+    if lower.hasPrefix("data:image/gif") { return "gif" }
+    if let path = URL(string: raw)?.path.lowercased() {
+      for ext in ["mp4", "webm", "mov", "png", "jpg", "jpeg", "webp", "gif"] {
+        if path.hasSuffix(".\(ext)") { return ext == "jpeg" ? "jpg" : ext }
+      }
+    }
+    return "png"
+  }
+
   private func guessMimeType(for ext: String) -> String {
     switch ext.lowercased() {
     case "png": return "image/png"
@@ -7343,42 +7415,51 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   }
 
   private func warmupAccountContainers(requestedIds: [String]?) async -> [String: Any] {
+    if warmupInflight {
+      return ["ok": true, "warmedCount": warmPool.count, "accounts": [], "inProgress": true]
+    }
+    warmupInflight = true
+    defer { warmupInflight = false }
+
     let targets: [MuseAccountRecord]
     if let ids = requestedIds, !ids.isEmpty {
       let idSet = Set(ids.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
       targets = store.accounts.filter { idSet.contains($0.id) }
     } else {
-      targets = Array(store.accounts.filter { $0.authState != "logged_out" }.prefix(6))
+      targets = Array(store.accounts.filter { $0.authState != "logged_out" }.prefix(MAX_WARM_VIEWS))
     }
-    var warmed: [[String: Any]] = []
+    var skippedSameProxy: [String] = []
     for (idx, acc) in targets.enumerated() {
       if isQuitting { break }
+      if warmPool[acc.id] != nil { continue }
+      if warmPool.count >= MAX_WARM_VIEWS { break }
+      if hasSameProxyWarmConflict(for: acc) {
+        skippedSameProxy.append(acc.alias)
+        continue
+      }
       let isFg = acc.id == activeAccountId || acc.id == splitSecondaryAccountId
       if let entry = try? await ensureAccountView(acc.id, foreground: isFg) {
         setBackgroundSuspended(entry, false)
-        warmed.append([
-          "id": acc.id,
-          "alias": acc.alias,
-          "ready": entry.ready,
-          "botState": accountBotStates[acc.id] ?? "idle"
-        ])
-      } else {
-        warmed.append([
-          "id": acc.id,
-          "alias": acc.alias,
-          "ready": false,
-          "botState": accountBotStates[acc.id] ?? "idle"
-        ])
       }
       if idx + 1 < targets.count {
         try? await Task.sleep(nanoseconds: 650_000_000)
       }
     }
+    let warmed: [[String: Any]] = targets.compactMap { acc -> [String: Any]? in
+      guard let entry = warmPool[acc.id] else { return nil }
+      return [
+        "id": acc.id,
+        "alias": acc.alias,
+        "ready": entry.ready,
+        "botState": accountBotStates[acc.id] ?? "idle"
+      ]
+    }
     emitSnapshot()
     return [
       "ok": true,
       "warmedCount": warmed.count,
-      "accounts": warmed
+      "accounts": warmed,
+      "skippedSameProxy": skippedSameProxy
     ]
   }
 
@@ -7390,10 +7471,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         let candidates = ["/Applications/MuseLink.app", homeApps]
         let appPath = candidates.first(where: { fm.fileExists(atPath: $0) })
         var running = false
-        for pattern in ["MuseLink", "muse-connector"] {
+        for procName in ["MuseLink", "muse-connector"] {
           let proc = Process()
           proc.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
-          proc.arguments = ["-f", pattern]
+          proc.arguments = ["-x", procName]
           proc.standardOutput = Pipe()
           proc.standardError = Pipe()
           if (try? proc.run()) != nil {

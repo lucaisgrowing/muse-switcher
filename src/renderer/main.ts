@@ -1173,6 +1173,7 @@ let museLinkDetectCache: MuseLinkDetectResult | null = null;
 let museLinkDetectLoaded = false;
 let warmupInProgress = false;
 let museLinkSelectedAccountId = "";
+let museCodeSubTab: "cli" | "automation" = "cli";
 const LOCAL_BRIDGE_HANDLED_KEY = "muse_local_bridge_handled_v1";
 const handledLocalToolCallIds: Set<string> = (() => {
   try {
@@ -2535,7 +2536,7 @@ function renderSidebar(): string {
         ${renderSidebarCommunityBanner()}
         <div class="sidebar-foot">
           <span>${snapshot.accounts.length} 账号 · ${snapshot.warmAccountIds.length} 已预热</span>
-          <span class="kbd">${modKeyLabel()}1-9 切号</span>
+          <button class="sidebar-foot-link" data-nav="sync" title="${bi("一键导出全部账号加密备份，迁移到另一台电脑", "Export encrypted backup of all accounts to migrate to another device")}">${ICO.sync} ${bi("备份/迁移", "Backup")}</button>
         </div>
       </aside>
     `;
@@ -3108,6 +3109,120 @@ function renderGroupStage(): string {
             ${ICO.shield} ${t("groupIsolateMem", languagePref)}
           </button>
         </div>
+
+        ${(() => {
+          const warmSet = new Set(snapshot!.warmAccountIds || []);
+          const errMap = new Map<string, string>();
+          for (const ae of snapshot!.accountErrors || []) errMap.set(ae.accountId, ae.message);
+          const accMap = new Map<string, MuseAccountRecord>();
+          for (const a of snapshot!.accounts || []) accMap.set(a.id, a);
+
+          // Find latest round messages (after last user message)
+          let lastUserIdx = -1;
+          for (let i = g.messages.length - 1; i >= 0; i--) {
+            if (g.messages[i].role === "user") { lastUserIdx = i; break; }
+          }
+          const latestMsgByMember = new Map<string, GroupChatMessage>();
+          if (lastUserIdx >= 0) {
+            for (let i = lastUserIdx + 1; i < g.messages.length; i++) {
+              const m = g.messages[i];
+              if (m.role === "assistant" && m.sender) {
+                latestMsgByMember.set(memberId(m.sender), m);
+              }
+            }
+          }
+          const nowMs = Date.now();
+          const coldMuseIds: string[] = [];
+          let stalledCount = 0;
+
+          const pillsHtml = membersList.map(({ key, name }) => {
+            const mk = memberId(key);
+            const msg = latestMsgByMember.get(mk);
+            const isMuse = key.kind === "muse";
+            const acc = isMuse ? accMap.get(key.id) : undefined;
+            const bs = isMuse ? botStateMap.get(key.id) : undefined;
+            const accErr = isMuse ? errMap.get(key.id) : undefined;
+            const isWarm = isMuse ? warmSet.has(key.id) : true;
+            if (isMuse && acc && acc.authState !== "logged_out" && !isWarm) {
+              coldMuseIds.push(key.id);
+            }
+
+            let cls = "idle";
+            let stateText = isMuse
+              ? (acc?.authState === "logged_out"
+                ? bi("需登录", "Login")
+                : accErr
+                  ? bi("连接异常", "Net Err")
+                  : isWarm
+                    ? bi("已就绪", "Ready")
+                    : bi("未预热", "Cold"))
+              : bi("就绪", "Ready");
+            let tip = accErr ? `${name}: ${accErr}` : name;
+
+            if (isMuse && acc?.authState === "logged_out") {
+              cls = "danger";
+            } else if (isMuse && accErr) {
+              cls = "danger";
+            } else if (msg) {
+              const elapsedSec = Math.max(0, Math.floor((nowMs - (msg.createdAtMs || nowMs)) / 1000));
+              if (msg.status === "needs_auth" || (isMuse && bs?.status === "needs_auth")) {
+                cls = "danger";
+                stateText = bi("待确认", "Approve");
+                tip = bi(`${name} 等待手动授权确认，点击前往处理`, `${name} awaits approval — click to open`);
+              } else if (msg.status === "error") {
+                cls = "danger";
+                stateText = bi("失败/断网", "Error");
+                tip = msg.error ? `${name}: ${msg.error}` : tip;
+              } else if (msg.status === "queued") {
+                cls = "queued";
+                stateText = bi("排队等接力", "Queued");
+              } else if (msg.status === "sending" || msg.status === "streaming") {
+                const looksStalled = elapsedSec >= 45 && !msg.content.trim() && (!isMuse || bs?.status !== "working");
+                if (looksStalled) {
+                  stalledCount++;
+                  cls = "stalled";
+                  stateText = bi(`疑似假死 ${elapsedSec}s`, `Stalled ${elapsedSec}s`);
+                  tip = bi(`${name} 已等待 ${elapsedSec} 秒无响应，可点击前往检查网络或在下方「换号补发/重试」`, `${name} stalled for ${elapsedSec}s — click to inspect or reroute below`);
+                } else {
+                  cls = "working";
+                  stateText = msg.status === "sending"
+                    ? bi(`派发中 ${elapsedSec}s`, `Sending ${elapsedSec}s`)
+                    : bi(`干活中 ${elapsedSec}s`, `Working ${elapsedSec}s`);
+                }
+              } else if (msg.status === "done") {
+                cls = "done";
+                stateText = bi("已完成", "Done");
+              } else if (msg.status === "stopped") {
+                cls = "muted";
+                stateText = bi("已停止", "Stopped");
+              }
+            } else if (isMuse && isWarm) {
+              cls = "ready";
+            }
+
+            const clickAttr = isMuse ? `data-jump-auth-acc="${esc(key.id)}"` : "";
+            return `<button class="grp-tel-pill ${cls}" ${clickAttr} title="${esc(tip)}">
+              <span class="grp-tel-dot"></span>
+              <span class="grp-tel-name">${esc(name)}</span>
+              <span class="grp-tel-state">${esc(stateText)}</span>
+            </button>`;
+          }).join("");
+
+          return `<div class="group-telemetry-bar" id="group-telemetry-bar">
+            <span class="grp-tel-label">${bi("成员状态", "Status")}</span>
+            <div class="grp-tel-list">${pillsHtml}</div>
+            ${
+              stalledCount > 0
+                ? `<span class="badge danger" style="flex-shrink:0">${bi(`${stalledCount} 个疑似无响应`, `${stalledCount} stalled`)}</span>`
+                : ""
+            }
+            ${
+              coldMuseIds.length > 0
+                ? `<button class="btn xs" id="btn-group-warmup-cold" data-cold-ids="${esc(coldMuseIds.join(","))}" ${warmupInProgress ? "disabled" : ""} title="${bi("立即预热本群尚未加载的 Muse 账号，防止派活丢单", "Pre-warm cold Muse accounts in this group")}">⚡ ${warmupInProgress ? bi("预热中…", "Warming…") : bi(`预热本群 (${coldMuseIds.length})`, `Warm (${coldMuseIds.length})`)}</button>`
+                : ""
+            }
+          </div>`;
+        })()}
 
         <div class="chat-feed" id="chat-feed" data-group-id="${esc(g.id)}"><!--MUSE_CHAT_FEED_START-->${messagesHtml}<!--MUSE_CHAT_FEED_END--></div>
 
@@ -3735,9 +3850,14 @@ function renderMuseCodeStage(): string {
           </div>
 
           ${noticeHtml}
-          ${onboardingStrip}
+          <div class="seg-group" style="margin-bottom:12px;width:fit-content">
+            <button class="seg-btn ${museCodeSubTab === "cli" ? "active" : ""}" data-mc-subtab="cli">${ICO.terminal} ${bi("终端模型热切（Muse Code）", "CLI Model Switcher")}</button>
+            <button class="seg-btn ${museCodeSubTab === "automation" ? "active" : ""}" data-mc-subtab="automation">${ICO.zap} ${bi("外部连接与自动化（MCP / 桥接 / MuseLink）", "MCP Gateway & Automation")}</button>
+          </div>
+          <div style="${museCodeSubTab === "cli" ? "" : "display:none"}">
+            ${onboardingStrip}
 
-          <div class="mc-status-grid">
+            <div class="mc-status-grid">
             <div class="card mc-status-card">
               <div class="mc-status-head">
                 <span class="mc-status-label">${bi("当前生效配置", "Active Configuration")}</span>
@@ -3801,8 +3921,10 @@ function renderMuseCodeStage(): string {
               </div>
             </div>
           </div>
+          </div>
 
-          <div class="card mc-status-card" style="margin-top:12px">
+          <div style="${museCodeSubTab === "automation" ? "" : "display:none"}">
+          <div class="card mc-status-card" style="margin-top:0">
             <div class="mc-status-head">
               <span class="mc-status-label">${bi("外部开发工具直连网关（Local MCP Gateway）", "External Dev Tool Gateway (Local MCP)")}</span>
               <span class="pill ${mcpGatewayStatusCache?.running ? "ok" : ""}">
@@ -3899,7 +4021,7 @@ function renderMuseCodeStage(): string {
               </div>
               ${
                 accs.length > 0
-                  ? `<div style="margin-top:10px;padding-top:8px;border-top:1px solid var(--border-subtle);display:flex;flex-direction:column;gap:6px">
+                  ? `<div style="margin-top:10px;padding-top:8px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:6px">
                       <div style="font-size:11.5px;color:var(--text-muted)">${bi("按账号管理 MuseLink 连接器地址与 Token 备忘（仅存本机，方便多号切换不串号）：", "Per-account MuseLink connector URL & token memo (local-only):")}</div>
                       <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center">
                         <select id="sel-ml-account" class="input" style="height:26px;font-size:11.5px;padding:0 6px;min-width:130px">
@@ -3967,7 +4089,9 @@ function renderMuseCodeStage(): string {
               }
             </div>
           </div>
+          </div>
 
+          <div style="${museCodeSubTab === "cli" ? "" : "display:none"}">
           <div class="mc-block">
             <div class="mc-block-head">
               <h2>${bi("我的供应商", "My Providers")}</h2>
@@ -3986,13 +4110,16 @@ function renderMuseCodeStage(): string {
               }
             </div>
           </div>
+          </div>
 
+          <div style="${museCodeSubTab === "cli" ? "" : "display:none"}">
           <div class="mc-block">
             <div class="mc-block-head">
               <h2>${bi("一键添加常用预设", "Quick-Add Presets")}</h2>
               <span class="hint-text" style="font-size:12px">${bi("点击任意平台自动填好接口地址与默认模型", "Click any provider to pre-fill endpoint & model")}</span>
             </div>
             <div class="mc-preset-grid">${presetCards}</div>
+          </div>
           </div>
         </div>
       </div>
@@ -5001,23 +5128,23 @@ function renderSyncStage(): string {
         <div class="centered-canvas">
           <div class="canvas-header">
             <div>
-              <h1>加密备份与云同步</h1>
-              <p>所有账号 Cookie、代理配置、群聊记录与 Skill/插件均采用本地 AES-256-GCM 端到端加密。</p>
+              <h1>${bi("跨设备迁移与加密备份", "Cross-Device Migration & Encrypted Backup")}</h1>
+              <p>${bi("把本机全部账号登录态、代理配置、群聊与插件打包为一份加密文件，一键迁移到另一台电脑，或通过 WebDAV 云同步。", "Export all accounts, proxies, group chats & plugins as one AES-256-GCM encrypted file to move to another computer, or sync via WebDAV.")}</p>
             </div>
           </div>
           ${tabsHtml}
           ${noticeHtml}
 
           <div class="panel-card">
-            <div class="panel-card-title">${ICO.lock} 本地加密备份文件（.musebackup）</div>
-            <div class="panel-card-desc">口令仅在本地用于 PBKDF2-SHA256 密钥派生与加解密，绝不上传。导入采用增量合并，不会覆盖本地已有数据。</div>
+            <div class="panel-card-title">${ICO.lock} ${bi("一键跨设备迁移（.musebackup 加密备份）", "One-Click Cross-Device Backup (.musebackup)")}</div>
+            <div class="panel-card-desc">${bi("在旧电脑点「导出全部账号备份」→ 把文件传到新电脑 → 在新电脑点「导入并增量合并」即可完整迁移。口令仅在本地加解密，绝不上传。", "Export on your old computer → transfer the .musebackup file → import & merge on the new computer. Passphrase stays local.")}</div>
             <div class="field">
               <label>加密 / 解密口令（至少 4 位）</label>
               <input id="sync-passphrase" class="input" type="password" placeholder="输入自定义口令…" value="${esc(syncPassphrase)}" />
             </div>
             <div class="field-row">
-              <button class="btn primary" id="btn-export-backup">${ICO.download} 导出加密备份</button>
-              <button class="btn" id="btn-import-backup">${ICO.upload} 导入并增量合并</button>
+              <button class="btn primary" id="btn-export-backup">${ICO.download} ${bi("一键导出全部账号备份", "Export All Accounts Backup")}</button>
+              <button class="btn" id="btn-import-backup">${ICO.upload} ${bi("导入备份并增量合并", "Import & Merge Backup")}</button>
             </div>
           </div>
 
@@ -8727,6 +8854,23 @@ function bindEvents(): void {
     });
   }
 
+  document.getElementById("btn-group-warmup-cold")?.addEventListener("click", (ev) => {
+    const rawIds = (ev.currentTarget as HTMLElement | null)?.dataset.coldIds || "";
+    const ids = rawIds.split(",").map((s) => s.trim()).filter(Boolean);
+    if (!ids.length || warmupInProgress) return;
+    warmupInProgress = true;
+    render();
+    void runAction(async () => {
+      try {
+        const res = await api.warmupAccounts(ids);
+        showToast(bi(`已预热本群 ${res.warmedCount} 个账号容器`, `Warmed ${res.warmedCount} group account(s)`));
+      } finally {
+        warmupInProgress = false;
+        render();
+      }
+    });
+  });
+
   document.getElementById("btn-group-new-topic")?.addEventListener("click", () => {
     const g = getActiveGroup();
     if (!g) return;
@@ -10883,12 +11027,25 @@ function bindEvents(): void {
     });
     document.getElementById("btn-ml-save-bind")?.addEventListener("click", () => {
       const accId = (document.getElementById("sel-ml-account") as HTMLSelectElement | null)?.value || museLinkSelectedAccountId;
-      const urlVal = (document.getElementById("inp-ml-url") as HTMLInputElement | null)?.value || "";
-      const tokVal = (document.getElementById("inp-ml-token") as HTMLInputElement | null)?.value || "";
+      const urlVal = ((document.getElementById("inp-ml-url") as HTMLInputElement | null)?.value || "").trim();
+      const tokVal = ((document.getElementById("inp-ml-token") as HTMLInputElement | null)?.value || "").trim();
       if (!accId) return;
+      if (urlVal && !/^https?:\/\//i.test(urlVal)) {
+        showToast(bi("连接器地址需以 https:// 或 http:// 开头", "Connector URL must start with https:// or http://"), true);
+        return;
+      }
       saveMuseLinkBinding(accId, urlVal, tokVal);
       render();
       showToast(bi("已保存该账号的 MuseLink 连接器备忘", "Saved MuseLink connector memo"));
+    });
+    document.querySelectorAll<HTMLElement>("[data-mc-subtab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const next = btn.dataset.mcSubtab === "automation" ? "automation" : "cli";
+        if (museCodeSubTab !== next) {
+          museCodeSubTab = next;
+          render();
+        }
+      });
     });
     document.getElementById("btn-ml-copy-url")?.addEventListener("click", () => {
       const b = loadMuseLinkBindings()[museLinkSelectedAccountId];

@@ -996,9 +996,10 @@ enum MuseScripts {
           if (el.closest?.('[hidden], [aria-hidden="true"]')) return false;
           try {
             let cur = el;
-            for (let i = 0; i < 12 && cur && cur !== document.documentElement; i++, cur = cur.parentElement) {
+            for (let i = 0; i < 24 && cur && cur !== document.documentElement; i++, cur = cur.parentElement) {
               const cs = getComputedStyle(cur);
               if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) <= 0.05) return false;
+              if (cs.maxHeight === '0px' && (cs.overflow === 'hidden' || cs.overflowY === 'hidden')) return false;
             }
           } catch (_) { return false; }
           const viewportVisible = !document.hidden && window.innerWidth >= 100 && window.innerHeight >= 100;
@@ -1195,6 +1196,7 @@ enum MuseScripts {
             return btn;
           };
           const hideQuotePop = () => {
+            if (__qTimer) { clearTimeout(__qTimer); __qTimer = null; }
             __qText = '';
             const btn = document.getElementById('__muse_quote_pop__');
             if (btn && btn.style.display !== 'none') btn.style.display = 'none';
@@ -1244,7 +1246,10 @@ enum MuseScripts {
               const nextVal = cur ? (quoteBlock + cur) : quoteBlock;
               let applied = false;
               try {
-                document.execCommand('selectAll', false, null);
+                const selRange = document.createRange();
+                selRange.selectNodeContents(composer);
+                const sel = window.getSelection();
+                if (sel) { sel.removeAllRanges(); sel.addRange(selRange); }
                 applied = document.execCommand('insertText', false, nextVal);
               } catch (_) {}
               if (!applied || !(composer.textContent || '').includes(clipped.slice(0, 12))) {
@@ -1274,7 +1279,7 @@ enum MuseScripts {
               const lang = (document.documentElement.lang || navigator.language || '').toLowerCase();
               btn.textContent = lang.startsWith('en') ? '↩ Quote' : '↩ 引用回复';
               const cx = Math.max(64, Math.min(window.innerWidth - 64, rect.left + rect.width / 2));
-              const top = rect.top > 48 ? (rect.top - 38) : Math.min(window.innerHeight - 44, rect.bottom + 8);
+              const top = Math.max(8, rect.top > 48 ? (rect.top - 38) : Math.min(window.innerHeight - 44, rect.bottom + 8));
               btn.style.left = Math.round(cx) + 'px';
               btn.style.top = Math.round(top) + 'px';
               btn.style.display = 'inline-flex';
