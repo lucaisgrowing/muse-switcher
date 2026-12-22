@@ -1339,6 +1339,7 @@ enum MuseScripts {
               if (cur.trim().startsWith('> ')) return false;
               let applied = false;
               try {
+                composer.focus();
                 const startRange = document.createRange();
                 startRange.setStart(composer, 0);
                 startRange.collapse(true);
@@ -1409,7 +1410,7 @@ enum MuseScripts {
               if (commitQuoteIntoComposer(composer)) {
                 __quoteResending = true;
                 setTimeout(() => {
-                  try { sendBtn.click(); } finally {
+                  try { (findQuoteSendBtn(composer) || sendBtn).click(); } finally {
                     setTimeout(() => { __quoteResending = false; }, 100);
                   }
                 }, 45);

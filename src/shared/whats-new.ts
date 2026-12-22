@@ -73,7 +73,7 @@ export const WHATS_NEW_RELEASES: readonly WhatsNewRelease[] = [
         descZh: "分屏、用量统计、定时任务、迷你窗与手机互联收进右上角「工具」弹出菜单；账号侧边栏左下角直达「备份/迁移」，一键导出全部账号到另一台电脑。",
         descEn: "Secondary tools now live cleanly in the animated Tools menu, and Backup/Migrate is one click away at the bottom-left of the Accounts sidebar.",
         targetSelector: "#btn-topbar-tools-menu",
-        fallbackSelector: '[data-nav="sync"]',
+        fallbackSelector: ".sidebar-foot-link",
         actionLabelZh: "真清爽",
         actionLabelEn: "Nice",
       },

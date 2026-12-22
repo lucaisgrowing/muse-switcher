@@ -7971,12 +7971,19 @@ function bindEvents(): void {
   document.querySelectorAll<HTMLElement>("[data-nav]").forEach((el) => {
     el.onclick = () => {
       const sec = el.dataset.nav as AppSection;
-      setTopbarToolsMenuOpen(false, sec !== "accounts");
+      const wasToolsOpen = topbarToolsMenuOpen;
+      setTopbarToolsMenuOpen(false, true);
       if (sec !== "sync") {
         relayVaultDraftDirty = false;
         relayVaultDraft = null;
       }
-      void runAction(() => api.setSection(sec));
+      void runAction(async () => {
+        const snap = await api.setSection(sec);
+        if (wasToolsOpen && !modal && !appLocked) {
+          await api.setModalOpen(false);
+        }
+        return snap;
+      });
     };
   });
 
