@@ -399,6 +399,43 @@ final class McpGatewayServer: @unchecked Sendable {
           ],
           "required": ["accountId"]
         ]
+      ],
+      [
+        "name": "muse_upload_file",
+        "description": "Upload a local file (inside a configured Local Bridge whitelisted directory, max 20 MB) into a Muse account's chat composer, optionally with a prompt.",
+        "inputSchema": [
+          "type": "object",
+          "properties": [
+            "filePath": ["type": "string", "description": "Absolute local path to the file inside a whitelisted Local Bridge directory."],
+            "accountId": ["type": "string", "description": "Optional target account ID (defaults to active or highest remaining quota account)."],
+            "prompt": ["type": "string", "description": "Optional prompt text to send along with the file."],
+            "autoSubmit": ["type": "boolean", "description": "Whether to submit automatically after attaching (default true when prompt is provided, else false)."]
+          ],
+          "required": ["filePath"]
+        ]
+      ],
+      [
+        "name": "muse_download_media",
+        "description": "Extract latest generated images/videos from a Muse account container and optionally trigger browser downloads into the configured download directory.",
+        "inputSchema": [
+          "type": "object",
+          "properties": [
+            "accountId": ["type": "string", "description": "Target account ID (defaults to active account)."],
+            "triggerDownload": ["type": "boolean", "description": "Whether to trigger browser download for extracted media items (default true)."],
+            "maxItems": ["type": "integer", "description": "Maximum media items to download (1-8, default 4)."]
+          ]
+        ]
+      ],
+      [
+        "name": "muse_warmup_account",
+        "description": "Pre-warm one or all signed-in Muse account containers in the background so subsequent calls or external connectors (e.g. MuseLink) respond without cold-start delay.",
+        "inputSchema": [
+          "type": "object",
+          "properties": [
+            "accountId": ["type": "string", "description": "Optional specific account ID to warm up."],
+            "all": ["type": "boolean", "description": "If true (or accountId omitted), warm up all signed-in accounts."]
+          ]
+        ]
       ]
     ]
   }

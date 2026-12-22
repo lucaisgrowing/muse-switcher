@@ -483,6 +483,7 @@ export interface AppSettings {
   downloadDir?: string;
   webdav: WebDavConfig;
   autoCheckUpdates?: boolean;
+  autoWarmupOnStart?: boolean;
   relay?: RelayConfig;
   relayVault?: RelayVaultConfig;
   localBridge?: LocalBridgeConfig;

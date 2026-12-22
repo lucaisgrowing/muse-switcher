@@ -56,8 +56,13 @@ import {
   buildCodexMcpToml,
   buildCursorMcpJson,
   DEFAULT_MCP_GATEWAY_PORT,
+  deleteMuseLinkBinding,
+  loadMuseLinkBindings,
   maskMcpGatewayToken,
+  MUSELINK_REPO_URL,
+  saveMuseLinkBinding,
   type McpGatewayStatus,
+  type MuseLinkDetectResult,
 } from "../shared/mcp-gateway";
 import {
   collectPipelineGalleryItems,
@@ -1164,6 +1169,10 @@ async function downloadPipelineGalleryItem(item: PipelineGalleryEntry): Promise<
 let pipelineTimerId: number | null = null;
 let mcpGatewayStatusCache: McpGatewayStatus | null = null;
 let mcpGatewayLoaded = false;
+let museLinkDetectCache: MuseLinkDetectResult | null = null;
+let museLinkDetectLoaded = false;
+let warmupInProgress = false;
+let museLinkSelectedAccountId = "";
 const LOCAL_BRIDGE_HANDLED_KEY = "muse_local_bridge_handled_v1";
 const handledLocalToolCallIds: Set<string> = (() => {
   try {
@@ -1464,6 +1473,17 @@ async function ensureMcpGatewayStatus(force: boolean = false): Promise<void> {
   mcpGatewayLoaded = true;
   try {
     mcpGatewayStatusCache = await api.getMcpGatewayStatus();
+    if (snapshot?.activeSection === "muse_code") render();
+  } catch {
+    // ignore
+  }
+}
+
+async function ensureMuseLinkStatus(force: boolean = false): Promise<void> {
+  if (museLinkDetectLoaded && !force) return;
+  museLinkDetectLoaded = true;
+  try {
+    museLinkDetectCache = await api.detectMuseLink();
     if (snapshot?.activeSection === "muse_code") render();
   } catch {
     // ignore
@@ -3804,8 +3824,8 @@ function renderMuseCodeStage(): string {
             </div>
             <div class="hint-text" style="font-size:12px;line-height:1.5">
               ${bi(
-                "仅监听本机回环 127.0.0.1 并强制 Bearer Token 鉴权；对外暴露 muse_list_accounts / muse_send_prompt / muse_read_latest_output / muse_switch_account 四个标准 MCP 工具，与上方 Muse Code 代理端口完全隔离。",
-                "Loopback-only (127.0.0.1) with Bearer token auth. Exposes 4 standard MCP tools on an isolated port separate from Muse Code proxy."
+                "仅监听本机回环 127.0.0.1 并强制 Bearer Token 鉴权；对外暴露 7 个标准 MCP 工具（muse_list_accounts / muse_send_prompt / muse_read_latest_output / muse_switch_account / muse_upload_file / muse_download_media / muse_warmup_account）。其中 muse_upload_file 仅允许读取下方「本机电脑桥接」白名单目录内 ≤ 20 MB 文件。",
+                "Loopback-only (127.0.0.1) with Bearer token auth. Exposes 7 standard MCP tools including local file upload (whitelisted Local Bridge dirs, ≤20 MB), media download, and account container warmup."
               )}
               ${
                 mcpGatewayStatusCache?.token
@@ -3824,6 +3844,13 @@ function renderMuseCodeStage(): string {
                 <input id="inp-mcp-gw-port" class="input mono" type="number" min="1024" max="65535" style="width:74px;height:24px;font-size:11.5px;padding:0 6px" value="${mcpGatewayStatusCache?.port || DEFAULT_MCP_GATEWAY_PORT}" />
               </label>
               <button class="btn xs" id="btn-mcp-gw-save-port">${bi("应用端口", "Apply Port")}</button>
+              <button class="btn xs" id="btn-mcp-warmup-all" ${warmupInProgress ? "disabled" : ""}>
+                ${warmupInProgress ? bi("预热中…", "Warming…") : bi("⚡ 一键预热全部账号", "⚡ Warm Up All Accounts")}
+              </button>
+              <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;cursor:pointer;margin:0 0 0 4px">
+                <input type="checkbox" id="chk-auto-warmup" ${snapshot?.settings.autoWarmupOnStart ? "checked" : ""} />
+                <span>${bi("启动时自动预热", "Auto-warmup on start")}</span>
+              </label>
               ${
                 mcpGatewayStatusCache?.enabled && mcpGatewayStatusCache.token
                   ? `<button class="btn xs" id="btn-mcp-copy-claude">${ICO.terminal} ${bi("复制 Claude Code 命令", "Copy Claude Code")}</button>
@@ -3834,6 +3861,62 @@ function renderMuseCodeStage(): string {
               }
             </div>
           </div>
+
+          ${(() => {
+            const ml = museLinkDetectCache;
+            const mlStatusLabel = ml
+              ? ml.running
+                ? bi("● MuseLink 运行中", "● MuseLink Running")
+                : ml.installed
+                  ? bi("已安装（未运行）", "Installed (Idle)")
+                  : bi("未检测到", "Not Detected")
+              : bi("检测中…", "Checking…");
+            const mlBindings = loadMuseLinkBindings();
+            const accs = snapshot?.accounts || [];
+            if (!museLinkSelectedAccountId || !accs.some((a) => a.id === museLinkSelectedAccountId)) {
+              museLinkSelectedAccountId = snapshot?.activeAccountId || accs[0]?.id || "";
+            }
+            const curBind = museLinkSelectedAccountId ? mlBindings[museLinkSelectedAccountId] : undefined;
+            const boundCount = Object.keys(mlBindings).length;
+            return `<div class="card mc-status-card" style="margin-top:12px">
+              <div class="mc-status-head">
+                <span class="mc-status-label">${bi("MuseLink 生态协同（MIT 开源联动 · 防冷启动）", "MuseLink Synergy (MIT Ecosystem · Zero Cold-Start)")}</span>
+                <span class="pill ${ml?.running ? "ok" : ""}">${mlStatusLabel}</span>
+              </div>
+              <div class="hint-text" style="font-size:12px;line-height:1.55;margin-top:4px">
+                ${bi(
+                  "Muse Switcher 负责多号容器隔离、自动预热与本地 MCP 网关；搭配开源项目 Aenvo/MuseLink（官方自定义连接器 + 沙箱命令），可实现「多号常驻预热 + 双向文件收发」。开启上方「启动时自动预热」可彻底消除脚本/连接器首次调用冷启动超时。",
+                  "Muse Switcher handles isolated multi-account containers, pre-warming, and local MCP; pair with Aenvo/MuseLink for official custom connector file/sandbox access without cold-start delays."
+                )}
+                ${boundCount > 0 ? ` · ${bi(`已登记 ${boundCount} 个账号的连接器备忘`, `${boundCount} account connector memo(s)`)}` : ""}
+              </div>
+              <div class="row" style="padding-top:8px;gap:6px;flex-wrap:wrap;align-items:center">
+                <button class="btn xs" id="btn-ml-refresh">${bi("刷新检测", "Re-check")}</button>
+                <button class="btn xs" id="btn-ml-open-repo">${bi("打开 MuseLink GitHub", "Open MuseLink GitHub")}</button>
+                <button class="btn xs" id="btn-ml-warmup-all" ${warmupInProgress ? "disabled" : ""}>
+                  ${warmupInProgress ? bi("预热中…", "Warming…") : bi("预热全部账号供连接器调用", "Warm Up Accounts for Connector")}
+                </button>
+              </div>
+              ${
+                accs.length > 0
+                  ? `<div style="margin-top:10px;padding-top:8px;border-top:1px solid var(--border-subtle);display:flex;flex-direction:column;gap:6px">
+                      <div style="font-size:11.5px;color:var(--text-muted)">${bi("按账号管理 MuseLink 连接器地址与 Token 备忘（仅存本机，方便多号切换不串号）：", "Per-account MuseLink connector URL & token memo (local-only):")}</div>
+                      <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center">
+                        <select id="sel-ml-account" class="input" style="height:26px;font-size:11.5px;padding:0 6px;min-width:130px">
+                          ${accs.map((a) => `<option value="${esc(a.id)}" ${a.id === museLinkSelectedAccountId ? "selected" : ""}>${esc(a.alias || a.email || a.id.slice(0, 6))}${mlBindings[a.id] ? " ✓" : ""}</option>`).join("")}
+                        </select>
+                        <input id="inp-ml-url" class="input mono" style="flex:1;min-width:170px;height:26px;font-size:11.5px;padding:0 8px" placeholder="https://xxx.ts.net/agent/v1" value="${esc(curBind?.connectorUrl || "")}" />
+                        <input id="inp-ml-token" class="input mono" style="width:150px;height:26px;font-size:11.5px;padding:0 8px" placeholder="${bi("Token 备注/片段", "Token memo")}" value="${esc(curBind?.tokenHint || "")}" />
+                        <button class="btn xs primary" id="btn-ml-save-bind">${bi("保存", "Save")}</button>
+                        ${curBind?.connectorUrl ? `<button class="btn xs" id="btn-ml-copy-url">${bi("复制地址", "Copy URL")}</button>` : ""}
+                        ${curBind?.tokenHint ? `<button class="btn xs" id="btn-ml-copy-token">${bi("复制 Token", "Copy Token")}</button>` : ""}
+                        ${curBind ? `<button class="btn xs ghost" id="btn-ml-del-bind">${bi("清除", "Clear")}</button>` : ""}
+                      </div>
+                    </div>`
+                  : ""
+              }
+            </div>`;
+          })()}
 
           <div class="card mc-status-card" style="margin-top:12px">
             <div class="mc-status-head">
@@ -10763,6 +10846,68 @@ function bindEvents(): void {
   // ---- Muse Code Stage & Modal Events ----
   if (snapshot?.activeSection === "muse_code") {
     void ensureMcpGatewayStatus();
+    void ensureMuseLinkStatus();
+    const triggerWarmupAll = () => {
+      if (warmupInProgress) return;
+      warmupInProgress = true;
+      render();
+      void runAction(async () => {
+        try {
+          const res = await api.warmupAccounts();
+          showToast(bi(`已完成 ${res.warmedCount} 个账号容器预热`, `Warmed up ${res.warmedCount} account container(s)`));
+        } finally {
+          warmupInProgress = false;
+          render();
+        }
+      });
+    };
+    document.getElementById("btn-mcp-warmup-all")?.addEventListener("click", triggerWarmupAll);
+    document.getElementById("btn-ml-warmup-all")?.addEventListener("click", triggerWarmupAll);
+    document.getElementById("chk-auto-warmup")?.addEventListener("change", (ev) => {
+      const checked = (ev.target as HTMLInputElement).checked;
+      void runAction(
+        () => api.updateSettings({ autoWarmupOnStart: checked }),
+        checked ? bi("已开启启动时自动预热账号容器", "Auto-warmup on startup enabled") : bi("已关闭启动时自动预热", "Auto-warmup on startup disabled")
+      );
+    });
+    document.getElementById("btn-ml-refresh")?.addEventListener("click", () => {
+      void ensureMuseLinkStatus(true);
+      showToast(bi("正在重新检测本机 MuseLink 状态…", "Re-checking MuseLink…"));
+    });
+    document.getElementById("btn-ml-open-repo")?.addEventListener("click", () => {
+      void api.openExternalUrl(museLinkDetectCache?.repoUrl || MUSELINK_REPO_URL);
+    });
+    document.getElementById("sel-ml-account")?.addEventListener("change", (ev) => {
+      museLinkSelectedAccountId = (ev.target as HTMLSelectElement).value;
+      render();
+    });
+    document.getElementById("btn-ml-save-bind")?.addEventListener("click", () => {
+      const accId = (document.getElementById("sel-ml-account") as HTMLSelectElement | null)?.value || museLinkSelectedAccountId;
+      const urlVal = (document.getElementById("inp-ml-url") as HTMLInputElement | null)?.value || "";
+      const tokVal = (document.getElementById("inp-ml-token") as HTMLInputElement | null)?.value || "";
+      if (!accId) return;
+      saveMuseLinkBinding(accId, urlVal, tokVal);
+      render();
+      showToast(bi("已保存该账号的 MuseLink 连接器备忘", "Saved MuseLink connector memo"));
+    });
+    document.getElementById("btn-ml-copy-url")?.addEventListener("click", () => {
+      const b = loadMuseLinkBindings()[museLinkSelectedAccountId];
+      if (!b?.connectorUrl) return;
+      navigator.clipboard?.writeText(b.connectorUrl).catch(() => {});
+      showToast(bi("已复制连接器地址", "Copied connector URL"));
+    });
+    document.getElementById("btn-ml-copy-token")?.addEventListener("click", () => {
+      const b = loadMuseLinkBindings()[museLinkSelectedAccountId];
+      if (!b?.tokenHint) return;
+      navigator.clipboard?.writeText(b.tokenHint).catch(() => {});
+      showToast(bi("已复制 Token 备忘", "Copied token memo"));
+    });
+    document.getElementById("btn-ml-del-bind")?.addEventListener("click", () => {
+      if (!museLinkSelectedAccountId) return;
+      deleteMuseLinkBinding(museLinkSelectedAccountId);
+      render();
+      showToast(bi("已清除该账号的连接器备忘", "Cleared connector memo"));
+    });
     document.getElementById("btn-mcp-gw-toggle")?.addEventListener("click", () => {
       const nextEnabled = !mcpGatewayStatusCache?.enabled;
       const portEl = document.getElementById("inp-mcp-gw-port") as HTMLInputElement | null;

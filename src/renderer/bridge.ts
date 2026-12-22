@@ -154,6 +154,18 @@ export interface MuseDesktopApi {
     requestsHandled: number;
     lastError?: string | null;
   }>;
+  warmupAccounts: (accountIds?: string[]) => Promise<{
+    ok: boolean;
+    warmedCount: number;
+    accounts: Array<{ id: string; alias: string; ready: boolean; botState?: string }>;
+    error?: string;
+  }>;
+  detectMuseLink: () => Promise<{
+    installed: boolean;
+    running: boolean;
+    appPath?: string;
+    repoUrl: string;
+  }>;
   captureScreenRegion: () => Promise<{
     ok: boolean;
     dataUrl?: string;
@@ -445,6 +457,9 @@ export function createNativeMuseApi(): MuseDesktopApi {
     getMcpGatewayStatus: () => invoke("getMcpGatewayStatus"),
     updateMcpGatewayConfig: (payload) => invoke("updateMcpGatewayConfig", payload),
     rotateMcpGatewayToken: () => invoke("rotateMcpGatewayToken"),
+    warmupAccounts: (accountIds) =>
+      accountIds && accountIds.length > 0 ? invoke("warmupAccounts", accountIds) : invoke("warmupAccounts"),
+    detectMuseLink: () => invoke("detectMuseLink"),
     captureScreenRegion: () => invoke("captureScreenRegion"),
     pickLocalBridgeDir: () => invoke("pickLocalBridgeDir"),
     executeLocalBridgeTool: (tool, args) => invoke("executeLocalBridgeTool", tool, args),

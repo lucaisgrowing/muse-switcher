@@ -676,6 +676,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         await self.performUpdateCheck(silent: true)
       }
     }
+
+    if store.settings.autoWarmupOnStart {
+      Task { @MainActor [weak self] in
+        try? await Task.sleep(nanoseconds: 4_500_000_000)
+        guard let self, !self.isQuitting, self.store.settings.autoWarmupOnStart else { return }
+        _ = await self.warmupAccountContainers(requestedIds: nil)
+      }
+    }
   }
 
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -2220,7 +2228,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       Task { @MainActor in
         guard let self else { return }
         let windowHidden = (self.window == nil) || !self.window.isVisible || self.window.isMiniaturized
-        let hasActiveWork = !self.activeGroupTasks.isEmpty
+        let autoApproveActive = self.store.settings.autoApprove
+          || self.store.plugins.contains(where: { $0.id == "builtin-auto-approve" && $0.enabled })
+        let hasActiveWork = autoApproveActive
+          || !self.activeGroupTasks.isEmpty
           || self.accountBotStates.values.contains(where: { $0 == "working" || $0 == "needs_auth" })
         if windowHidden && !hasActiveWork {
           self.probeIdleTickCount += 1
@@ -3456,6 +3467,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       _ = persistAndEmit()
       return mcpGateway.status()
 
+    case "warmupAccounts":
+      let ids = args.first as? [String]
+      return await warmupAccountContainers(requestedIds: ids)
+
+    case "detectMuseLink":
+      return await detectMuseLinkStatus()
+
     case "captureScreenRegion":
       return await captureScreenRegionToDataUrl()
 
@@ -4128,6 +4146,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         store.settings.downloadDir = try validateDownloadDir(dl)
       }
       if let acu = p["autoCheckUpdates"] as? Bool { store.settings.autoCheckUpdates = acu }
+      if let aw = p["autoWarmupOnStart"] as? Bool { store.settings.autoWarmupOnStart = aw }
       restartSilentSyncTimer()
       restartUpdateCheckTimer()
       await syncPluginsToAllViews()
@@ -7159,8 +7178,240 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       _ = try? await selectAccount(targetId)
       return ["ok": true, "activeAccountId": targetId]
 
+    case "muse_upload_file":
+      let rawPath = ((arguments["filePath"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !rawPath.isEmpty else { return ["ok": false, "error": "filePath is required"] }
+      let prompt = ((arguments["prompt"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let autoSubmit = (arguments["autoSubmit"] as? Bool) ?? !prompt.isEmpty
+      let requestedId = ((arguments["accountId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+      let allowedDirs = store.settings.localBridge.allowedDirs
+      guard !allowedDirs.isEmpty else {
+        return ["ok": false, "error": "请先在「本机电脑桥接」中添加至少一个允许访问的白名单目录，以保护本机文件安全"]
+      }
+      let resolvedUrl: URL
+      switch LocalBridgeService.resolveWhitelistedUrl(rawPath: rawPath, allowedDirs: allowedDirs, allowNonExistentLeaf: false) {
+      case .failure(let err):
+        return ["ok": false, "error": err.message]
+      case .success(let u):
+        resolvedUrl = u
+      }
+      let maxUploadBytes = 20 * 1024 * 1024
+      guard let fileData = try? Data(contentsOf: resolvedUrl), !fileData.isEmpty else {
+        return ["ok": false, "error": "无法读取目标文件或文件为空"]
+      }
+      guard fileData.count <= maxUploadBytes else {
+        return ["ok": false, "error": "文件体积超过 20 MB 上限"]
+      }
+
+      let targetAcc: MuseAccountRecord?
+      if !requestedId.isEmpty {
+        targetAcc = store.accounts.first(where: { $0.id == requestedId })
+      } else if let active = activeAccountId, let a = store.accounts.first(where: { $0.id == active && $0.authState != "logged_out" }) {
+        targetAcc = a
+      } else {
+        targetAcc = store.accounts
+          .filter { $0.authState != "logged_out" }
+          .max { a, b in (a.quotaPercent.map { 100 - $0 } ?? 50) < (b.quotaPercent.map { 100 - $0 } ?? 50) }
+      }
+      guard let acc = targetAcc else { return ["ok": false, "error": "No eligible Muse account found"] }
+      let isFg = acc.id == activeAccountId || acc.id == splitSecondaryAccountId
+      guard let entry = try? await ensureAccountView(acc.id, foreground: isFg) else {
+        return ["ok": false, "error": "Failed to initialize account container"]
+      }
+      setBackgroundSuspended(entry, false)
+      let fileName = resolvedUrl.lastPathComponent
+      let mime = guessMimeType(for: resolvedUrl.pathExtension)
+      let js = MuseScripts.buildUploadLocalFileJs(
+        fileName: fileName,
+        mimeType: mime,
+        base64Data: fileData.base64EncodedString(),
+        prompt: prompt,
+        autoSubmit: autoSubmit
+      )
+      let raw = (try? await entry.webView.evaluateJavaScript(js)) as? String ?? "{\"ok\":false,\"error\":\"上传注入失败\"}"
+      var obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? ["ok": false]
+      obj["accountId"] = acc.id
+      obj["accountAlias"] = acc.alias
+      return obj
+
+    case "muse_download_media":
+      let requestedId = ((arguments["accountId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let targetId = requestedId.isEmpty ? (activeAccountId ?? "") : requestedId
+      let triggerDownload = (arguments["triggerDownload"] as? Bool) ?? true
+      let maxItems = max(1, min(8, (arguments["maxItems"] as? Int) ?? (arguments["maxItems"] as? NSNumber)?.intValue ?? 4))
+      guard !targetId.isEmpty, let entry = warmPool[targetId] else {
+        return ["ok": false, "error": "Account container is not warm"]
+      }
+      let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayReadChatJs)) as? String ?? "{}"
+      let obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
+      let msgs = (obj["messages"] as? [[String: Any]]) ?? []
+      let startIdx = msgs.lastIndex(where: { ($0["role"] as? String) == "user" }).map { $0 + 1 }
+        ?? msgs.lastIndex(where: { ($0["role"] as? String) == "assistant" })
+        ?? 0
+      var images: [String] = []
+      var videos: [[String: Any]] = []
+      var candidateUrls: [String] = []
+      if startIdx < msgs.count {
+        for msg in msgs[startIdx...] {
+          if let imgs = msg["images"] as? [String] {
+            for img in imgs where !img.isEmpty && !images.contains(img) && images.count < maxItems {
+              images.append(img)
+              if !candidateUrls.contains(img) { candidateUrls.append(img) }
+            }
+          }
+          if let vids = msg["videos"] as? [[String: Any]] {
+            for v in vids where videos.count < maxItems {
+              videos.append(v)
+              if let u = (v["url"] as? String) ?? (v["src"] as? String), !u.isEmpty, !candidateUrls.contains(u) {
+                candidateUrls.append(u)
+              }
+            }
+          }
+        }
+      }
+      var triggeredUrls: [String] = []
+      if triggerDownload {
+        for (idx, mediaUrl) in candidateUrls.prefix(maxItems).enumerated() {
+          let lower = mediaUrl.lowercased()
+          guard lower.hasPrefix("https://") || lower.hasPrefix("http://") || lower.hasPrefix("data:image/") else { continue }
+          let urlJson = String(data: (try? JSONSerialization.data(withJSONObject: [mediaUrl])) ?? Data("[\"\"]".utf8), encoding: .utf8) ?? "[\"\"]"
+          let nameJson = String(data: (try? JSONSerialization.data(withJSONObject: ["muse-output-\(idx + 1)"])) ?? Data("[\"muse-output\"]".utf8), encoding: .utf8) ?? "[\"muse-output\"]"
+          let dlJs = """
+          (() => {
+            try {
+              const url = (\(urlJson))[0];
+              const name = (\(nameJson))[0];
+              if (!url) return JSON.stringify({ ok: false });
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = name;
+              a.rel = 'noopener';
+              a.style.display = 'none';
+              document.body.appendChild(a);
+              a.click();
+              setTimeout(() => a.remove(), 1200);
+              return JSON.stringify({ ok: true });
+            } catch (_) { return JSON.stringify({ ok: false }); }
+          })();
+          """
+          let dlRaw = (try? await entry.webView.evaluateJavaScript(dlJs)) as? String ?? ""
+          if dlRaw.contains("\"ok\":true") {
+            triggeredUrls.append(mediaUrl)
+          }
+        }
+      }
+      return [
+        "ok": true,
+        "accountId": targetId,
+        "images": images,
+        "videos": videos,
+        "triggeredCount": triggeredUrls.count,
+        "downloadedUrls": triggeredUrls
+      ]
+
+    case "muse_warmup_account":
+      let requestedId = ((arguments["accountId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let warmAll = (arguments["all"] as? Bool) ?? requestedId.isEmpty
+      let ids: [String]? = (!requestedId.isEmpty && !warmAll) ? [requestedId] : nil
+      return await warmupAccountContainers(requestedIds: ids)
+
     default:
       return ["ok": false, "error": "Unknown tool: \(name)"]
+    }
+  }
+
+  private func guessMimeType(for ext: String) -> String {
+    switch ext.lowercased() {
+    case "png": return "image/png"
+    case "jpg", "jpeg": return "image/jpeg"
+    case "webp": return "image/webp"
+    case "gif": return "image/gif"
+    case "mp4": return "video/mp4"
+    case "mov": return "video/quicktime"
+    case "webm": return "video/webm"
+    case "mp3": return "audio/mpeg"
+    case "wav": return "audio/wav"
+    case "pdf": return "application/pdf"
+    case "json": return "application/json"
+    case "md", "markdown": return "text/markdown"
+    case "csv": return "text/csv"
+    case "txt", "log": return "text/plain"
+    case "zip": return "application/zip"
+    default: return "application/octet-stream"
+    }
+  }
+
+  private func warmupAccountContainers(requestedIds: [String]?) async -> [String: Any] {
+    let targets: [MuseAccountRecord]
+    if let ids = requestedIds, !ids.isEmpty {
+      let idSet = Set(ids.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+      targets = store.accounts.filter { idSet.contains($0.id) }
+    } else {
+      targets = Array(store.accounts.filter { $0.authState != "logged_out" }.prefix(6))
+    }
+    var warmed: [[String: Any]] = []
+    for (idx, acc) in targets.enumerated() {
+      if isQuitting { break }
+      let isFg = acc.id == activeAccountId || acc.id == splitSecondaryAccountId
+      if let entry = try? await ensureAccountView(acc.id, foreground: isFg) {
+        setBackgroundSuspended(entry, false)
+        warmed.append([
+          "id": acc.id,
+          "alias": acc.alias,
+          "ready": entry.ready,
+          "botState": accountBotStates[acc.id] ?? "idle"
+        ])
+      } else {
+        warmed.append([
+          "id": acc.id,
+          "alias": acc.alias,
+          "ready": false,
+          "botState": accountBotStates[acc.id] ?? "idle"
+        ])
+      }
+      if idx + 1 < targets.count {
+        try? await Task.sleep(nanoseconds: 650_000_000)
+      }
+    }
+    emitSnapshot()
+    return [
+      "ok": true,
+      "warmedCount": warmed.count,
+      "accounts": warmed
+    ]
+  }
+
+  private func detectMuseLinkStatus() async -> [String: Any] {
+    return await withCheckedContinuation { cont in
+      DispatchQueue.global(qos: .utility).async {
+        let fm = FileManager.default
+        let homeApps = (NSHomeDirectory() as NSString).appendingPathComponent("Applications/MuseLink.app")
+        let candidates = ["/Applications/MuseLink.app", homeApps]
+        let appPath = candidates.first(where: { fm.fileExists(atPath: $0) })
+        var running = false
+        for pattern in ["MuseLink", "muse-connector"] {
+          let proc = Process()
+          proc.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+          proc.arguments = ["-f", pattern]
+          proc.standardOutput = Pipe()
+          proc.standardError = Pipe()
+          if (try? proc.run()) != nil {
+            proc.waitUntilExit()
+            if proc.terminationStatus == 0 {
+              running = true
+              break
+            }
+          }
+        }
+        var out: [String: Any] = [
+          "installed": appPath != nil || running,
+          "running": running,
+          "repoUrl": "https://github.com/Aenvo/MuseLink"
+        ]
+        if let appPath { out["appPath"] = appPath }
+        cont.resume(returning: out)
+      }
     }
   }
 

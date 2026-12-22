@@ -720,6 +720,8 @@ pub struct AppSettings {
   #[serde(default = "default_true")]
   pub auto_check_updates: bool,
   #[serde(default)]
+  pub auto_warmup_on_start: bool,
+  #[serde(default)]
   pub relay: RelayConfig,
   #[serde(default)]
   pub relay_vault: RelayVaultConfig,
@@ -762,6 +764,7 @@ impl Default for AppSettings {
       download_dir: String::new(),
       webdav: WebDavConfig::default(),
       auto_check_updates: true,
+      auto_warmup_on_start: false,
       relay: RelayConfig::default(),
       relay_vault: RelayVaultConfig::default(),
       local_bridge: LocalBridgeConfig::default(),

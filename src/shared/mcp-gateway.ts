@@ -54,3 +54,108 @@ export function buildCodexMcpToml(port: number, token: string): string {
     `http_headers = { Authorization = "Bearer ${token}" }`,
   ].join("\n");
 }
+
+export interface MuseLinkDetectResult {
+  installed: boolean;
+  running: boolean;
+  appPath?: string;
+  repoUrl: string;
+}
+
+export interface WarmupAccountItem {
+  id: string;
+  alias: string;
+  ready: boolean;
+  botState?: string;
+}
+
+export interface WarmupAccountsResult {
+  ok: boolean;
+  warmedCount: number;
+  accounts: WarmupAccountItem[];
+  error?: string;
+}
+
+export interface MuseLinkAccountBinding {
+  accountId: string;
+  connectorUrl: string;
+  tokenHint: string;
+  updatedAt: number;
+}
+
+export const MUSELINK_REPO_URL = "https://github.com/Aenvo/MuseLink";
+const MUSELINK_BINDINGS_KEY = "muse_muselink_bindings_v1";
+
+export function normalizeMuseLinkConnectorUrl(raw: string): string {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  try {
+    const u = new URL(s);
+    if (u.protocol !== "https:" && u.protocol !== "http:") return "";
+    return u.toString();
+  } catch {
+    return "";
+  }
+}
+
+export function loadMuseLinkBindings(): Record<string, MuseLinkAccountBinding> {
+  try {
+    if (typeof localStorage === "undefined") return {};
+    const raw = localStorage.getItem(MUSELINK_BINDINGS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: Record<string, MuseLinkAccountBinding> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!v || typeof v !== "object") continue;
+      const obj = v as Record<string, unknown>;
+      const accountId = String(obj.accountId || k).trim();
+      const connectorUrl = normalizeMuseLinkConnectorUrl(String(obj.connectorUrl || ""));
+      const tokenHint = String(obj.tokenHint || "").trim().slice(0, 128);
+      if (!accountId || (!connectorUrl && !tokenHint)) continue;
+      out[accountId] = {
+        accountId,
+        connectorUrl,
+        tokenHint,
+        updatedAt: Number(obj.updatedAt) || Date.now(),
+      };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function saveMuseLinkBinding(
+  accountId: string,
+  connectorUrl: string,
+  tokenHint: string
+): Record<string, MuseLinkAccountBinding> {
+  const id = String(accountId || "").trim();
+  const map = loadMuseLinkBindings();
+  if (!id) return map;
+  const cleanUrl = normalizeMuseLinkConnectorUrl(connectorUrl);
+  const cleanHint = String(tokenHint || "").trim().slice(0, 128);
+  if (!cleanUrl && !cleanHint) {
+    delete map[id];
+  } else {
+    map[id] = {
+      accountId: id,
+      connectorUrl: cleanUrl,
+      tokenHint: cleanHint,
+      updatedAt: Date.now(),
+    };
+  }
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(MUSELINK_BINDINGS_KEY, JSON.stringify(map));
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+  return map;
+}
+
+export function deleteMuseLinkBinding(accountId: string): Record<string, MuseLinkAccountBinding> {
+  return saveMuseLinkBinding(accountId, "", "");
+}

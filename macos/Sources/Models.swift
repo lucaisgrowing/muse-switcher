@@ -781,6 +781,7 @@ struct AppSettings: Codable, Equatable {
   var downloadDir: String = ""
   var webdav: WebDavConfig
   var autoCheckUpdates: Bool = true
+  var autoWarmupOnStart: Bool = false
   var relay: RelayConfig = RelayConfig()
   var relayVault: RelayVaultConfig = RelayVaultConfig()
   var localBridge: LocalBridgeConfig = LocalBridgeConfig()
@@ -788,7 +789,7 @@ struct AppSettings: Codable, Equatable {
   enum CodingKeys: String, CodingKey {
     case theme, minimizeToTray, globalShortcut, quickSendHotkey, autoApprove, isolateSameProxyKeepAlive
     case sameProxyWarmLimit, pauseBackgroundConnections, desktopNotifications
-    case silentSyncIntervalMins, skillsWatchDir, downloadDir, webdav, autoCheckUpdates, relay, relayVault, localBridge
+    case silentSyncIntervalMins, skillsWatchDir, downloadDir, webdav, autoCheckUpdates, autoWarmupOnStart, relay, relayVault, localBridge
   }
 
   init(
@@ -806,6 +807,7 @@ struct AppSettings: Codable, Equatable {
     downloadDir: String = "",
     webdav: WebDavConfig,
     autoCheckUpdates: Bool = true,
+    autoWarmupOnStart: Bool = false,
     relay: RelayConfig = RelayConfig(),
     relayVault: RelayVaultConfig = RelayVaultConfig(),
     localBridge: LocalBridgeConfig = LocalBridgeConfig()
@@ -824,6 +826,7 @@ struct AppSettings: Codable, Equatable {
     self.downloadDir = downloadDir
     self.webdav = webdav
     self.autoCheckUpdates = autoCheckUpdates
+    self.autoWarmupOnStart = autoWarmupOnStart
     self.relay = relay
     self.relayVault = relayVault
     self.localBridge = localBridge
@@ -846,6 +849,7 @@ struct AppSettings: Codable, Equatable {
     downloadDir = try c.decodeIfPresent(String.self, forKey: .downloadDir) ?? ""
     webdav = try c.decodeIfPresent(WebDavConfig.self, forKey: .webdav) ?? WebDavConfig(url: "", username: "", password: "", filename: "muse-switcher-sync.musebackup")
     autoCheckUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? true
+    autoWarmupOnStart = try c.decodeIfPresent(Bool.self, forKey: .autoWarmupOnStart) ?? false
     relay = try c.decodeIfPresent(RelayConfig.self, forKey: .relay) ?? RelayConfig()
     relayVault = try c.decodeIfPresent(RelayVaultConfig.self, forKey: .relayVault) ?? RelayVaultConfig()
     localBridge = try c.decodeIfPresent(LocalBridgeConfig.self, forKey: .localBridge) ?? LocalBridgeConfig()

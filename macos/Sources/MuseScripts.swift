@@ -1001,7 +1001,8 @@ enum MuseScripts {
               if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) <= 0.05) return false;
             }
           } catch (_) { return false; }
-          if (!document.hidden && el.offsetParent === null && el.tagName !== 'BODY') {
+          const viewportVisible = !document.hidden && window.innerWidth >= 100 && window.innerHeight >= 100;
+          if (viewportVisible && el.offsetParent === null && el.tagName !== 'BODY') {
             try {
               const r = el.getBoundingClientRect();
               if (r.width === 0 && r.height === 0) return false;
@@ -1036,7 +1037,7 @@ enum MuseScripts {
           const scopes = document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [class*="permission" i], [class*="approval" i], [class*="confirm" i], [data-testid*="approval" i], [data-testid*="permission" i]');
           for (const box of scopes) {
             if (!isNotHidden(box)) continue;
-            if (!document.hidden) {
+            if (!document.hidden && window.innerWidth >= 100 && window.innerHeight >= 100) {
               const r = box.getBoundingClientRect();
               if (r.width < 80 || r.height < 32) continue;
             }
@@ -1609,6 +1610,11 @@ enum MuseScripts {
         return window.__museApiAvatar || window.__museAvatarData || '';
       };
 
+      // Native-driven auto-approve scan: bypasses WKWebView/Chromium timer throttling when minimized or hidden to tray
+      if (window.__museAutoApprove === true && typeof window.__museScanAutoApprove === 'function') {
+        try { window.__museScanAutoApprove(); } catch (_) {}
+      }
+
       // Live Muse bot status: needs_auth > working > idle
       let botStatus = 'idle';
       if ((typeof window.__museHasPendingApproval === 'function' && window.__museHasPendingApproval())
@@ -1643,6 +1649,9 @@ enum MuseScripts {
   static let lightBotStatusProbeJs: String = #"""
   (() => {
     try {
+      if (window.__museAutoApprove === true && typeof window.__museScanAutoApprove === 'function') {
+        try { window.__museScanAutoApprove(); } catch (_) {}
+      }
       const cnt = Math.max(0, Math.floor(Number(window.__museAutoApproveCount) || 0));
       let status = 'idle';
       if ((typeof window.__museHasPendingApproval === 'function' && window.__museHasPendingApproval())
@@ -6947,5 +6956,128 @@ enum MuseScripts {
     }
   })();
   """
+  }
+
+  static func buildUploadLocalFileJs(
+    fileName: String,
+    mimeType: String,
+    base64Data: String,
+    prompt: String,
+    autoSubmit: Bool
+  ) -> String {
+    let payload: [String: Any] = [
+      "fileName": fileName,
+      "mimeType": mimeType,
+      "base64Data": base64Data,
+      "prompt": prompt,
+      "autoSubmit": autoSubmit
+    ]
+    let jsonStr = String(data: (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{}".utf8), encoding: .utf8) ?? "{}"
+    return #"""
+    (() => {
+      try {
+        const cfg = __PAYLOAD__;
+        const bin = atob(cfg.base64Data || '');
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const file = new File([bytes], cfg.fileName || 'upload.bin', { type: cfg.mimeType || 'application/octet-stream' });
+        const dt = new DataTransfer();
+        dt.items.add(file);
+
+        const findComposer = () => {
+          const cands = Array.from(document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]'))
+            .filter((el) => {
+              try {
+                const cs = getComputedStyle(el);
+                if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+                if (el.closest('header, nav')) return false;
+                return true;
+              } catch (_) { return false; }
+            });
+          return cands[cands.length - 1] || null;
+        };
+
+        const composer = findComposer();
+        const formScope = composer ? (composer.closest('form') || composer.parentElement?.parentElement || document) : document;
+        const fileInput = formScope.querySelector('input[type="file"]') || document.querySelector('input[type="file"]');
+        let attachedVia = 'none';
+        if (fileInput) {
+          try {
+            fileInput.files = dt.files;
+            fileInput.dispatchEvent(new Event('input', { bubbles: true }));
+            fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+            attachedVia = 'file_input';
+          } catch (_) {}
+        }
+        if (attachedVia === 'none') {
+          const dropTarget = composer || document.querySelector('main') || document.body;
+          if (dropTarget) {
+            try {
+              const ev = new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt });
+              dropTarget.dispatchEvent(ev);
+              attachedVia = 'drop';
+            } catch (_) {}
+          }
+        }
+        if (attachedVia === 'none') {
+          return JSON.stringify({ ok: false, error: '未在 Muse 页面找到可上传文件的输入框' });
+        }
+
+        let promptInjected = false;
+        const promptText = String(cfg.prompt || '').trim();
+        if (promptText && composer) {
+          try {
+            composer.focus();
+            if (composer.tagName === 'TEXTAREA' || composer.tagName === 'INPUT') {
+              const proto = composer.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+              const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+              if (setter) setter.call(composer, promptText);
+              else composer.value = promptText;
+              composer.dispatchEvent(new Event('input', { bubbles: true }));
+            } else {
+              composer.textContent = promptText;
+              composer.dispatchEvent(new InputEvent('input', { bubbles: true, data: promptText, inputType: 'insertText' }));
+            }
+            promptInjected = true;
+          } catch (_) {}
+        }
+
+        let submitScheduled = false;
+        if (cfg.autoSubmit === true) {
+          submitScheduled = true;
+          setTimeout(() => {
+            try {
+              const comp = findComposer();
+              const scope = comp ? (comp.closest('form') || comp.parentElement?.parentElement || document) : document;
+              const btns = Array.from(scope.querySelectorAll('button, [role="button"]')).filter((b) => {
+                if (!b || b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
+                const lbl = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.textContent || '')).toLowerCase();
+                if (/stop|停止|attach|upload|voice|mic|上传|附件|语音/.test(lbl)) return false;
+                return b.type === 'submit' || /send|submit|发送|提交/.test(lbl);
+              });
+              const target = btns[btns.length - 1];
+              if (target) {
+                target.click();
+              } else if (comp) {
+                comp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+              }
+            } catch (_) {}
+          }, 700);
+        }
+
+        return JSON.stringify({
+          ok: true,
+          fileName: file.name,
+          mimeType: file.type,
+          bytes: bytes.length,
+          attachedVia,
+          promptInjected,
+          submitScheduled
+        });
+      } catch (err) {
+        return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
+      }
+    })();
+    """#.replacingOccurrences(of: "__PAYLOAD__", with: jsonStr)
   }
 }
