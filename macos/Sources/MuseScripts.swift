@@ -1158,6 +1158,154 @@ enum MuseScripts {
         }
         setInterval(() => { try { if (window.__museAutoApprove === true) window.__museScanAutoApprove(); } catch (_) {} }, 1200);
 
+        // Text-selection floating quote reply button inside Muse single chat
+        (() => {
+          if (window.__museQuotePopInstalled) return;
+          window.__museQuotePopInstalled = true;
+          let __qText = '';
+          let __qTimer = null;
+          const ensureQuotePop = () => {
+            let btn = document.getElementById('__muse_quote_pop__');
+            if (btn) return btn;
+            btn = document.createElement('button');
+            btn.id = '__muse_quote_pop__';
+            btn.type = 'button';
+            btn.textContent = '↩ 引用回复';
+            Object.assign(btn.style, {
+              position: 'fixed', zIndex: '2147483645', display: 'none', alignItems: 'center', gap: '4px',
+              padding: '6px 12px', borderRadius: '999px', border: '1px solid rgba(255,255,255,0.16)',
+              background: 'rgba(20, 23, 31, 0.94)', color: '#ffffff', fontSize: '12.5px', fontWeight: '500',
+              lineHeight: '1.2', cursor: 'pointer', boxShadow: '0 8px 24px rgba(0,0,0,0.28)',
+              userSelect: 'none', WebkitUserSelect: 'none', transform: 'translateX(-50%)',
+              fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
+            });
+            btn.addEventListener('mousedown', (ev) => {
+              ev.preventDefault();
+              ev.stopPropagation();
+            });
+            btn.addEventListener('click', (ev) => {
+              ev.preventDefault();
+              ev.stopPropagation();
+              const text = __qText;
+              hideQuotePop();
+              if (text) insertQuotedText(text);
+            });
+            document.documentElement.appendChild(btn);
+            return btn;
+          };
+          const hideQuotePop = () => {
+            __qText = '';
+            const btn = document.getElementById('__muse_quote_pop__');
+            if (btn && btn.style.display !== 'none') btn.style.display = 'none';
+          };
+          const isInsideEditable = (node) => {
+            let cur = node && node.nodeType === 1 ? node : node?.parentElement;
+            while (cur) {
+              if (cur.id === '__muse_quote_pop__' || cur.id === '__muse_slash_palette__') return true;
+              const tag = (cur.tagName || '').toUpperCase();
+              if (tag === 'INPUT' || tag === 'TEXTAREA') return true;
+              if (cur.getAttribute?.('contenteditable') === 'true' || cur.getAttribute?.('role') === 'textbox') return true;
+              cur = cur.parentElement;
+            }
+            return false;
+          };
+          const findComposer = () => {
+            const cands = Array.from(document.querySelectorAll('textarea:not([disabled]):not([readonly]), [contenteditable="true"][role="textbox"], [contenteditable="true"]'));
+            let best = null;
+            let bestScore = -1;
+            for (const el of cands) {
+              if (el.closest?.('#__muse_quote_pop__, #__muse_slash_palette__')) continue;
+              const r = el.getBoundingClientRect();
+              if (r.width < 80 || r.height < 18 || r.bottom <= 0 || r.top >= window.innerHeight) continue;
+              const score = r.top * 2 + r.width;
+              if (score > bestScore) { bestScore = score; best = el; }
+            }
+            return best;
+          };
+          const insertQuotedText = (raw) => {
+            const cleaned = String(raw || '').replace(/\r\n/g, '\n').split('\n').map((l) => l.trim()).filter(Boolean).join('\n');
+            if (!cleaned) return;
+            const clipped = cleaned.length > 600 ? cleaned.slice(0, 600) + '…' : cleaned;
+            const quoteBlock = clipped.split('\n').map((l) => '> ' + l).join('\n') + '\n\n';
+            const composer = findComposer();
+            if (!composer) return;
+            composer.focus();
+            if (composer.tagName === 'TEXTAREA') {
+              const cur = composer.value || '';
+              const nextVal = cur.trim() ? (quoteBlock + cur) : quoteBlock;
+              const desc = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
+              if (desc && desc.set) desc.set.call(composer, nextVal); else composer.value = nextVal;
+              composer.dispatchEvent(new Event('input', { bubbles: true }));
+              try { window.getSelection()?.removeAllRanges(); } catch (_) {}
+              try { composer.setSelectionRange(nextVal.length, nextVal.length); } catch (_) {}
+            } else {
+              const cur = (composer.innerText || composer.textContent || '').trim();
+              const nextVal = cur ? (quoteBlock + cur) : quoteBlock;
+              let applied = false;
+              try {
+                document.execCommand('selectAll', false, null);
+                applied = document.execCommand('insertText', false, nextVal);
+              } catch (_) {}
+              if (!applied || !(composer.textContent || '').includes(clipped.slice(0, 12))) {
+                composer.textContent = nextVal;
+                composer.dispatchEvent(new Event('input', { bubbles: true }));
+              }
+              try {
+                const range = document.createRange();
+                range.selectNodeContents(composer);
+                range.collapse(false);
+                const sel = window.getSelection();
+                if (sel) { sel.removeAllRanges(); sel.addRange(range); }
+              } catch (_) {}
+            }
+          };
+          const updateQuotePop = () => {
+            try {
+              const sel = window.getSelection();
+              if (!sel || sel.isCollapsed || sel.rangeCount === 0) { hideQuotePop(); return; }
+              if (isInsideEditable(sel.anchorNode) || isInsideEditable(sel.focusNode)) { hideQuotePop(); return; }
+              const text = (sel.toString() || '').trim();
+              if (text.length < 2 || text.length > 2000) { hideQuotePop(); return; }
+              const rect = sel.getRangeAt(0).getBoundingClientRect();
+              if (!rect || (rect.width < 2 && rect.height < 2)) { hideQuotePop(); return; }
+              __qText = text;
+              const btn = ensureQuotePop();
+              const lang = (document.documentElement.lang || navigator.language || '').toLowerCase();
+              btn.textContent = lang.startsWith('en') ? '↩ Quote' : '↩ 引用回复';
+              const cx = Math.max(64, Math.min(window.innerWidth - 64, rect.left + rect.width / 2));
+              const top = rect.top > 48 ? (rect.top - 38) : Math.min(window.innerHeight - 44, rect.bottom + 8);
+              btn.style.left = Math.round(cx) + 'px';
+              btn.style.top = Math.round(top) + 'px';
+              btn.style.display = 'inline-flex';
+            } catch (_) {
+              hideQuotePop();
+            }
+          };
+          const scheduleQuotePop = () => {
+            if (__qTimer) clearTimeout(__qTimer);
+            __qTimer = setTimeout(() => { __qTimer = null; updateQuotePop(); }, 60);
+          };
+          document.addEventListener('mouseup', (ev) => {
+            if (ev.target && ev.target.closest?.('#__muse_quote_pop__')) return;
+            scheduleQuotePop();
+          });
+          document.addEventListener('keyup', (ev) => {
+            if (ev.key === 'Escape') { hideQuotePop(); return; }
+            if (ev.shiftKey) scheduleQuotePop();
+          });
+          document.addEventListener('mousedown', (ev) => {
+            if (ev.target && ev.target.closest?.('#__muse_quote_pop__')) return;
+            hideQuotePop();
+          });
+          document.addEventListener('scroll', hideQuotePop, true);
+          document.addEventListener('selectionchange', () => {
+            try {
+              const sel = window.getSelection();
+              if (!sel || sel.isCollapsed) hideQuotePop();
+            } catch (_) {}
+          });
+        })();
+
         // Quick /slash Skill palette inside Muse composer
         const ensurePalette = () => {
           let el = document.getElementById('__muse_slash_palette__');
