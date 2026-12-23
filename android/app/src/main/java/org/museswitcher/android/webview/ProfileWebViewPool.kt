@@ -36,6 +36,8 @@ import org.museswitcher.android.data.CookieSpec
 import org.museswitcher.android.data.MuseJson
 import org.museswitcher.android.data.QuotaInfo
 import org.museswitcher.android.net.AccountProxyManager
+import org.museswitcher.android.ui.AppLang
+import org.museswitcher.android.ui.UiLocale
 
 /**
  * Manages isolated multi-account WebViews backed by AndroidX WebKit `ProfileStore`,
@@ -65,8 +67,11 @@ class ProfileWebViewPool(
 
     private val proxyManager = AccountProxyManager()
 
-    val systemWebViewVersion: String =
-        WebViewCompat.getCurrentWebViewPackage(context)?.versionName ?: "未知"
+    private fun uiLocale(): UiLocale = AppLang.resolve(currentSettings.language)
+
+    val systemWebViewVersion: String
+        get() = WebViewCompat.getCurrentWebViewPackage(context)?.versionName
+            ?: AppLang.tr(uiLocale(), "未知", "Unknown", "알 수 없음")
 
     // Fallback cookie vault when system WebView < 119 lacks native MULTI_PROFILE
     private val fallbackCookiesByAccount = HashMap<String, List<CookieSpec>>()
@@ -131,7 +136,7 @@ class ProfileWebViewPool(
                     cm.setCookie(url, header)
                 }
                 cm.flush()
-                proxyManager.applyProxy(account.proxyUrl) { ok, warning ->
+                proxyManager.applyProxy(account.proxyUrl, uiLocale()) { ok, warning ->
                     if (!warning.isNullOrBlank()) onToast(warning)
                     if (!ok && !account.proxyUrl.isNullOrBlank()) return@applyProxy
                     if (gen != switchGeneration || activeAccountId != account.id) return@applyProxy
@@ -143,7 +148,7 @@ class ProfileWebViewPool(
 
         activeAccountId = account.id
         val gen = ++switchGeneration
-        proxyManager.applyProxy(account.proxyUrl) { ok, warning ->
+        proxyManager.applyProxy(account.proxyUrl, uiLocale()) { ok, warning ->
             if (!warning.isNullOrBlank()) onToast(warning)
             if (!ok && !account.proxyUrl.isNullOrBlank()) return@applyProxy
             if (gen != switchGeneration || activeAccountId != account.id) return@applyProxy
@@ -609,7 +614,7 @@ class ProfileWebViewPool(
         mimetype: String,
     ) {
         if (!url.startsWith("https://")) {
-            onToast("仅支持下载 HTTPS 链接文件")
+            onToast(AppLang.tr(uiLocale(), "仅支持下载 HTTPS 链接文件", "Only HTTPS downloads are supported", "HTTPS 링크에서만 다운로드할 수 있습니다"))
             return
         }
         try {
@@ -627,9 +632,9 @@ class ProfileWebViewPool(
             }
             cookieManagerFor(account).getCookie(url)?.let { req.addRequestHeader("Cookie", it) }
             dm.enqueue(req)
-            onToast("开始下载：$fileName")
+            onToast(AppLang.tr(uiLocale(), "开始下载：$fileName", "Download started: $fileName", "다운로드 시작: $fileName"))
         } catch (e: Exception) {
-            onToast("下载失败：${e.message}")
+            onToast(AppLang.tr(uiLocale(), "下载失败：${e.message}", "Download failed: ${e.message}", "다운로드 실패: ${e.message}"))
         }
     }
 

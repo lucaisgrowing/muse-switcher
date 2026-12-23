@@ -1,5 +1,7 @@
 package org.museswitcher.android.data
 
+import org.museswitcher.android.ui.AppLang
+import org.museswitcher.android.ui.UiLocale
 import java.security.SecureRandom
 import java.util.Base64
 import javax.crypto.Cipher
@@ -26,9 +28,9 @@ object BackupCrypto {
 
     private val secureRandom = SecureRandom()
 
-    fun encryptPayload(payload: BackupPayload, passphrase: String): BackupEnvelope {
+    fun encryptPayload(payload: BackupPayload, passphrase: String, locale: UiLocale = AppLang.resolve("system")): BackupEnvelope {
         val cleanPass = passphrase.trim()
-        require(cleanPass.length >= 4) { "加密口令至少需要 4 位字符" }
+        require(cleanPass.length >= 4) { AppLang.tr(locale, "加密口令至少需要 4 位字符", "Encryption passphrase must contain at least 4 characters", "암호화 암호는 최소 4자여야 합니다") }
 
         val plainBytes = MuseJson.encodeToString(BackupPayload.serializer(), payload)
             .toByteArray(Charsets.UTF_8)
@@ -40,7 +42,7 @@ object BackupCrypto {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(TAG_LEN * 8, iv))
         val sealed = cipher.doFinal(plainBytes)
-        require(sealed.size >= TAG_LEN) { "密文异常" }
+        require(sealed.size >= TAG_LEN) { AppLang.tr(locale, "密文异常", "Invalid ciphertext", "암호화된 데이터가 올바르지 않습니다") }
 
         val ct = sealed.copyOfRange(0, sealed.size - TAG_LEN)
         val tag = sealed.copyOfRange(sealed.size - TAG_LEN, sealed.size)
@@ -69,14 +71,14 @@ object BackupCrypto {
         )
     }
 
-    fun encryptToJson(payload: BackupPayload, passphrase: String): String {
-        val env = encryptPayload(payload, passphrase)
+    fun encryptToJson(payload: BackupPayload, passphrase: String, locale: UiLocale = AppLang.resolve("system")): String {
+        val env = encryptPayload(payload, passphrase, locale)
         return MuseJson.encodeToString(BackupEnvelope.serializer(), env)
     }
 
-    fun decryptEnvelopeBytes(raw: ByteArray, passphrase: String): BackupPayload {
+    fun decryptEnvelopeBytes(raw: ByteArray, passphrase: String, locale: UiLocale = AppLang.resolve("system")): BackupPayload {
         val cleanPass = passphrase.trim()
-        require(cleanPass.length >= 4) { "请输入至少 4 位解密口令" }
+        require(cleanPass.length >= 4) { AppLang.tr(locale, "请输入至少 4 位解密口令", "Enter a decryption passphrase of at least 4 characters", "최소 4자의 복호화 암호를 입력하세요") }
 
         val stripped = if (raw.size >= 3 && raw[0] == 0xEF.toByte() && raw[1] == 0xBB.toByte() && raw[2] == 0xBF.toByte()) {
             raw.copyOfRange(3, raw.size)
@@ -87,12 +89,12 @@ object BackupCrypto {
         val env = try {
             MuseJson.decodeFromString(BackupEnvelope.serializer(), stripped.toString(Charsets.UTF_8))
         } catch (e: Exception) {
-            throw IllegalArgumentException("备份文件格式无效", e)
+            throw IllegalArgumentException(AppLang.tr(locale, "备份文件格式无效", "Invalid backup file format", "백업 파일 형식이 올바르지 않습니다"), e)
         }
 
-        require(env.format == BACKUP_FORMAT) { "不支持的备份文件格式：${env.format}" }
+        require(env.format == BACKUP_FORMAT) { AppLang.tr(locale, "不支持的备份文件格式：${env.format}", "Unsupported backup file format: ${env.format}", "지원하지 않는 백업 파일 형식: ${env.format}") }
         require(env.iterations in MIN_ITERATIONS..MAX_ITERATIONS) {
-            "备份加密迭代次数超出安全允许范围（10,000 ~ 1,000,000）"
+            AppLang.tr(locale, "备份加密迭代次数超出安全允许范围（10,000 ~ 1,000,000）", "Backup encryption iterations outside allowed range (10,000–1,000,000)", "백업 암호화 반복 횟수가 허용 범위(10,000~1,000,000)를 벗어났습니다")
         }
 
         val dec = Base64.getDecoder()
@@ -100,7 +102,7 @@ object BackupCrypto {
         val iv = dec.decode(env.iv)
         val tag = dec.decode(env.tag)
         val ct = dec.decode(env.ciphertext)
-        require(iv.size == IV_LEN && tag.size == TAG_LEN) { "备份加密头无效" }
+        require(iv.size == IV_LEN && tag.size == TAG_LEN) { AppLang.tr(locale, "备份加密头无效", "Invalid backup encryption header", "백업 암호화 헤더가 올바르지 않습니다") }
 
         val combined = ByteArray(ct.size + tag.size)
         System.arraycopy(ct, 0, combined, 0, ct.size)
@@ -112,12 +114,12 @@ object BackupCrypto {
             } else {
                 null
             }
-            ?: throw IllegalArgumentException("口令错误或备份文件已损坏")
+            ?: throw IllegalArgumentException(AppLang.tr(locale, "口令错误或备份文件已损坏", "Incorrect passphrase or corrupted backup", "암호가 틀렸거나 백업 파일이 손상되었습니다"))
 
         return try {
             MuseJson.decodeFromString(BackupPayload.serializer(), plainBytes.toString(Charsets.UTF_8))
         } catch (e: Exception) {
-            throw IllegalArgumentException("解密后内容解析失败：${e.message}", e)
+            throw IllegalArgumentException(AppLang.tr(locale, "解密后内容解析失败：${e.message}", "Failed to parse decrypted contents: ${e.message}", "복호화된 내용 분석 실패: ${e.message}"), e)
         }
     }
 

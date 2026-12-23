@@ -1,5 +1,7 @@
 package org.museswitcher.android.data
 
+import org.museswitcher.android.ui.UiLocale
+
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -78,6 +80,31 @@ val DEFAULT_QUICK_PROMPTS = listOf(
         content = "请以资深工程师视角审查以下方案或代码，只列出高优先级风险和最小改动建议：",
     ),
 )
+
+// Translate only the unchanged built-in prompts for Korean UI. User-created or
+// imported customized prompts remain exactly as stored, and backups stay portable.
+fun QuickPromptRecord.localizedFor(locale: UiLocale): QuickPromptRecord {
+    if (locale != UiLocale.KOREAN || this !in DEFAULT_QUICK_PROMPTS) return this
+    return when (id) {
+        "qp-summary" -> copy(
+            label = "핵심 요약",
+            content = "위 내용을 3~5개의 핵심 결론과 다음 단계의 실행 항목으로 정리해 주세요.",
+        )
+        "qp-polish" -> copy(
+            label = "문장 다듬기",
+            content = "아래 글을 더 명확하고 자연스럽고 간결하게 다듬어 주세요.",
+        )
+        "qp-translate" -> copy(
+            label = "한영 번역",
+            content = "다음 내용을 자연스러운 영어로 번역해 주세요. 영어로 작성된 내용은 한국어로 번역해 주세요.",
+        )
+        "qp-review" -> copy(
+            label = "코드 검토",
+            content = "숙련된 엔지니어의 관점으로 아래 설계 또는 코드를 검토하고, 우선순위가 높은 위험과 최소한의 수정 사항만 알려 주세요.",
+        )
+        else -> this
+    }
+}
 
 @Serializable
 data class CookieSpec(
@@ -167,7 +194,7 @@ data class AppSettings(
     val maxWarmWebViews: Int = 4,
     val desktopUserAgent: Boolean = false,
     val darkMode: String = "system", // "system" | "light" | "dark"
-    val language: String = "system", // "system" | "zh-CN" | "en-US"
+    val language: String = "system", // "system" | "zh-CN" | "en-US" | "ko-KR"
     val notificationsEnabled: Boolean = true,
     val autoCheckUpdates: Boolean = true,
     val quickPrompts: List<QuickPromptRecord> = DEFAULT_QUICK_PROMPTS,

@@ -1,5 +1,7 @@
 package org.museswitcher.android.net
 
+import org.museswitcher.android.ui.AppLang
+import org.museswitcher.android.ui.UiLocale
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
@@ -54,7 +56,7 @@ class AccountProxyManager {
     private var activeRelay: LocalLoopbackProxyRelay? = null
 
     @Synchronized
-    fun applyProxy(rawProxyUrl: String?, onComplete: (ok: Boolean, warning: String?) -> Unit) {
+    fun applyProxy(rawProxyUrl: String?, locale: UiLocale = AppLang.resolve("system"), onComplete: (ok: Boolean, warning: String?) -> Unit) {
         val trimmed = rawProxyUrl?.trim().orEmpty()
         if (trimmed == (appliedKey ?: "")) {
             mainExecutor.execute { onComplete(true, null) }
@@ -63,7 +65,7 @@ class AccountProxyManager {
 
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
             appliedKey = trimmed
-            val warn = if (trimmed.isNotEmpty()) "当前系统 WebView 版本不支持自定义代理" else null
+            val warn = if (trimmed.isNotEmpty()) AppLang.tr(locale, "当前系统 WebView 版本不支持自定义代理", "Current system WebView does not support custom proxies", "현재 시스템 WebView 버전은 사용자 지정 프록시를 지원하지 않습니다") else null
             mainExecutor.execute { onComplete(trimmed.isEmpty(), warn) }
             return
         }
@@ -83,9 +85,9 @@ class AccountProxyManager {
         }
 
         val parsed = try {
-            parseProxySpec(trimmed)
+            parseProxySpec(trimmed, locale)
         } catch (e: Exception) {
-            mainExecutor.execute { onComplete(false, e.message ?: "代理地址格式无效") }
+            mainExecutor.execute { onComplete(false, e.message ?: AppLang.tr(locale, "代理地址格式无效", "Invalid proxy address", "프록시 주소 형식이 올바르지 않습니다")) }
             return
         }
 
@@ -97,7 +99,7 @@ class AccountProxyManager {
                 activeRelay = relay
                 "http://127.0.0.1:${relay.localPort}"
             } catch (e: Exception) {
-                mainExecutor.execute { onComplete(false, "启动本地代理中转失败：${e.message}") }
+                mainExecutor.execute { onComplete(false, AppLang.tr(locale, "启动本地代理中转失败：${e.message}", "Failed to start local proxy relay: ${e.message}", "로컬 프록시 중계 시작 실패: ${e.message}")) }
                 return
             }
         } else {
@@ -119,7 +121,7 @@ class AccountProxyManager {
         } catch (e: Exception) {
             appliedKey = null
             stopRelayLocked()
-            mainExecutor.execute { onComplete(false, "应用代理失败：${e.message}") }
+            mainExecutor.execute { onComplete(false, AppLang.tr(locale, "应用代理失败：${e.message}", "Failed to apply proxy: ${e.message}", "프록시 적용 실패: ${e.message}")) }
         }
     }
 
@@ -135,10 +137,10 @@ class AccountProxyManager {
     }
 
     companion object {
-        fun normalizeProxyInput(raw: String?): String? {
+        fun normalizeProxyInput(raw: String?, locale: UiLocale = AppLang.resolve("system")): String? {
             val trimmed = raw?.trim().orEmpty()
             if (trimmed.isEmpty()) return null
-            return parseProxySpec(trimmed).normalizedUrl
+            return parseProxySpec(trimmed, locale).normalizedUrl
         }
 
         fun maskProxyForDisplay(raw: String?): String {
@@ -150,9 +152,9 @@ class AccountProxyManager {
             }.getOrDefault(trimmed.substringAfter("@"))
         }
 
-        fun parseProxySpec(rawInput: String): ParsedProxySpec {
+        fun parseProxySpec(rawInput: String, locale: UiLocale = AppLang.resolve("system")): ParsedProxySpec {
             var s = rawInput.trim()
-            if (s.isEmpty()) throw IllegalArgumentException("代理地址为空")
+            if (s.isEmpty()) throw IllegalArgumentException(AppLang.tr(locale, "代理地址为空", "Proxy address is empty", "프록시 주소가 비어 있습니다"))
 
             // Shorthand support:
             //   host:port:user:pass
@@ -172,7 +174,7 @@ class AccountProxyManager {
             val uri = try {
                 URI(s)
             } catch (_: Exception) {
-                throw IllegalArgumentException("代理 URL 格式无效")
+                throw IllegalArgumentException(AppLang.tr(locale, "代理 URL 格式无效", "Invalid proxy URL", "프록시 URL 형식이 올바르지 않습니다"))
             }
 
             val rawScheme = (uri.scheme ?: "").lowercase()
@@ -180,13 +182,13 @@ class AccountProxyManager {
                 "http" -> "http"
                 "https" -> "https"
                 "socks5", "socks5h", "socks" -> "socks5"
-                else -> throw IllegalArgumentException("仅支持 http / https / socks5 代理协议")
+                else -> throw IllegalArgumentException(AppLang.tr(locale, "仅支持 http / https / socks5 代理协议", "Only HTTP / HTTPS / SOCKS5 proxies are supported", "HTTP / HTTPS / SOCKS5 프록시만 지원합니다"))
             }
 
             val host = uri.host?.trim().orEmpty()
-            if (host.isEmpty()) throw IllegalArgumentException("代理地址缺少主机名")
+            if (host.isEmpty()) throw IllegalArgumentException(AppLang.tr(locale, "代理地址缺少主机名", "Proxy hostname is missing", "프록시 호스트 이름이 없습니다"))
             val port = uri.port
-            if (port !in 1..65535) throw IllegalArgumentException("代理端口无效（需 1–65535）")
+            if (port !in 1..65535) throw IllegalArgumentException(AppLang.tr(locale, "代理端口无效（需 1–65535）", "Invalid proxy port (must be 1–65535)", "프록시 포트가 올바르지 않습니다(1~65535)"))
 
             var username: String? = null
             var password: String? = null

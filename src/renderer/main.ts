@@ -147,7 +147,7 @@ import {
   type ShareCardRenderResult,
 } from "./group-share-card";
 import { loadLanguagePref, resolveLang, saveLanguagePref, t } from "./i18n";
-import { applyEnglishDomPass, pickLocalizedReleaseNotes, translateZhToEn } from "./i18n-dom";
+import { applyLocaleDomPass, pickLocalizedReleaseNotes, translateZhForLang, translateZhToKo } from "./i18n-dom";
 import { BRAND_LOGO_SVG, ICO } from "./icons";
 
 const api: MuseDesktopApi = createNativeMuseApi();
@@ -334,7 +334,49 @@ function applyDynamicAvatarAccent(): void {
 }
 
 function bi(zh: string, en: string): string {
-  return resolveLang(languagePref) === "en-US" ? en : zh;
+  const lang = resolveLang(languagePref);
+  if (lang === "en-US") return en;
+  if (lang === "ko-KR") {
+    const ko = translateZhToKo(zh);
+    return ko === zh && /[\u4e00-\u9fff]/.test(zh) ? en : ko;
+  }
+  return zh;
+}
+
+/** Localize shipped templates and presets, falling back to English for untranslated Korean fields. */
+function pickLocaleField(zh: string, en: string): string {
+  const lang = resolvedUiLang();
+  if (lang === "zh-CN") return zh;
+  if (lang === "ko-KR") {
+    const ko = translateZhToKo(zh);
+    if (ko !== zh && !/[\u4e00-\u9fff]/.test(ko)) return ko;
+  }
+  return en;
+}
+
+function resolvedUiLang() {
+  return resolveLang(languagePref);
+}
+
+function cycleLanguageMode(): LanguageMode {
+  const cur = resolvedUiLang();
+  if (cur === "zh-CN") return "en-US";
+  if (cur === "en-US") return "ko-KR";
+  return "zh-CN";
+}
+
+function langToggleButtonLabel(): string {
+  const cur = resolvedUiLang();
+  if (cur === "zh-CN") return "EN";
+  if (cur === "en-US") return "한";
+  return "中";
+}
+
+function langToggleButtonTitle(): string {
+  const cur = resolvedUiLang();
+  if (cur === "zh-CN") return "Switch to English";
+  if (cur === "en-US") return "한국어로 전환";
+  return "切换为简体中文";
 }
 
 function saveSharedCapabilities(): void {
@@ -932,7 +974,7 @@ function esc(s: unknown): string {
 }
 
 function showToast(text: string, isError = false): void {
-  const displayText = resolveLang(languagePref) === "en-US" ? translateZhToEn(text) : text;
+  const displayText = translateZhForLang(text, resolvedUiLang());
   localToast = { text: displayText, isError };
   if (toastTimer) window.clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => {
@@ -1200,7 +1242,9 @@ function refreshGroupTelemetryTimers(): void {
   const pills = document.querySelectorAll<HTMLElement>(".grp-tel-pill[data-active-since]");
   if (!pills.length) return;
   const now = Date.now();
-  const isEn = resolveLang(languagePref) === "en-US";
+  const uiLocale = resolvedUiLang();
+  const isEn = uiLocale === "en-US";
+  const isKo = uiLocale === "ko-KR";
   pills.forEach((pill) => {
     const since = Number(pill.dataset.activeSince || 0);
     if (!since) return;
@@ -1213,15 +1257,29 @@ function refreshGroupTelemetryTimers(): void {
     if (stalled) {
       pill.classList.remove("working");
       pill.classList.add("stalled");
-      if (stateEl) stateEl.textContent = isEn ? `Stalled ${elapsedSec}s` : `疑似假死 ${elapsedSec}s`;
+      if (stateEl) {
+        stateEl.textContent = isKo
+          ? `응답 지연 ${elapsedSec}초`
+          : isEn
+            ? `Stalled ${elapsedSec}s`
+            : `疑似假死 ${elapsedSec}s`;
+      }
     } else {
       pill.classList.remove("stalled");
       pill.classList.add("working");
       if (stateEl) {
         stateEl.textContent =
           kind === "sending"
-            ? isEn ? `Sending ${elapsedSec}s` : `派发中 ${elapsedSec}s`
-            : isEn ? `Working ${elapsedSec}s` : `干活中 ${elapsedSec}s`;
+            ? isKo
+              ? `전송 중 ${elapsedSec}초`
+              : isEn
+                ? `Sending ${elapsedSec}s`
+                : `派发中 ${elapsedSec}s`
+            : isKo
+              ? `작업 중 ${elapsedSec}초`
+              : isEn
+                ? `Working ${elapsedSec}s`
+                : `干活中 ${elapsedSec}s`;
       }
     }
   });
@@ -2243,7 +2301,7 @@ function renderTopBar(): string {
           </div>
         </div>
         <button class="top-icon-btn ${sec === "settings" ? "active" : ""}" data-nav="settings" data-no-drag="1" title="偏好设置与检查更新">${ICO.settings}</button>
-        <button class="top-icon-btn top-lang-btn" id="btn-toggle-lang" data-no-drag="1" data-no-i18n="1" title="${resolveLang(languagePref) === "zh-CN" ? "Switch to English" : "切换为简体中文"}">${resolveLang(languagePref) === "zh-CN" ? "EN" : "中"}</button>
+        <button class="top-icon-btn top-lang-btn" id="btn-toggle-lang" data-no-drag="1" data-no-i18n="1" title="${langToggleButtonTitle()}">${langToggleButtonLabel()}</button>
         <button class="top-icon-btn" id="btn-toggle-theme" data-no-drag="1" title="切换深浅色主题">${isDark ? ICO.sun : ICO.moon}</button>
         <div class="top-divider"></div>
         ${primaryCta}
@@ -2275,8 +2333,8 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number, videoCooldowns: 
             ? "ok"
             : "warn";
   const expiry = formatRemainingExpiry(acc.cookieExpiresAtMs, acc.cookieSessionOnly);
-  const isEnUi = resolveLang(languagePref) === "en-US";
-  const quotaHoverTip = buildQuotaHoverTooltip(acc, isEnUi);
+  const uiLocaleForAcc = resolvedUiLang();
+  const quotaHoverTip = buildQuotaHoverTooltip(acc, uiLocaleForAcc);
   const initial = (acc.alias || "M").slice(0, 1).toUpperCase();
   const grad = avatarGradientFor(acc.id || acc.alias);
 
@@ -2378,7 +2436,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number, videoCooldowns: 
     const vidCd = videoCooldowns[acc.id];
     const vidCdPill =
       vidCd && vidCd.untilMs > Date.now()
-        ? `<span class="compact-warm-pill warn" title="${esc(bi(`视频额度冷却中，剩余 ${formatVideoCooldownRemaining(vidCd.untilMs, false)}`, `Video quota cooldown (${formatVideoCooldownRemaining(vidCd.untilMs, true)} left)`))}">${bi("视频冷却", "Vid CD")}</span>`
+        ? `<span class="compact-warm-pill warn" title="${esc(bi(`视频额度冷却中，剩余 ${formatVideoCooldownRemaining(vidCd.untilMs, "zh-CN")}`, `Video quota cooldown (${formatVideoCooldownRemaining(vidCd.untilMs, "en-US")} left)`))}">${bi("视频冷却", "Vid CD")}</span>`
         : "";
     const tagPills =
       acc.tags && acc.tags.length > 0
@@ -2454,7 +2512,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number, videoCooldowns: 
           const cached = loadProxyChecks()[acc.id];
           const baseBadge = `<span class="badge muted" title="${esc(maskProxyUrl(acc.proxyUrl))}">${bi("独立代理", "Proxy")}</span>`;
           if (cached && cached.proxyKey === normKey && (cached.exitIp || cached.ok)) {
-            const info = formatProxyCheckBadge(cached, isEnUi);
+            const info = formatProxyCheckBadge(cached, uiLocaleForAcc);
             return `${baseBadge}<span class="badge ${info.stale ? "muted proxy-check-badge stale" : "ok proxy-check-badge"}" title="${esc(info.title)}">${esc(info.label)}</span>`;
           }
           return baseBadge;
@@ -2464,7 +2522,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number, videoCooldowns: 
         ${(() => {
           const vidCd = videoCooldowns[acc.id];
           if (!vidCd || vidCd.untilMs <= Date.now()) return "";
-          const rem = formatVideoCooldownRemaining(vidCd.untilMs, isEnUi);
+          const rem = formatVideoCooldownRemaining(vidCd.untilMs, uiLocaleForAcc);
           return `<span class="badge warn" title="${esc(bi("视频额度 7 天冷却中，生产线会自动跳过该号", "Video quota 7-day cooldown; skipped by pipeline"))}">${bi(`视频冷却 ${rem}`, `Vid CD ${rem}`)}</span>`;
         })()}
         ${(acc.tags || []).map((t) => `<span class="acc-tag-pill">${esc(t)}</span>`).join("")}
@@ -2495,9 +2553,8 @@ const COMMUNITY_URL_ZH = "https://museswitcher.org/zh.html#community";
 const COMMUNITY_URL_EN = "https://museswitcher.org/#community";
 
 function renderSidebarCommunityBanner(): string {
-  const isEn = resolveLang(languagePref) === "en-US";
-  const siteUrl = isEn ? WEBSITE_URL_EN : WEBSITE_URL_ZH;
-  const communityUrl = isEn ? COMMUNITY_URL_EN : COMMUNITY_URL_ZH;
+  const siteUrl = resolvedUiLang() === "zh-CN" ? WEBSITE_URL_ZH : WEBSITE_URL_EN;
+  const communityUrl = resolvedUiLang() === "zh-CN" ? COMMUNITY_URL_ZH : COMMUNITY_URL_EN;
   return `
     <div class="gh-dock">
       <button class="gh-dock-btn issue" data-open-url="${siteUrl}" title="${bi("访问 Muse Switcher 官网与生态推荐", "Visit Official Website")}">
@@ -2931,16 +2988,15 @@ function renderAccountsStage(): string {
 
 function renderGroupStage(): string {
   const g = getActiveGroup();
-  const isEn = resolveLang(languagePref) === "en-US";
   if (!g || !snapshot) {
     const tplCards = GROUP_SCENARIO_TEMPLATES.map(
       (tpl) => `
         <button class="grp-tpl-card" data-empty-tpl="${esc(tpl.id)}">
           <div class="grp-tpl-head">
-            <span class="grp-tpl-title">${esc(isEn ? tpl.nameEn : tpl.nameZh)}</span>
-            <span class="badge">${esc(isEn ? tpl.badgeEn : tpl.badgeZh)}</span>
+            <span class="grp-tpl-title">${esc(pickLocaleField(tpl.nameZh, tpl.nameEn))}</span>
+            <span class="badge">${esc(pickLocaleField(tpl.badgeZh, tpl.badgeEn))}</span>
           </div>
-          <div class="grp-tpl-desc">${esc(isEn ? tpl.descEn : tpl.descZh)}</div>
+          <div class="grp-tpl-desc">${esc(pickLocaleField(tpl.descZh, tpl.descEn))}</div>
         </button>
       `
     ).join("");
@@ -3093,9 +3149,9 @@ function renderGroupStage(): string {
             <div class="grp-starter-grid">
               ${GROUP_STARTER_TASKS.map(
                 (st) => `
-                  <button class="grp-starter-card" data-starter-prompt="${esc(isEn ? st.promptEn : st.promptZh)}">
-                    <div class="grp-starter-title">${esc(isEn ? st.titleEn : st.titleZh)}</div>
-                    <div class="grp-starter-desc">${esc(isEn ? st.descEn : st.descZh)}</div>
+                  <button class="grp-starter-card" data-starter-prompt="${esc(pickLocaleField(st.promptZh, st.promptEn))}">
+                    <div class="grp-starter-title">${esc(pickLocaleField(st.titleZh, st.titleEn))}</div>
+                    <div class="grp-starter-desc">${esc(pickLocaleField(st.descZh, st.descEn))}</div>
                   </button>
                 `
               ).join("")}
@@ -3107,10 +3163,10 @@ function renderGroupStage(): string {
               (tpl) => `
                 <button class="grp-tpl-card" data-apply-live-tpl="${esc(tpl.id)}">
                   <div class="grp-tpl-head">
-                    <span class="grp-tpl-title">${esc(isEn ? tpl.nameEn : tpl.nameZh)}</span>
-                    <span class="badge">${esc(isEn ? tpl.badgeEn : tpl.badgeZh)}</span>
+                    <span class="grp-tpl-title">${esc(pickLocaleField(tpl.nameZh, tpl.nameEn))}</span>
+                    <span class="badge">${esc(pickLocaleField(tpl.badgeZh, tpl.badgeEn))}</span>
                   </div>
-                  <div class="grp-tpl-desc">${esc(isEn ? tpl.descEn : tpl.descZh)}</div>
+                  <div class="grp-tpl-desc">${esc(pickLocaleField(tpl.descZh, tpl.descEn))}</div>
                 </button>
               `
             ).join("")}
@@ -4258,11 +4314,18 @@ function renderMuseCodeStage(): string {
 function formatHourAxisLabel(ms: number): string {
   const d = new Date(ms);
   const h = d.getHours();
-  if (resolveLang(languagePref) === "en-US") {
+  const axisLang = resolvedUiLang();
+  if (axisLang === "en-US") {
     if (h === 0) return "12 AM";
     if (h < 12) return `${h} AM`;
     if (h === 12) return "12 PM";
     return `${h - 12} PM`;
+  }
+  if (axisLang === "ko-KR") {
+    if (h === 0) return "오전 12시";
+    if (h < 12) return `오전 ${h}시`;
+    if (h === 12) return "오후 12시";
+    return `오후 ${h - 12}시`;
   }
   if (h === 0) return "凌晨0时";
   if (h < 6) return `凌晨${h}时`;
@@ -5516,6 +5579,7 @@ function renderSettingsStage(): string {
                 <option value="auto" ${languagePref === "auto" ? "selected" : ""}>${t("settingsLangAuto", languagePref)}</option>
                 <option value="zh-CN" ${languagePref === "zh-CN" ? "selected" : ""}>简体中文</option>
                 <option value="en-US" ${languagePref === "en-US" ? "selected" : ""}>English</option>
+                <option value="ko-KR" ${languagePref === "ko-KR" ? "selected" : ""}>한국어</option>
               </select>
             </div>
             <div class="toggle-row">
@@ -5579,7 +5643,7 @@ function renderSettingsStage(): string {
               </div>
               <div class="field-row">
                 <button class="btn sm primary" data-open-url="${GITHUB_REPO_URL}">${ICO.github} Star</button>
-                <button class="btn sm" data-open-url="${resolveLang(languagePref) === "en-US" ? COMMUNITY_URL_EN : COMMUNITY_URL_ZH}">${ICO.accounts} ${bi("交流群", "Community")}</button>
+                <button class="btn sm" data-open-url="${resolvedUiLang() === "zh-CN" ? COMMUNITY_URL_ZH : COMMUNITY_URL_EN}">${ICO.accounts} ${bi("交流群", "Community")}</button>
                 <button class="btn sm" data-open-url="${GITHUB_ISSUE_URL}">${ICO.messageCircle} ${bi("提 Issue", "Issue")}</button>
                 <button class="btn sm" id="btn-export-diagnostics" title="${bi("导出脱敏后的版本、缩放、代理结构与近期错误，便于提 Issue 排障", "Export redacted version, scaling, proxy shapes (no credentials), and recent errors")}">${ICO.download} ${bi("导出脱敏诊断", "Export Diagnostics")}</button>
               </div>
@@ -5972,7 +6036,6 @@ function renderModal(): string {
             <div class="field">
               <label>${bi("独立代理 / 本地 VPN 节点（选填，支持 HTTP / SOCKS5 或粘贴 ip:port:user:pass）", "Per-Account Proxy / Local VPN (optional; supports HTTP / SOCKS5 or ip:port:user:pass)")}</label>
               ${(() => {
-                const isEn = resolveLang(languagePref) === "en-US";
                 const reused: string[] = [];
                 const seen = new Set<string>(LOCAL_PROXY_PRESETS.map((p) => p.url));
                 for (const acc of snapshot.accounts) {
@@ -6006,7 +6069,7 @@ function renderModal(): string {
                     <optgroup label="${bi("常用本地代理 / VPN 端口", "Common Local VPN / Proxy Ports")}">
                       ${LOCAL_PROXY_PRESETS.map(
                         (p) =>
-                          `<option value="${esc(p.url)}" ${selectedVal === p.url ? "selected" : ""}>${esc(isEn ? p.labelEn : p.labelZh)}</option>`
+                          `<option value="${esc(p.url)}" ${selectedVal === p.url ? "selected" : ""}>${esc(pickLocaleField(p.labelZh, p.labelEn))}</option>`
                       ).join("")}
                     </optgroup>
                     <option value="__custom__" ${selectedVal === "__custom__" ? "selected" : ""}>${bi("自定义代理地址…", "Custom Proxy URL…")}</option>
@@ -6022,7 +6085,6 @@ function renderModal(): string {
             <div class="field">
               <label>${bi("锁定时区（选填，建议与代理/VPN 所在地区一致）", "Lock Time Zone (optional, match your VPN/proxy region)")}</label>
               ${(() => {
-                const isEn = resolveLang(languagePref) === "en-US";
                 const curTz = (modal.timezone || "").trim();
                 const inTzPresets = COMMON_TIMEZONE_PRESETS.some((z) => z.value === curTz);
                 const selectedTz = inTzPresets ? curTz : "__custom__";
@@ -6030,7 +6092,7 @@ function renderModal(): string {
                   <select id="m-acc-tz-select" class="input" style="margin-bottom:${selectedTz === "__custom__" ? "6px" : "0"}">
                     ${COMMON_TIMEZONE_PRESETS.map(
                       (z) =>
-                        `<option value="${esc(z.value)}" ${selectedTz === z.value ? "selected" : ""}>${esc(isEn ? z.labelEn : z.labelZh)}</option>`
+                        `<option value="${esc(z.value)}" ${selectedTz === z.value ? "selected" : ""}>${esc(pickLocaleField(z.labelZh, z.labelEn))}</option>`
                     ).join("")}
                     <option value="__custom__" ${selectedTz === "__custom__" ? "selected" : ""}>${bi("自定义 IANA 时区…", "Custom IANA Time Zone…")}</option>
                   </select>
@@ -6198,7 +6260,6 @@ function renderModal(): string {
   }
 
   if (modal.kind === "group") {
-    const isEn = resolveLang(languagePref) === "en-US";
     const allCandidates: Array<{ key: MemberKey; label: string; tag: string }> = [
       ...snapshot.accounts.map((a) => ({
         key: { kind: "muse" as const, id: a.id },
@@ -6231,12 +6292,12 @@ function renderModal(): string {
                      <div class="grp-tpl-pills">
                        ${GROUP_SCENARIO_TEMPLATES.map(
                          (tpl) =>
-                           `<button class="chip ${modal!.kind === "group" && modal!.templateId === tpl.id ? "active" : ""}" data-modal-tpl="${esc(tpl.id)}">${esc(isEn ? tpl.nameEn : tpl.nameZh)}</button>`
+                           `<button class="chip ${modal!.kind === "group" && modal!.templateId === tpl.id ? "active" : ""}" data-modal-tpl="${esc(tpl.id)}">${esc(pickLocaleField(tpl.nameZh, tpl.nameEn))}</button>`
                        ).join("")}
                      </div>
                      ${
                        activeTpl
-                         ? `<div class="grp-tpl-preview">${esc(isEn ? activeTpl.descEn : activeTpl.descZh)}</div>`
+                         ? `<div class="grp-tpl-preview">${esc(pickLocaleField(activeTpl.descZh, activeTpl.descEn))}</div>`
                          : ""
                      }
                    </div>`
@@ -6278,7 +6339,7 @@ function renderModal(): string {
                                   ? `<div class="member-quick-roles">
                                        ${QUICK_GROUP_ROLES.map((qr) => {
                                          const active = qr.prompt === "" ? curRole.trim() === "" : curRole.trim() === qr.prompt;
-                                         return `<button type="button" class="chip xs ${active ? "active" : ""}" data-quick-role="${esc(mid)}" data-role-val="${esc(qr.prompt)}">${esc(isEn ? qr.labelEn : qr.labelZh)}</button>`;
+                                         return `<button type="button" class="chip xs ${active ? "active" : ""}" data-quick-role="${esc(mid)}" data-role-val="${esc(qr.prompt)}">${esc(pickLocaleField(qr.labelZh, qr.labelEn))}</button>`;
                                        }).join("")}
                                      </div>`
                                   : ""
@@ -7199,7 +7260,6 @@ function renderModal(): string {
 
   if (modal.kind === "whats_new") {
     const rel = getWhatsNewForVersion(modal.version) || getLatestWhatsNew();
-    const isEn = resolveLang(languagePref) === "en-US";
     const total = Math.max(1, rel.items.length);
     const idx = Math.max(0, Math.min(total - 1, modal.stepIndex ?? 0));
     const item = rel.items[idx];
@@ -7209,21 +7269,21 @@ function renderModal(): string {
     return `
       <div class="wn-spotlight-layer" id="wn-spotlight-layer">
         <div class="wn-spotlight-ring" id="wn-spotlight-ring"></div>
-        <div class="wn-popover" id="wn-popover" role="dialog" aria-label="${esc(isEn ? item.titleEn : item.titleZh)}">
+        <div class="wn-popover" id="wn-popover" role="dialog" aria-label="${esc(pickLocaleField(item.titleZh, item.titleEn))}">
           <div class="wn-popover-head">
-            <span class="badge ok">${esc(isEn ? item.badgeEn : item.badgeZh)}</span>
+            <span class="badge ok">${esc(pickLocaleField(item.badgeZh, item.badgeEn))}</span>
             <span class="wn-step-label">${idx + 1} / ${total}</span>
             <span class="spacer"></span>
             <button class="icon-op" id="btn-whats-new-skip" title="${bi("跳过指引", "Skip tour")}">${ICO.close}</button>
           </div>
-          <div class="wn-popover-title">${esc(isEn ? item.titleEn : item.titleZh)}</div>
-          <div class="wn-popover-desc">${esc(isEn ? item.descEn : item.descZh)}</div>
+          <div class="wn-popover-title">${esc(pickLocaleField(item.titleZh, item.titleEn))}</div>
+          <div class="wn-popover-desc">${esc(pickLocaleField(item.descZh, item.descEn))}</div>
           <div class="wn-popover-foot">
             <div class="wn-step-dots">${dotsHtml}</div>
             <div class="wn-popover-btns">
               ${
                 item.action
-                  ? `<button class="btn xs" data-whats-new-action="${esc(item.action)}">${esc(isEn ? item.actionLabelEn || "Try it" : item.actionLabelZh || "打开看看")}</button>`
+                  ? `<button class="btn xs" data-whats-new-action="${esc(item.action)}">${esc(pickLocaleField(item.actionLabelZh || "打开看看", item.actionLabelEn || "Try it"))}</button>`
                   : ""
               }
               ${idx > 0 ? `<button class="btn xs" id="btn-whats-new-prev">${bi("上一步", "Back")}</button>` : ""}
@@ -7507,8 +7567,8 @@ function render(): void {
         existingFeed.scrollHeight - existingFeed.scrollTop - existingFeed.clientHeight < 96;
       const prevFeedTop = existingFeed.scrollTop;
       existingFeed.innerHTML = nextFeedHtml;
-      if (resolvedLang === "en-US") {
-        applyEnglishDomPass(existingFeed);
+      if (resolvedLang !== "zh-CN") {
+        applyLocaleDomPass(existingFeed, resolvedLang);
       }
       bindGroupFeedEvents();
       if (wasNearBottom) existingFeed.scrollTop = existingFeed.scrollHeight;
@@ -7559,8 +7619,8 @@ function render(): void {
   lastRenderedGroupShellNoFeed = hasFeedMarkers ? nextShellNoFeed : "";
   root.innerHTML = nextHtml;
   modalNeedsAnim = false;
-  if (resolvedLang === "en-US") {
-    applyEnglishDomPass(root);
+  if (resolvedLang !== "zh-CN") {
+    applyLocaleDomPass(root, resolvedLang);
   }
 
   bindEvents();
@@ -7617,7 +7677,6 @@ function openAddAccountModal(): Promise<void> {
 }
 
 function openCreateGroupModal(template?: GroupScenarioTemplate): Promise<void> {
-  const isEn = resolveLang(languagePref) === "en-US";
   const defaultMembers: MemberKey[] = [
     ...(snapshot?.accounts.slice(0, 3).map((a) => ({ kind: "muse" as const, id: a.id })) || []),
     ...(snapshot?.externalAgents.slice(0, 2).map((e) => ({
@@ -7634,7 +7693,7 @@ function openCreateGroupModal(template?: GroupScenarioTemplate): Promise<void> {
   return openModal({
     kind: "group",
     editingId: null,
-    name: template ? (isEn ? template.nameEn : template.nameZh) : "",
+    name: template ? pickLocaleField(template.nameZh, template.nameEn) : "",
     members: defaultMembers,
     templateId: template?.id || null,
     workflowMode: template?.workflowMode || "commander",
@@ -8043,7 +8102,7 @@ function bindEvents(): void {
   });
 
   document.getElementById("btn-toggle-lang")?.addEventListener("click", () => {
-    const next: LanguageMode = resolveLang(languagePref) === "zh-CN" ? "en-US" : "zh-CN";
+    const next = cycleLanguageMode();
     languagePref = next;
     saveLanguagePref(next);
     render();
@@ -8265,7 +8324,7 @@ function bindEvents(): void {
           const isDark = document.documentElement.dataset.theme === "dark";
           await runAction(() => api.updateSettings({ theme: isDark ? "light" : "dark" }));
         } else if (act === "lang") {
-          languagePref = resolveLang(languagePref) === "zh-CN" ? "en-US" : "zh-CN";
+          languagePref = cycleLanguageMode();
           saveLanguagePref(languagePref);
           render();
         } else if (act === "lock") {
@@ -10881,7 +10940,6 @@ function bindEvents(): void {
       el.onclick = () => {
         const tpl = GROUP_SCENARIO_TEMPLATES.find((t) => t.id === el.dataset.modalTpl);
         if (!tpl) return;
-        const isEn = resolveLang(languagePref) === "en-US";
         syncNameDraft();
         m.members = syncOrderedMembers();
         if (m.templateId === tpl.id) {
@@ -10891,7 +10949,7 @@ function bindEvents(): void {
           m.memberRoles = {};
         } else {
           m.templateId = tpl.id;
-          m.name = isEn ? tpl.nameEn : tpl.nameZh;
+          m.name = pickLocaleField(tpl.nameZh, tpl.nameEn);
           m.workflowMode = tpl.workflowMode;
           m.sharedContext = tpl.sharedContext;
           const mapped: Record<string, string> = {};
@@ -11367,7 +11425,7 @@ function bindEvents(): void {
         showToast(bi("请先在工作台选中一个 Muse 账号", "Select a Muse account first"), true);
         return;
       }
-      const promptText = buildLocalBridgeSystemPrompt(currentLb(), resolveLang(languagePref) === "en-US");
+      const promptText = buildLocalBridgeSystemPrompt(currentLb(), resolvedUiLang() !== "zh-CN");
       void (async () => {
         await runAction(() => api.setSection("accounts"));
         const res = await api.injectTextToAccount(activeId, promptText, true);

@@ -1,5 +1,8 @@
 package org.museswitcher.android.data
 
+import org.museswitcher.android.ui.AppLang
+import org.museswitcher.android.ui.UiLocale
+
 /**
  * Smart quota routing and cross-account Continue handoff helpers (pure Kotlin, JUnit-testable).
  */
@@ -51,7 +54,7 @@ object AccountRouting {
     fun buildContinueHandoffPrompt(
         rawTranscript: String,
         sourceAlias: String,
-        isEn: Boolean,
+        locale: UiLocale,
     ): String {
         val cleaned = rawTranscript
             .replace("\r\n", "\n")
@@ -63,24 +66,35 @@ object AccountRouting {
             cleaned
         }
         val safeAlias = sourceAlias.trim().ifEmpty { "Muse" }
-        return if (isEn) {
-            buildString {
-                appendLine("[Continue Handoff from \"$safeAlias\"]")
-                appendLine("Please pick up right where we left off based on the recent conversation context below:")
-                appendLine()
-                appendLine(clipped.ifEmpty { "(No recent messages captured — please continue my previous task.)" })
-                appendLine()
-                append("Please confirm you have the context and continue the next step directly.")
-            }
-        } else {
-            buildString {
-                appendLine("【跨账号续聊 · 来自「$safeAlias」】")
-                appendLine("以下是上一个账号的最近对话上下文，请直接衔接进度继续推进：")
-                appendLine()
-                appendLine(clipped.ifEmpty { "（未提取到最近对话内容，请继续我刚才的任务）" })
-                appendLine()
-                append("请确认已理解上下文，并直接继续下一步。")
-            }
+        return buildString {
+            appendLine(AppLang.tr(
+                locale,
+                "【跨账号续聊 · 来自「$safeAlias」】",
+                "[Continue Handoff from \"$safeAlias\"]",
+                "[계정 간 대화 이어가기 · 「$safeAlias」]",
+            ))
+            appendLine(AppLang.tr(
+                locale,
+                "以下是上一个账号的最近对话上下文，请直接衔接进度继续推进：",
+                "Please pick up right where we left off based on the recent conversation context below:",
+                "아래는 이전 계정에서 나눈 최근 대화입니다. 이 내용을 바탕으로 작업을 이어서 진행해 주세요.",
+            ))
+            appendLine()
+            appendLine(clipped.ifEmpty {
+                AppLang.tr(
+                    locale,
+                    "（未提取到最近对话内容，请继续我刚才的任务）",
+                    "(No recent messages captured — please continue my previous task.)",
+                    "(최근 대화 내용이 없습니다. 이전 작업을 계속해 주세요.)",
+                )
+            })
+            appendLine()
+            append(AppLang.tr(
+                locale,
+                "请确认已理解上下文，并直接继续下一步。",
+                "Please confirm you have the context and continue the next step directly.",
+                "대화 내용을 이해했다고 확인하고 바로 다음 단계를 진행해 주세요.",
+            ))
         }
     }
 }

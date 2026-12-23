@@ -1,5 +1,7 @@
 package org.museswitcher.android.data
 
+import org.museswitcher.android.ui.AppLang
+import org.museswitcher.android.ui.UiLocale
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -40,11 +42,11 @@ object UpdateInstaller {
         .followSslRedirects(false)
         .build()
 
-    private fun executeTrustedGet(initialUrl: String): Response {
+    private fun executeTrustedGet(initialUrl: String, locale: UiLocale): Response {
         var currentUrl = initialUrl
         for (hop in 0..MAX_REDIRECTS) {
             require(WebDavSync.isTrustedReleaseDownloadUrl(currentUrl)) {
-                "已拦截不受信任的更新域名 / Untrusted update host blocked"
+                AppLang.tr(locale, "已拦截不受信任的更新域名 / Untrusted update host blocked", "Untrusted update host blocked", "신뢰할 수 없는 업데이트 호스트를 차단했습니다")
             }
             val req = Request.Builder()
                 .url(currentUrl)
@@ -55,32 +57,32 @@ object UpdateInstaller {
                 val loc = resp.header("Location")?.trim().orEmpty()
                 resp.close()
                 if (loc.isEmpty()) {
-                    throw IllegalStateException("重定向缺少目标地址 / Missing redirect location")
+                    throw IllegalStateException(AppLang.tr(locale, "重定向缺少目标地址 / Missing redirect location", "Missing redirect location", "리디렉션 대상 URL이 없습니다"))
                 }
                 val resolved = resp.request.url.resolve(loc)?.toString()
-                    ?: throw IllegalStateException("重定向地址无效 / Invalid redirect URL")
+                    ?: throw IllegalStateException(AppLang.tr(locale, "重定向地址无效 / Invalid redirect URL", "Invalid redirect URL", "리디렉션 URL이 올바르지 않습니다"))
                 currentUrl = resolved
                 continue
             }
             return resp
         }
-        throw IllegalStateException("更新重定向次数过多 / Too many redirects")
+        throw IllegalStateException(AppLang.tr(locale, "更新重定向次数过多 / Too many redirects", "Too many redirects", "리디렉션 횟수가 너무 많습니다"))
     }
 
-    private fun resolveExpectedSha256(info: ReleaseUpdateInfo): String {
+    private fun resolveExpectedSha256(info: ReleaseUpdateInfo, locale: UiLocale): String {
         WebDavSync.parseGithubSha256Digest(info.apkSha256)?.let { return it }
         val shaUrl = info.apkSha256Url
-            ?: throw IllegalStateException("该版本缺少官方 SHA-256 校验指纹，已中止自动安装 / Missing official SHA-256 digest")
-        executeTrustedGet(shaUrl).use { resp ->
+            ?: throw IllegalStateException(AppLang.tr(locale, "该版本缺少官方 SHA-256 校验指纹，已中止自动安装 / Missing official SHA-256 digest", "Missing official SHA-256 digest; automatic installation stopped", "공식 SHA-256 체크섬이 없어 자동 설치를 중단했습니다"))
+        executeTrustedGet(shaUrl, locale).use { resp ->
             if (!resp.isSuccessful) {
-                throw IllegalStateException("无法获取 SHA-256 校验文件 / Failed to fetch SHA-256 (HTTP ${resp.code})")
+                throw IllegalStateException(AppLang.tr(locale, "无法获取 SHA-256 校验文件 / Failed to fetch SHA-256 (HTTP ${resp.code})", "Failed to fetch SHA-256 (HTTP ${resp.code})", "SHA-256 체크섬 파일을 가져오지 못했습니다(HTTP ${resp.code})"))
             }
             val stream = resp.body?.byteStream()
-                ?: throw IllegalStateException("SHA-256 校验文件为空 / Empty SHA-256 file")
-            val body = String(WebDavSync.readBoundedBytes(stream, MAX_SHA_BYTES), Charsets.UTF_8)
+                ?: throw IllegalStateException(AppLang.tr(locale, "SHA-256 校验文件为空 / Empty SHA-256 file", "Empty SHA-256 file", "SHA-256 체크섬 파일이 비어 있습니다"))
+            val body = String(WebDavSync.readBoundedBytes(stream, MAX_SHA_BYTES, locale), Charsets.UTF_8)
             val first = body.trim().split(Regex("\\s+")).firstOrNull()
             return WebDavSync.parseGithubSha256Digest(first)
-                ?: throw IllegalStateException("SHA-256 校验文件格式无效 / Invalid SHA-256 checksum format")
+                ?: throw IllegalStateException(AppLang.tr(locale, "SHA-256 校验文件格式无效 / Invalid SHA-256 checksum format", "Invalid SHA-256 checksum format", "SHA-256 체크섬 형식이 올바르지 않습니다"))
         }
     }
 
@@ -90,15 +92,16 @@ object UpdateInstaller {
     suspend fun downloadAndVerifyApk(
         context: Context,
         info: ReleaseUpdateInfo,
+        locale: UiLocale = AppLang.resolve("system"),
         onProgress: (Float) -> Unit,
     ): File = withContext(Dispatchers.IO) {
         val downloadUrl = info.apkDownloadUrl
-            ?: throw IllegalStateException("当前 Release 暂未包含 Android APK / No Android APK in this release")
+            ?: throw IllegalStateException(AppLang.tr(locale, "当前 Release 暂未包含 Android APK / No Android APK in this release", "No Android APK in this release", "이 릴리스에는 Android APK가 없습니다"))
         require(WebDavSync.isTrustedReleaseDownloadUrl(downloadUrl)) {
-            "更新下载地址非官方受信任域名 / Untrusted APK download URL"
+            AppLang.tr(locale, "更新下载地址非官方受信任域名 / Untrusted APK download URL", "Untrusted APK download URL", "신뢰할 수 없는 APK 다운로드 URL입니다")
         }
 
-        val expectedSha256 = resolveExpectedSha256(info)
+        val expectedSha256 = resolveExpectedSha256(info, locale)
 
         val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
         val finalApk = File(updatesDir, "muse-switcher-update.apk")
@@ -107,14 +110,14 @@ object UpdateInstaller {
 
         val md = MessageDigest.getInstance("SHA-256")
         try {
-            executeTrustedGet(downloadUrl).use { resp ->
+            executeTrustedGet(downloadUrl, locale).use { resp ->
                 if (!resp.isSuccessful) {
-                    throw IllegalStateException("下载 APK 失败（HTTP ${resp.code}）")
+                    throw IllegalStateException(AppLang.tr(locale, "下载 APK 失败（HTTP ${resp.code}）", "APK download failed (HTTP ${resp.code})", "APK 다운로드 실패(HTTP ${resp.code})"))
                 }
-                val body = resp.body ?: throw IllegalStateException("下载响应体为空")
+                val body = resp.body ?: throw IllegalStateException(AppLang.tr(locale, "下载响应体为空", "Empty download response", "다운로드 응답이 비어 있습니다"))
                 val expectedTotal = maxOf(body.contentLength(), info.apkSizeBytes)
                 if (expectedTotal > MAX_APK_BYTES) {
-                    throw IllegalStateException("APK 超过安全大小上限（100MB）")
+                    throw IllegalStateException(AppLang.tr(locale, "APK 超过安全大小上限（100MB）", "APK exceeds 100MB safety limit", "APK 크기가 안전 한도(100MB)를 초과했습니다"))
                 }
                 var downloaded = 0L
                 var lastProgressAtMs = 0L
@@ -127,7 +130,7 @@ object UpdateInstaller {
                             if (n <= 0) break
                             downloaded += n
                             if (downloaded > MAX_APK_BYTES) {
-                                throw IllegalStateException("APK 超过安全大小上限 / APK exceeds 100MB limit")
+                                throw IllegalStateException(AppLang.tr(locale, "APK 超过安全大小上限 / APK exceeds 100MB limit", "APK exceeds 100MB safety limit", "APK 크기가 안전 한도(100MB)를 초과했습니다"))
                             }
                             out.write(buf, 0, n)
                             md.update(buf, 0, n)
@@ -147,7 +150,7 @@ object UpdateInstaller {
             val actualSha256 = md.digest().joinToString("") { "%02x".format(it) }
             if (!actualSha256.equals(expectedSha256, ignoreCase = true)) {
                 tmpApk.delete()
-                throw IllegalStateException("APK SHA-256 完整性校验失败，已删除损坏文件 / SHA-256 mismatch")
+                throw IllegalStateException(AppLang.tr(locale, "APK SHA-256 完整性校验失败，已删除损坏文件 / SHA-256 mismatch", "APK SHA-256 verification failed; corrupted file deleted", "APK SHA-256 무결성 검증 실패. 손상된 파일을 삭제했습니다"))
             }
             finalApk.delete()
             if (!tmpApk.renameTo(finalApk)) {
