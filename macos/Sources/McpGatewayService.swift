@@ -416,12 +416,14 @@ final class McpGatewayServer: @unchecked Sendable {
       ],
       [
         "name": "muse_download_media",
-        "description": "Extract latest generated images/videos from a Muse account container and optionally trigger browser downloads into the configured download directory.",
+        "description": "Download full-resolution original images (.webp/.png) and videos (.mp4) from the latest Muse reply via Muse's native Save menu (with direct-URL fallback), and return the saved local file paths.",
         "inputSchema": [
           "type": "object",
           "properties": [
             "accountId": ["type": "string", "description": "Target account ID (defaults to active account)."],
-            "triggerDownload": ["type": "boolean", "description": "Whether to trigger browser download for extracted media items (default true)."],
+            "triggerDownload": ["type": "boolean", "description": "Whether to trigger download into the configured download directory (default true)."],
+            "preferOriginal": ["type": "boolean", "description": "Prefer triggering Muse's native 'More options -> Save' menu for full-res original images/videos (default true)."],
+            "waitSeconds": ["type": "integer", "description": "Max seconds to wait for downloads to finish and return savedFiles paths (1-30, default 12)."],
             "maxItems": ["type": "integer", "description": "Maximum media items to download (1-8, default 4)."]
           ]
         ]

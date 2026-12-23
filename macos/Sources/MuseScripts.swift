@@ -7236,4 +7236,248 @@ enum MuseScripts {
     })();
     """#.replacingOccurrences(of: "__PAYLOAD__", with: jsonStr)
   }
+
+  /// Two-phase synchronous DOM helper for MCP `muse_download_media` to trigger Muse's
+  /// native "更多选项 / More options -> 保存 / Save / 下载 / Download" action on the latest
+  /// assistant turn's media cards so full-resolution original images (.webp/.png) and
+  /// original videos (.mp4) are downloaded instead of chat-list thumbnails.
+  static func buildMcpMediaCardActionJs(cardIndex: Int, phase: String) -> String {
+    let payloadObj: [String: Any] = [
+      "cardIndex": cardIndex,
+      "phase": phase
+    ]
+    let payloadData = (try? JSONSerialization.data(withJSONObject: payloadObj)) ?? Data("{}".utf8)
+    let jsonStr = String(data: payloadData, encoding: .utf8) ?? "{}"
+    return #"""
+    (() => {
+      try {
+        const cfg = __PAYLOAD__;
+        const isVis = (el, minW = 8, minH = 8) => {
+          if (!el || !el.isConnected) return false;
+          const r = el.getBoundingClientRect();
+          if (r.width < minW || r.height < minH) return false;
+          try {
+            const st = getComputedStyle(el);
+            if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) <= 0.02) return false;
+          } catch (_) {}
+          return true;
+        };
+        const realClick = (btn) => {
+          try { btn.focus?.({ preventScroll: true }); } catch (_) {}
+          try {
+            const r = btn.getBoundingClientRect?.();
+            const cx = r && r.width > 0 ? Math.round(r.left + r.width / 2) : 1;
+            const cy = r && r.height > 0 ? Math.round(r.top + r.height / 2) : 1;
+            const base = { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: 0 };
+            if (typeof PointerEvent === 'function') {
+              btn.dispatchEvent(new PointerEvent('pointerdown', { ...base, pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 1 }));
+            }
+            btn.dispatchEvent(new MouseEvent('mousedown', { ...base, buttons: 1 }));
+            if (typeof PointerEvent === 'function') {
+              btn.dispatchEvent(new PointerEvent('pointerup', { ...base, pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 0 }));
+            }
+            btn.dispatchEvent(new MouseEvent('mouseup', { ...base, buttons: 0 }));
+          } catch (_) {}
+          try {
+            if (typeof btn.click === 'function') btn.click();
+            else btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+          } catch (_) {}
+        };
+        const btnLabel = (el) => (
+          (el.getAttribute('aria-label') || '') + ' ' +
+          (el.getAttribute('title') || '') + ' ' +
+          (el.getAttribute('data-testid') || '') + ' ' +
+          (el.innerText || el.textContent || '')
+        ).replace(/\s+/g, ' ').trim();
+
+        const SAVE_ITEM_RE = /^(?:保存|保存原图|保存原圖|保存图片|保存圖片|保存视频|保存影片|下载|下載|下载原图|下載原圖|下载视频|下載影片|save|save image|save video|save original|download|download original|download image|download video)$/i;
+        const SAVE_LOOSE_RE = /(?:保存|下载|下載|\bsave\b|\bdownload\b)/i;
+        const SAVE_EXCLUDE_RE = /(?:复制|複製|链接|連結|分享|删除|刪除|移除|举报|檢舉|copy|link|share|delete|remove|report)/i;
+        const MORE_BTN_RE = /(?:更多选项|更多選項|更多操作|更多|more\s*options?|more\s*actions?|options|menu)/i;
+
+        if (cfg.phase === 'click_menu_save') {
+          const menuContainers = Array.from(document.querySelectorAll(
+            '[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], [data-floating-ui-portal], [class*="popover" i], [class*="dropdown" i], [class*="menu" i]'
+          )).filter((el) => isVis(el, 40, 24));
+          const menuItems = [];
+          for (const box of menuContainers) {
+            for (const item of box.querySelectorAll('[role="menuitem"], [role="option"], button, a')) {
+              if (isVis(item, 24, 16) && !item.disabled && item.getAttribute('aria-disabled') !== 'true') {
+                menuItems.push(item);
+              }
+            }
+          }
+          if (menuItems.length === 0) {
+            for (const item of document.querySelectorAll('[role="menuitem"]')) {
+              if (isVis(item, 24, 16) && !item.disabled) menuItems.push(item);
+            }
+          }
+          let target = menuItems.find((el) => {
+            const l = btnLabel(el);
+            return l && l.length <= 40 && SAVE_ITEM_RE.test(l) && !SAVE_EXCLUDE_RE.test(l);
+          });
+          if (!target) {
+            target = menuItems.find((el) => {
+              const l = btnLabel(el);
+              return l && l.length <= 40 && SAVE_LOOSE_RE.test(l) && !SAVE_EXCLUDE_RE.test(l);
+            });
+          }
+          if (target) {
+            const pickedLabel = btnLabel(target);
+            realClick(target);
+            return JSON.stringify({ ok: true, clicked: true, label: pickedLabel });
+          }
+          try {
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+          } catch (_) {}
+          return JSON.stringify({ ok: true, clicked: false, menuItemCount: menuItems.length });
+        }
+
+        const root = document.querySelector('main, [role="main"]') || document.body;
+        const userNodes = Array.from(root.querySelectorAll('[data-message-author-role="user"], [data-role="user"]')).filter((el) => isVis(el, 20, 12));
+        const lastUser = userNodes.length ? userNodes[userNodes.length - 1] : null;
+        const isAfterLastUser = (el) => {
+          if (!lastUser) return true;
+          if (lastUser === el || lastUser.contains(el)) return false;
+          return Boolean(lastUser.compareDocumentPosition(el) & 4);
+        };
+
+        const bestImgSrc = (img) => {
+          const srcset = (img.getAttribute('srcset') || '').trim();
+          let best = img.currentSrc || img.src || '';
+          let bestW = 0;
+          if (srcset) {
+            for (const part of srcset.split(',')) {
+              const segs = part.trim().split(/\s+/);
+              if (segs.length >= 2) {
+                const w = parseInt(segs[1], 10);
+                if (!Number.isNaN(w) && w > bestW && /^https?:\/\//i.test(segs[0])) {
+                  bestW = w;
+                  best = segs[0];
+                }
+              }
+            }
+          }
+          return best;
+        };
+
+        const rawMedia = Array.from(root.querySelectorAll('video, img')).filter((el) => {
+          if (el.closest('nav, aside, header, footer, [contenteditable]')) return false;
+          if (!isAfterLastUser(el)) return false;
+          if (!isVis(el, 100, 70)) return false;
+          if (el.tagName === 'IMG') {
+            const nw = el.naturalWidth || 0;
+            const nh = el.naturalHeight || 0;
+            const r = el.getBoundingClientRect();
+            if (Math.max(nw, r.width) < 140 || Math.max(nh, r.height) < 90) return false;
+          }
+          return true;
+        });
+
+        const cards = [];
+        const seenCards = new Set();
+        for (const m of rawMedia) {
+          let card = m.parentElement;
+          let bestCard = card || m;
+          for (let depth = 0; depth < 5 && card && card !== root && card !== document.body; depth++) {
+            const r = card.getBoundingClientRect();
+            if (r.width > 0 && r.height > 0 && r.width <= window.innerWidth * 0.92 && r.height <= window.innerHeight * 0.92) {
+              const btns = card.querySelectorAll('button, [role="button"], a[download]');
+              if (btns.length >= 1 && btns.length <= 12) {
+                bestCard = card;
+                break;
+              }
+            }
+            card = card.parentElement;
+          }
+          if (seenCards.has(bestCard)) continue;
+          seenCards.add(bestCard);
+          const videoEl = m.tagName === 'VIDEO' ? m : bestCard.querySelector('video');
+          const imgEl = m.tagName === 'IMG' ? m : bestCard.querySelector('img');
+          const cardTxt = (bestCard.innerText || '').trim();
+          const hasDurationBadge = /\b\d{1,2}:\d{2}\b/.test(cardTxt);
+          const hasPlayHint = Boolean(videoEl) || hasDurationBadge || Boolean(bestCard.querySelector('[aria-label*="play" i], [aria-label*="播放"], [data-testid*="video" i]'));
+          const videoSrc = videoEl ? (videoEl.currentSrc || videoEl.src || (videoEl.querySelector('source')?.src || '')) : '';
+          const imageSrc = imgEl ? bestImgSrc(imgEl) : '';
+          cards.push({
+            el: bestCard,
+            kind: hasPlayHint ? 'video' : 'image',
+            videoSrc,
+            imageSrc
+          });
+        }
+
+        const idx = Number(cfg.cardIndex || 0);
+        if (idx < 0 || idx >= cards.length) {
+          return JSON.stringify({ ok: true, totalCards: cards.length, hasCard: false });
+        }
+        const targetCard = cards[idx];
+        try { targetCard.el.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch (_) {}
+        try {
+          targetCard.el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+          targetCard.el.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+          if (typeof PointerEvent === 'function') {
+            targetCard.el.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }));
+          }
+        } catch (_) {}
+
+        const cardBtns = Array.from(targetCard.el.querySelectorAll('button, [role="button"], a[download]')).filter((b) => !b.disabled && b.getAttribute('aria-disabled') !== 'true');
+        const directSave = cardBtns.find((b) => {
+          if (b.tagName === 'A' && b.hasAttribute('download')) return true;
+          const l = btnLabel(b);
+          return l && l.length <= 36 && SAVE_ITEM_RE.test(l) && !SAVE_EXCLUDE_RE.test(l);
+        });
+        if (directSave) {
+          realClick(directSave);
+          return JSON.stringify({
+            ok: true,
+            totalCards: cards.length,
+            hasCard: true,
+            kind: targetCard.kind,
+            directClicked: true,
+            menuOpened: false,
+            videoSrc: targetCard.videoSrc,
+            imageSrc: targetCard.imageSrc
+          });
+        }
+
+        let moreBtn = cardBtns.find((b) => MORE_BTN_RE.test(btnLabel(b)));
+        if (!moreBtn) {
+          moreBtn = cardBtns.find((b) => {
+            const circles = b.querySelectorAll('svg circle');
+            if (circles.length === 3) return true;
+            const t = (b.innerText || b.textContent || '').trim();
+            return t === '⋯' || t === '…' || t === '...' || t === '⋮';
+          });
+        }
+        if (moreBtn) {
+          realClick(moreBtn);
+          return JSON.stringify({
+            ok: true,
+            totalCards: cards.length,
+            hasCard: true,
+            kind: targetCard.kind,
+            directClicked: false,
+            menuOpened: true,
+            videoSrc: targetCard.videoSrc,
+            imageSrc: targetCard.imageSrc
+          });
+        }
+
+        return JSON.stringify({
+          ok: true,
+          totalCards: cards.length,
+          hasCard: true,
+          kind: targetCard.kind,
+          directClicked: false,
+          menuOpened: false,
+          videoSrc: targetCard.videoSrc,
+          imageSrc: targetCard.imageSrc
+        });
+      } catch (err) {
+        return JSON.stringify({ ok: false, error: String(err && (err.message || err)) });
+      }
+    })();
+    """#.replacingOccurrences(of: "__PAYLOAD__", with: jsonStr)
+  }
 }

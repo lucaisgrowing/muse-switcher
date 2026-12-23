@@ -7297,10 +7297,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let requestedId = ((arguments["accountId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       let targetId = requestedId.isEmpty ? (activeAccountId ?? "") : requestedId
       let triggerDownload = (arguments["triggerDownload"] as? Bool) ?? true
+      let preferOriginal = (arguments["preferOriginal"] as? Bool) ?? true
+      let waitSeconds = max(1, min(30, (arguments["waitSeconds"] as? Int) ?? (arguments["waitSeconds"] as? NSNumber)?.intValue ?? 12))
       let maxItems = max(1, min(8, (arguments["maxItems"] as? Int) ?? (arguments["maxItems"] as? NSNumber)?.intValue ?? 4))
       guard !targetId.isEmpty, let entry = warmPool[targetId] else {
         return ["ok": false, "error": "Account container is not warm"]
       }
+      let beforeDownloadIds = Set(downloadItems.map { $0.id })
+      let startedAtMs = nowMs()
       let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayReadChatJs)) as? String ?? "{}"
       let obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
       let msgs = (obj["messages"] as? [[String: Any]]) ?? []
@@ -7330,8 +7334,53 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           }
         }
       }
+      var nativeTriggeredCount = 0
+      var nativeActions: [[String: Any]] = []
+      var detectedCardCount = 0
+      if triggerDownload && preferOriginal {
+        for cardIdx in 0..<maxItems {
+          let openRaw = (try? await entry.webView.evaluateJavaScript(
+            MuseScripts.buildMcpMediaCardActionJs(cardIndex: cardIdx, phase: "open_or_direct")
+          )) as? String ?? "{}"
+          let openObj = (try? JSONSerialization.jsonObject(with: Data(openRaw.utf8)) as? [String: Any]) ?? [:]
+          if let tc = openObj["totalCards"] as? Int { detectedCardCount = tc }
+          guard (openObj["hasCard"] as? Bool) == true else { break }
+          let kind = (openObj["kind"] as? String) ?? "image"
+          if let vSrc = openObj["videoSrc"] as? String, !vSrc.isEmpty, Self.isSafeMediaDownloadUrl(vSrc) {
+            if !videos.contains(where: { (($0["url"] as? String) ?? ($0["src"] as? String)) == vSrc }) && videos.count < maxItems {
+              videos.append(["url": vSrc, "kind": "video"])
+            }
+            if !candidateUrls.contains(vSrc) { candidateUrls.append(vSrc) }
+          }
+          if let iSrc = openObj["imageSrc"] as? String, !iSrc.isEmpty, Self.isSafeMediaDownloadUrl(iSrc) {
+            if !images.contains(iSrc) && images.count < maxItems { images.append(iSrc) }
+            if !candidateUrls.contains(iSrc) { candidateUrls.append(iSrc) }
+          }
+          if (openObj["directClicked"] as? Bool) == true {
+            nativeTriggeredCount += 1
+            nativeActions.append(["cardIndex": cardIdx, "kind": kind, "method": "direct_save_button"])
+            try? await Task.sleep(nanoseconds: 250_000_000)
+          } else if (openObj["menuOpened"] as? Bool) == true {
+            try? await Task.sleep(nanoseconds: 320_000_000)
+            let saveRaw = (try? await entry.webView.evaluateJavaScript(
+              MuseScripts.buildMcpMediaCardActionJs(cardIndex: cardIdx, phase: "click_menu_save")
+            )) as? String ?? "{}"
+            let saveObj = (try? JSONSerialization.jsonObject(with: Data(saveRaw.utf8)) as? [String: Any]) ?? [:]
+            if (saveObj["clicked"] as? Bool) == true {
+              nativeTriggeredCount += 1
+              nativeActions.append([
+                "cardIndex": cardIdx,
+                "kind": kind,
+                "method": "more_options_save",
+                "label": (saveObj["label"] as? String) ?? ""
+              ])
+              try? await Task.sleep(nanoseconds: 250_000_000)
+            }
+          }
+        }
+      }
       var triggeredUrls: [String] = []
-      if triggerDownload {
+      if triggerDownload && nativeTriggeredCount == 0 {
         for (idx, mediaUrl) in candidateUrls.prefix(maxItems).enumerated() {
           let ext = Self.inferMediaExtension(mediaUrl)
           let urlJson = String(data: (try? JSONSerialization.data(withJSONObject: [mediaUrl])) ?? Data("[\"\"]".utf8), encoding: .utf8) ?? "[\"\"]"
@@ -7361,12 +7410,49 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           }
         }
       }
+      var savedFiles: [[String: Any]] = []
+      if triggerDownload && (nativeTriggeredCount > 0 || !triggeredUrls.isEmpty) {
+        let deadlineMs = nowMs() + Int64(waitSeconds * 1000)
+        let noStartCutoffMs = nowMs() + 3500
+        while nowMs() < deadlineMs {
+          try? await Task.sleep(nanoseconds: 350_000_000)
+          let fresh = downloadItems.filter { !beforeDownloadIds.contains($0.id) || $0.updatedAtMs >= startedAtMs }
+          if !fresh.isEmpty {
+            let anyDownloading = fresh.contains(where: { $0.status == "downloading" })
+            if !anyDownloading {
+              try? await Task.sleep(nanoseconds: 250_000_000)
+              break
+            }
+          } else if nowMs() >= noStartCutoffMs {
+            break
+          }
+        }
+        let finalFresh = downloadItems.filter { !beforeDownloadIds.contains($0.id) || $0.updatedAtMs >= startedAtMs }
+        savedFiles = finalFresh.map { item in
+          [
+            "id": item.id,
+            "fileName": item.filename,
+            "savedPath": item.path,
+            "receivedBytes": item.receivedBytes,
+            "totalBytes": item.totalBytes,
+            "status": item.status
+          ]
+        }
+      }
+      let mode = !triggerDownload
+        ? "inspect_only"
+        : (nativeTriggeredCount > 0 ? "native_save_menu" : "direct_url_fallback")
       return [
         "ok": true,
         "accountId": targetId,
+        "mode": mode,
+        "detectedCardCount": detectedCardCount,
+        "nativeTriggeredCount": nativeTriggeredCount,
+        "nativeActions": nativeActions,
+        "savedFiles": savedFiles,
         "images": images,
         "videos": videos,
-        "triggeredCount": triggeredUrls.count,
+        "triggeredCount": nativeTriggeredCount + triggeredUrls.count,
         "downloadedUrls": triggeredUrls
       ]
 

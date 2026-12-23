@@ -8926,12 +8926,21 @@ impl AppManager {
           .get("triggerDownload")
           .and_then(|v| v.as_bool())
           .unwrap_or(true);
+        let prefer_original = arguments
+          .get("preferOriginal")
+          .and_then(|v| v.as_bool())
+          .unwrap_or(true);
+        let wait_seconds = arguments
+          .get("waitSeconds")
+          .and_then(|v| v.as_i64())
+          .map(|n| n.clamp(1, 30) as u64)
+          .unwrap_or(12);
         let max_items = arguments
           .get("maxItems")
           .and_then(|v| v.as_i64())
           .map(|n| n.clamp(1, 8) as usize)
           .unwrap_or(4);
-        let (target_id, label_opt) = {
+        let (target_id, label_opt, before_download_ids) = {
           let st = self.inner.lock().await;
           let tid = if requested_id.is_empty() {
             st.active_account_id.clone().unwrap_or_default()
@@ -8939,11 +8948,13 @@ impl AppManager {
             requested_id
           };
           let lbl = st.warm_pool.get(&tid).map(|e| e.webview_label.clone());
-          (tid, lbl)
+          let before_ids: HashSet<String> = st.downloads.iter().map(|d| d.id.clone()).collect();
+          (tid, lbl, before_ids)
         };
         let Some(wv) = label_opt.and_then(|l| app.get_webview(&l)) else {
           return json!({ "ok": false, "error": "Account container is not warm" });
         };
+        let started_at_ms = now_ms();
         let val = Self::eval_json(&wv, muse_scripts::RELAY_READ_CHAT_JS)
           .await
           .unwrap_or(Value::Null);
@@ -8995,8 +9006,74 @@ impl AppManager {
             }
           }
         }
+        let mut native_triggered_count: usize = 0;
+        let mut native_actions: Vec<Value> = Vec::new();
+        let mut detected_card_count: usize = 0;
+        if trigger_download && prefer_original {
+          for card_idx in 0..max_items {
+            let open_js = muse_scripts::build_mcp_media_card_action_js(card_idx, "open_or_direct");
+            let open_val = Self::eval_json(&wv, &open_js).await.unwrap_or(Value::Null);
+            if let Some(tc) = open_val.get("totalCards").and_then(|v| v.as_u64()) {
+              detected_card_count = tc as usize;
+            }
+            if open_val.get("hasCard").and_then(|v| v.as_bool()) != Some(true) {
+              break;
+            }
+            let kind = open_val
+              .get("kind")
+              .and_then(|v| v.as_str())
+              .unwrap_or("image")
+              .to_string();
+            if let Some(v_src) = open_val.get("videoSrc").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+              if Self::is_safe_media_download_url(v_src) {
+                let already = videos.iter().any(|v| {
+                  v.get("url").or_else(|| v.get("src")).and_then(|x| x.as_str()) == Some(v_src)
+                });
+                if !already && videos.len() < max_items {
+                  videos.push(json!({ "url": v_src, "kind": "video" }));
+                }
+                if !candidates.iter().any(|x| x == v_src) {
+                  candidates.push(v_src.to_string());
+                }
+              }
+            }
+            if let Some(i_src) = open_val.get("imageSrc").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+              if Self::is_safe_media_download_url(i_src) {
+                if !images.iter().any(|x| x == i_src) && images.len() < max_items {
+                  images.push(i_src.to_string());
+                }
+                if !candidates.iter().any(|x| x == i_src) {
+                  candidates.push(i_src.to_string());
+                }
+              }
+            }
+            if open_val.get("directClicked").and_then(|v| v.as_bool()) == Some(true) {
+              native_triggered_count += 1;
+              native_actions.push(json!({
+                "cardIndex": card_idx,
+                "kind": kind,
+                "method": "direct_save_button"
+              }));
+              tokio::time::sleep(Duration::from_millis(250)).await;
+            } else if open_val.get("menuOpened").and_then(|v| v.as_bool()) == Some(true) {
+              tokio::time::sleep(Duration::from_millis(320)).await;
+              let save_js = muse_scripts::build_mcp_media_card_action_js(card_idx, "click_menu_save");
+              let save_val = Self::eval_json(&wv, &save_js).await.unwrap_or(Value::Null);
+              if save_val.get("clicked").and_then(|v| v.as_bool()) == Some(true) {
+                native_triggered_count += 1;
+                native_actions.push(json!({
+                  "cardIndex": card_idx,
+                  "kind": kind,
+                  "method": "more_options_save",
+                  "label": save_val.get("label").and_then(|v| v.as_str()).unwrap_or("")
+                }));
+                tokio::time::sleep(Duration::from_millis(250)).await;
+              }
+            }
+          }
+        }
         let mut triggered_urls: Vec<String> = Vec::new();
-        if trigger_download {
+        if trigger_download && native_triggered_count == 0 {
           for (idx, media_url) in candidates.iter().take(max_items).enumerate() {
             let ext = Self::infer_media_extension(media_url);
             let url_json = serde_json::to_string(&media_url).unwrap_or_else(|_| "\"\"".into());
@@ -9028,12 +9105,68 @@ impl AppManager {
             }
           }
         }
+        let mut saved_files: Vec<Value> = Vec::new();
+        if trigger_download && (native_triggered_count > 0 || !triggered_urls.is_empty()) {
+          let deadline = std::time::Instant::now() + Duration::from_secs(wait_seconds);
+          let no_start_cutoff = std::time::Instant::now() + Duration::from_millis(3500);
+          while std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(350)).await;
+            let (has_fresh, any_downloading) = {
+              let st = self.inner.lock().await;
+              let fresh: Vec<&DownloadItemRecord> = st
+                .downloads
+                .iter()
+                .filter(|d| !before_download_ids.contains(&d.id) || d.updated_at_ms >= started_at_ms)
+                .collect();
+              (
+                !fresh.is_empty(),
+                fresh.iter().any(|d| d.status == "downloading"),
+              )
+            };
+            if has_fresh {
+              if !any_downloading {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                break;
+              }
+            } else if std::time::Instant::now() >= no_start_cutoff {
+              break;
+            }
+          }
+          let st = self.inner.lock().await;
+          saved_files = st
+            .downloads
+            .iter()
+            .filter(|d| !before_download_ids.contains(&d.id) || d.updated_at_ms >= started_at_ms)
+            .map(|d| {
+              json!({
+                "id": d.id,
+                "fileName": d.filename,
+                "savedPath": d.path,
+                "receivedBytes": d.received_bytes,
+                "totalBytes": d.total_bytes,
+                "status": d.status
+              })
+            })
+            .collect();
+        }
+        let mode = if !trigger_download {
+          "inspect_only"
+        } else if native_triggered_count > 0 {
+          "native_save_menu"
+        } else {
+          "direct_url_fallback"
+        };
         json!({
           "ok": true,
           "accountId": target_id,
+          "mode": mode,
+          "detectedCardCount": detected_card_count,
+          "nativeTriggeredCount": native_triggered_count,
+          "nativeActions": native_actions,
+          "savedFiles": saved_files,
           "images": images,
           "videos": videos,
-          "triggeredCount": triggered_urls.len(),
+          "triggeredCount": native_triggered_count + triggered_urls.len(),
           "downloadedUrls": triggered_urls
         })
       }
