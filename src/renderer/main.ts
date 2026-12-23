@@ -336,13 +336,22 @@ function applyDynamicAvatarAccent(): void {
 function bi(zh: string, en: string): string {
   const lang = resolveLang(languagePref);
   if (lang === "en-US") return en;
-  if (lang === "ko-KR") return translateZhToKo(zh);
+  if (lang === "ko-KR") {
+    const ko = translateZhToKo(zh);
+    return ko === zh && /[\u4e00-\u9fff]/.test(zh) ? en : ko;
+  }
   return zh;
 }
 
-/** Pick zh/en structural fields (templates, presets) when Korean copy is not yet localized. */
+/** Localize shipped templates and presets, falling back to English for untranslated Korean fields. */
 function pickLocaleField(zh: string, en: string): string {
-  return resolveLang(languagePref) === "zh-CN" ? zh : en;
+  const lang = resolvedUiLang();
+  if (lang === "zh-CN") return zh;
+  if (lang === "ko-KR") {
+    const ko = translateZhToKo(zh);
+    if (ko !== zh && !/[\u4e00-\u9fff]/.test(ko)) return ko;
+  }
+  return en;
 }
 
 function resolvedUiLang() {
@@ -1250,7 +1259,7 @@ function refreshGroupTelemetryTimers(): void {
       pill.classList.add("stalled");
       if (stateEl) {
         stateEl.textContent = isKo
-          ? `응답 지연 ${elapsedSec}s`
+          ? `응답 지연 ${elapsedSec}초`
           : isEn
             ? `Stalled ${elapsedSec}s`
             : `疑似假死 ${elapsedSec}s`;
@@ -1262,12 +1271,12 @@ function refreshGroupTelemetryTimers(): void {
         stateEl.textContent =
           kind === "sending"
             ? isKo
-              ? `전송 중 ${elapsedSec}s`
+              ? `전송 중 ${elapsedSec}초`
               : isEn
                 ? `Sending ${elapsedSec}s`
                 : `派发中 ${elapsedSec}s`
             : isKo
-              ? `작업 중 ${elapsedSec}s`
+              ? `작업 중 ${elapsedSec}초`
               : isEn
                 ? `Working ${elapsedSec}s`
                 : `干活中 ${elapsedSec}s`;
@@ -2544,9 +2553,6 @@ const COMMUNITY_URL_ZH = "https://museswitcher.org/zh.html#community";
 const COMMUNITY_URL_EN = "https://museswitcher.org/#community";
 
 function renderSidebarCommunityBanner(): string {
-  const uiLocale = resolvedUiLang();
-  const isEn = uiLocale === "en-US";
-  const isKo = uiLocale === "ko-KR";
   const siteUrl = resolvedUiLang() === "zh-CN" ? WEBSITE_URL_ZH : WEBSITE_URL_EN;
   const communityUrl = resolvedUiLang() === "zh-CN" ? COMMUNITY_URL_ZH : COMMUNITY_URL_EN;
   return `
@@ -2982,9 +2988,6 @@ function renderAccountsStage(): string {
 
 function renderGroupStage(): string {
   const g = getActiveGroup();
-  const uiLocale = resolvedUiLang();
-  const isEn = uiLocale === "en-US";
-  const isKo = uiLocale === "ko-KR";
   if (!g || !snapshot) {
     const tplCards = GROUP_SCENARIO_TEMPLATES.map(
       (tpl) => `
@@ -6033,9 +6036,6 @@ function renderModal(): string {
             <div class="field">
               <label>${bi("独立代理 / 本地 VPN 节点（选填，支持 HTTP / SOCKS5 或粘贴 ip:port:user:pass）", "Per-Account Proxy / Local VPN (optional; supports HTTP / SOCKS5 or ip:port:user:pass)")}</label>
               ${(() => {
-                const uiLocale = resolvedUiLang();
-  const isEn = uiLocale === "en-US";
-  const isKo = uiLocale === "ko-KR";
                 const reused: string[] = [];
                 const seen = new Set<string>(LOCAL_PROXY_PRESETS.map((p) => p.url));
                 for (const acc of snapshot.accounts) {
@@ -6085,9 +6085,6 @@ function renderModal(): string {
             <div class="field">
               <label>${bi("锁定时区（选填，建议与代理/VPN 所在地区一致）", "Lock Time Zone (optional, match your VPN/proxy region)")}</label>
               ${(() => {
-                const uiLocale = resolvedUiLang();
-  const isEn = uiLocale === "en-US";
-  const isKo = uiLocale === "ko-KR";
                 const curTz = (modal.timezone || "").trim();
                 const inTzPresets = COMMON_TIMEZONE_PRESETS.some((z) => z.value === curTz);
                 const selectedTz = inTzPresets ? curTz : "__custom__";
@@ -6263,9 +6260,6 @@ function renderModal(): string {
   }
 
   if (modal.kind === "group") {
-    const uiLocale = resolvedUiLang();
-  const isEn = uiLocale === "en-US";
-  const isKo = uiLocale === "ko-KR";
     const allCandidates: Array<{ key: MemberKey; label: string; tag: string }> = [
       ...snapshot.accounts.map((a) => ({
         key: { kind: "muse" as const, id: a.id },
@@ -7266,9 +7260,6 @@ function renderModal(): string {
 
   if (modal.kind === "whats_new") {
     const rel = getWhatsNewForVersion(modal.version) || getLatestWhatsNew();
-    const uiLocale = resolvedUiLang();
-  const isEn = uiLocale === "en-US";
-  const isKo = uiLocale === "ko-KR";
     const total = Math.max(1, rel.items.length);
     const idx = Math.max(0, Math.min(total - 1, modal.stepIndex ?? 0));
     const item = rel.items[idx];
@@ -7686,9 +7677,6 @@ function openAddAccountModal(): Promise<void> {
 }
 
 function openCreateGroupModal(template?: GroupScenarioTemplate): Promise<void> {
-  const uiLocale = resolvedUiLang();
-  const isEn = uiLocale === "en-US";
-  const isKo = uiLocale === "ko-KR";
   const defaultMembers: MemberKey[] = [
     ...(snapshot?.accounts.slice(0, 3).map((a) => ({ kind: "muse" as const, id: a.id })) || []),
     ...(snapshot?.externalAgents.slice(0, 2).map((e) => ({
@@ -10952,9 +10940,6 @@ function bindEvents(): void {
       el.onclick = () => {
         const tpl = GROUP_SCENARIO_TEMPLATES.find((t) => t.id === el.dataset.modalTpl);
         if (!tpl) return;
-        const uiLocale = resolvedUiLang();
-  const isEn = uiLocale === "en-US";
-  const isKo = uiLocale === "ko-KR";
         syncNameDraft();
         m.members = syncOrderedMembers();
         if (m.templateId === tpl.id) {

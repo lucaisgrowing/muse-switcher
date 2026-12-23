@@ -1,5 +1,7 @@
 package org.museswitcher.android.data
 
+import org.museswitcher.android.ui.AppLang
+import org.museswitcher.android.ui.UiLocale
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -36,9 +38,9 @@ object CookieParser {
             d.endsWith(".facebook.com")
     }
 
-    fun parseCookieInput(raw: String): List<CookieSpec> {
+    fun parseCookieInput(raw: String, locale: UiLocale = AppLang.resolve("system")): List<CookieSpec> {
         val text = raw.trim()
-        require(text.isNotEmpty()) { "Cookie 内容为空" }
+        require(text.isNotEmpty()) { AppLang.tr(locale, "Cookie 内容为空", "Cookie contents are empty", "쿠키 내용이 비어 있습니다") }
         val out = mutableListOf<CookieSpec>()
 
         if (text.startsWith("[") || text.startsWith("{")) {
@@ -147,7 +149,7 @@ object CookieParser {
             }
         }
 
-        require(out.isNotEmpty()) { "未解析到有效的 Muse / Meta Cookie" }
+        require(out.isNotEmpty()) { AppLang.tr(locale, "未解析到有效的 Muse / Meta Cookie", "No valid Muse / Meta cookies found", "유효한 Muse / Meta 쿠키를 찾지 못했습니다") }
         return out
     }
 

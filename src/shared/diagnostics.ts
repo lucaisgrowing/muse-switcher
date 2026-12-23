@@ -276,6 +276,38 @@ export function extractResetCountdownMs(subtext: string | null | undefined, nowM
   return null;
 }
 
+/** Localize known Muse quota metadata without translating arbitrary provider text. */
+function localizeQuotaFieldKo(raw: string): string {
+  const labels: Record<string, string> = {
+    "基础额度": "기본 한도",
+    "基础": "기본",
+    "基础版": "기본",
+    "免费版": "무료",
+    "专业版": "Pro",
+    "团队版": "팀",
+    "额外的使用额度": "추가 한도",
+    "额外额度": "추가 한도",
+    "周限额": "주간 한도",
+    "weekly": "주간 한도",
+    "weekly quota": "주간 한도",
+    "base quota": "기본 한도",
+    "free": "무료",
+    "basic": "기본",
+    "pro": "Pro",
+    "team": "팀",
+    "top-up": "추가 한도",
+    "extra quota": "추가 한도",
+  };
+  const source = raw.trim();
+  const key = source.toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(labels, key)) return labels[key];
+  const used = source.match(/^(?:(?:已使用|已用)\s*([\d.]+)%|([\d.]+)%\s*used)$/i);
+  if (used) return `${used[1] || used[2]}% 사용`;
+  const left = source.match(/^(?:(?:剩余)\s*([\d.]+)%|([\d.]+)%\s*left)$/i);
+  if (left) return `${left[1] || left[2]}% 남음`;
+  return raw;
+}
+
 export function buildQuotaHoverTooltip(
   acc: MuseAccountRecord,
   locale: ResolvedLang,
@@ -288,23 +320,27 @@ export function buildQuotaHoverTooltip(
   if (d) {
     const pct = typeof d.planUsedPercent === "number" ? Math.max(0, Math.min(100, Math.round(d.planUsedPercent))) : null;
     const rem = pct !== null ? 100 - pct : null;
-    const planLabel =
-      d.planLabel || (isKo ? "기본 한도" : isZh ? "基础额度" : "Base Quota");
+    const rawPlanLabel = d.planLabel || (isKo ? "기본 한도" : isZh ? "基础额度" : "Base Quota");
+    const planLabel = isKo ? localizeQuotaFieldKo(rawPlanLabel) : rawPlanLabel;
+    const planValue = d.planValue && isKo ? localizeQuotaFieldKo(d.planValue) : d.planValue;
     const planSummary =
       pct !== null
         ? isKo
-          ? `${planLabel}: ${pct}% 사용 (${rem}% 남음)${d.planValue ? ` · ${d.planValue}` : ""}`
+          ? `${planLabel}: ${pct}% 사용 (${rem}% 남음)${planValue ? ` · ${planValue}` : ""}`
           : isZh
-            ? `${planLabel}：已用 ${pct}%（剩余 ${rem}%）${d.planValue ? ` · ${d.planValue}` : ""}`
-            : `${planLabel}: ${pct}% used (${rem}% left)${d.planValue ? ` · ${d.planValue}` : ""}`
+            ? `${planLabel}：已用 ${pct}%（剩余 ${rem}%）${planValue ? ` · ${planValue}` : ""}`
+            : `${planLabel}: ${pct}% used (${rem}% left)${planValue ? ` · ${planValue}` : ""}`
         : isZh
-          ? `${planLabel}：${d.planValue || "-"}`
-          : `${planLabel}: ${d.planValue || "-"}`;
+          ? `${planLabel}：${planValue || "-"}`
+          : `${planLabel}: ${planValue || "-"}`;
     lines.push(planSummary);
 
     if (d.planSubtext) {
       const countdownMs = extractResetCountdownMs(d.planSubtext, nowMs);
-      if (countdownMs !== null && !/\b(in\s+\d+|后重置|后刷新|后恢复)/i.test(d.planSubtext)) {
+      if (isKo && countdownMs !== null &&
+          /(?:\b(?:in|left|remain|reset)\b|\b(?:resets|remaining)\b|后(?:重置|刷新|恢复))/i.test(d.planSubtext)) {
+        lines.push(`초기화: ${formatDurationCompact(countdownMs, locale)} 후`);
+      } else if (countdownMs !== null && !/\b(in\s+\d+|后重置|后刷新|后恢复)/i.test(d.planSubtext)) {
         const cd = formatDurationCompact(countdownMs, locale);
         lines.push(
           isKo
@@ -321,25 +357,27 @@ export function buildQuotaHoverTooltip(
     }
 
     if (d.extraLabel) {
+      const extraLabel = isKo ? localizeQuotaFieldKo(d.extraLabel) : d.extraLabel;
+      const extraValue = d.extraValue && isKo ? localizeQuotaFieldKo(d.extraValue) : d.extraValue;
       const ePct = typeof d.extraUsedPercent === "number" ? Math.max(0, Math.min(100, Math.round(d.extraUsedPercent))) : null;
       const eRem = ePct !== null ? 100 - ePct : null;
       lines.push(
         ePct !== null
           ? isKo
-            ? `${d.extraLabel}: ${ePct}% 사용 (${eRem}% 남음)${d.extraValue ? ` · ${d.extraValue}` : ""}`
+            ? `${extraLabel}: ${ePct}% 사용 (${eRem}% 남음)${extraValue ? ` · ${extraValue}` : ""}`
             : isZh
-              ? `${d.extraLabel}：已用 ${ePct}%（剩余 ${eRem}%）${d.extraValue ? ` · ${d.extraValue}` : ""}`
-              : `${d.extraLabel}: ${ePct}% used (${eRem}% left)${d.extraValue ? ` · ${d.extraValue}` : ""}`
+              ? `${extraLabel}：已用 ${ePct}%（剩余 ${eRem}%）${extraValue ? ` · ${extraValue}` : ""}`
+              : `${extraLabel}: ${ePct}% used (${eRem}% left)${extraValue ? ` · ${extraValue}` : ""}`
           : isZh
-            ? `${d.extraLabel}：${d.extraValue || "-"}`
-            : `${d.extraLabel}: ${d.extraValue || "-"}`
+            ? `${extraLabel}：${extraValue || "-"}`
+            : `${extraLabel}: ${extraValue || "-"}`
       );
       if (d.extraSubtext) {
         lines.push(isKo ? `추가 안내: ${d.extraSubtext}` : isZh ? `额外说明：${d.extraSubtext}` : `Extra note: ${d.extraSubtext}`);
       }
     }
   } else if (acc.quotaText) {
-    lines.push(isKo ? `한도: ${acc.quotaText}` : isZh ? `额度：${acc.quotaText}` : `Quota: ${acc.quotaText}`);
+    lines.push(isKo ? `한도: ${localizeQuotaFieldKo(acc.quotaText)}` : isZh ? `额度：${acc.quotaText}` : `Quota: ${acc.quotaText}`);
   }
 
   if (acc.lastSyncedAtMs && acc.lastSyncedAtMs > 0) {
@@ -397,7 +435,7 @@ export function formatProxyCheckBadge(
           ? "异常"
           : "Failed";
   const label = `${ipPart} · ${ageStr}`;
-  const timeFormatted = new Date(entry.checkedAtMs).toLocaleString();
+  const timeFormatted = new Date(entry.checkedAtMs).toLocaleString(isKo ? "ko-KR" : undefined);
   const latStr = typeof entry.latencyMs === "number" ? ` · ${entry.latencyMs}ms` : "";
   const staleNote = stale
     ? isKo

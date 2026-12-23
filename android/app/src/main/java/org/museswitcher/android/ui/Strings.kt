@@ -2,29 +2,30 @@ package org.museswitcher.android.ui
 
 import java.util.Locale
 
+enum class UiLocale { CHINESE, ENGLISH, KOREAN }
+
 /**
- * Lightweight UI locale helper supporting "system" | "zh-CN" | "en-US" | "ko-KR".
+ * Lightweight locale selection for "system" | "zh-CN" | "en-US" | "ko-KR".
+ * Unknown system languages use English, as before.
  */
 object AppLang {
-    fun isEnglish(languagePref: String): Boolean = when (languagePref) {
-        "en-US", "en" -> true
-        "zh-CN", "zh" -> false
-        "ko-KR", "ko" -> false
-        else -> {
-            val lang = Locale.getDefault().language.lowercase(Locale.ROOT)
-            when {
-                lang.startsWith("zh") -> false
-                lang.startsWith("ko") -> false
-                else -> true
-            }
+    fun resolve(languagePref: String, systemLocale: Locale = Locale.getDefault()): UiLocale {
+        val language = when (languagePref) {
+            "zh-CN", "zh" -> "zh"
+            "en-US", "en" -> "en"
+            "ko-KR", "ko" -> "ko"
+            else -> systemLocale.language
+        }
+        return when (language.lowercase(Locale.ROOT)) {
+            "zh" -> UiLocale.CHINESE
+            "ko" -> UiLocale.KOREAN
+            else -> UiLocale.ENGLISH
         }
     }
 
-    fun isKorean(languagePref: String): Boolean = when (languagePref) {
-        "ko-KR", "ko" -> true
-        "zh-CN", "zh", "en-US", "en" -> false
-        else -> Locale.getDefault().language.startsWith("ko", ignoreCase = true)
+    fun tr(locale: UiLocale, zh: String, en: String, ko: String): String = when (locale) {
+        UiLocale.CHINESE -> zh
+        UiLocale.ENGLISH -> en
+        UiLocale.KOREAN -> ko
     }
-
-    fun bi(isEn: Boolean, zh: String, en: String): String = if (isEn) en else zh
 }

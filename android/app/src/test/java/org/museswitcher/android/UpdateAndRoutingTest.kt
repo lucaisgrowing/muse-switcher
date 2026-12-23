@@ -13,6 +13,7 @@ import org.museswitcher.android.data.BackupPayload
 import org.museswitcher.android.data.QuickPromptRecord
 import org.museswitcher.android.data.QuotaInfo
 import org.museswitcher.android.data.WebDavSync
+import org.museswitcher.android.ui.UiLocale
 
 class UpdateAndRoutingTest {
 
@@ -74,13 +75,21 @@ class UpdateAndRoutingTest {
     @Test
     fun continueHandoffPromptBoundsLongTranscripts() {
         val huge = "A".repeat(8000)
-        val promptZh = AccountRouting.buildContinueHandoffPrompt(huge, "主力号", isEn = false)
+        val promptZh = AccountRouting.buildContinueHandoffPrompt(huge, "主力号", locale = UiLocale.CHINESE)
         assertTrue(promptZh.contains("主力号"))
         assertTrue(promptZh.length < 4000)
 
-        val promptEn = AccountRouting.buildContinueHandoffPrompt("Hello world", "Main", isEn = true)
+        val promptEn = AccountRouting.buildContinueHandoffPrompt("Hello world", "Main", locale = UiLocale.ENGLISH)
         assertTrue(promptEn.contains("[Continue Handoff from \"Main\"]"))
         assertTrue(promptEn.contains("Hello world"))
+
+        val promptKo = AccountRouting.buildContinueHandoffPrompt("최근 대화", "주 계정", locale = UiLocale.KOREAN)
+        assertTrue(promptKo.contains("[계정 간 대화 이어가기 · 「주 계정」]"))
+        assertTrue(promptKo.contains("최근 대화"))
+        assertTrue(promptKo.contains("바로 다음 단계"))
+        val emptyKo = AccountRouting.buildContinueHandoffPrompt("", "", locale = UiLocale.KOREAN)
+        assertTrue(emptyKo.contains("최근 대화 내용이 없습니다"))
+        assertTrue(emptyKo.contains("Muse"))
     }
 
     @Test

@@ -624,8 +624,9 @@ function localizeEmbeddedUnits(text: string): string {
 function translateZhWithTables(
   raw: string,
   exactTable: Record<string, string>,
-  regexRules: Array<[RegExp, string]>,
-  localizeUnits: (text: string) => string
+  regexRules: Array<[RegExp, string, boolean?]>,
+  localizeUnits: (text: string) => string,
+  localizeRegexCaptures = true
 ): string {
   if (!raw || !/[\u4e00-\u9fff]/.test(raw)) return raw;
   const trimmed = raw.trim();
@@ -633,17 +634,18 @@ function translateZhWithTables(
 
   const exact = exactTable[trimmed];
   if (exact) {
-    return raw.replace(trimmed, exact);
+    return raw.replace(trimmed, () => exact);
   }
-  for (const [pattern, replacement] of regexRules) {
+  for (const [pattern, replacement, translateUnits = localizeRegexCaptures] of regexRules) {
     if (pattern.test(trimmed)) {
-      const replaced = localizeUnits(trimmed.replace(pattern, replacement));
-      return raw.replace(trimmed, replaced);
+      const translated = trimmed.replace(pattern, replacement);
+      const replaced = translateUnits ? localizeUnits(translated) : translated;
+      return raw.replace(trimmed, () => replaced);
     }
   }
   const unitPass = localizeUnits(trimmed);
   if (unitPass !== trimmed) {
-    return raw.replace(trimmed, unitPass);
+    return raw.replace(trimmed, () => unitPass);
   }
   return raw;
 }
@@ -653,7 +655,9 @@ export function translateZhToEn(raw: string): string {
 }
 
 export function translateZhToKo(raw: string): string {
-  return translateZhWithTables(raw, EXACT_PHRASES_KO, REGEX_RULES_KO, localizeEmbeddedUnitsKo);
+  // Preserve interpolated account names, paths and other user data unless the rule
+  // explicitly captures a date or quota duration that should be localized.
+  return translateZhWithTables(raw, EXACT_PHRASES_KO, REGEX_RULES_KO, localizeEmbeddedUnitsKo, false);
 }
 
 export function translateZhForLang(raw: string, lang: ResolvedLang): string {
@@ -695,17 +699,13 @@ export function applyLocaleDomPass(root: HTMLElement, lang: ResolvedLang): void 
     node = walker.nextNode();
   }
 
-  root.querySelectorAll<HTMLElement>("[placeholder], [title]").forEach((el) => {
+  root.querySelectorAll<HTMLElement>("[placeholder], [title], [aria-label]").forEach((el) => {
     if (el.closest('[data-no-i18n="1"]')) return;
-    const ph = el.getAttribute("placeholder");
-    if (ph && /[\u4e00-\u9fff]/.test(ph)) {
-      const next = translate(ph);
-      if (next !== ph) el.setAttribute("placeholder", next);
-    }
-    const title = el.getAttribute("title");
-    if (title && /[\u4e00-\u9fff]/.test(title)) {
-      const next = translate(title);
-      if (next !== title) el.setAttribute("title", next);
+    for (const attr of ["placeholder", "title", "aria-label"]) {
+      const value = el.getAttribute(attr);
+      if (!value || !/[\u4e00-\u9fff]/.test(value)) continue;
+      const next = translate(value);
+      if (next !== value) el.setAttribute(attr, next);
     }
   });
 }

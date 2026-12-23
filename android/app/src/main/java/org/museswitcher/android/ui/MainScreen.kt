@@ -92,7 +92,7 @@ fun MainScreen(
     pageProgress: Int,
     multiProfileSupported: Boolean,
     systemWebViewVersion: String,
-    isEn: Boolean,
+    locale: UiLocale,
     updateInfo: ReleaseUpdateInfo?,
     webViewContainer: FrameLayout,
     onOpenDrawer: () -> Unit,
@@ -144,10 +144,11 @@ fun MainScreen(
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                text = AppLang.bi(
-                                    isEn,
+                                text = AppLang.tr(
+                                    locale,
                                     "${accounts.size} 个独立容器账号",
                                     "${accounts.size} isolated containers",
+                                    "독립 컨테이너 계정 ${accounts.size}개",
                                 ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -156,7 +157,7 @@ fun MainScreen(
                         IconButton(onClick = onOpenSettings) {
                             Icon(
                                 Icons.Default.Settings,
-                                contentDescription = AppLang.bi(isEn, "设置", "Settings"),
+                                contentDescription = AppLang.tr(locale, "设置", "Settings", "설정"),
                             )
                         }
                     }
@@ -171,10 +172,11 @@ fun MainScreen(
                                 .clickable { onOpenUpdateDialog() },
                         ) {
                             Text(
-                                text = AppLang.bi(
-                                    isEn,
+                                text = AppLang.tr(
+                                    locale,
                                     "新版本 ${updateInfo.tagName} 可用 · 点击更新",
                                     "Update ${updateInfo.tagName} available · Tap to install",
+                                    "새 버전 ${updateInfo.tagName} 사용 가능 · 눌러서 업데이트",
                                 ),
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
@@ -193,12 +195,12 @@ fun MainScreen(
                         Button(onClick = onAddAccount, modifier = Modifier.weight(1f)) {
                             Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text(AppLang.bi(isEn, "新增账号", "Add"))
+                            Text(AppLang.tr(locale, "新增账号", "Add", "추가"))
                         }
                         OutlinedButton(onClick = onQuickImportBackup) {
                             Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text(AppLang.bi(isEn, "导入", "Import"))
+                            Text(AppLang.tr(locale, "导入", "Import", "가져오기"))
                         }
                     }
 
@@ -214,7 +216,7 @@ fun MainScreen(
                             DrawerAccountCard(
                                 account = acc,
                                 isActive = acc.id == activeAccountId,
-                                isEn = isEn,
+                                locale = locale,
                                 onSelect = { onSelectAccount(acc) },
                                 onEdit = { onEditAccount(acc) },
                                 onTogglePin = { onTogglePin(acc) },
@@ -248,7 +250,7 @@ fun MainScreen(
                             ) {
                                 Icon(
                                     Icons.Default.Menu,
-                                    contentDescription = AppLang.bi(isEn, "账号列表", "Accounts"),
+                                    contentDescription = AppLang.tr(locale, "账号列表", "Accounts", "계정 목록"),
                                 )
                             }
 
@@ -284,7 +286,7 @@ fun MainScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 if (activeAccount != null) {
-                                    val sub = buildAccountSubtitle(activeAccount, isEn)
+                                    val sub = buildAccountSubtitle(activeAccount, locale)
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -334,7 +336,7 @@ fun MainScreen(
                                 ) {
                                     Icon(
                                         Icons.Default.Bolt,
-                                        contentDescription = AppLang.bi(isEn, "最充裕号", "Best Quota"),
+                                        contentDescription = AppLang.tr(locale, "最充裕号", "Best Quota", "잔여 사용량 최대"),
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(20.dp),
                                     )
@@ -347,7 +349,7 @@ fun MainScreen(
                                 ) {
                                     Icon(
                                         Icons.Default.AutoAwesome,
-                                        contentDescription = AppLang.bi(isEn, "快捷指令", "Quick Prompts"),
+                                        contentDescription = AppLang.tr(locale, "快捷指令", "Quick Prompts", "바로가기 프롬프트"),
                                         modifier = Modifier.size(19.dp),
                                     )
                                 }
@@ -359,7 +361,7 @@ fun MainScreen(
                                 ) {
                                     Icon(
                                         Icons.Default.MoreVert,
-                                        contentDescription = AppLang.bi(isEn, "更多", "More"),
+                                        contentDescription = AppLang.tr(locale, "更多", "More", "더 보기"),
                                         modifier = Modifier.size(20.dp),
                                     )
                                 }
@@ -372,7 +374,7 @@ fun MainScreen(
                                             leadingIcon = {
                                                 Icon(Icons.AutoMirrored.Filled.Forward, contentDescription = null, modifier = Modifier.size(18.dp))
                                             },
-                                            text = { Text(AppLang.bi(isEn, "跨号续聊（Continue）", "Continue on Best Account")) },
+                                            text = { Text(AppLang.tr(locale, "跨号续聊（Continue）", "Continue on Best Account", "잔여 사용량이 가장 많은 계정에서 이어서 대화")) },
                                             onClick = {
                                                 moreMenuExpanded = false
                                                 onContinueHandoff()
@@ -383,7 +385,7 @@ fun MainScreen(
                                         leadingIcon = {
                                             Icon(Icons.Default.Home, contentDescription = null, modifier = Modifier.size(18.dp))
                                         },
-                                        text = { Text(AppLang.bi(isEn, "返回 muse.ai 主页", "Muse Home")) },
+                                        text = { Text(AppLang.tr(locale, "返回 muse.ai 主页", "Muse Home", "Muse 홈")) },
                                         onClick = {
                                             moreMenuExpanded = false
                                             onGoHome()
@@ -393,7 +395,7 @@ fun MainScreen(
                                         leadingIcon = {
                                             Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                                         },
-                                        text = { Text(AppLang.bi(isEn, "刷新当前页面", "Reload Page")) },
+                                        text = { Text(AppLang.tr(locale, "刷新当前页面", "Reload Page", "페이지 새로고침")) },
                                         onClick = {
                                             moreMenuExpanded = false
                                             onReload()
@@ -403,7 +405,7 @@ fun MainScreen(
                                         leadingIcon = {
                                             Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
                                         },
-                                        text = { Text(AppLang.bi(isEn, "设置与跨端同步", "Settings & Sync")) },
+                                        text = { Text(AppLang.tr(locale, "设置与跨端同步", "Settings & Sync", "설정 및 동기화")) },
                                         onClick = {
                                             moreMenuExpanded = false
                                             onOpenSettings()
@@ -436,10 +438,11 @@ fun MainScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
-                                        text = AppLang.bi(
-                                            isEn,
+                                        text = AppLang.tr(
+                                            locale,
                                             "兼容模式提示：当前系统 WebView 为 $systemWebViewVersion（如鸿蒙卓易通等环境），已自动启用 Cookie 快照隔离模式，可正常使用；若系统支持升级 Android System WebView 119+ 将自动开启原生多容器秒切。",
                                             "Compatibility mode: System WebView is $systemWebViewVersion. Cookie snapshot isolation is active and usable; updating Android System WebView to 119+ enables native multi-profile switching.",
+                                            "호환 모드: 현재 시스템 WebView 버전은 ${systemWebViewVersion}입니다. 쿠키 스냅샷 격리 모드가 활성화되어 정상 사용 가능합니다. Android System WebView를 119 이상으로 업데이트하면 기본 다중 프로필 전환이 활성화됩니다.",
                                         ),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = AtelierWarn,
@@ -451,7 +454,7 @@ fun MainScreen(
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Close,
-                                            contentDescription = AppLang.bi(isEn, "关闭提示", "Dismiss"),
+                                            contentDescription = AppLang.tr(locale, "关闭提示", "Dismiss", "닫기"),
                                             tint = AtelierWarn,
                                             modifier = Modifier.size(16.dp),
                                         )
@@ -547,7 +550,7 @@ fun MainScreen(
             ) {
                 if (activeAccount == null) {
                     EmptyAccountsView(
-                        isEn = isEn,
+                        locale = locale,
                         onAddAccount = onAddAccount,
                         onImportBackup = onQuickImportBackup,
                     )
@@ -569,7 +572,7 @@ fun MainScreen(
 private fun DrawerAccountCard(
     account: AccountRecord,
     isActive: Boolean,
-    isEn: Boolean,
+    locale: UiLocale,
     onSelect: () -> Unit,
     onEdit: () -> Unit,
     onTogglePin: () -> Unit,
@@ -602,8 +605,8 @@ private fun DrawerAccountCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val sub = buildAccountSubtitle(account, isEn)
-                    .ifEmpty { account.email ?: AppLang.bi(isEn, "点击进入登录", "Tap to sign in") }
+                val sub = buildAccountSubtitle(account, locale)
+                    .ifEmpty { account.email ?: AppLang.tr(locale, "点击进入登录", "Tap to sign in", "눌러서 로그인") }
                 Text(
                     text = sub,
                     style = MaterialTheme.typography.labelSmall,
@@ -624,7 +627,7 @@ private fun DrawerAccountCard(
                 IconButton(onClick = onTogglePin, modifier = Modifier.size(32.dp)) {
                     Icon(
                         Icons.Default.PushPin,
-                        contentDescription = AppLang.bi(isEn, "置顶", "Pin"),
+                        contentDescription = AppLang.tr(locale, "置顶", "Pin", "상단 고정"),
                         tint = if (account.pinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(16.dp),
                     )
@@ -632,14 +635,14 @@ private fun DrawerAccountCard(
                 IconButton(onClick = onEdit, modifier = Modifier.size(32.dp)) {
                     Icon(
                         Icons.Default.Edit,
-                        contentDescription = AppLang.bi(isEn, "编辑", "Edit"),
+                        contentDescription = AppLang.tr(locale, "编辑", "Edit", "편집"),
                         modifier = Modifier.size(16.dp),
                     )
                 }
                 IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
                     Icon(
                         Icons.Default.Delete,
-                        contentDescription = AppLang.bi(isEn, "删除", "Delete"),
+                        contentDescription = AppLang.tr(locale, "删除", "Delete", "삭제"),
                         tint = AtelierDanger,
                         modifier = Modifier.size(16.dp),
                     )
@@ -689,7 +692,7 @@ private fun AccountAvatar(
 
 @Composable
 private fun EmptyAccountsView(
-    isEn: Boolean,
+    locale: UiLocale,
     onAddAccount: () -> Unit,
     onImportBackup: () -> Unit,
 ) {
@@ -707,10 +710,11 @@ private fun EmptyAccountsView(
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            text = AppLang.bi(
-                isEn,
+            text = AppLang.tr(
+                locale,
                 "每个账号独立系统级 WebView 容器，零串号秒切；也可直接导入电脑端导出的 .musebackup 加密备份，5 秒迁移全部账号。",
                 "OS-level isolated WebView container per Muse account. Import an encrypted .musebackup from macOS/Windows to migrate all sessions in seconds.",
+                "Muse 계정별로 독립된 시스템 WebView 컨테이너를 사용합니다. macOS/Windows에서 내보낸 암호화된 .musebackup을 가져오면 로그인 상태를 빠르게 이전할 수 있습니다.",
             ),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -719,13 +723,13 @@ private fun EmptyAccountsView(
         Button(onClick = onAddAccount, modifier = Modifier.fillMaxWidth()) {
             Icon(Icons.Default.Add, contentDescription = null)
             Spacer(Modifier.width(6.dp))
-            Text(AppLang.bi(isEn, "新建第一个 Muse 账号", "Add First Muse Account"))
+            Text(AppLang.tr(locale, "新建第一个 Muse 账号", "Add First Muse Account", "첫 Muse 계정 추가"))
         }
         Spacer(Modifier.height(10.dp))
         OutlinedButton(onClick = onImportBackup, modifier = Modifier.fillMaxWidth()) {
             Icon(Icons.Default.CloudDownload, contentDescription = null)
             Spacer(Modifier.width(6.dp))
-            Text(AppLang.bi(isEn, "导入桌面端 .musebackup 加密备份", "Import Desktop .musebackup"))
+            Text(AppLang.tr(locale, "导入桌面端 .musebackup 加密备份", "Import Desktop .musebackup", "데스크톱 .musebackup 가져오기"))
         }
     }
 }
@@ -738,20 +742,20 @@ private fun statusDotColor(acc: AccountRecord): Color = when {
     else -> Color(0xFF94A3B8)
 }
 
-private fun buildAccountSubtitle(acc: AccountRecord, isEn: Boolean): String {
+private fun buildAccountSubtitle(acc: AccountRecord, locale: UiLocale): String {
     val parts = mutableListOf<String>()
     if (acc.authState == "logged_out") {
-        parts.add(AppLang.bi(isEn, "需登录", "Sign in"))
+        parts.add(AppLang.tr(locale, "需登录", "Sign in", "로그인 필요"))
     } else if (acc.botState == "needs_auth") {
-        parts.add(AppLang.bi(isEn, "待批准权限", "Approval needed"))
+        parts.add(AppLang.tr(locale, "待批准权限", "Approval needed", "권한 승인 필요"))
     } else if (acc.botState == "working") {
-        parts.add(AppLang.bi(isEn, "回复中…", "Replying…"))
+        parts.add(AppLang.tr(locale, "回复中…", "Replying…", "응답 중…"))
     }
     AccountRouting.remainingQuotaPercent(acc)?.let {
-        parts.add(AppLang.bi(isEn, "剩余 $it%", "$it% left"))
+        parts.add(AppLang.tr(locale, "剩余 $it%", "$it% left", "잔여 $it%"))
     }
     if (!acc.proxyUrl.isNullOrBlank()) {
-        parts.add(AppLang.bi(isEn, "独立代理", "Proxy"))
+        parts.add(AppLang.tr(locale, "独立代理", "Proxy", "프록시"))
     }
     if (parts.isEmpty() && !acc.email.isNullOrBlank()) {
         parts.add(acc.email)

@@ -96,6 +96,23 @@ test("buildQuotaHoverTooltip includes used/remaining percent and reset countdown
   };
   const tipRelEn = buildQuotaHoverTooltip(accRelEn, "en-US", now);
   assert.ok(tipRelEn.includes("3h 20m"));
+
+  const tipKo = buildQuotaHoverTooltip({
+    ...acc,
+    quotaDetail: {
+      ...acc.quotaDetail!,
+      planLabel: "周限额",
+      planValue: "已使用 40%",
+      planSubtext: "3小时20分后重置",
+      extraLabel: "Top-up",
+      extraValue: "10% used",
+    },
+  }, "ko-KR", now);
+  assert.ok(tipKo.includes("주간 한도: 40% 사용 (60% 남음)"));
+  assert.ok(tipKo.includes("초기화: 3시간 20분 후"));
+  assert.ok(tipKo.includes("추가 한도: 10% 사용 (90% 남음)"));
+  assert.ok(tipKo.includes("동기화: 10분 전"));
+  assert.doesNotMatch(tipKo, /[\u4e00-\u9fff]/);
 });
 
 test("formatProxyCheckBadge marks stale after 4 hours", () => {
