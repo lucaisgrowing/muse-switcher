@@ -167,7 +167,7 @@ data class AppSettings(
     val maxWarmWebViews: Int = 4,
     val desktopUserAgent: Boolean = false,
     val darkMode: String = "system", // "system" | "light" | "dark"
-    val language: String = "system", // "system" | "zh-CN" | "en-US"
+    val language: String = "system", // "system" | "zh-CN" | "en-US" | "ko-KR"
     val notificationsEnabled: Boolean = true,
     val autoCheckUpdates: Boolean = true,
     val quickPrompts: List<QuickPromptRecord> = DEFAULT_QUICK_PROMPTS,

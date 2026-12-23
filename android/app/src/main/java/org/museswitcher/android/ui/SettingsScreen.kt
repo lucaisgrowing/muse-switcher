@@ -385,6 +385,7 @@ fun SettingsScreen(
                         "system" to AppLang.bi(isEn, "跟随系统", "System"),
                         "zh-CN" to "简体中文",
                         "en-US" to "English",
+                        "ko-KR" to "한국어",
                     ),
                     selectedKey = settings.language,
                     onSelect = { onUpdateSettings(settings.copy(language = it)) },

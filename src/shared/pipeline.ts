@@ -1,4 +1,4 @@
-import type { MuseAccountRecord } from "./types.js";
+import type { MuseAccountRecord, ResolvedLang } from "./types.js";
 import { getAccountRemainingPercent } from "./relay-vault.js";
 
 export type PipelineSplitMode = "lines" | "paragraphs" | "repeat";
@@ -178,20 +178,28 @@ export function pruneExpiredVideoCooldowns(
 
 export function formatVideoCooldownRemaining(
   untilMs: number,
-  isEn: boolean,
+  locale: ResolvedLang,
   nowMs: number = Date.now()
 ): string {
   const diff = Math.max(0, untilMs - nowMs);
-  if (diff <= 0) return isEn ? "Ready" : "已恢复";
+  if (diff <= 0) {
+    if (locale === "ko-KR") return "사용 가능";
+    if (locale === "zh-CN") return "已恢复";
+    return "Ready";
+  }
   const totalHours = Math.ceil(diff / (60 * 60 * 1000));
   const days = Math.floor(totalHours / 24);
   const hours = totalHours % 24;
-  if (days > 0) {
-    return isEn
-      ? `${days}d ${hours}h`
-      : `${days}天${hours > 0 ? `${hours}h` : ""}`;
+  if (locale === "ko-KR") {
+    if (days > 0) return `${days}일${hours > 0 ? ` ${hours}시간` : ""}`;
+    return `${totalHours}시간`;
   }
-  return isEn ? `${totalHours}h` : `${totalHours}小时`;
+  if (locale === "zh-CN") {
+    if (days > 0) return `${days}天${hours > 0 ? `${hours}h` : ""}`;
+    return `${totalHours}小时`;
+  }
+  if (days > 0) return `${days}d ${hours}h`;
+  return `${totalHours}h`;
 }
 
 const QUOTA_LIMIT_RE =

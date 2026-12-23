@@ -1,9 +1,15 @@
 /**
- * Comprehensive English UI localization pass for Muse Switcher.
- * Ensures switching Language -> English translates the entire desktop shell
- * (Settings, Sidebar, Subbar, Group Chat, Skills/Plugins, Sync, Modals, Tooltips)
- * while leaving user-authored names, emails, and chat contents untouched.
+ * Comprehensive non-Chinese UI localization pass for Muse Switcher.
+ * English and Korean passes translate the desktop shell while leaving
+ * user-authored names, emails, and chat contents untouched.
  */
+
+import type { ResolvedLang } from "../shared/types";
+import {
+  EXACT_PHRASES_KO,
+  REGEX_RULES_KO,
+  localizeEmbeddedUnitsKo,
+} from "./i18n-dom-ko";
 
 const EXACT_PHRASES: Record<string, string> = {
   // Topbar & navigation tooltips
@@ -615,41 +621,66 @@ function localizeEmbeddedUnits(text: string): string {
   return out;
 }
 
-export function translateZhToEn(raw: string): string {
+function translateZhWithTables(
+  raw: string,
+  exactTable: Record<string, string>,
+  regexRules: Array<[RegExp, string]>,
+  localizeUnits: (text: string) => string
+): string {
   if (!raw || !/[\u4e00-\u9fff]/.test(raw)) return raw;
   const trimmed = raw.trim();
   if (!trimmed) return raw;
 
-  const exact = EXACT_PHRASES[trimmed];
+  const exact = exactTable[trimmed];
   if (exact) {
     return raw.replace(trimmed, exact);
   }
-  for (const [pattern, replacement] of REGEX_RULES) {
+  for (const [pattern, replacement] of regexRules) {
     if (pattern.test(trimmed)) {
-      const replaced = localizeEmbeddedUnits(trimmed.replace(pattern, replacement));
+      const replaced = localizeUnits(trimmed.replace(pattern, replacement));
       return raw.replace(trimmed, replaced);
     }
   }
-  const unitPass = localizeEmbeddedUnits(trimmed);
+  const unitPass = localizeUnits(trimmed);
   if (unitPass !== trimmed) {
     return raw.replace(trimmed, unitPass);
   }
   return raw;
 }
 
+export function translateZhToEn(raw: string): string {
+  return translateZhWithTables(raw, EXACT_PHRASES, REGEX_RULES, localizeEmbeddedUnits);
+}
+
+export function translateZhToKo(raw: string): string {
+  return translateZhWithTables(raw, EXACT_PHRASES_KO, REGEX_RULES_KO, localizeEmbeddedUnitsKo);
+}
+
+export function translateZhForLang(raw: string, lang: ResolvedLang): string {
+  if (lang === "en-US") return translateZhToEn(raw);
+  if (lang === "ko-KR") return translateZhToKo(raw);
+  return raw;
+}
+
 const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "TEXTAREA", "CODE", "PRE"]);
 
-export function pickLocalizedReleaseNotes(raw: string, lang: "zh-CN" | "en-US"): string {
+export function pickLocalizedReleaseNotes(raw: string, lang: ResolvedLang): string {
   const text = (raw || "").trim();
   if (!text) return "";
   const enMatch = text.match(/(?:^|\n)#{1,3}\s*English\s*\n([\s\S]*?)(?=\n#{1,3}\s|$)/i);
   const zhMatch = text.match(/(?:^|\n)#{1,3}\s*中文\s*\n([\s\S]*?)(?=\n#{1,3}\s|$)/);
+  const koMatch = text.match(/(?:^|\n)#{1,3}\s*(?:한국어|Korean)\s*\n([\s\S]*?)(?=\n#{1,3}\s|$)/i);
   if (lang === "en-US" && enMatch?.[1]?.trim()) return enMatch[1].trim();
+  if (lang === "ko-KR" && koMatch?.[1]?.trim()) return koMatch[1].trim();
+  if (lang === "ko-KR" && enMatch?.[1]?.trim()) return enMatch[1].trim();
   if (lang === "zh-CN" && zhMatch?.[1]?.trim()) return zhMatch[1].trim();
   return text;
 }
 
-export function applyEnglishDomPass(root: HTMLElement): void {
+export function applyLocaleDomPass(root: HTMLElement, lang: ResolvedLang): void {
+  if (lang === "zh-CN") return;
+  const translate = lang === "ko-KR" ? translateZhToKo : translateZhToEn;
+
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   let node: Node | null = walker.nextNode();
   while (node) {
@@ -657,7 +688,7 @@ export function applyEnglishDomPass(root: HTMLElement): void {
     if (parent && !SKIP_TAGS.has(parent.tagName) && !parent.closest('[data-no-i18n="1"]')) {
       const val = node.nodeValue;
       if (val && /[\u4e00-\u9fff]/.test(val)) {
-        const next = translateZhToEn(val);
+        const next = translate(val);
         if (next !== val) node.nodeValue = next;
       }
     }
@@ -668,13 +699,18 @@ export function applyEnglishDomPass(root: HTMLElement): void {
     if (el.closest('[data-no-i18n="1"]')) return;
     const ph = el.getAttribute("placeholder");
     if (ph && /[\u4e00-\u9fff]/.test(ph)) {
-      const next = translateZhToEn(ph);
+      const next = translate(ph);
       if (next !== ph) el.setAttribute("placeholder", next);
     }
     const title = el.getAttribute("title");
     if (title && /[\u4e00-\u9fff]/.test(title)) {
-      const next = translateZhToEn(title);
+      const next = translate(title);
       if (next !== title) el.setAttribute("title", next);
     }
   });
+}
+
+/** @deprecated Use applyLocaleDomPass(root, "en-US") */
+export function applyEnglishDomPass(root: HTMLElement): void {
+  applyLocaleDomPass(root, "en-US");
 }
