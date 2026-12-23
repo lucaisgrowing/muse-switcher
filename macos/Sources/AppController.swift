@@ -5075,6 +5075,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         .first(where: { $0.member == member.key })
         .flatMap { GroupThreadHelper.normalizeGroupThreadUrl($0.threadUrl, patterns: adapter.threadUrlPatterns) }
       var expectedNewThread = false
+      let isMuseTarget = GroupThreadHelper.isMuseHost(host)
+      var sideChatConfirmed = !isMuseTarget
+      var sideChatFailReason = ""
       let probeJs = MuseScripts.buildGroupThreadProbeJs(adapter: adapter)
 
       if let existingBound = boundThreadUrl {
@@ -5088,7 +5091,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         ) ?? GroupThreadHelper.probeThreadUrl(probe: probe, patterns: adapter.threadUrlPatterns)
           ?? (probe["url"] as? String)
           ?? wvUrlStr
-        if GroupThreadHelper.boundThreadUrlMismatch(currentUrl: curUrl, boundThreadUrl: existingBound) {
+        if !GroupThreadHelper.boundThreadUrlMismatch(currentUrl: curUrl, boundThreadUrl: existingBound) {
+          sideChatConfirmed = true
+        } else {
           let retJs = MuseScripts.buildGroupReturnToThreadJs(boundThreadUrl: existingBound)
           var arrived = false
           for _ in 0..<2 {
@@ -5116,45 +5121,102 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
               if isCancelled() { return nil }
               try? await Task.sleep(nanoseconds: 350_000_000)
             }
+            if isCancelled() { return nil }
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            let pFinal = (await evalJsonObj(probeJs)) ?? [:]
+            let uFinal = GroupThreadHelper.captureThreadUrl(
+              wvUrl: entry.webView.url?.absoluteString ?? "",
+              jsLocationHref: pFinal["url"] as? String,
+              anchored: true,
+              patterns: adapter.threadUrlPatterns
+            ) ?? GroupThreadHelper.probeThreadUrl(probe: pFinal, patterns: adapter.threadUrlPatterns)
+              ?? (pFinal["url"] as? String)
+              ?? ""
+            if !GroupThreadHelper.boundThreadUrlMismatch(currentUrl: uFinal, boundThreadUrl: existingBound) {
+              arrived = true
+            }
+          }
+          if arrived {
+            sideChatConfirmed = true
+          } else {
+            sideChatFailReason = "未能切回已绑定的专属副聊天室，已阻止发送以免污染主聊天"
           }
         }
-      } else if GroupThreadHelper.isMuseHost(host) {
-        let probe = (await evalJsonObj(probeJs)) ?? [:]
-        if let adopted = GroupThreadHelper.canAdoptCurrentEmptyThread(probe: probe, patterns: adapter.threadUrlPatterns) {
-          boundThreadUrl = adopted
-          saveThreadBinding(adopted)
-        } else {
-          let beforeFormal = GroupThreadHelper.probeThreadUrl(probe: probe, patterns: adapter.threadUrlPatterns)
-          let newClickJs = MuseScripts.buildGroupNewThreadClickJs(adapter: adapter)
-          var clickRes = (await evalJsonObj(newClickJs)) ?? [:]
-          if (clickRes["clicked"] as? Bool) != true {
-            _ = await evalJsonObj(MuseScripts.relayOpenSideChatsJs)
-            try? await Task.sleep(nanoseconds: 450_000_000)
-            clickRes = (await evalJsonObj(newClickJs)) ?? [:]
+      } else if isMuseTarget {
+        // Wait for React SPA hydration during concurrent cold starts before locating side-chat controls.
+        var probe: [String: Any] = [:]
+        for _ in 0..<20 {
+          if isCancelled() { return nil }
+          probe = (await evalJsonObj(probeJs)) ?? [:]
+          if (probe["loggedOut"] as? Bool) == true {
+            sideChatFailReason = "该账号登录态已失效，请前往工作台重新登录"
+            break
           }
-          if (clickRes["clicked"] as? Bool) == true {
-            expectedNewThread = true
-            for _ in 0..<8 {
+          if (probe["hasComposer"] as? Bool) == true {
+            break
+          }
+          try? await Task.sleep(nanoseconds: 500_000_000)
+        }
+        if isCancelled() { return nil }
+        if sideChatFailReason.isEmpty {
+          if let adopted = GroupThreadHelper.canAdoptCurrentEmptyThread(probe: probe, patterns: adapter.threadUrlPatterns) {
+            boundThreadUrl = adopted
+            saveThreadBinding(adopted)
+            sideChatConfirmed = true
+          } else {
+            let beforeFormal = GroupThreadHelper.probeThreadUrl(probe: probe, patterns: adapter.threadUrlPatterns)
+            let newClickJs = MuseScripts.buildGroupNewThreadClickJs(adapter: adapter)
+            for attempt in 0..<4 {
               if isCancelled() { return nil }
-              try? await Task.sleep(nanoseconds: 350_000_000)
-              let p2 = (await evalJsonObj(probeJs)) ?? [:]
-              let afterFormal = GroupThreadHelper.probeThreadUrl(probe: p2, patterns: adapter.threadUrlPatterns)
-              let hasComp = (p2["hasComposer"] as? Bool) ?? false
-              if let newU = afterFormal, newU != beforeFormal {
-                boundThreadUrl = newU
-                saveThreadBinding(newU)
-                break
+              if attempt > 0 {
+                _ = await evalJsonObj(MuseScripts.relayOpenSideChatsJs)
+                try? await Task.sleep(nanoseconds: 650_000_000)
               }
-              let curPath = (p2["pathname"] as? String) ?? ""
-              if hasComp && curPath.contains("/new") {
-                break
+              var clickRes = (await evalJsonObj(newClickJs)) ?? [:]
+              if (clickRes["clicked"] as? Bool) != true {
+                _ = await evalJsonObj(MuseScripts.relayOpenSideChatsJs)
+                try? await Task.sleep(nanoseconds: 550_000_000)
+                clickRes = (await evalJsonObj(newClickJs)) ?? [:]
               }
+              if (clickRes["clicked"] as? Bool) == true {
+                expectedNewThread = true
+                for _ in 0..<10 {
+                  if isCancelled() { return nil }
+                  try? await Task.sleep(nanoseconds: 350_000_000)
+                  let p2 = (await evalJsonObj(probeJs)) ?? [:]
+                  let afterFormal = GroupThreadHelper.probeThreadUrl(probe: p2, patterns: adapter.threadUrlPatterns)
+                  let hasComp = (p2["hasComposer"] as? Bool) ?? false
+                  if let newU = afterFormal, newU != beforeFormal {
+                    boundThreadUrl = newU
+                    saveThreadBinding(newU)
+                    sideChatConfirmed = true
+                    break
+                  }
+                  let curPath = ((p2["pathname"] as? String) ?? "").lowercased()
+                  if hasComp && (curPath.contains("/new") || curPath.contains("/draft")) {
+                    sideChatConfirmed = true
+                    break
+                  }
+                }
+              }
+              if sideChatConfirmed { break }
+              try? await Task.sleep(nanoseconds: 700_000_000)
+            }
+            if !sideChatConfirmed {
+              sideChatFailReason = "专属副聊天室创建未确认（可能因并发冷启动页面未加载完成），已阻止发送以免污染主聊天，请先预热或点击重试"
             }
           }
         }
       }
 
       if isCancelled() { return nil }
+      if isMuseTarget && !sideChatConfirmed {
+        let errText = sideChatFailReason.isEmpty
+          ? "专属副聊天室隔离校验未通过，已阻止发送以免污染主聊天"
+          : sideChatFailReason
+        updateMsg(groupId: groupId, msgId: msgId, status: "error", error: .some(errText), persist: true, expectedMsgGen: expectedMsgGen)
+        return nil
+      }
       let jobId = "job_\(UUID().uuidString.prefix(8))"
       let sendJs = MuseScripts.buildGroupSendJs(adapter: adapter, jobId: jobId, promptText: prompts.combinedWebPrompt, attachments: attachments)
 

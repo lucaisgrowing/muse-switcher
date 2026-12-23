@@ -6622,6 +6622,9 @@ impl AppManager {
         .and_then(|raw| crate::group_thread::normalize_group_thread_url(raw, &adapter.thread_url_patterns))
     };
     let mut expected_new_thread = false;
+    let is_muse_target = crate::group_thread::is_muse_host(&host);
+    let mut side_chat_confirmed = !is_muse_target;
+    let mut side_chat_fail_reason = String::new();
     let probe_js = muse_scripts::build_group_thread_probe_js(&adapter);
     if let Some(existing_bound) = bound_thread_url.clone() {
       let probe = Self::eval_json(&wv, &probe_js).await.unwrap_or(Value::Null);
@@ -6631,9 +6634,12 @@ impl AppManager {
         true,
         &adapter.thread_url_patterns,
       )
+      .or_else(|| crate::group_thread::group_probe_thread_url(&probe, &adapter.thread_url_patterns))
       .or_else(|| probe.get("url").and_then(|v| v.as_str()).map(String::from))
       .unwrap_or_else(|| wv.url().map(|u| u.to_string()).unwrap_or_default());
-      if crate::group_thread::group_bound_thread_url_mismatch(&cur_url, Some(&existing_bound)) {
+      if !crate::group_thread::group_bound_thread_url_mismatch(&cur_url, Some(&existing_bound)) {
+        side_chat_confirmed = true;
+      } else {
         let ret_js = muse_scripts::build_group_return_to_thread_js(&existing_bound);
         let mut arrived = false;
         for _ in 0..2 {
@@ -6649,6 +6655,8 @@ impl AppManager {
             true,
             &adapter.thread_url_patterns,
           )
+          .or_else(|| crate::group_thread::group_probe_thread_url(&p2, &adapter.thread_url_patterns))
+          .or_else(|| p2.get("url").and_then(|v| v.as_str()).map(String::from))
           .unwrap_or_default();
           if !crate::group_thread::group_bound_thread_url_mismatch(&u2, Some(&existing_bound)) {
             arrived = true;
@@ -6670,62 +6678,132 @@ impl AppManager {
               }
               tokio::time::sleep(Duration::from_millis(350)).await;
             }
-          }
-        }
-      }
-    } else if crate::group_thread::is_muse_host(&host) {
-      let probe = Self::eval_json(&wv, &probe_js).await.unwrap_or(Value::Null);
-      if let Some(adopted) = crate::group_thread::can_adopt_current_empty_thread(&probe, &adapter.thread_url_patterns) {
-        bound_thread_url = Some(adopted.clone());
-        {
-          let mut st = self.inner.lock().await;
-          if let Some(g) = st.store.group_chats.iter_mut().find(|g| g.id == group_id) {
-            g.thread_bindings.insert(member_key_id.clone(), adopted);
-          }
-        }
-        let _ = self.persist_and_emit(app).await;
-      } else {
-        let before_formal = crate::group_thread::group_probe_thread_url(&probe, &adapter.thread_url_patterns);
-        let new_click_js = muse_scripts::build_group_new_thread_click_js(&adapter);
-        let mut click_res = Self::eval_json(&wv, &new_click_js).await.unwrap_or(Value::Null);
-        if click_res.get("clicked").and_then(|b| b.as_bool()) != Some(true) {
-          let _ = Self::eval_json(&wv, muse_scripts::RELAY_OPEN_SIDE_CHATS_JS).await;
-          tokio::time::sleep(Duration::from_millis(450)).await;
-          click_res = Self::eval_json(&wv, &new_click_js).await.unwrap_or(Value::Null);
-        }
-        if click_res.get("clicked").and_then(|b| b.as_bool()) == Some(true) {
-          expected_new_thread = true;
-          for _ in 0..8 {
             if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
               return None;
             }
-            tokio::time::sleep(Duration::from_millis(350)).await;
-            let p2 = Self::eval_json(&wv, &probe_js).await.unwrap_or(Value::Null);
-            let after_formal = crate::group_thread::group_probe_thread_url(&p2, &adapter.thread_url_patterns);
-            let has_comp = p2.get("hasComposer").and_then(|b| b.as_bool()).unwrap_or(false);
-            if let Some(new_u) = after_formal {
-              if Some(&new_u) != before_formal.as_ref() {
-                bound_thread_url = Some(new_u.clone());
-                {
-                  let mut st = self.inner.lock().await;
-                  if let Some(g) = st.store.group_chats.iter_mut().find(|g| g.id == group_id) {
-                    g.thread_bindings.insert(member_key_id.clone(), new_u);
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            let p_final = Self::eval_json(&wv, &probe_js).await.unwrap_or(Value::Null);
+            let u_final = crate::group_thread::group_capture_thread_url(
+              &wv.url().map(|u| u.to_string()).unwrap_or_default(),
+              p_final.get("url").and_then(|v| v.as_str()),
+              true,
+              &adapter.thread_url_patterns,
+            )
+            .or_else(|| crate::group_thread::group_probe_thread_url(&p_final, &adapter.thread_url_patterns))
+            .or_else(|| p_final.get("url").and_then(|v| v.as_str()).map(String::from))
+            .unwrap_or_default();
+            if !crate::group_thread::group_bound_thread_url_mismatch(&u_final, Some(&existing_bound)) {
+              arrived = true;
+            }
+          }
+        }
+        if arrived {
+          side_chat_confirmed = true;
+        } else {
+          side_chat_fail_reason = "未能切回已绑定的专属副聊天室，已阻止发送以免污染主聊天".into();
+        }
+      }
+    } else if is_muse_target {
+      // Wait for React SPA hydration during concurrent cold starts before locating side-chat controls.
+      let mut probe = Value::Null;
+      for _ in 0..20 {
+        if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
+          return None;
+        }
+        probe = Self::eval_json(&wv, &probe_js).await.unwrap_or(Value::Null);
+        if probe.get("loggedOut").and_then(|b| b.as_bool()) == Some(true) {
+          side_chat_fail_reason = "该账号登录态已失效，请前往工作台重新登录".into();
+          break;
+        }
+        if probe.get("hasComposer").and_then(|b| b.as_bool()) == Some(true) {
+          break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+      }
+      if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
+        return None;
+      }
+      if side_chat_fail_reason.is_empty() {
+        if let Some(adopted) = crate::group_thread::can_adopt_current_empty_thread(&probe, &adapter.thread_url_patterns) {
+          bound_thread_url = Some(adopted.clone());
+          {
+            let mut st = self.inner.lock().await;
+            if let Some(g) = st.store.group_chats.iter_mut().find(|g| g.id == group_id) {
+              g.thread_bindings.insert(member_key_id.clone(), adopted);
+            }
+          }
+          let _ = self.persist_and_emit(app).await;
+          side_chat_confirmed = true;
+        } else {
+          let before_formal = crate::group_thread::group_probe_thread_url(&probe, &adapter.thread_url_patterns);
+          let new_click_js = muse_scripts::build_group_new_thread_click_js(&adapter);
+          for attempt in 0..4 {
+            if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
+              return None;
+            }
+            if attempt > 0 {
+              let _ = Self::eval_json(&wv, muse_scripts::RELAY_OPEN_SIDE_CHATS_JS).await;
+              tokio::time::sleep(Duration::from_millis(650)).await;
+            }
+            let mut click_res = Self::eval_json(&wv, &new_click_js).await.unwrap_or(Value::Null);
+            if click_res.get("clicked").and_then(|b| b.as_bool()) != Some(true) {
+              let _ = Self::eval_json(&wv, muse_scripts::RELAY_OPEN_SIDE_CHATS_JS).await;
+              tokio::time::sleep(Duration::from_millis(550)).await;
+              click_res = Self::eval_json(&wv, &new_click_js).await.unwrap_or(Value::Null);
+            }
+            if click_res.get("clicked").and_then(|b| b.as_bool()) == Some(true) {
+              expected_new_thread = true;
+              for _ in 0..10 {
+                if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
+                  return None;
+                }
+                tokio::time::sleep(Duration::from_millis(350)).await;
+                let p2 = Self::eval_json(&wv, &probe_js).await.unwrap_or(Value::Null);
+                let after_formal = crate::group_thread::group_probe_thread_url(&p2, &adapter.thread_url_patterns);
+                let has_comp = p2.get("hasComposer").and_then(|b| b.as_bool()).unwrap_or(false);
+                if let Some(new_u) = after_formal {
+                  if Some(&new_u) != before_formal.as_ref() {
+                    bound_thread_url = Some(new_u.clone());
+                    {
+                      let mut st = self.inner.lock().await;
+                      if let Some(g) = st.store.group_chats.iter_mut().find(|g| g.id == group_id) {
+                        g.thread_bindings.insert(member_key_id.clone(), new_u);
+                      }
+                    }
+                    let _ = self.persist_and_emit(app).await;
+                    side_chat_confirmed = true;
+                    break;
                   }
                 }
-                let _ = self.persist_and_emit(app).await;
-                break;
+                let cur_path = p2.get("pathname").and_then(|s| s.as_str()).unwrap_or("").to_lowercase();
+                if has_comp && (cur_path.contains("/new") || cur_path.contains("/draft")) {
+                  side_chat_confirmed = true;
+                  break;
+                }
               }
             }
-            let cur_path = p2.get("pathname").and_then(|s| s.as_str()).unwrap_or("");
-            if has_comp && cur_path.contains("/new") {
+            if side_chat_confirmed {
               break;
             }
+            tokio::time::sleep(Duration::from_millis(700)).await;
+          }
+          if !side_chat_confirmed {
+            side_chat_fail_reason = "专属副聊天室创建未确认（可能因并发冷启动页面未加载完成），已阻止发送以免污染主聊天，请先预热或点击重试".into();
           }
         }
       }
     }
 
     if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
+      return None;
+    }
+    if is_muse_target && !side_chat_confirmed {
+      let err_text = if side_chat_fail_reason.is_empty() {
+        "专属副聊天室隔离校验未通过，已阻止发送以免污染主聊天".to_string()
+      } else {
+        side_chat_fail_reason
+      };
+      self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some("error"), None, Some(Some(err_text)), true).await;
       return None;
     }
 
