@@ -1356,7 +1356,12 @@ impl AppManager {
         let alias = st.store.accounts[idx].alias.clone();
         st.account_bot_states.insert(account_id.into(), bot_status.into());
         changed = true;
-        Self::maybe_notify_bot_transition_locked(app, &mut st, account_id, &alias, &prev_bot_status, bot_status);
+        if let Some((n_title, n_body)) = Self::prepare_bot_transition_notification_locked(app, &mut st, account_id, &alias, &prev_bot_status, bot_status) {
+          let app_n = app.clone();
+          tauri::async_runtime::spawn_blocking(move || {
+            let _ = app_n.notification().builder().title(&n_title).body(&n_body).show();
+          });
+        }
       }
       if let Some(cnt) = obj.get("autoApproveCount").and_then(|v| v.as_u64()).map(|n| n as u32) {
         if st.account_auto_approve_counts.get(account_id).copied() != Some(cnt) {
@@ -1491,9 +1496,10 @@ impl AppManager {
       return;
     };
     let valid_status = matches!(status_owned.as_str(), "idle" | "working" | "needs_auth");
-    let changed = {
+    let (changed, pending_toast) = {
       let mut st = self.inner.lock().await;
       let mut c = false;
+      let mut toast: Option<(String, String)> = None;
       if valid_status {
         let prev_status = st.account_bot_states.get(account_id).cloned().unwrap_or_else(|| "idle".into());
         if prev_status != status_owned {
@@ -1506,7 +1512,7 @@ impl AppManager {
             .unwrap_or_else(|| account_id.to_string());
           st.account_bot_states.insert(account_id.into(), status_owned.clone());
           c = true;
-          Self::maybe_notify_bot_transition_locked(app, &mut st, account_id, &alias, &prev_status, &status_owned);
+          toast = Self::prepare_bot_transition_notification_locked(app, &mut st, account_id, &alias, &prev_status, &status_owned);
         }
       }
       if let Some(cnt) = cnt_opt {
@@ -1515,30 +1521,38 @@ impl AppManager {
           c = true;
         }
       }
-      c
+      (c, toast)
     };
+    if let Some((n_title, n_body)) = pending_toast {
+      let app_n = app.clone();
+      tauri::async_runtime::spawn_blocking(move || {
+        let _ = app_n.notification().builder().title(&n_title).body(&n_body).show();
+      });
+    }
     if changed {
       self.emit_snapshot(app).await;
     }
   }
 
-  fn maybe_notify_bot_transition_locked(
+  fn prepare_bot_transition_notification_locked(
     app: &AppHandle,
     st: &mut InnerState,
     account_id: &str,
     alias: &str,
     prev: &str,
     next: &str,
-  ) {
+  ) -> Option<(String, String)> {
     if !st.store.settings.desktop_notifications {
-      return;
+      return None;
     }
     let is_completion = prev == "working" && next == "idle";
     let is_auth = prev != "needs_auth" && next == "needs_auth";
     if !is_completion && !is_auth {
-      return;
+      return None;
     }
-    let is_fg_account = st.active_account_id.as_deref() == Some(account_id) && st.active_section == "muse";
+    let is_fg_account = st.active_section == "accounts"
+      && (st.active_account_id.as_deref() == Some(account_id)
+        || st.split_secondary_account_id.as_deref() == Some(account_id));
     let window_hidden_or_unfocused = app
       .get_window("main")
       .map(|w| {
@@ -1548,28 +1562,28 @@ impl AppManager {
       })
       .unwrap_or(true);
     if is_fg_account && !window_hidden_or_unfocused {
-      return;
+      return None;
     }
     let now = now_ms();
     let throttle_key = format!("{account_id}:{next}");
     if let Some(&last_ts) = st.last_notified_at_ms.get(&throttle_key) {
       if now - last_ts < 15_000 {
-        return;
+        return None;
       }
     }
     st.last_notified_at_ms.insert(throttle_key, now);
     let (title, body) = if is_auth {
       (
-        "Muse 等待授权确认",
+        "Muse 等待授权确认".to_string(),
         format!("{alias} 需要你前往页面点击确认"),
       )
     } else {
       (
-        "Muse 任务已完成",
+        "Muse 任务已完成".to_string(),
         format!("{alias} 已完成当前回复"),
       )
     };
-    let _ = app.notification().builder().title(title).body(body).show();
+    Some((title, body))
   }
 
   pub async fn configure_mcp_gateway(self: &Arc<Self>, app: &AppHandle) {
@@ -9105,38 +9119,48 @@ impl AppManager {
             }
           }
         }
+        let expected_downloads = native_triggered_count + triggered_urls.len();
         let mut saved_files: Vec<Value> = Vec::new();
-        if trigger_download && (native_triggered_count > 0 || !triggered_urls.is_empty()) {
+        if trigger_download && expected_downloads > 0 {
           let deadline = std::time::Instant::now() + Duration::from_secs(wait_seconds);
           let no_start_cutoff = std::time::Instant::now() + Duration::from_millis(3500);
+          let mut last_count: usize = 0;
+          let mut last_arrival = std::time::Instant::now();
           while std::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(350)).await;
-            let (has_fresh, any_downloading) = {
+            let (fresh_count, any_downloading) = {
               let st = self.inner.lock().await;
               let fresh: Vec<&DownloadItemRecord> = st
                 .downloads
                 .iter()
-                .filter(|d| !before_download_ids.contains(&d.id) || d.updated_at_ms >= started_at_ms)
+                .filter(|d| !before_download_ids.contains(&d.id))
                 .collect();
               (
-                !fresh.is_empty(),
+                fresh.len(),
                 fresh.iter().any(|d| d.status == "downloading"),
               )
             };
-            if has_fresh {
-              if !any_downloading {
-                tokio::time::sleep(Duration::from_millis(250)).await;
-                break;
-              }
-            } else if std::time::Instant::now() >= no_start_cutoff {
+            if fresh_count > last_count {
+              last_count = fresh_count;
+              last_arrival = std::time::Instant::now();
+            }
+            if fresh_count >= expected_downloads && !any_downloading {
+              tokio::time::sleep(Duration::from_millis(250)).await;
+              break;
+            }
+            if fresh_count > 0 && !any_downloading && last_arrival.elapsed() >= Duration::from_millis(2200) {
+              break;
+            }
+            if fresh_count == 0 && std::time::Instant::now() >= no_start_cutoff {
               break;
             }
           }
           let st = self.inner.lock().await;
+          let _ = started_at_ms;
           saved_files = st
             .downloads
             .iter()
-            .filter(|d| !before_download_ids.contains(&d.id) || d.updated_at_ms >= started_at_ms)
+            .filter(|d| !before_download_ids.contains(&d.id))
             .map(|d| {
               json!({
                 "id": d.id,

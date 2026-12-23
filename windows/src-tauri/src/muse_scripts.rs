@@ -2563,7 +2563,6 @@ pub fn build_group_send_js_with_recovery(
           baselineMarkerCount, baselineNeedleCount, baselineHeadCount, baselineStatusBusyCount,
           netStartSeq: (window.__museNet && window.__museNet.seq) || 0,
           netStartAt: Date.now(), startedAt: Date.now(), lastDomMutAt: Date.now(),
-          sawGenerating: false, consecutiveIdlePolls: 0,
           observer: null, lastText: '', lastChangedAt: Date.now(), lockedThreadPath: '', startPath: location.pathname || '', startThreadId: (() => { const m = (location.pathname || '').match(/^\/(?:c|chat|thread|s)\/([^/]+)/); const id = m ? m[1] : ''; return /^(?:new|new-chat|new_chat|create|draft|undefined|null)$/i.test(id) ? '' : id; })()
         };
         try {
@@ -3388,9 +3387,9 @@ pub fn build_group_poll_js(
           const joined = lines.join(' ');
           if (/(?:成功了|完成了|已完成|結論是|结论是|答案是|結果是|结果是|可以|不行|是|否)[。！？.!?]?$/.test(joined) && joined.length <= 40) return false;
           if (/^-?\d+(?:[.,]\d+)?(?:\s*(?:元|%|秒|分鐘|分钟|小時|小时))?[。！？.!?]?$/.test(joined)) return false;
-          const optAddr = '(?:(?:好的|收到|明白|了解|沒問題|没问题|好|行|OK|Okay|老闆|老板|大佬|指揮官|指挥官|[\u4e00-\u9fa5A-Za-z0-9_]{1,8})[，,、:：\\s]+)?';
+          const optAddr = '(?:(?:好的|收到|明白|了解|沒問題|没问题|好|行|OK|Okay|老闆|老板|大佬|指揮官|指挥官)[，,、:：\\s]+)?';
           const leadRe = new RegExp('^' + optAddr + '(?:我先|我來|我来|讓我先|让我先|先來|先来|我現在先|我现在先|我會先|我会先|馬上先|马上先)[^。！？!?]{2,120}(?:再|然後|然后|接著|接着|之後|之后|並|并|，|,)[^。！？!?]{2,100}[。！？.!?…]*$');
-          const verbRe = new RegExp('^' + optAddr + '(?:我|現在|现在|馬上|马上)?(?:會先|会先|先|來|来|讓我先|让我先|先來|先来|正在)(?:對照|对照|查看|檢查|检查|確認|确认|分析|整理|搜尋|搜索|查詢|查询|讀取|读取|閱讀|阅读|處理|处理|核對|核对|覆核|複核|復核|復查|复查|核查|審查|审查|研究|比較|比较|比對|比对|盤點|盘点|梳理|查證|查证|驗證|验证|翻查|排查|調閱|调阅|檢視|检视|逐條|逐条|拉取)[^。！？!?]{1,140}[。！？.!?…]*$');
+          const verbRe = new RegExp('^' + optAddr + '(?:我|讓我|让我)(?:現在|现在|馬上|马上)?(?:會先|会先|先|來|来|正在)(?:對照|对照|查看|檢查|检查|確認|确认|分析|整理|搜尋|搜索|查詢|查询|讀取|读取|閱讀|阅读|處理|处理|核對|核对|覆核|複核|復核|復查|复查|核查|審查|审查|研究|比較|比较|比對|比对|盤點|盘点|梳理|查證|查证|驗證|验证|翻查|排查|調閱|调阅|檢視|检视|逐條|逐条|拉取)[^。！？!?]{1,140}[。！？.!?…]*$');
           return leadRe.test(joined)
             || verbRe.test(joined)
             || /^(?:(?:Sure|Got it|Understood|Okay|OK|Boss)[,:\s]+)?(?:Let me first|I'll first|I will first|First,? let me|I'm going to first|Let me check|Let me verify|Let me review)\b[^.!?]{4,160}[.!?…]*$/i.test(joined);
@@ -3947,12 +3946,6 @@ pub fn build_group_poll_js(
 
         const composerEnabled = Boolean(activeComposer && !activeComposer.disabled && activeComposer.getAttribute('aria-disabled') !== 'true' && activeComposer.getAttribute('aria-busy') !== 'true');
         const positiveIdle = !strongGenerating && !netGenerating && (sendBtns.length > 0 || composerEnabled);
-        if (strongGenerating || weakGenerating || netGenerating) {
-          job.sawGenerating = true;
-          job.consecutiveIdlePolls = 0;
-        } else if (positiveIdle) {
-          job.consecutiveIdlePolls = (job.consecutiveIdlePolls || 0) + 1;
-        }
 
         if (job.lastText) {
           const trimmedLines = job.lastText.trim().split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
@@ -6389,15 +6382,26 @@ pub fn build_mcp_media_card_action_js(card_index: usize, phase: &str) -> String 
         (el.innerText || el.textContent || '')
       ).replace(/\s+/g, ' ').trim();
 
-      const SAVE_ITEM_RE = /^(?:保存|保存原图|保存原圖|保存图片|保存圖片|保存视频|保存影片|下载|下載|下载原图|下載原圖|下载视频|下載影片|save|save image|save video|save original|download|download original|download image|download video)$/i;
-      const SAVE_LOOSE_RE = /(?:保存|下载|下載|\bsave\b|\bdownload\b)/i;
-      const SAVE_EXCLUDE_RE = /(?:复制|複製|链接|連結|分享|删除|刪除|移除|举报|檢舉|copy|link|share|delete|remove|report)/i;
-      const MORE_BTN_RE = /(?:更多选项|更多選項|更多操作|更多|more\s*options?|more\s*actions?|options|menu)/i;
+      const SAVE_ITEM_RE = /^(?:保存|保存原图|保存原圖|保存图片|保存圖片|保存视频|保存影片|下载|下載|下载原图|下載原圖|下载视频|下載影片|저장|원본\s*저장|이미지\s*저장|동영상\s*저장|다운로드|save|save image|save video|save original|download|download original|download image|download video)$/i;
+      const SAVE_LOOSE_RE = /(?:保存|下载|下載|저장|다운로드|\bsave\b|\bdownload\b)/i;
+      const SAVE_EXCLUDE_RE = /(?:复制|複製|链接|連結|分享|删除|刪除|移除|举报|檢舉|복사|링크|공유|삭제|신고|copy|link|share|delete|remove|report)/i;
+      const MORE_BTN_RE = /(?:更多选项|更多選項|更多操作|更多|더보기|옵션|more\s*options?|more\s*actions?|options|menu)/i;
 
       if (cfg.phase === 'click_menu_save') {
+        const isFloatingMenu = (el) => {
+          if (!isVis(el, 40, 24)) return false;
+          if (el.closest('nav, aside, header, footer')) return false;
+          const role = (el.getAttribute('role') || '').toLowerCase();
+          if (role === 'menu' || role === 'listbox') return true;
+          if (el.hasAttribute('data-radix-popper-content-wrapper') || el.hasAttribute('data-floating-ui-portal')) return true;
+          try {
+            const st = getComputedStyle(el);
+            return st.position === 'fixed' || st.position === 'absolute';
+          } catch (_) { return false; }
+        };
         const menuContainers = Array.from(document.querySelectorAll(
-          '[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], [data-floating-ui-portal], [class*="popover" i], [class*="dropdown" i], [class*="menu" i]'
-        )).filter((el) => isVis(el, 40, 24));
+          '[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], [data-floating-ui-portal], [class*="popover" i], [class*="dropdown" i]'
+        )).filter(isFloatingMenu);
         const menuItems = [];
         for (const box of menuContainers) {
           for (const item of box.querySelectorAll('[role="menuitem"], [role="option"], button, a')) {
@@ -6408,7 +6412,7 @@ pub fn build_mcp_media_card_action_js(card_index: usize, phase: &str) -> String 
         }
         if (menuItems.length === 0) {
           for (const item of document.querySelectorAll('[role="menuitem"]')) {
-            if (isVis(item, 24, 16) && !item.disabled) menuItems.push(item);
+            if (isVis(item, 24, 16) && !item.disabled && !item.closest('nav, aside, header, footer')) menuItems.push(item);
           }
         }
         let target = menuItems.find((el) => {
@@ -6482,6 +6486,8 @@ pub fn build_mcp_media_card_action_js(card_index: usize, phase: &str) -> String 
         for (let depth = 0; depth < 5 && card && card !== root && card !== document.body; depth++) {
           const r = card.getBoundingClientRect();
           if (r.width > 0 && r.height > 0 && r.width <= window.innerWidth * 0.92 && r.height <= window.innerHeight * 0.92) {
+            const mediaInside = rawMedia.filter((rm) => card.contains(rm));
+            if (mediaInside.length > 1) break;
             const btns = card.querySelectorAll('button, [role="button"], a[download]');
             if (btns.length >= 1 && btns.length <= 12) {
               bestCard = card;

@@ -106,7 +106,7 @@ class MainActivity : ComponentActivity() {
             ?: if (res.resultCode == RESULT_OK) {
                 val clip = res.data?.clipData
                 if (clip != null && clip.itemCount > 0) {
-                    Array(clip.itemCount) { i -> clip.getItemAt(i).uri }
+                    (0 until clip.itemCount).mapNotNull { i -> clip.getItemAt(i).uri }.toTypedArray().takeIf { it.isNotEmpty() }
                 } else {
                     res.data?.data?.let { arrayOf(it) }
                 }

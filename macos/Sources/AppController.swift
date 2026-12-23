@@ -7410,24 +7410,34 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           }
         }
       }
+      let expectedDownloads = nativeTriggeredCount + triggeredUrls.count
       var savedFiles: [[String: Any]] = []
-      if triggerDownload && (nativeTriggeredCount > 0 || !triggeredUrls.isEmpty) {
+      if triggerDownload && expectedDownloads > 0 {
         let deadlineMs = nowMs() + Int64(waitSeconds * 1000)
         let noStartCutoffMs = nowMs() + 3500
+        var lastCount = 0
+        var lastArrivalMs = nowMs()
         while nowMs() < deadlineMs {
           try? await Task.sleep(nanoseconds: 350_000_000)
-          let fresh = downloadItems.filter { !beforeDownloadIds.contains($0.id) || $0.updatedAtMs >= startedAtMs }
-          if !fresh.isEmpty {
-            let anyDownloading = fresh.contains(where: { $0.status == "downloading" })
-            if !anyDownloading {
-              try? await Task.sleep(nanoseconds: 250_000_000)
-              break
-            }
-          } else if nowMs() >= noStartCutoffMs {
+          let fresh = downloadItems.filter { !beforeDownloadIds.contains($0.id) }
+          if fresh.count > lastCount {
+            lastCount = fresh.count
+            lastArrivalMs = nowMs()
+          }
+          let anyDownloading = fresh.contains(where: { $0.status == "downloading" })
+          if fresh.count >= expectedDownloads && !anyDownloading {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            break
+          }
+          if !fresh.isEmpty && !anyDownloading && (nowMs() - lastArrivalMs) >= 2200 {
+            break
+          }
+          if fresh.isEmpty && nowMs() >= noStartCutoffMs {
             break
           }
         }
-        let finalFresh = downloadItems.filter { !beforeDownloadIds.contains($0.id) || $0.updatedAtMs >= startedAtMs }
+        _ = startedAtMs
+        let finalFresh = downloadItems.filter { !beforeDownloadIds.contains($0.id) }
         savedFiles = finalFresh.map { item in
           [
             "id": item.id,
