@@ -128,6 +128,7 @@ pub struct AppManager {
   mcp_gateway: Arc<crate::mcp_gateway::McpGatewayServer>,
   minimize_to_tray_flag: AtomicBool,
   download_dir_cache: std::sync::RwLock<String>,
+  layout_watchdog_seq: std::sync::atomic::AtomicU64,
 }
 
 fn is_safe_account_id(id: &str) -> bool {
@@ -228,6 +229,7 @@ impl AppManager {
       mcp_gateway,
       minimize_to_tray_flag,
       download_dir_cache,
+      layout_watchdog_seq: std::sync::atomic::AtomicU64::new(0),
       inner: Mutex::new(InnerState {
         user_data_dir: base,
         store_path,
@@ -1820,6 +1822,9 @@ impl AppManager {
           let mut st = self.inner.lock().await;
           Self::apply_layout_locked(app, &mut st);
         }
+        if sec == "accounts" {
+          self.schedule_layout_watchdog(app);
+        }
         Ok(serde_json::to_value(self.emit_snapshot(app).await).unwrap())
       }
 
@@ -1829,6 +1834,9 @@ impl AppManager {
           let mut st = self.inner.lock().await;
           st.modal_open = open;
           Self::apply_layout_locked(app, &mut st);
+        }
+        if !open {
+          self.schedule_layout_watchdog(app);
         }
         Ok(Value::Bool(true))
       }
@@ -2146,6 +2154,7 @@ impl AppManager {
           st.active_section = "accounts".into();
         }
         let _ = self.ensure_account_view(app, &id, true).await;
+        self.schedule_layout_watchdog(app);
         Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
       }
 
@@ -5611,8 +5620,25 @@ impl AppManager {
     } else {
       tauri::async_runtime::spawn(async move {
         let participants: Vec<(EligibleMember, Option<String>)> = jobs.iter().map(|(m, _, ch)| (m.clone(), ch.clone())).collect();
+        let warm_ready_ids: HashSet<String> = {
+          let st = mgr.inner.lock().await;
+          st.warm_pool
+            .iter()
+            .filter(|(_, e)| e.ready)
+            .map(|(k, _)| k.clone())
+            .collect()
+        };
+        let mut cold_idx: u64 = 0;
         let mut handles = Vec::new();
         for (member, msg_id, auto_ch) in jobs {
+          let is_cold_muse = member.key.kind == "muse" && !warm_ready_ids.contains(&member.key.id);
+          let stagger_ms = if is_cold_muse {
+            let d = (cold_idx * 450).min(4500);
+            cold_idx += 1;
+            d
+          } else {
+            0
+          };
           let m_c = Arc::clone(&mgr);
           let a_c = app_c.clone();
           let gid_c = group_id.clone();
@@ -5621,6 +5647,12 @@ impl AppManager {
           let flag_c = Arc::clone(&cancel_flag);
           let notify_c = Arc::clone(&cancel_notify);
           handles.push(tauri::async_runtime::spawn(async move {
+            if stagger_ms > 0 {
+              tokio::time::sleep(Duration::from_millis(stagger_ms)).await;
+              if m_c.is_group_run_cancelled(&gid_c, run_gen, &flag_c).await {
+                return None;
+              }
+            }
             m_c
               .run_member_turn_with_failover(&a_c, &gid_c, member, &msg_id, &raw_c, None, 0, auto_ch, &att_c, run_gen, &flag_c, &notify_c)
               .await
@@ -5916,6 +5948,23 @@ impl AppManager {
       Self::retain_group_members_locked(app, &mut st, &worker_muse_keys);
     }
 
+    let cmd_media = self.capture_relay_attachments(&cmd_m).await;
+    let mut worker_attachments = attachments.to_vec();
+    for att in cmd_media {
+      if worker_attachments.len() >= 2 {
+        break;
+      }
+      worker_attachments.push(att);
+    }
+    let warm_ready_ids: HashSet<String> = {
+      let st = self.inner.lock().await;
+      st.warm_pool
+        .iter()
+        .filter(|(_, e)| e.ready)
+        .map(|(k, _)| k.clone())
+        .collect()
+    };
+    let mut cold_idx: u64 = 0;
     let mut handles = Vec::new();
     for (wm, w_mid, w_ch) in worker_jobs.iter().cloned() {
       let w_role = roles_map.get(&wm.key.key_id()).cloned().unwrap_or_default();
@@ -5928,24 +5977,45 @@ impl AppManager {
         &w_role,
         &[],
       );
+      let is_cold_muse = wm.key.kind == "muse" && !warm_ready_ids.contains(&wm.key.id);
+      let stagger_ms = if is_cold_muse {
+        let d = (cold_idx * 450).min(4500);
+        cold_idx += 1;
+        d
+      } else {
+        0
+      };
       let m_c = Arc::clone(self);
       let a_c = app.clone();
       let gid_c = group_id.to_string();
       let raw_c = raw_content.to_string();
-      let att_c = attachments.to_vec();
+      let att_c = worker_attachments.clone();
       let flag_c = Arc::clone(cancel);
       let notify_c = Arc::clone(cancel_notify);
       handles.push(tauri::async_runtime::spawn(async move {
-        m_c
+        if stagger_ms > 0 {
+          tokio::time::sleep(Duration::from_millis(stagger_ms)).await;
+          if m_c.is_group_run_cancelled(&gid_c, run_gen, &flag_c).await {
+            return None;
+          }
+        }
+        let (res_m, res_r) = m_c
           .run_member_turn_with_failover(&a_c, &gid_c, wm, &w_mid, &raw_c, Some(&exec_instr), 0, w_ch, &att_c, run_gen, &flag_c, &notify_c)
-          .await
-          .map(|(m, r)| (m.alias, r))
+          .await?;
+        let gen_media = m_c.capture_relay_attachments(&res_m).await;
+        Some((res_m.alias, res_r, gen_media))
       }));
     }
     let mut worker_results = Vec::new();
+    let mut synth_attachments: Vec<GroupChatAttachment> = Vec::new();
     for h in handles {
-      if let Ok(Some(pair)) = h.await {
-        worker_results.push(pair);
+      if let Ok(Some((alias, reply, gen_media))) = h.await {
+        worker_results.push((alias, reply));
+        for att in gen_media {
+          if synth_attachments.len() < 2 {
+            synth_attachments.push(att);
+          }
+        }
       }
     }
     if !worker_muse_keys.is_empty() {
@@ -6002,7 +6072,7 @@ impl AppManager {
       &worker_results,
     );
     if let Some((sm, sr)) = self
-      .run_member_turn_with_failover(app, group_id, cmd_m, &synth_mid, raw_content, Some(&synth_instr), 0, commander_job.2.clone(), &[], run_gen, cancel, cancel_notify)
+      .run_member_turn_with_failover(app, group_id, cmd_m, &synth_mid, raw_content, Some(&synth_instr), 0, commander_job.2.clone(), &synth_attachments, run_gen, cancel, cancel_notify)
       .await
     {
       all_replies.push((sm.alias, sr));
@@ -6175,6 +6245,80 @@ impl AppManager {
     collected
   }
 
+  fn schedule_layout_watchdog(self: &Arc<Self>, app: &AppHandle) {
+    let seq = self
+      .layout_watchdog_seq
+      .fetch_add(1, Ordering::SeqCst)
+      .wrapping_add(1);
+    let mgr = Arc::clone(self);
+    let app_c = app.clone();
+    tauri::async_runtime::spawn(async move {
+      for delay_ms in [300u64, 700u64, 2000u64] {
+        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        if mgr.layout_watchdog_seq.load(Ordering::SeqCst) != seq {
+          return;
+        }
+        mgr.recompute_bounds(&app_c).await;
+      }
+    });
+  }
+
+  async fn capture_relay_attachments(&self, member: &EligibleMember) -> Vec<GroupChatAttachment> {
+    if member.key.kind != "muse" {
+      return vec![];
+    }
+    let wv = {
+      let st = self.inner.lock().await;
+      st.warm_pool.get(&member.key.id).map(|e| e.webview.clone())
+    };
+    let Some(wv) = wv else {
+      return vec![];
+    };
+    let Some(val) =
+      Self::eval_json(&wv, muse_scripts::EXTRACT_LATEST_ASSISTANT_IMAGES_DATA_URLS_JS).await
+    else {
+      return vec![];
+    };
+    if val.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+      return vec![];
+    }
+    let Some(arr) = val.get("images").and_then(|v| v.as_array()) else {
+      return vec![];
+    };
+    let mut out = Vec::new();
+    for item in arr.iter().take(2) {
+      let data_url = item
+        .get("dataUrl")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+      if !data_url.starts_with("data:image/") {
+        continue;
+      }
+      let name = item
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| format!("relay-output-{}.jpg", out.len() + 1));
+      let mime_type = item
+        .get("mimeType")
+        .and_then(|v| v.as_str())
+        .unwrap_or("image/jpeg")
+        .to_string();
+      let size_bytes = item.get("size").and_then(|v| v.as_u64());
+      out.push(GroupChatAttachment {
+        id: uuid::Uuid::new_v4().to_string(),
+        name,
+        mime_type,
+        data_url,
+        size_bytes,
+      });
+    }
+    out
+  }
+
   #[allow(clippy::too_many_arguments)]
   fn run_a2a_chain<'a>(
     self: &'a Arc<Self>,
@@ -6195,9 +6339,8 @@ impl AppManager {
       if self.is_group_run_cancelled(group_id, run_gen, cancel).await {
         return;
       }
-      let atts = if hop_depth == 0 { attachments } else { &[] };
       let Some((res_m, res_reply)) = self
-        .run_member_turn_with_failover(app, group_id, member, msg_id, raw_content, None, hop_depth, auto_ch, atts, run_gen, cancel, cancel_notify)
+        .run_member_turn_with_failover(app, group_id, member, msg_id, raw_content, None, hop_depth, auto_ch, attachments, run_gen, cancel, cancel_notify)
         .await
       else {
         return;
@@ -6222,6 +6365,10 @@ impl AppManager {
         .filter(|k| !visited.contains(k))
         .take(2)
         .collect();
+      if next_keys.is_empty() {
+        return;
+      }
+      let relayed_media = self.capture_relay_attachments(&res_m).await;
       for nk in next_keys {
         let Some(next_m) = eligible.iter().find(|e| e.key == nk).cloned() else {
           continue;
@@ -6244,7 +6391,11 @@ impl AppManager {
               status: "queued".into(),
               targets: vec![],
               error: None,
-              stage_label: Some(format!("A2A 接力 #{}", hop_depth + 1)),
+              stage_label: Some(if relayed_media.is_empty() {
+                format!("A2A 接力 #{}", hop_depth + 1)
+              } else {
+                format!("A2A 媒体接力 #{}", hop_depth + 1)
+              }),
               hop_depth: hop_depth + 1,
               auto_routed_channel: None,
               attachments: vec![],
@@ -6259,16 +6410,22 @@ impl AppManager {
           return;
         }
         self.persist_and_emit(app).await;
+        let media_note = if relayed_media.is_empty() {
+          String::new()
+        } else {
+          format!("\n[已自动附带前序成员生成的 {} 张图片]", relayed_media.len())
+        };
         let handoff = format!(
-          "前序成员「{}」向你接力：\n---\n{}\n---\n原始问题：{}",
+          "前序成员「{}」向你接力：{}\n---\n{}\n---\n原始问题：{}",
           res_m.alias,
+          media_note,
           res_reply.chars().take(3200).collect::<String>(),
           raw_content
         );
         let mut next_visited = visited.clone();
         next_visited.push(nk);
         self
-          .run_a2a_chain(app, group_id, next_m, &next_mid, &handoff, hop_depth + 1, next_visited, None, &[], run_gen, cancel, cancel_notify)
+          .run_a2a_chain(app, group_id, next_m, &next_mid, &handoff, hop_depth + 1, next_visited, None, &relayed_media, run_gen, cancel, cancel_notify)
           .await;
       }
     })

@@ -4585,9 +4585,20 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           }
         }
         var round1Replies: [(String, String)] = []
+        var coldIdx = 0
+        let staggeredJobs: [(member: EligibleMember, msgId: String, autoCh: String?, delayMs: UInt64)] = jobs.map { job in
+          let isColdMuse = job.member.key.kind == "muse" && (self.warmPool[job.member.key.id]?.ready != true)
+          let delayMs: UInt64 = isColdMuse ? UInt64(min(coldIdx * 450, 4500)) : 0
+          if isColdMuse { coldIdx += 1 }
+          return (job.member, job.msgId, job.autoCh, delayMs)
+        }
         await withTaskGroup(of: (String, String)?.self) { tg in
-          for job in jobs {
+          for job in staggeredJobs {
             tg.addTask { @MainActor in
+              if job.delayMs > 0 {
+                try? await Task.sleep(nanoseconds: job.delayMs * 1_000_000)
+                if self.isGroupRunCancelled(groupId, expectedGen: runGen) { return nil }
+              }
               if let res = await self.runMemberTurnWithFailover(groupId: groupId, member: job.member, msgId: job.msgId, rawContent: promptText, stageInstr: nil, hopDepth: 0, autoCh: job.autoCh, attachments: attachments, expectedGen: runGen) {
                 return (res.member.alias, res.reply)
               }
@@ -4743,8 +4754,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       retainGroupMember(wj.member.key.keyId)
     }
     layoutWebViews()
+    let cmdMedia = await captureRelayAttachments(from: planRes.member)
+    let workerAttachments: [GroupChatAttachment] = Array((attachments + cmdMedia).prefix(2))
     var workerResults: [(String, String)] = []
-    await withTaskGroup(of: (String, String)?.self) { tg in
+    var synthAttachments: [GroupChatAttachment] = []
+    var workerColdIdx = 0
+    await withTaskGroup(of: (String, String, [GroupChatAttachment])?.self) { tg in
       for wj in workerJobs {
         let wRole = rolesMap[wj.member.key.keyId] ?? ""
         let execInstr = buildCommanderStageInstruction(
@@ -4755,15 +4770,28 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           workerAlias: wj.member.alias,
           workerRole: wRole
         )
+        let isColdMuse = wj.member.key.kind == "muse" && (self.warmPool[wj.member.key.id]?.ready != true)
+        let staggerMs: UInt64 = isColdMuse ? UInt64(min(workerColdIdx * 450, 4500)) : 0
+        if isColdMuse { workerColdIdx += 1 }
         tg.addTask { @MainActor in
-          if let res = await self.runMemberTurnWithFailover(groupId: groupId, member: wj.member, msgId: wj.msgId, rawContent: rawContent, stageInstr: execInstr, hopDepth: 0, autoCh: wj.autoCh, attachments: attachments, expectedGen: expectedGen) {
-            return (res.member.alias, res.reply)
+          if staggerMs > 0 {
+            try? await Task.sleep(nanoseconds: staggerMs * 1_000_000)
+            if self.isGroupRunCancelled(groupId, expectedGen: expectedGen) { return nil }
+          }
+          if let res = await self.runMemberTurnWithFailover(groupId: groupId, member: wj.member, msgId: wj.msgId, rawContent: rawContent, stageInstr: execInstr, hopDepth: 0, autoCh: wj.autoCh, attachments: workerAttachments, expectedGen: expectedGen) {
+            let genMedia = await self.captureRelayAttachments(from: res.member)
+            return (res.member.alias, res.reply, genMedia)
           }
           return nil
         }
       }
       for await item in tg {
-        if let item { workerResults.append(item) }
+        if let item {
+          workerResults.append((item.0, item.1))
+          for att in item.2 where synthAttachments.count < 2 {
+            synthAttachments.append(att)
+          }
+        }
       }
     }
     for wj in workerJobs where wj.member.key.kind == "muse" {
@@ -4790,7 +4818,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       planText: planRes.reply,
       workerResults: workerResults
     )
-    if let synthRes = await runMemberTurnWithFailover(groupId: groupId, member: planRes.member, msgId: synthMsgId, rawContent: rawContent, stageInstr: synthInstr, hopDepth: 0, autoCh: commanderJob.autoCh, attachments: [], expectedGen: expectedGen) {
+    if let synthRes = await runMemberTurnWithFailover(groupId: groupId, member: planRes.member, msgId: synthMsgId, rawContent: rawContent, stageInstr: synthInstr, hopDepth: 0, autoCh: commanderJob.autoCh, attachments: synthAttachments, expectedGen: expectedGen) {
       allReplies.append((synthRes.member.alias, synthRes.reply))
     }
     return allReplies
@@ -4882,15 +4910,42 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     return collected
   }
 
+  private func captureRelayAttachments(from member: EligibleMember) async -> [GroupChatAttachment] {
+    guard member.key.kind == "muse", let wv = warmPool[member.key.id]?.webView else { return [] }
+    guard let raw = (try? await wv.evaluateJavaScript(MuseScripts.extractLatestAssistantImagesDataUrlsJs)) as? String,
+          let data = raw.data(using: .utf8),
+          let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+          (obj["ok"] as? Bool) == true,
+          let list = obj["images"] as? [[String: Any]] else {
+      return []
+    }
+    var out: [GroupChatAttachment] = []
+    for item in list.prefix(2) {
+      guard let dataUrl = item["dataUrl"] as? String, dataUrl.hasPrefix("data:image/") else { continue }
+      let name = (item["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+      let mime = (item["mimeType"] as? String) ?? "image/jpeg"
+      let sz = item["size"] as? Int
+      out.append(GroupChatAttachment(
+        name: (name?.isEmpty == false) ? name! : "relay-output-\(out.count + 1).jpg",
+        mimeType: mime,
+        dataUrl: dataUrl,
+        sizeBytes: sz
+      ))
+    }
+    return out
+  }
+
   private func runA2aChain(groupId: String, member: EligibleMember, msgId: String, rawContent: String, hopDepth: Int, visited: [MemberKey], autoCh: String?, attachments: [GroupChatAttachment], expectedGen: Int) async {
     guard !isGroupRunCancelled(groupId, expectedGen: expectedGen),
-          let res = await runMemberTurnWithFailover(groupId: groupId, member: member, msgId: msgId, rawContent: rawContent, stageInstr: nil, hopDepth: hopDepth, autoCh: autoCh, attachments: hopDepth == 0 ? attachments : [], expectedGen: expectedGen),
+          let res = await runMemberTurnWithFailover(groupId: groupId, member: member, msgId: msgId, rawContent: rawContent, stageInstr: nil, hopDepth: hopDepth, autoCh: autoCh, attachments: attachments, expectedGen: expectedGen),
           !isGroupRunCancelled(groupId, expectedGen: expectedGen),
           let gIdx = store.groupChats.firstIndex(where: { $0.id == groupId }),
           hopDepth < store.groupChats[gIdx].maxRelayHops else { return }
     let eligible = eligibleMembers(for: store.groupChats[gIdx])
     let parsed = parseAtMentions(res.reply, eligible: eligible)
     let nextKeys = parsed.keys.filter { !visited.contains($0) }.prefix(2)
+    guard !nextKeys.isEmpty else { return }
+    let relayedMedia = await captureRelayAttachments(from: res.member)
     for nk in nextKeys {
       guard !isGroupRunCancelled(groupId, expectedGen: expectedGen) else { return }
       guard let curIdx = store.groupChats.firstIndex(where: { $0.id == groupId }) else { return }
@@ -4899,11 +4954,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       store.groupChats[curIdx].messages.append(GroupChatMessage(
         id: nextMsgId, role: "assistant", sender: nextM.key, senderName: nextM.alias,
         content: "", createdAtMs: nowMs(), status: "queued", targets: [], error: nil,
-        stageLabel: "A2A 接力 #\(hopDepth + 1)", hopDepth: hopDepth + 1, autoRoutedChannel: nil
+        stageLabel: relayedMedia.isEmpty ? "A2A 接力 #\(hopDepth + 1)" : "A2A 媒体接力 #\(hopDepth + 1)",
+        hopDepth: hopDepth + 1, autoRoutedChannel: nil
       ))
       persistAndEmit()
-      let handoff = "前序成员「\(res.member.alias)」向你接力：\n---\n\(res.reply.prefix(3200))\n---\n原始问题：\(rawContent)"
-      await runA2aChain(groupId: groupId, member: nextM, msgId: nextMsgId, rawContent: handoff, hopDepth: hopDepth + 1, visited: visited + [nk], autoCh: nil, attachments: [], expectedGen: expectedGen)
+      let mediaNote = relayedMedia.isEmpty ? "" : "\n[已自动附带前序成员生成的 \(relayedMedia.count) 张图片]"
+      let handoff = "前序成员「\(res.member.alias)」向你接力：\(mediaNote)\n---\n\(res.reply.prefix(3200))\n---\n原始问题：\(rawContent)"
+      await runA2aChain(groupId: groupId, member: nextM, msgId: nextMsgId, rawContent: handoff, hopDepth: hopDepth + 1, visited: visited + [nk], autoCh: nil, attachments: relayedMedia, expectedGen: expectedGen)
     }
   }
 

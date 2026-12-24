@@ -3195,7 +3195,33 @@ function renderGroupStage(): string {
         <div class="subbar">
           <span class="subbar-title">${esc(g.name)}</span>
           <span class="badge muted">${g.members.length} ${bi("成员", "members")}</span>
-          <span class="badge ok" title="${bi("每个群成员都在独立副聊天室中执行任务，不会打乱各自的日常单聊记录", "Each member runs in an isolated side thread without mixing with your main chats")}">${ICO.shield} ${bi("独立副聊天室 · 不混主聊", "Isolated Side Threads")}</span>
+          ${(() => {
+            const museMembers = g.members.filter((m) => m.kind === "muse");
+            if (museMembers.length === 0) {
+              return `<span class="badge ok" title="${bi("外部 API / CLI 成员自带独立对话上下文", "External API / CLI members use isolated chat context")}">${ICO.shield} ${bi("独立上下文", "Isolated Context")}</span>`;
+            }
+            const boundSet = new Set(
+              (g.threadBindings ?? [])
+                .filter((b) => b.member?.kind === "muse" && Boolean(b.threadUrl?.trim()))
+                .map((b) => b.member.id)
+            );
+            const boundCount = museMembers.filter((m) => boundSet.has(m.id)).length;
+            const totalMuse = museMembers.length;
+            const allBound = boundCount === totalMuse;
+            const cls = allBound ? "ok" : boundCount > 0 ? "warn" : "muted";
+            const label = allBound
+              ? bi(`独立旁聊 ${boundCount}/${totalMuse} 就绪`, `Side Threads ${boundCount}/${totalMuse} Ready`)
+              : boundCount > 0
+                ? bi(`独立旁聊 ${boundCount}/${totalMuse} 已绑定`, `Side Threads ${boundCount}/${totalMuse} Bound`)
+                : bi(`独立旁聊 0/${totalMuse} 待初始化`, `Side Threads 0/${totalMuse} Pending`);
+            const detailLines = museMembers.map((m) => {
+              const acc = snapshot?.accounts.find((a) => a.id === m.id);
+              const name = acc?.alias || m.id.slice(0, 8);
+              return `${boundSet.has(m.id) ? "✓" : "○"} ${name}`;
+            });
+            const tip = `${bi("每个 Muse 成员在独立副聊天室中执行，未建好旁聊前绝不回落主聊：", "Each Muse member runs in a dedicated side thread (fail-closed, never falls back to main chat):")}\n${detailLines.join(" · ")}`;
+            return `<span class="badge ${cls}" title="${esc(tip)}">${ICO.shield} ${label}</span>`;
+          })()}
           ${(() => {
             const boundSpace = getGroupBoundSpace(g.id);
             return boundSpace

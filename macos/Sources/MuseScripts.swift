@@ -4463,6 +4463,7 @@ enum MuseScripts {
         if (!rootNode || !rootNode.querySelectorAll) return imgs;
         const nodes = rootNode.tagName === 'IMG' ? [rootNode] : Array.from(rootNode.querySelectorAll('img'));
         for (const img of nodes) {
+          if (img.closest && img.closest('form, [contenteditable], [class*="composer" i], [data-testid*="attachment" i], [data-testid*="upload" i]')) continue;
           const src = img.currentSrc || img.src || '';
           if (!src || (!src.startsWith('http') && !src.startsWith('data:image/') && !src.startsWith('blob:'))) continue;
           const r = img.getBoundingClientRect();
@@ -7338,7 +7339,9 @@ enum MuseScripts {
         }
 
         const root = document.querySelector('main, [role="main"]') || document.body;
-        const userNodes = Array.from(root.querySelectorAll('[data-message-author-role="user"], [data-role="user"]')).filter((el) => isVis(el, 20, 12));
+        const USER_BUBBLE_SEL = '[data-message-author-role="user"], [data-role="user"], [data-testid*="user-message" i], [data-testid*="user_message" i], [class*="user-message" i], [class*="userMessage" i]';
+        const UPLOAD_EXCLUDE_SEL = 'nav, aside, header, footer, form, [contenteditable], [class*="composer" i], [class*="attachment" i], [data-testid*="attachment" i], [data-testid*="upload" i]';
+        const userNodes = Array.from(root.querySelectorAll(USER_BUBBLE_SEL)).filter((el) => isVis(el, 20, 12));
         const lastUser = userNodes.length ? userNodes[userNodes.length - 1] : null;
         const isAfterLastUser = (el) => {
           if (!lastUser) return true;
@@ -7366,7 +7369,8 @@ enum MuseScripts {
         };
 
         const rawMedia = Array.from(root.querySelectorAll('video, img')).filter((el) => {
-          if (el.closest('nav, aside, header, footer, [contenteditable]')) return false;
+          if (el.closest(UPLOAD_EXCLUDE_SEL)) return false;
+          if (el.closest(USER_BUBBLE_SEL)) return false;
           if (!isAfterLastUser(el)) return false;
           if (!isVis(el, 100, 70)) return false;
           if (el.tagName === 'IMG') {
@@ -7486,4 +7490,79 @@ enum MuseScripts {
     })();
     """#.replacingOccurrences(of: "__PAYLOAD__", with: jsonStr)
   }
+
+  /// Synchronously snapshots up to 2 AI-generated images from the latest assistant turn
+  /// (strictly excluding user-uploaded reference images and composer attachments) as JPEG
+  /// data URLs so group chat relays (A2A / Commander) can automatically pass generated media
+  /// to the next member's turn.
+  static let extractLatestAssistantImagesDataUrlsJs: String = #"""
+  (() => {
+    try {
+      const isVis = (el, minW = 80, minH = 60) => {
+        if (!el || !el.isConnected) return false;
+        const r = el.getBoundingClientRect();
+        if (r.width < minW || r.height < minH) return false;
+        try {
+          const st = getComputedStyle(el);
+          if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) <= 0.02) return false;
+        } catch (_) {}
+        return true;
+      };
+      const root = document.querySelector('main, [role="main"]') || document.body;
+      const USER_BUBBLE_SEL = '[data-message-author-role="user"], [data-role="user"], [data-testid*="user-message" i], [data-testid*="user_message" i], [class*="user-message" i], [class*="userMessage" i]';
+      const UPLOAD_EXCLUDE_SEL = 'nav, aside, header, footer, form, [contenteditable], [class*="composer" i], [class*="attachment" i], [data-testid*="attachment" i], [data-testid*="upload" i]';
+      const userNodes = Array.from(root.querySelectorAll(USER_BUBBLE_SEL)).filter((el) => isVis(el, 20, 12));
+      const lastUser = userNodes.length ? userNodes[userNodes.length - 1] : null;
+      const isAfterLastUser = (el) => {
+        if (!lastUser) return true;
+        if (lastUser === el || lastUser.contains(el)) return false;
+        return Boolean(lastUser.compareDocumentPosition(el) & 4);
+      };
+      const candidates = Array.from(root.querySelectorAll('img')).filter((img) => {
+        if (img.closest(UPLOAD_EXCLUDE_SEL)) return false;
+        if (img.closest(USER_BUBBLE_SEL)) return false;
+        if (!isAfterLastUser(img)) return false;
+        if (!isVis(img, 100, 70)) return false;
+        if (!img.complete || (img.naturalWidth || 0) < 140 || (img.naturalHeight || 0) < 90) return false;
+        return true;
+      });
+      const images = [];
+      const seen = new Set();
+      for (const img of candidates) {
+        const key = img.currentSrc || img.src || '';
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        try {
+          const sw = img.naturalWidth || 0;
+          const sh = img.naturalHeight || 0;
+          if (!sw || !sh) continue;
+          const maxSide = 1024;
+          const scale = Math.min(1, maxSide / Math.max(sw, sh));
+          const cw = Math.max(1, Math.round(sw * scale));
+          const ch = Math.max(1, Math.round(sh * scale));
+          const c = document.createElement('canvas');
+          c.width = cw;
+          c.height = ch;
+          const ctx = c.getContext('2d');
+          if (!ctx) continue;
+          ctx.drawImage(img, 0, 0, cw, ch);
+          const dataUrl = c.toDataURL('image/jpeg', 0.84);
+          if (!dataUrl || !dataUrl.startsWith('data:image/') || dataUrl.length > 1800000) continue;
+          images.push({
+            name: `relay-output-${images.length + 1}.jpg`,
+            mimeType: 'image/jpeg',
+            dataUrl,
+            size: Math.round((dataUrl.length * 3) / 4)
+          });
+          if (images.length >= 2) break;
+        } catch (_) {
+          // Cross-origin tainted canvas: skip gracefully
+        }
+      }
+      return JSON.stringify({ ok: true, images });
+    } catch (err) {
+      return JSON.stringify({ ok: false, images: [], error: String(err && (err.message || err)) });
+    }
+  })();
+  """#
 }
