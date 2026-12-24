@@ -2180,7 +2180,7 @@ function renderTopBar(): string {
   const hasSidebar = sectionHasSidebar(sec);
   const upd = snapshot.updateState;
 
-  let updateBtnHtml = "";
+  let updateBtnHtml = `<button class="version-pill" id="btn-open-update-modal" data-no-drag="1" title="${bi("查看版本更新、本版新功能与 GitHub 仓库", "Check updates, what's new & GitHub repo")}">v${esc(snapshot.appVersion)}</button>`;
   if (upd?.status === "downloading" || upd?.status === "installing") {
     const pct = Math.round((upd.progress || 0) * 100);
     updateBtnHtml = `<button class="update-pill" id="btn-open-update-modal" data-no-drag="1">${ICO.download} ${t("updating", languagePref)} ${pct}%</button>`;
@@ -2221,6 +2221,7 @@ function renderTopBar(): string {
           <div class="brand-mark">${BRAND_LOGO_SVG}</div>
           <span class="brand-name">Muse Switcher</span>
         </div>
+        ${updateBtnHtml}
       </div>
 
       <nav class="topbar-nav" data-no-drag="1">
@@ -2252,7 +2253,6 @@ function renderTopBar(): string {
       </nav>
 
       <div class="topbar-right">
-        ${updateBtnHtml}
         <div class="topbar-tools-wrap" data-no-drag="1">
           <button type="button" class="topbar-tools-btn ${topbarToolsMenuOpen ? "open " : ""}${topbarToolsMenuOpen || isSplitViewActive() || sec === "usage" || sec === "sync" ? "active" : ""} ${snapshot.relayState?.running ? "has-online-dot" : ""}" id="btn-topbar-tools-menu" aria-expanded="${topbarToolsMenuOpen ? "true" : "false"}" title="${bi("分屏、用量统计、定时任务、迷你窗、手机互联与备份迁移", "Split view, usage, tasks, mini mode, mobile relay & backup")}">
             ${ICO.wrench}
@@ -5443,51 +5443,13 @@ function renderSettingsStage(): string {
               <h1>${t("settingsTitle", languagePref)}</h1>
               <p>Muse Switcher v${esc(snapshot.appVersion)} · ${isWinPlatform() ? "Native Windows Tauri + WebView2" : "Native macOS AppKit + WKWebView"}</p>
             </div>
+            <div class="field-row">
+              <button class="btn sm ${upd?.hasUpdate ? "primary" : ""}" id="btn-open-update-modal-settings" ${isUpdating ? "disabled" : ""}>
+                ${upd?.hasUpdate ? `${ICO.download} ${isUpdating ? `更新中 ${pct}%` : `升级 v${esc(upd.latestVersion || "")}`}` : `${ICO.sparkles} ${bi("版本与更新中心", "Updates")}`}
+              </button>
+            </div>
           </div>
           ${noticeHtml}
-
-          <div class="panel-card">
-            <div class="panel-card-head">
-              <div>
-                <div class="panel-card-title">
-                  ${ICO.sparkles} 软件更新与自动升级
-                  <span class="badge muted">当前 v${esc(snapshot.appVersion)}</span>
-                  ${
-                    upd?.hasUpdate && upd.latestVersion
-                      ? `<span class="badge">新版本 v${esc(upd.latestVersion)}</span>`
-                      : upd?.status === "up_to_date"
-                        ? `<span class="badge ok">已是最新</span>`
-                        : ""
-                  }
-                </div>
-                <div class="panel-card-desc">${esc(upd?.message || "从 GitHub Releases 检查新版本，并支持一键下载、自动替换与重启。")}</div>
-              </div>
-              <div class="field-row">
-                <button class="btn sm" id="btn-check-updates" ${isChecking || isUpdating ? "disabled" : ""}>${ICO.refresh} ${isChecking ? "检查中…" : "检查更新"}</button>
-                <button class="btn sm ghost" id="btn-open-whats-new">${ICO.sparkles} ${bi("查看本版新功能", "What's New")}</button>
-                ${
-                  upd?.hasUpdate
-                    ? `<button class="btn sm primary" id="btn-open-update-modal-settings" ${isUpdating ? "disabled" : ""}>${ICO.download} ${isUpdating ? `更新中 ${pct}%` : "立即自动更新"}</button>`
-                    : ""
-                }
-              </div>
-            </div>
-            ${
-              isUpdating
-                ? `<div class="update-banner">
-                    <div class="quota-row"><strong data-upd-progress-msg="1">${esc(upd?.message || "正在更新…")}</strong><span data-upd-progress-pct="1">${pct}%</span></div>
-                    <div class="quota-bar"><div class="quota-fill" data-upd-progress-bar="1" style="width:${pct}%"></div></div>
-                  </div>`
-                : ""
-            }
-            <div class="toggle-row" style="border-top:1px solid var(--border);padding-top:10px">
-              <div>
-                <strong>启动时自动检查更新</strong>
-                <small>后台静默检测 GitHub Releases 新版本，有更新时在顶部栏轻提示。</small>
-              </div>
-              <input type="checkbox" class="switch" id="set-auto-updates" ${st.autoCheckUpdates !== false ? "checked" : ""} />
-            </div>
-          </div>
 
           <div class="panel-card">
             <div class="panel-card-title">常规与保活</div>
@@ -5980,18 +5942,23 @@ function renderModal(): string {
       <div class="${modalBackdropCls}" id="modal-backdrop">
         <div class="${modalBoxCls}">
           <div class="modal-head">
-            <span>软件更新 · Muse Switcher</span>
+            <span>${bi("版本与更新中心 · Muse Switcher", "Updates · Muse Switcher")}</span>
             <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
           </div>
           <div class="modal-body">
-            <div class="field-row" style="flex-wrap:wrap">
-              <span class="badge muted">当前 v${esc(snapshot.appVersion)}</span>
-              ${
-                upd?.latestVersion
-                  ? `${ICO.arrowRight}<span class="badge ${upd.hasUpdate ? "" : "ok"}">最新 v${esc(upd.latestVersion)}</span>`
-                  : ""
-              }
-              ${upd?.assetSize ? `<span class="hint-text">安装包约 ${esc(formatBytes(upd.assetSize))}</span>` : ""}
+            <div class="field-row" style="flex-wrap:wrap;justify-content:space-between">
+              <div class="field-row" style="flex-wrap:wrap">
+                <span class="badge muted">${bi("当前", "Current")} v${esc(snapshot.appVersion)}</span>
+                ${
+                  upd?.latestVersion
+                    ? `${ICO.arrowRight}<span class="badge ${upd.hasUpdate ? "" : "ok"}">${upd.hasUpdate ? bi("发现新版本", "New") : bi("已是最新", "Latest")} v${esc(upd.latestVersion)}</span>`
+                    : upd?.status === "up_to_date"
+                      ? `<span class="badge ok">${bi("已是最新", "Up to date")}</span>`
+                      : ""
+                }
+                ${upd?.assetSize ? `<span class="hint-text">${bi("安装包约", "Size")} ${esc(formatBytes(upd.assetSize))}</span>` : ""}
+              </div>
+              <button class="btn xs ghost" id="btn-open-whats-new">${ICO.sparkles} ${bi("本版新功能", "What's New")}</button>
             </div>
             ${upd?.releaseTitle ? `<div style="font-weight:700;font-size:14px">${esc(upd.releaseTitle)}</div>` : ""}
             ${
@@ -6006,26 +5973,43 @@ function renderModal(): string {
                       <div>${esc(upd.message || "网络连接中断，下载未完成")}</div>
                       <div class="err-tip">点击下方「重试自动更新」将自动启用兼容通道重试；若网络仍受限，可点「前往 GitHub」手动下载安装包覆盖安装。</div>
                     </div>`
-                  : `<div class="hint-text">${esc(upd?.message || "")}</div>`
+                  : `<div class="hint-text">${esc(upd?.message || bi("点击下方「重新检查」即可从 GitHub Releases 获取最新版本。", "Click Check for Updates to fetch the latest GitHub Release."))}</div>`
             }
             ${
               upd?.releaseNotes
                 ? `<div class="release-notes-box" data-no-i18n="1">${esc(pickLocalizedReleaseNotes(upd.releaseNotes, resolveLang(languagePref)))}</div>`
                 : ""
             }
+            <div class="toggle-row" style="border-top:1px solid var(--border);padding-top:10px;margin-top:4px">
+              <div>
+                <strong>${bi("启动时自动检查更新", "Auto-check updates on launch")}</strong>
+                <small>${bi("有新版本时在左上角版本号处自动高亮提示", "Highlights the top-left version badge when a new release is ready")}</small>
+              </div>
+              <input type="checkbox" class="switch" id="set-auto-updates" ${snapshot.settings.autoCheckUpdates !== false ? "checked" : ""} />
+            </div>
+            <div class="update-star-card">
+              <div class="update-star-copy">
+                <strong>${ICO.github} ${bi("Muse Switcher 完全免费开源", "Muse Switcher is Free & Open Source")}</strong>
+                <span>${bi("如果多号切换、群聊协作或自动审批帮到了你，欢迎顺手去 GitHub 点个 Star，这是我们持续迭代的最大动力。", "If Muse Switcher saves you time, a GitHub Star helps more people discover it and keeps updates coming.")}</span>
+              </div>
+              <div class="update-star-actions">
+                <button class="btn sm update-star-btn" data-open-url="${GITHUB_REPO_URL}">★ ${bi("去 GitHub 点个 Star", "Star on GitHub")}</button>
+                <button class="btn xs ghost" data-open-url="${GITHUB_ISSUE_URL}">${bi("提建议 / 报 Bug", "Feedback")}</button>
+              </div>
+            </div>
           </div>
           <div class="modal-foot">
             ${
               upd?.releaseUrl
-                ? `<button class="btn" id="btn-open-release-url">前往 GitHub</button>`
+                ? `<button class="btn" id="btn-open-release-url">${bi("查看 Release", "View Release")}</button>`
                 : ""
             }
             ${
               upd?.hasUpdate && upd.downloadUrl
                 ? `<button class="btn" id="btn-dismiss-update-later" ${isBusy ? "disabled" : ""}>稍后再说</button>
                    <button class="btn primary" id="btn-install-update-now" ${isBusy ? "disabled" : ""}>${ICO.download} ${isBusy ? "正在更新…" : upd.status === "error" ? "重试自动更新" : "立即自动更新并重启"}</button>`
-                : `<button class="btn" id="btn-modal-recheck" ${isBusy ? "disabled" : ""}>${ICO.refresh} 重新检查</button>
-                   <button class="btn primary" id="btn-cancel-modal">知道了</button>`
+                : `<button class="btn" id="btn-modal-recheck" ${isBusy ? "disabled" : ""}>${ICO.refresh} ${bi("检查更新", "Check Updates")}</button>
+                   <button class="btn primary" id="btn-cancel-modal">${bi("关闭", "Close")}</button>`
             }
           </div>
         </div>
