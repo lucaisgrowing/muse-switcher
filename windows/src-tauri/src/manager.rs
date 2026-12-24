@@ -5948,7 +5948,7 @@ impl AppManager {
       Self::retain_group_members_locked(app, &mut st, &worker_muse_keys);
     }
 
-    let cmd_media = self.capture_relay_attachments(&cmd_m).await;
+    let cmd_media = self.capture_relay_attachments(app, &cmd_m).await;
     let mut worker_attachments = attachments.to_vec();
     for att in cmd_media {
       if worker_attachments.len() >= 2 {
@@ -6002,7 +6002,7 @@ impl AppManager {
         let (res_m, res_r) = m_c
           .run_member_turn_with_failover(&a_c, &gid_c, wm, &w_mid, &raw_c, Some(&exec_instr), 0, w_ch, &att_c, run_gen, &flag_c, &notify_c)
           .await?;
-        let gen_media = m_c.capture_relay_attachments(&res_m).await;
+        let gen_media = m_c.capture_relay_attachments(&a_c, &res_m).await;
         Some((res_m.alias, res_r, gen_media))
       }));
     }
@@ -6263,15 +6263,24 @@ impl AppManager {
     });
   }
 
-  async fn capture_relay_attachments(&self, member: &EligibleMember) -> Vec<GroupChatAttachment> {
+  async fn capture_relay_attachments(
+    &self,
+    app: &AppHandle,
+    member: &EligibleMember,
+  ) -> Vec<GroupChatAttachment> {
     if member.key.kind != "muse" {
       return vec![];
     }
-    let wv = {
+    let label = {
       let st = self.inner.lock().await;
-      st.warm_pool.get(&member.key.id).map(|e| e.webview.clone())
+      st.warm_pool
+        .get(&member.key.id)
+        .map(|e| e.webview_label.clone())
     };
-    let Some(wv) = wv else {
+    let Some(label) = label else {
+      return vec![];
+    };
+    let Some(wv) = app.get_webview(&label) else {
       return vec![];
     };
     let Some(val) =
@@ -6368,7 +6377,7 @@ impl AppManager {
       if next_keys.is_empty() {
         return;
       }
-      let relayed_media = self.capture_relay_attachments(&res_m).await;
+      let relayed_media = self.capture_relay_attachments(app, &res_m).await;
       for nk in next_keys {
         let Some(next_m) = eligible.iter().find(|e| e.key == nk).cloned() else {
           continue;
