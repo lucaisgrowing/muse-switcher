@@ -51,6 +51,9 @@ fn toggle_main_window(app: &AppHandle) {
 }
 
 pub fn run() {
+  if !acquire_single_instance_or_wake_existing() {
+    return;
+  }
   let app_version = env!("CARGO_PKG_VERSION").to_string();
   let mgr = Arc::new(AppManager::new(&app_version));
 
@@ -69,7 +72,7 @@ pub fn run() {
         .build()?;
 
       let mgr_tray = Arc::clone(&mgr);
-      let mut tray_builder = TrayIconBuilder::new()
+      let mut tray_builder = TrayIconBuilder::with_id("muse-switcher-tray")
         .tooltip("Muse Switcher")
         .menu(&tray_menu)
         .on_menu_event(move |app_handle, ev| match ev.id().as_ref() {
@@ -83,6 +86,9 @@ pub fn run() {
           }
           "tray_quit" => {
             QUIT_REQUESTED.store(true, Ordering::SeqCst);
+            if let Some(tray) = app_handle.remove_tray_by_id("muse-switcher-tray") {
+              let _ = tray.set_visible(false);
+            }
             app_handle.exit(0);
           }
           _ => {}
@@ -164,6 +170,7 @@ pub fn run() {
       )?;
 
       spawn_global_quick_send_hotkey(app.handle().clone());
+      spawn_single_instance_wake_listener(app.handle().clone(), Arc::clone(&mgr));
 
       let app_for_ev = app.handle().clone();
       let mgr_for_ev = Arc::clone(&mgr);
@@ -204,7 +211,13 @@ pub fn run() {
     .invoke_handler(tauri::generate_handler![muse_dispatch])
     .build(tauri::generate_context!())
     .expect("error while building Muse Switcher Windows app")
-    .run(|_, _| {});
+    .run(|app_handle, event| {
+      if matches!(event, tauri::RunEvent::Exit) {
+        if let Some(tray) = app_handle.remove_tray_by_id("muse-switcher-tray") {
+          let _ = tray.set_visible(false);
+        }
+      }
+    });
 }
 
 #[cfg(target_os = "windows")]
@@ -472,3 +485,130 @@ fn spawn_global_quick_send_hotkey(app: AppHandle) {
 
 #[cfg(not(target_os = "windows"))]
 fn spawn_global_quick_send_hotkey(_app: AppHandle) {}
+
+#[cfg(target_os = "windows")]
+static SINGLE_INSTANCE_MUTEX_HANDLE: std::sync::atomic::AtomicUsize =
+  std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(target_os = "windows")]
+fn encode_wide_z(s: &str) -> Vec<u16> {
+  s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Ensures only one Muse Switcher process runs per Windows user session.
+/// If an existing instance is already running (foreground or hidden in tray),
+/// signals it to restore & focus its main window and returns `false` so the
+/// duplicate launch exits immediately without creating a second tray icon.
+#[cfg(target_os = "windows")]
+fn acquire_single_instance_or_wake_existing() -> bool {
+  const ERROR_ALREADY_EXISTS: u32 = 183;
+  const EVENT_MODIFY_STATE: u32 = 0x0002;
+  const SW_RESTORE: i32 = 9;
+
+  #[link(name = "kernel32")]
+  extern "system" {
+    fn CreateMutexW(
+      lp_mutex_attributes: *const std::ffi::c_void,
+      b_initial_owner: i32,
+      lp_name: *const u16,
+    ) -> *mut std::ffi::c_void;
+    fn GetLastError() -> u32;
+    fn OpenEventW(
+      dw_desired_access: u32,
+      b_inherit_handle: i32,
+      lp_name: *const u16,
+    ) -> *mut std::ffi::c_void;
+    fn SetEvent(h_event: *mut std::ffi::c_void) -> i32;
+    fn CloseHandle(h_object: *mut std::ffi::c_void) -> i32;
+  }
+
+  #[link(name = "user32")]
+  extern "system" {
+    fn FindWindowW(lp_class_name: *const u16, lp_window_name: *const u16) -> *mut std::ffi::c_void;
+    fn ShowWindow(h_wnd: *mut std::ffi::c_void, n_cmd_show: i32) -> i32;
+    fn SetForegroundWindow(h_wnd: *mut std::ffi::c_void) -> i32;
+  }
+
+  let mutex_name = encode_wide_z("Local\\MuseSwitcherSingleInstanceMutex");
+  let handle = unsafe { CreateMutexW(std::ptr::null(), 0, mutex_name.as_ptr()) };
+  if handle.is_null() {
+    // Fail-open if OS refuses mutex creation so app still launches
+    return true;
+  }
+  let err = unsafe { GetLastError() };
+  if err == ERROR_ALREADY_EXISTS {
+    let wake_name = encode_wide_z("Local\\MuseSwitcherSingleInstanceWake");
+    let ev = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, wake_name.as_ptr()) };
+    if !ev.is_null() {
+      unsafe {
+        let _ = SetEvent(ev);
+        let _ = CloseHandle(ev);
+      }
+    } else {
+      let title = encode_wide_z("Muse Switcher");
+      let hwnd = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
+      if !hwnd.is_null() {
+        unsafe {
+          let _ = ShowWindow(hwnd, SW_RESTORE);
+          let _ = SetForegroundWindow(hwnd);
+        }
+      }
+    }
+    unsafe {
+      let _ = CloseHandle(handle);
+    }
+    return false;
+  }
+  SINGLE_INSTANCE_MUTEX_HANDLE.store(handle as usize, Ordering::SeqCst);
+  true
+}
+
+#[cfg(not(target_os = "windows"))]
+fn acquire_single_instance_or_wake_existing() -> bool {
+  true
+}
+
+#[cfg(target_os = "windows")]
+fn spawn_single_instance_wake_listener(app: AppHandle, mgr: Arc<AppManager>) {
+  std::thread::spawn(move || {
+    const INFINITE: u32 = 0xFFFF_FFFF;
+    const WAIT_OBJECT_0: u32 = 0;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+      fn CreateEventW(
+        lp_event_attributes: *const std::ffi::c_void,
+        b_manual_reset: i32,
+        b_initial_state: i32,
+        lp_name: *const u16,
+      ) -> *mut std::ffi::c_void;
+      fn WaitForSingleObject(h_handle: *mut std::ffi::c_void, dw_milliseconds: u32) -> u32;
+    }
+
+    let wake_name = encode_wide_z("Local\\MuseSwitcherSingleInstanceWake");
+    let ev = unsafe { CreateEventW(std::ptr::null(), 0, 0, wake_name.as_ptr()) };
+    if ev.is_null() {
+      return;
+    }
+    loop {
+      let res = unsafe { WaitForSingleObject(ev, INFINITE) };
+      if res != WAIT_OBJECT_0 {
+        break;
+      }
+      if let Some(win) = app.get_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+      }
+      let m = Arc::clone(&mgr);
+      let a = app.clone();
+      tauri::async_runtime::spawn(async move {
+        m.recompute_bounds(&a).await;
+        m.schedule_layout_watchdog(&a);
+      });
+    }
+  });
+}
+
+#[cfg(not(target_os = "windows"))]
+fn spawn_single_instance_wake_listener(_app: AppHandle, _mgr: Arc<AppManager>) {}

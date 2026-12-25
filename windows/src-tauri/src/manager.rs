@@ -6245,7 +6245,7 @@ impl AppManager {
     collected
   }
 
-  fn schedule_layout_watchdog(self: &Arc<Self>, app: &AppHandle) {
+  pub(crate) fn schedule_layout_watchdog(self: &Arc<Self>, app: &AppHandle) {
     let seq = self
       .layout_watchdog_seq
       .fetch_add(1, Ordering::SeqCst)
