@@ -7193,10 +7193,24 @@ enum MuseScripts {
         }
 
         let submitScheduled = false;
+        const ATTACH_REJECT_RE = /(?:too\s+large\s+to\s+attach|file\s+(?:is\s+)?too\s+large|exceeds?\s+(?:the\s+)?(?:size\s+)?limit|附件过大|图片过大|文件过大|超出.*大小限制|檔案過大|圖片過大|파일이\s*너무\s*큽니다)/i;
+        const findAttachmentRejection = () => {
+          const nodes = document.querySelectorAll('[role="alert"], [role="status"], [class*="toast" i], [class*="error" i]');
+          for (const n of nodes) {
+            const txt = (n.innerText || n.textContent || '').trim();
+            if (txt && txt.length <= 240 && ATTACH_REJECT_RE.test(txt)) return txt;
+          }
+          return '';
+        };
+        const immediateReject = findAttachmentRejection();
+        if (immediateReject) {
+          return JSON.stringify({ ok: false, error: '附件被 Muse 拒收：' + immediateReject, attachmentRejected: true });
+        }
         if (cfg.autoSubmit === true) {
           submitScheduled = true;
           setTimeout(() => {
             try {
+              if (findAttachmentRejection()) return;
               const comp = findComposer();
               const scope = comp ? (comp.closest('form') || comp.parentElement?.parentElement || document) : document;
               const btns = Array.from(scope.querySelectorAll('button, [role="button"]')).filter((b) => {

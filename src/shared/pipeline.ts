@@ -71,8 +71,18 @@ export const MIN_AVAILABLE_QUOTA_PCT = 1;
 export function computeNextAdaptiveCooldown(
   prevEntry: VideoCooldownEntry | undefined,
   reason: string = "auto_quota_limit",
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  limitText?: string | null
 ): VideoCooldownEntry {
+  if (detectWeeklyVideoLimitText(limitText)) {
+    return {
+      untilMs: nowMs + DEFAULT_VIDEO_COOLDOWN_MS,
+      reason: "weekly_video_limit",
+      markedAtMs: nowMs,
+      strikes: VIDEO_COOLDOWN_STEPS_MS.length,
+      mode: "adaptive",
+    };
+  }
   const recentWindowMs = 24 * 60 * 60 * 1000;
   const prevStrikes =
     prevEntry &&
@@ -203,12 +213,21 @@ export function formatVideoCooldownRemaining(
 }
 
 const QUOTA_LIMIT_RE =
-  /(?:video\s+(?:generation\s+)?limit|weekly\s+(?:video\s+)?limit|daily\s+(?:video\s+)?limit|24[- ]?hour\s+(?:video\s+)?limit|quota\s+(?:exceeded|reached|depleted|limit)|reached\s+your\s+(?:weekly\s+|daily\s+)?limit|out\s+of\s+(?:video\s+)?(?:credits|quota)|rate\s+limit|auto[- ]?generate\s+when\s+(?:quota|limit)\s+resets|视频额度(?:已用完|不足|达到上限|耗尽)|每周.*视频.*(?:上限|限制|用完)|额度(?:已用完|已满|耗尽|达到上限)|本周额度已用完|额度恢复后自动生成)/i;
+  /(?:video\s+(?:generation\s+)?limit|weekly\s+(?:video\s+)?(?:generation\s+)?limit|daily\s+(?:video\s+)?limit|24[- ]?hour\s+(?:video\s+)?limit|7[- ]?day\s+(?:video\s+)?limit|quota\s+(?:exceeded|reached|depleted|limit)|reached\s+your\s+(?:weekly\s+|daily\s+)?limit|out\s+of\s+(?:video\s+)?(?:credits|quota)|rate\s+limit|auto[- ]?generate\s+when\s+(?:quota|limit)\s+resets|视频额度(?:已用完|不足|达到上限|耗尽)|影片額度(?:已用完|不足|達到上限|耗盡)|每周.*视频.*(?:上限|限制|用完|额度)|每週.*(?:影片|視頻).*(?:上限|限制|用完|額度)|本周.*视频.*(?:上限|用完|额度)|本週.*(?:影片|視頻).*(?:上限|用完|額度)|额度(?:已用完|已满|耗尽|达到上限)|額度(?:已用完|已滿|耗盡|達到上限)|本周额度已用完|本週額度已用完|额度恢复后自动生成|주간\s*(?:동영상|비디오)\s*(?:생성\s*)?(?:한도|제한)|동영상\s*생성\s*한도)/i;
+
+const WEEKLY_VIDEO_LIMIT_RE =
+  /(?:weekly\s+(?:video\s+)?(?:generation\s+)?limit|7[- ]?day\s+(?:video\s+)?(?:generation\s+)?limit|past\s+7\s+days.*video|每周.*视频.*(?:上限|限制|用完|额度)|每週.*(?:影片|視頻).*(?:上限|限制|用完|額度)|本周.*视频.*(?:上限|用完|额度)|本週.*(?:影片|視頻).*(?:上限|用完|額度)|过去\s*7\s*天.*视频|過去\s*7\s*天.*(?:影片|視頻)|7\s*天后重试|7\s*天後重試|주간\s*(?:동영상|비디오)\s*(?:생성\s*)?(?:한도|제한))/i;
 
 export function detectQuotaLimitText(text: string | null | undefined): boolean {
   const s = String(text || "").trim();
   if (!s) return false;
   return QUOTA_LIMIT_RE.test(s);
+}
+
+export function detectWeeklyVideoLimitText(text: string | null | undefined): boolean {
+  const s = String(text || "").trim();
+  if (!s) return false;
+  return WEEKLY_VIDEO_LIMIT_RE.test(s);
 }
 
 export function filterAccountsForSidebar(

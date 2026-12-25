@@ -462,7 +462,12 @@ function decodeUtf8Base64(b64: string): string {
   }
 }
 
-async function compressImageFileToAttachment(file: File): Promise<GroupChatAttachment | null> {
+const MAX_GROUP_ATTACHMENTS_TOTAL_BYTES = 7 * 1024 * 1024; // Safe 7 MiB inline budget under Muse's 8 MiB composer limit
+
+async function compressImageFileToAttachment(
+  file: File,
+  targetBudgetBytes: number = 1_800_000
+): Promise<GroupChatAttachment | null> {
   const allowed = ["image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"];
   const rawType = (file.type || "").toLowerCase();
   if (rawType && !allowed.includes(rawType)) {
@@ -481,29 +486,46 @@ async function compressImageFileToAttachment(file: File): Promise<GroupChatAttac
     return null;
   }
 
-  // Compress large non-GIF images so store JSON and multimodal API payloads stay fast
+  // Progressively compress non-GIF images to fit safely inside Muse's 8 MiB multi-image composer budget
   let finalDataUrl = rawDataUrl;
   let finalMime = mime;
-  if (mime !== "image/gif" && (file.size > 900_000 || rawDataUrl.length > 1_200_000)) {
+  const maxDataUrlLen = Math.max(480_000, Math.round((targetBudgetBytes * 4) / 3));
+  const needsCompress =
+    mime !== "image/gif" && (file.size > 900_000 || rawDataUrl.length > Math.min(1_200_000, maxDataUrlLen));
+  if (needsCompress) {
+    const passes: Array<{ maxDim: number; quality: number }> = [
+      { maxDim: 1600, quality: 0.85 },
+      { maxDim: 1280, quality: 0.78 },
+      { maxDim: 960, quality: 0.72 },
+    ];
     const compressed = await new Promise<string>((resolve) => {
       const img = new Image();
       img.onload = () => {
         try {
-          const maxDim = 1600;
-          let w = img.naturalWidth || 800;
-          let h = img.naturalHeight || 600;
-          if (w > maxDim || h > maxDim) {
-            const scale = maxDim / Math.max(w, h);
-            w = Math.max(1, Math.round(w * scale));
-            h = Math.max(1, Math.round(h * scale));
+          const nw = img.naturalWidth || 800;
+          const nh = img.naturalHeight || 600;
+          let best = "";
+          for (const pass of passes) {
+            let w = nw;
+            let h = nh;
+            if (w > pass.maxDim || h > pass.maxDim) {
+              const scale = pass.maxDim / Math.max(w, h);
+              w = Math.max(1, Math.round(w * scale));
+              h = Math.max(1, Math.round(h * scale));
+            }
+            const c = document.createElement("canvas");
+            c.width = w;
+            c.height = h;
+            const ctx = c.getContext("2d");
+            if (!ctx) break;
+            ctx.drawImage(img, 0, 0, w, h);
+            const candidate = c.toDataURL("image/jpeg", pass.quality);
+            if (candidate.startsWith("data:image/")) {
+              best = candidate;
+              if (candidate.length <= maxDataUrlLen) break;
+            }
           }
-          const c = document.createElement("canvas");
-          c.width = w;
-          c.height = h;
-          const ctx = c.getContext("2d");
-          if (!ctx) { resolve(""); return; }
-          ctx.drawImage(img, 0, 0, w, h);
-          resolve(c.toDataURL("image/jpeg", 0.85));
+          resolve(best);
         } catch {
           resolve("");
         }
@@ -538,14 +560,24 @@ async function addImageFilesToGroup(groupId: string, files: FileList | File[]): 
   lastRenderedShellHtml = "";
   render();
   try {
-    for (const f of list) {
+    for (let i = 0; i < list.length; i++) {
+      const f = list[i];
       if (getGroupAttachmentEpoch(groupId) !== startEpoch) break;
       if (!snapshot?.groupChats.some((g) => g.id === groupId)) break;
-      if (getGroupAttachments(groupId).length >= 4) {
+      const liveNow = getGroupAttachments(groupId);
+      if (liveNow.length >= 4) {
         showToast(bi("单条消息最多附带 4 张图片", "Up to 4 images per message"), true);
         break;
       }
-      const att = await compressImageFileToAttachment(f);
+      const usedBytes = liveNow.reduce((acc, a) => acc + (a.sizeBytes || Math.round((a.dataUrl.length * 3) / 4)), 0);
+      const remainingBytes = MAX_GROUP_ATTACHMENTS_TOTAL_BYTES - usedBytes;
+      if (remainingBytes < 200_000) {
+        showToast(bi("多图附件总大小已接近 Muse 8MB 上限，请减少图片数量或先发送当前图片", "Attachments are near Muse's 8MB total limit"), true);
+        break;
+      }
+      const remainingSlots = Math.max(1, Math.min(4 - liveNow.length, list.length - i));
+      const perFileBudget = Math.max(450_000, Math.floor(remainingBytes / remainingSlots));
+      const att = await compressImageFileToAttachment(f, perFileBudget);
       if (!att) continue;
       if (!snapshot?.groupChats.some((g) => g.id === groupId)) break;
       const merged = mergeCompressedAttachment({
@@ -1032,11 +1064,16 @@ function saveVideoCooldowns(map: VideoCooldownMap): void {
   }
 }
 
-function markAccountVideoCooldown(accountId: string, reason: string = "manual", durationMs?: number): void {
+function markAccountVideoCooldown(
+  accountId: string,
+  reason: string = "manual",
+  durationMs?: number,
+  limitText?: string | null
+): void {
   const map = loadVideoCooldowns();
   const now = Date.now();
   if (reason === "auto_quota_limit" && durationMs === undefined) {
-    map[accountId] = computeNextAdaptiveCooldown(map[accountId], reason, now);
+    map[accountId] = computeNextAdaptiveCooldown(map[accountId], reason, now, limitText);
   } else {
     map[accountId] = {
       untilMs: now + (durationMs ?? DEFAULT_VIDEO_COOLDOWN_MS),
@@ -1753,7 +1790,7 @@ async function pipelineTick(): Promise<void> {
 
     // Ignore pre-existing stale errors from before this task started
     if (pageErr && pageErr !== task.preExistingError && detectQuotaLimitText(pageErr)) {
-      markAccountVideoCooldown(accId, "auto_quota_limit");
+      markAccountVideoCooldown(accId, "auto_quota_limit", undefined, pageErr);
       delete pipelineState.idleSinceByTask[task.id];
       if (pipelineState.autoRequeueOnLimit && task.attempts < 3) {
         task.status = "requeued";
@@ -1911,7 +1948,7 @@ async function pipelineTick(): Promise<void> {
           } else {
             const errMsg = res?.error || bi("注入 Prompt 失败", "Failed to inject prompt");
             if (detectQuotaLimitText(errMsg)) {
-              markAccountVideoCooldown(acc.id, "auto_quota_limit");
+              markAccountVideoCooldown(acc.id, "auto_quota_limit", undefined, errMsg);
             }
             if (pipelineState.autoRequeueOnLimit && candidateTask.attempts < 3) {
               candidateTask.status = "requeued";
@@ -2898,12 +2935,22 @@ function renderAccountsStage(): string {
               )
             : bi("生产线", "Pipeline")
         }</button>
-        ${
-          hasMultipleAccounts
-            ? `<button class="btn sm ${isQuotaTight ? "warn-soft" : ""}" id="btn-switch-best-quota" title="自动切换到剩余额度最充裕的账号">${ICO.zap} ${isQuotaTight ? "额度将满 · 切充裕号" : "最充裕号"}</button>
-               <button class="btn sm" id="btn-continue-best" title="提取当前对话上下文，切到额度最充裕账号继续聊">${ICO.cornerUpRight} 续聊</button>`
-            : ""
-        }
+        ${(() => {
+          if (!hasMultipleAccounts) return "";
+          const vcMap = loadVideoCooldowns();
+          const isCurVideoCooled = isVideoCooldownActive(acc.id, vcMap);
+          const videoReadyCandidate = isCurVideoCooled
+            ? snapshot.accounts
+                .filter((a) => a.id !== acc.id && a.authState !== "logged_out" && !isVideoCooldownActive(a.id, vcMap))
+                .sort((a, b) => (a.quotaPercent ?? 0) - (b.quotaPercent ?? 0))[0] || null
+            : null;
+          return `${
+            videoReadyCandidate
+              ? `<button class="btn sm warn-soft" id="btn-switch-video-ready" data-target-account="${esc(videoReadyCandidate.id)}" title="${esc(bi(`当前账号处于视频冷却中，一键切到可用视频号「${videoReadyCandidate.alias}」`, `Current account is in video cooldown — switch to ${videoReadyCandidate.alias}`))}">🎬 ${bi("切可用视频号", "Video-Ready")}</button>`
+              : ""
+          }<button class="btn sm ${isQuotaTight ? "warn-soft" : ""}" id="btn-switch-best-quota" title="自动切换到剩余额度最充裕的账号">${ICO.zap} ${isQuotaTight ? "额度将满 · 切充裕号" : "最充裕号"}</button>
+               <button class="btn sm" id="btn-continue-best" title="提取当前对话上下文，切到额度最充裕账号继续聊">${ICO.cornerUpRight} 续聊</button>`;
+        })()}
         <button class="btn sm" id="btn-open-spaces" title="打开 Muse Spaces">${ICO.layout} Spaces</button>
         <button class="btn sm" id="btn-handoff-space" title="${bi("跨号打开当前页面或 Shared Space（零好友关联）", "Open current page or Shared Space in another account")}">${ICO.share} ${bi("空间接力", "Space Handoff")}</button>
         <button class="btn sm" id="btn-export-md" title="导出当前 Muse 对话为 Markdown">${ICO.download} 导出</button>
@@ -8732,6 +8779,12 @@ function bindEvents(): void {
   });
   document.getElementById("btn-muse-copy-url")?.addEventListener("click", () => {
     void runAction(() => api.copyActiveMuseUrl());
+  });
+  document.getElementById("btn-switch-video-ready")?.addEventListener("click", (e) => {
+    const targetId = (e.currentTarget as HTMLElement)?.dataset.targetAccount;
+    if (targetId) {
+      void runAction(() => api.selectAccount(targetId));
+    }
   });
   document.getElementById("btn-switch-best-quota")?.addEventListener("click", () => {
     void runAction(() => api.switchToBestQuotaAccount());

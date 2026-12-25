@@ -12,6 +12,7 @@ import {
   pruneExpiredVideoCooldowns,
   formatVideoCooldownRemaining,
   detectQuotaLimitText,
+  detectWeeklyVideoLimitText,
   filterAccountsForSidebar,
   selectNextPipelineAccount,
   selectTurnSliceFromMessages,
@@ -268,6 +269,13 @@ test("computeNextAdaptiveCooldown escalates 1h -> 6h -> 24h and resets after 24h
   const reset = computeNextAdaptiveCooldown(s3, "auto_quota_limit", afterExpiry + 40 * 3600_000);
   assert.equal(reset.strikes, 1);
   assert.equal(detectQuotaLimitText("额度恢复后自动生成"), true);
+  assert.equal(detectWeeklyVideoLimitText("You have reached your weekly video generation limit"), true);
+  assert.equal(detectWeeklyVideoLimitText("每週影片生成上限已達，請 7 天後重試"), true);
+  assert.equal(detectWeeklyVideoLimitText("주간 동영상 생성 한도에 도달했습니다"), true);
+  assert.equal(detectWeeklyVideoLimitText("rate limit exceeded, try again in 5 minutes"), false);
+  const weekly = computeNextAdaptiveCooldown(undefined, "auto_quota_limit", t0, "本周视频生成额度已达上限");
+  assert.equal(weekly.reason, "weekly_video_limit");
+  assert.equal(weekly.untilMs - t0, DEFAULT_VIDEO_COOLDOWN_MS);
 });
 
 test("shouldAcceptGallerySnapshot isolates threads on the same account and preserves existing media", () => {
