@@ -32,7 +32,7 @@ jobs:
           fi
 
           python3 - <<'PY'
-          import json, os, urllib.request
+          import json, os, time, urllib.request
 
           token = os.environ["TELEGRAM_BOT_TOKEN"].strip()
           chat_id = os.environ["TELEGRAM_CHAT_ID"].strip()
@@ -45,16 +45,37 @@ jobs:
               if tag
               else f"https://api.github.com/repos/{repo}/releases/latest"
           )
-          req = urllib.request.Request(
-              api_url,
-              headers={
-                  "Accept": "application/vnd.github+json",
-                  "Authorization": f"Bearer {gh_token}",
-                  "User-Agent": "muse-switcher-release-notifier",
-              },
-          )
-          with urllib.request.urlopen(req, timeout=20) as r:
-              rel = json.loads(r.read().decode("utf-8"))
+
+          def fetch_release():
+              req = urllib.request.Request(
+                  api_url,
+                  headers={
+                      "Accept": "application/vnd.github+json",
+                      "Authorization": f"Bearer {gh_token}",
+                      "User-Agent": "muse-switcher-release-notifier",
+                  },
+              )
+              with urllib.request.urlopen(req, timeout=20) as r:
+                  return json.loads(r.read().decode("utf-8"))
+
+          # Wait until macOS (.dmg), Windows (.exe), and Android (.apk) assets are all uploaded
+          # (up to 15 minutes) so users never click a release announcement before installers are ready.
+          rel = fetch_release()
+          deadline = time.time() + 900
+          while True:
+              names = [a.get("name", "").lower() for a in rel.get("assets", [])]
+              has_mac = any(n.endswith(".dmg") for n in names)
+              has_win = any(n.endswith(".exe") for n in names)
+              has_apk = any(n.endswith(".apk") for n in names)
+              if has_mac and has_win and has_apk:
+                  print(f"All 3 platform assets ready: {names}")
+                  break
+              if time.time() >= deadline:
+                  print(f"Timeout waiting for all assets (mac={has_mac}, win={has_win}, apk={has_apk}); proceeding.")
+                  break
+              print(f"Waiting for remaining assets (mac={has_mac}, win={has_win}, apk={has_apk})...")
+              time.sleep(20)
+              rel = fetch_release()
 
           tag_name = rel.get("tag_name") or tag or "latest"
           title = rel.get("name") or f"Muse Switcher {tag_name}"
