@@ -5271,7 +5271,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         let errText = sideChatFailReason.isEmpty
           ? "专属副聊天室隔离校验未通过，已阻止发送以免污染主聊天"
           : sideChatFailReason
-        updateMsg(groupId: groupId, msgId: msgId, status: "error", error: .some(errText), persist: true, expectedMsgGen: expectedMsgGen)
+        let failStatus = errText.contains("登录态已失效") ? "needs_auth" : "error"
+        updateMsg(groupId: groupId, msgId: msgId, status: failStatus, error: .some(errText), persist: true, expectedMsgGen: expectedMsgGen)
         return nil
       }
       let jobId = "job_\(UUID().uuidString.prefix(8))"

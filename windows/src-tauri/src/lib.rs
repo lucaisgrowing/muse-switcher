@@ -524,6 +524,7 @@ fn acquire_single_instance_or_wake_existing() -> bool {
 
   #[link(name = "user32")]
   extern "system" {
+    fn AllowSetForegroundWindow(dw_process_id: u32) -> i32;
     fn FindWindowW(lp_class_name: *const u16, lp_window_name: *const u16) -> *mut std::ffi::c_void;
     fn ShowWindow(h_wnd: *mut std::ffi::c_void, n_cmd_show: i32) -> i32;
     fn SetForegroundWindow(h_wnd: *mut std::ffi::c_void) -> i32;
@@ -537,6 +538,10 @@ fn acquire_single_instance_or_wake_existing() -> bool {
   }
   let err = unsafe { GetLastError() };
   if err == ERROR_ALREADY_EXISTS {
+    unsafe {
+      // ASFW_ANY (0xFFFFFFFF): allow the running instance to foreground itself when woken
+      let _ = AllowSetForegroundWindow(0xFFFF_FFFF);
+    }
     let wake_name = encode_wide_z("Local\\MuseSwitcherSingleInstanceWake");
     let ev = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, wake_name.as_ptr()) };
     if !ev.is_null() {
@@ -583,6 +588,7 @@ fn spawn_single_instance_wake_listener(app: AppHandle, mgr: Arc<AppManager>) {
         lp_name: *const u16,
       ) -> *mut std::ffi::c_void;
       fn WaitForSingleObject(h_handle: *mut std::ffi::c_void, dw_milliseconds: u32) -> u32;
+      fn CloseHandle(h_object: *mut std::ffi::c_void) -> i32;
     }
 
     let wake_name = encode_wide_z("Local\\MuseSwitcherSingleInstanceWake");
@@ -606,6 +612,9 @@ fn spawn_single_instance_wake_listener(app: AppHandle, mgr: Arc<AppManager>) {
         m.recompute_bounds(&a).await;
         m.schedule_layout_watchdog(&a);
       });
+    }
+    unsafe {
+      let _ = CloseHandle(ev);
     }
   });
 }

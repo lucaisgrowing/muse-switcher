@@ -75,6 +75,7 @@ import {
   formatVideoCooldownRemaining,
   isGenericNewThreadUrl,
   isVideoCooldownActive,
+  MIN_AVAILABLE_QUOTA_PCT,
   normalizeLatestAssistantMedia,
   normalizeSessionThreadUrl,
   parseBatchPrompts,
@@ -580,8 +581,18 @@ async function addImageFilesToGroup(groupId: string, files: FileList | File[]): 
       const att = await compressImageFileToAttachment(f, perFileBudget);
       if (!att) continue;
       if (!snapshot?.groupChats.some((g) => g.id === groupId)) break;
+      const liveAfterCompress = getGroupAttachments(groupId);
+      const liveUsedBytes = liveAfterCompress.reduce(
+        (acc, a) => acc + (a.sizeBytes || Math.round((a.dataUrl.length * 3) / 4)),
+        0
+      );
+      const attBytes = att.sizeBytes || Math.round((att.dataUrl.length * 3) / 4);
+      if (liveUsedBytes + attBytes > MAX_GROUP_ATTACHMENTS_TOTAL_BYTES) {
+        showToast(bi("多图附件总大小超过 Muse 8MB 上限，已跳过该图片", "Attachments exceed Muse's 8MB total limit; skipped"), true);
+        continue;
+      }
       const merged = mergeCompressedAttachment({
-        liveAttachments: getGroupAttachments(groupId),
+        liveAttachments: liveAfterCompress,
         startEpoch,
         currentEpoch: getGroupAttachmentEpoch(groupId),
         incoming: att,
@@ -2941,8 +2952,13 @@ function renderAccountsStage(): string {
           const isCurVideoCooled = isVideoCooldownActive(acc.id, vcMap);
           const videoReadyCandidate = isCurVideoCooled
             ? snapshot.accounts
-                .filter((a) => a.id !== acc.id && a.authState !== "logged_out" && !isVideoCooldownActive(a.id, vcMap))
-                .sort((a, b) => (a.quotaPercent ?? 0) - (b.quotaPercent ?? 0))[0] || null
+                .filter((a) => {
+                  if (a.id === acc.id || a.authState === "logged_out") return false;
+                  if (isVideoCooldownActive(a.id, vcMap)) return false;
+                  const rem = getAccountRemainingPercent(a);
+                  return rem === null || rem > MIN_AVAILABLE_QUOTA_PCT;
+                })
+                .sort((a, b) => (getAccountRemainingPercent(b) ?? 50) - (getAccountRemainingPercent(a) ?? 50))[0] || null
             : null;
           return `${
             videoReadyCandidate
@@ -3247,11 +3263,21 @@ function renderGroupStage(): string {
             if (museMembers.length === 0) {
               return `<span class="badge ok" title="${bi("外部 API / CLI 成员自带独立对话上下文", "External API / CLI members use isolated chat context")}">${ICO.shield} ${bi("独立上下文", "Isolated Context")}</span>`;
             }
-            const boundSet = new Set(
-              (g.threadBindings ?? [])
-                .filter((b) => b.member?.kind === "muse" && Boolean(b.threadUrl?.trim()))
-                .map((b) => b.member.id)
-            );
+            const boundSet = new Set<string>();
+            const rawBindings = g.threadBindings as typeof g.threadBindings | Record<string, string> | undefined;
+            if (Array.isArray(rawBindings)) {
+              for (const b of rawBindings) {
+                if (b?.member?.kind === "muse" && Boolean(b.threadUrl?.trim())) {
+                  boundSet.add(b.member.id);
+                }
+              }
+            } else if (rawBindings && typeof rawBindings === "object") {
+              for (const [k, url] of Object.entries(rawBindings)) {
+                if (typeof url === "string" && url.trim() && k.startsWith("muse:")) {
+                  boundSet.add(k.slice(5));
+                }
+              }
+            }
             const boundCount = museMembers.filter((m) => boundSet.has(m.id)).length;
             const totalMuse = museMembers.length;
             const allBound = boundCount === totalMuse;
@@ -5475,7 +5501,6 @@ function renderSettingsStage(): string {
   if (!snapshot) return `<main class="stage"></main>`;
   const st = snapshot.settings;
   const upd = snapshot.updateState;
-  const isChecking = upd?.status === "checking";
   const isUpdating = upd?.status === "downloading" || upd?.status === "installing";
   const pct = Math.round((upd?.progress || 0) * 100);
 
@@ -5491,8 +5516,14 @@ function renderSettingsStage(): string {
               <p>Muse Switcher v${esc(snapshot.appVersion)} · ${isWinPlatform() ? "Native Windows Tauri + WebView2" : "Native macOS AppKit + WKWebView"}</p>
             </div>
             <div class="field-row">
-              <button class="btn sm ${upd?.hasUpdate ? "primary" : ""}" id="btn-open-update-modal-settings" ${isUpdating ? "disabled" : ""}>
-                ${upd?.hasUpdate ? `${ICO.download} ${isUpdating ? `更新中 ${pct}%` : `升级 v${esc(upd.latestVersion || "")}`}` : `${ICO.sparkles} ${bi("版本与更新中心", "Updates")}`}
+              <button class="btn sm ${upd?.hasUpdate || isUpdating ? "primary" : ""}" id="btn-open-update-modal-settings">
+                ${
+                  isUpdating
+                    ? `${ICO.download} ${bi(`更新中 ${pct}%`, `Updating ${pct}%`)}`
+                    : upd?.hasUpdate
+                      ? `${ICO.download} ${bi(`升级 v${esc(upd.latestVersion || "")}`, `Update v${esc(upd.latestVersion || "")}`)}`
+                      : `${ICO.sparkles} ${bi("版本与更新中心", "Updates")}`
+                }
               </button>
             </div>
           </div>

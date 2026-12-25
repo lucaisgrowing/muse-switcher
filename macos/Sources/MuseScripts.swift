@@ -7147,6 +7147,30 @@ enum MuseScripts {
           return cands[cands.length - 1] || null;
         };
 
+        const ATTACH_REJECT_RE = /(?:too\s+large\s+to\s+attach|file\s+(?:is\s+)?too\s+large|exceeds?\s+(?:the\s+)?(?:size\s+)?limit|附件过大|图片过大|文件过大|超出.*大小限制|檔案過大|圖片過大|파일이\s*너무\s*큽니다)/i;
+        const collectVisibleRejects = () => {
+          const out = [];
+          const nodes = document.querySelectorAll('[role="alert"], [role="status"], [class*="toast" i], [class*="error" i]');
+          for (const n of nodes) {
+            if (!n || !n.isConnected || n.getAttribute('aria-hidden') === 'true') continue;
+            const r = n.getBoundingClientRect();
+            if (r.width <= 0 || r.height <= 0) continue;
+            try {
+              const st = getComputedStyle(n);
+              if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) <= 0.05) continue;
+            } catch (_) {}
+            const txt = (n.innerText || n.textContent || '').replace(/\s+/g, ' ').trim();
+            if (txt && txt.length <= 240 && ATTACH_REJECT_RE.test(txt)) out.push(txt);
+          }
+          return out;
+        };
+        const preExistingRejects = new Set(collectVisibleRejects());
+        const findNewAttachmentRejection = () => {
+          for (const txt of collectVisibleRejects()) {
+            if (!preExistingRejects.has(txt)) return txt;
+          }
+          return '';
+        };
         const composer = findComposer();
         const formScope = composer ? (composer.closest('form') || composer.parentElement?.parentElement || document) : document;
         const fileInput = formScope.querySelector('input[type="file"]') || document.querySelector('input[type="file"]');
@@ -7193,16 +7217,7 @@ enum MuseScripts {
         }
 
         let submitScheduled = false;
-        const ATTACH_REJECT_RE = /(?:too\s+large\s+to\s+attach|file\s+(?:is\s+)?too\s+large|exceeds?\s+(?:the\s+)?(?:size\s+)?limit|附件过大|图片过大|文件过大|超出.*大小限制|檔案過大|圖片過大|파일이\s*너무\s*큽니다)/i;
-        const findAttachmentRejection = () => {
-          const nodes = document.querySelectorAll('[role="alert"], [role="status"], [class*="toast" i], [class*="error" i]');
-          for (const n of nodes) {
-            const txt = (n.innerText || n.textContent || '').trim();
-            if (txt && txt.length <= 240 && ATTACH_REJECT_RE.test(txt)) return txt;
-          }
-          return '';
-        };
-        const immediateReject = findAttachmentRejection();
+        const immediateReject = findNewAttachmentRejection();
         if (immediateReject) {
           return JSON.stringify({ ok: false, error: '附件被 Muse 拒收：' + immediateReject, attachmentRejected: true });
         }
@@ -7210,7 +7225,7 @@ enum MuseScripts {
           submitScheduled = true;
           setTimeout(() => {
             try {
-              if (findAttachmentRejection()) return;
+              if (findNewAttachmentRejection()) return;
               const comp = findComposer();
               const scope = comp ? (comp.closest('form') || comp.parentElement?.parentElement || document) : document;
               const btns = Array.from(scope.querySelectorAll('button, [role="button"]')).filter((b) => {

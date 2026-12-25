@@ -482,16 +482,17 @@ html, body, #app {
   flex-shrink: 0;
 }
 
-.update-star-btn {
-  background: #f59e0b;
+.btn.update-star-btn {
+  background: #b45309;
   color: #ffffff;
   border-color: transparent;
   font-weight: 650;
 }
 
-.update-star-btn:hover {
-  background: #d97706;
+.btn.update-star-btn:hover:not(:disabled) {
+  background: #92400e;
   color: #ffffff;
+  border-color: transparent;
 }
 
 .update-pill {

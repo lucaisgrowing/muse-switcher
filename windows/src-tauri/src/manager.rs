@@ -566,14 +566,23 @@ impl AppManager {
   }
 
   fn apply_layout_locked(app: &AppHandle, st: &mut InnerState) {
-    let (win_w, win_h) = app
-      .get_window("main")
-      .and_then(|w| {
-        let sz = w.inner_size().ok()?;
-        let sf = w.scale_factor().ok().unwrap_or(1.0).max(0.5);
-        Some(((sz.width as f64) / sf, (sz.height as f64) / sf))
+    let Some(main_win) = app.get_window("main") else {
+      return;
+    };
+    if main_win.is_minimized().unwrap_or(false) {
+      return;
+    }
+    let (win_w, win_h) = main_win
+      .inner_size()
+      .ok()
+      .map(|sz| {
+        let sf = main_win.scale_factor().ok().unwrap_or(1.0).max(0.5);
+        ((sz.width as f64) / sf, (sz.height as f64) / sf)
       })
       .unwrap_or((1360.0, 880.0));
+    if win_w < 100.0 || win_h < 100.0 {
+      return;
+    }
 
     if let Some(mgr_wv) = app.get_webview("manager") {
       let _ = mgr_wv.set_bounds(tauri::Rect {
@@ -5648,7 +5657,10 @@ impl AppManager {
           let notify_c = Arc::clone(&cancel_notify);
           handles.push(tauri::async_runtime::spawn(async move {
             if stagger_ms > 0 {
-              tokio::time::sleep(Duration::from_millis(stagger_ms)).await;
+              tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(stagger_ms)) => {}
+                _ = notify_c.notified() => {}
+              }
               if m_c.is_group_run_cancelled(&gid_c, run_gen, &flag_c).await {
                 return None;
               }
@@ -6969,7 +6981,8 @@ impl AppManager {
       } else {
         side_chat_fail_reason
       };
-      self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some("error"), None, Some(Some(err_text)), true).await;
+      let fail_status = if err_text.contains("登录态已失效") { "needs_auth" } else { "error" };
+      self.update_msg_checked(app, group_id, msg_id, expected_msg_gen, Some(fail_status), None, Some(Some(err_text)), true).await;
       return None;
     }
 

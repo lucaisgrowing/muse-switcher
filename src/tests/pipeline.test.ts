@@ -272,6 +272,8 @@ test("computeNextAdaptiveCooldown escalates 1h -> 6h -> 24h and resets after 24h
   assert.equal(detectWeeklyVideoLimitText("You have reached your weekly video generation limit"), true);
   assert.equal(detectWeeklyVideoLimitText("每週影片生成上限已達，請 7 天後重試"), true);
   assert.equal(detectWeeklyVideoLimitText("주간 동영상 생성 한도에 도달했습니다"), true);
+  assert.equal(detectWeeklyVideoLimitText("本周额度已用完"), true);
+  assert.equal(detectQuotaLimitText("过去 7 天视频生成已达上限"), true);
   assert.equal(detectWeeklyVideoLimitText("rate limit exceeded, try again in 5 minutes"), false);
   const weekly = computeNextAdaptiveCooldown(undefined, "auto_quota_limit", t0, "本周视频生成额度已达上限");
   assert.equal(weekly.reason, "weekly_video_limit");
