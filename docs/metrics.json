@@ -1,13 +1,13 @@
 {
-  "stars": 196,
+  "stars": 205,
   "downloads": {
-    "mac": 1473,
-    "win": 3396,
-    "android": 947,
-    "total": 5816
+    "mac": 1534,
+    "win": 3711,
+    "android": 1082,
+    "total": 6327
   },
-  "visitors14d": 2826,
-  "views14d": 6801,
+  "visitors14d": 3133,
+  "views14d": 7544,
   "starHistory": [
     {
       "date": "2026-12-01",
@@ -91,8 +91,12 @@
     },
     {
       "date": "2026-12-25",
-      "stars": 196
+      "stars": 202
+    },
+    {
+      "date": "2026-12-26",
+      "stars": 205
     }
   ],
-  "updatedAt": "2026-12-25T10:08:30.797Z"
+  "updatedAt": "2026-12-26T09:39:36.605Z"
 }
