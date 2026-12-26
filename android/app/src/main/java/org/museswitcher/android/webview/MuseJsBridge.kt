@@ -24,6 +24,9 @@ class MuseJsBridge(
     private val onStatusUpdate: (accountId: String, authState: String, botState: String) -> Unit,
     private val onQuotaUpdate: (accountId: String, quota: QuotaInfo) -> Unit,
     private val onAutoApproved: (accountId: String, buttonLabel: String) -> Unit,
+    private val onDownloadChunk: (transferId: String, base64Chunk: String) -> Unit = { _, _ -> },
+    private val onDownloadEnd: (transferId: String, fileName: String?, mimeType: String?) -> Unit = { _, _, _ -> },
+    private val onDownloadError: (transferId: String, message: String?) -> Unit = { _, _ -> },
 ) {
     companion object {
         const val WEB_MESSAGE_OBJ = "MuseAndroidBridge"
@@ -47,7 +50,7 @@ class MuseJsBridge(
                     return@addWebMessageListener
                 }
                 val raw = message.data ?: return@addWebMessageListener
-                if (raw.length > 8192) return@addWebMessageListener
+                if (raw.length > 700_000) return@addWebMessageListener
                 handleMessageJson(raw)
             }
         } else {
@@ -74,6 +77,28 @@ class MuseJsBridge(
                     val clean = (obj["label"]?.jsonPrimitive?.content ?: "").trim().take(48)
                     if (clean.isNotEmpty()) {
                         mainHandler.post { onAutoApproved(accountId, clean) }
+                    }
+                }
+                "download_chunk" -> {
+                    val transferId = obj["transferId"]?.jsonPrimitive?.content?.trim().orEmpty()
+                    val chunk = obj["chunk"]?.jsonPrimitive?.content.orEmpty()
+                    if (transferId.isNotEmpty() && chunk.isNotEmpty()) {
+                        onDownloadChunk(transferId, chunk)
+                    }
+                }
+                "download_end" -> {
+                    val transferId = obj["transferId"]?.jsonPrimitive?.content?.trim().orEmpty()
+                    val fileName = obj["fileName"]?.jsonPrimitive?.content
+                    val mimeType = obj["mimeType"]?.jsonPrimitive?.content
+                    if (transferId.isNotEmpty()) {
+                        onDownloadEnd(transferId, fileName, mimeType)
+                    }
+                }
+                "download_error" -> {
+                    val transferId = obj["transferId"]?.jsonPrimitive?.content?.trim().orEmpty()
+                    val msg = obj["message"]?.jsonPrimitive?.content
+                    if (transferId.isNotEmpty()) {
+                        onDownloadError(transferId, msg)
                     }
                 }
             }
@@ -132,5 +157,23 @@ class MuseJsBridge(
         val clean = label.trim().take(48)
         if (clean.isEmpty()) return
         runIfMuseOrigin { onAutoApproved(accountId, clean) }
+    }
+
+    @JavascriptInterface
+    fun reportDownloadChunk(transferId: String, base64Chunk: String) {
+        if (transferId.isBlank() || base64Chunk.isBlank() || base64Chunk.length > 680_000) return
+        runIfMuseOrigin { onDownloadChunk(transferId, base64Chunk) }
+    }
+
+    @JavascriptInterface
+    fun reportDownloadEnd(transferId: String, fileName: String?, mimeType: String?) {
+        if (transferId.isBlank()) return
+        runIfMuseOrigin { onDownloadEnd(transferId, fileName, mimeType) }
+    }
+
+    @JavascriptInterface
+    fun reportDownloadError(transferId: String, message: String?) {
+        if (transferId.isBlank()) return
+        runIfMuseOrigin { onDownloadError(transferId, message) }
     }
 }

@@ -8,6 +8,8 @@ import android.util.Base64
 import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
 import androidx.webkit.WebViewFeature
+import okhttp3.Credentials
+import okhttp3.OkHttpClient
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -15,6 +17,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URI
@@ -23,6 +26,7 @@ import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
@@ -123,6 +127,48 @@ class AccountProxyManager {
             stopRelayLocked()
             mainExecutor.execute { onComplete(false, AppLang.tr(locale, "应用代理失败：${e.message}", "Failed to apply proxy: ${e.message}", "프록시 적용 실패: ${e.message}")) }
         }
+    }
+
+    @Synchronized
+    fun buildOkHttpClient(rawProxyUrl: String?): OkHttpClient {
+        val builder = OkHttpClient.Builder()
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+
+        val trimmed = rawProxyUrl?.trim().orEmpty()
+        if (trimmed.isEmpty()) {
+            return builder.build()
+        }
+
+        // Prefer the active loopback relay when it matches this account's proxy (supports HTTP/HTTPS/SOCKS5 + auth)
+        val relay = activeRelay
+        if (relay != null && trimmed == (appliedKey ?: "")) {
+            builder.proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", relay.localPort)))
+            return builder.build()
+        }
+
+        val parsed = runCatching { parseProxySpec(trimmed) }.getOrNull() ?: return builder.build()
+        when (parsed.scheme) {
+            "http" -> {
+                builder.proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress(parsed.host, parsed.port)))
+                if (parsed.hasAuth) {
+                    val cred = Credentials.basic(parsed.username.orEmpty(), parsed.password.orEmpty())
+                    builder.proxyAuthenticator { _, response ->
+                        if (response.request.header("Proxy-Authorization") != null) null
+                        else response.request.newBuilder().header("Proxy-Authorization", cred).build()
+                    }
+                }
+            }
+            "socks5" -> {
+                if (!parsed.hasAuth) {
+                    builder.proxy(Proxy(Proxy.Type.SOCKS, InetSocketAddress(parsed.host, parsed.port)))
+                }
+            }
+        }
+        return builder.build()
     }
 
     @Synchronized

@@ -2,19 +2,15 @@ package org.museswitcher.android.webview
 
 import android.annotation.SuppressLint
 import android.app.Dialog
-import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
-import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
-import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -66,6 +62,7 @@ class ProfileWebViewPool(
         WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
 
     private val proxyManager = AccountProxyManager()
+    private val downloadHelper = MediaDownloadHelper(context, proxyManager)
 
     private fun uiLocale(): UiLocale = AppLang.resolve(currentSettings.language)
 
@@ -402,6 +399,7 @@ class ProfileWebViewPool(
     fun destroyAll() {
         injectGeneration += 1
         mainHandler.removeCallbacksAndMessages(null)
+        downloadHelper.cancelAll()
         proxyManager.shutdown()
         for (dlg in activePopupDialogs.toList()) {
             try {
@@ -443,6 +441,15 @@ class ProfileWebViewPool(
             onStatusUpdate = onStatusUpdate,
             onQuotaUpdate = onQuotaUpdate,
             onAutoApproved = onAutoApproved,
+            onDownloadChunk = { transferId, chunk ->
+                downloadHelper.appendBlobChunk(transferId, chunk)
+            },
+            onDownloadEnd = { transferId, fileName, mimeType ->
+                downloadHelper.finishBlobTransfer(transferId, fileName, mimeType, uiLocale(), onToast)
+            },
+            onDownloadError = { transferId, msg ->
+                downloadHelper.failBlobTransfer(transferId, msg, uiLocale(), onToast)
+            },
         ).attachTo(wv)
 
         wv.webViewClient = object : WebViewClient() {
@@ -506,7 +513,7 @@ class ProfileWebViewPool(
         }
 
         wv.setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
-            enqueueSystemDownload(account, url, userAgent, contentDisposition, mimetype)
+            enqueueDownload(wv, account, url, userAgent, contentDisposition, mimetype)
         }
 
         return wv
@@ -606,35 +613,60 @@ class ProfileWebViewPool(
         wv.evaluateJavascript(js, null)
     }
 
-    private fun enqueueSystemDownload(
+    private fun enqueueDownload(
+        wv: WebView,
         account: AccountRecord,
         url: String,
         userAgent: String,
-        contentDisposition: String,
-        mimetype: String,
+        contentDisposition: String?,
+        mimetype: String?,
     ) {
-        if (!url.startsWith("https://")) {
-            onToast(AppLang.tr(uiLocale(), "仅支持下载 HTTPS 链接文件", "Only HTTPS downloads are supported", "HTTPS 링크에서만 다운로드할 수 있습니다"))
-            return
-        }
-        try {
-            val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-            val fileName = URLUtil.guessFileName(url, contentDisposition, mimetype)
-            val req = DownloadManager.Request(Uri.parse(url))
-                .setTitle(fileName)
-                .setMimeType(mimetype)
-                .addRequestHeader("User-Agent", userAgent)
-                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
-            } else {
-                req.setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, fileName)
+        val fresh = getLatestAccount(account.id) ?: account
+        val locale = uiLocale()
+        when {
+            url.startsWith("https://") -> {
+                val cookie = cookieManagerFor(fresh).getCookie(url)
+                downloadHelper.downloadHttpsUrl(
+                    url = url,
+                    proxyUrl = fresh.proxyUrl,
+                    cookieHeader = cookie,
+                    userAgent = userAgent,
+                    contentDisposition = contentDisposition,
+                    declaredMime = mimetype,
+                    locale = locale,
+                    onToast = onToast,
+                )
             }
-            cookieManagerFor(account).getCookie(url)?.let { req.addRequestHeader("Cookie", it) }
-            dm.enqueue(req)
-            onToast(AppLang.tr(uiLocale(), "开始下载：$fileName", "Download started: $fileName", "다운로드 시작: $fileName"))
-        } catch (e: Exception) {
-            onToast(AppLang.tr(uiLocale(), "下载失败：${e.message}", "Download failed: ${e.message}", "다운로드 실패: ${e.message}"))
+            url.startsWith("blob:") || url.startsWith("data:") -> {
+                val suggestedName = MediaDownloadHelper.parseFilenameFromContentDisposition(contentDisposition)
+                val transferId = downloadHelper.registerBlobTransfer(suggestedName, mimetype, locale, onToast)
+                val argsJson = listOf(
+                    JsonPrimitive(transferId).toString(),
+                    JsonPrimitive(url).toString(),
+                    JsonPrimitive(suggestedName ?: "").toString(),
+                    JsonPrimitive(mimetype ?: "").toString(),
+                ).joinToString(", ")
+                val js = """
+                    (function(){
+                      if (typeof window.__museExportBlobDownload === "function") {
+                        window.__museExportBlobDownload($argsJson);
+                      } else if (window.MuseAndroidBridge && typeof window.MuseAndroidBridge.postMessage === "function") {
+                        window.MuseAndroidBridge.postMessage(JSON.stringify({ type: "download_error", transferId: ${JsonPrimitive(transferId)}, message: "Page bridge not ready, please retry" }));
+                      }
+                    })();
+                """.trimIndent()
+                wv.evaluateJavascript(js, null)
+            }
+            else -> {
+                onToast(
+                    AppLang.tr(
+                        locale,
+                        "不支持下载该链接类型",
+                        "Unsupported download link scheme",
+                        "지원되지 않는 다운로드 링크 형식입니다",
+                    )
+                )
+            }
         }
     }
 
