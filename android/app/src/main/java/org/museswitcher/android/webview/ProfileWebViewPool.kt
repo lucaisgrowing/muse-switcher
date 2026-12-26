@@ -625,11 +625,11 @@ class ProfileWebViewPool(
         val locale = uiLocale()
         when {
             url.startsWith("https://") -> {
-                val cookie = cookieManagerFor(fresh).getCookie(url)
+                val cm = cookieManagerFor(fresh)
                 downloadHelper.downloadHttpsUrl(
                     url = url,
                     proxyUrl = fresh.proxyUrl,
-                    cookieHeader = cookie,
+                    cookieProvider = { targetUrl -> cm.getCookie(targetUrl) },
                     userAgent = userAgent,
                     contentDisposition = contentDisposition,
                     declaredMime = mimetype,
@@ -638,6 +638,19 @@ class ProfileWebViewPool(
                 )
             }
             url.startsWith("blob:") || url.startsWith("data:") -> {
+                val pageUri = runCatching { Uri.parse(wv.url ?: "") }.getOrNull()
+                val pageHost = pageUri?.host?.lowercase() ?: ""
+                if (pageUri?.scheme != "https" || (pageHost != "muse.ai" && !pageHost.endsWith(".muse.ai"))) {
+                    onToast(
+                        AppLang.tr(
+                            locale,
+                            "仅支持在 muse.ai 页面内保存媒体文件",
+                            "Blob downloads are only supported on muse.ai pages",
+                            "muse.ai 페이지에서만 미디어 저장이 지원됩니다",
+                        )
+                    )
+                    return
+                }
                 val suggestedName = MediaDownloadHelper.parseFilenameFromContentDisposition(contentDisposition)
                 val transferId = downloadHelper.registerBlobTransfer(suggestedName, mimetype, locale, onToast)
                 val argsJson = listOf(
@@ -652,6 +665,8 @@ class ProfileWebViewPool(
                         window.__museExportBlobDownload($argsJson);
                       } else if (window.MuseAndroidBridge && typeof window.MuseAndroidBridge.postMessage === "function") {
                         window.MuseAndroidBridge.postMessage(JSON.stringify({ type: "download_error", transferId: ${JsonPrimitive(transferId)}, message: "Page bridge not ready, please retry" }));
+                      } else if (window.MuseAndroid && typeof window.MuseAndroid.reportDownloadError === "function") {
+                        window.MuseAndroid.reportDownloadError(${JsonPrimitive(transferId)}, "Page bridge not ready, please retry");
                       }
                     })();
                 """.trimIndent()

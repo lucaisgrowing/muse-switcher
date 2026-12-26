@@ -95,7 +95,7 @@ class AccountProxyManager {
             return
         }
 
-        val effectiveRule = if (parsed.hasAuth) {
+        val effectiveRule = if (parsed.hasAuth || parsed.scheme == "https") {
             try {
                 stopRelayLocked()
                 val relay = LocalLoopbackProxyRelay(parsed)
@@ -129,30 +129,44 @@ class AccountProxyManager {
         }
     }
 
+    class ScopedOkHttpClient(
+        val client: OkHttpClient,
+        private val onClose: (() -> Unit)? = null,
+    ) : java.io.Closeable {
+        override fun close() {
+            runCatching { onClose?.invoke() }
+        }
+    }
+
+    /**
+     * Builds a fail-closed OkHttpClient routed through [rawProxyUrl] with redirects disabled
+     * (callers handle HTTPS redirects safely to prevent cross-origin cookie leaks).
+     * Throws IllegalStateException / IllegalArgumentException if a non-empty proxy cannot be applied.
+     */
     @Synchronized
-    fun buildOkHttpClient(rawProxyUrl: String?): OkHttpClient {
+    fun buildDownloadOkHttpClient(rawProxyUrl: String?): ScopedOkHttpClient {
         val builder = OkHttpClient.Builder()
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(120, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
+            .followRedirects(false)
+            .followSslRedirects(false)
 
         val trimmed = rawProxyUrl?.trim().orEmpty()
         if (trimmed.isEmpty()) {
-            return builder.build()
+            return ScopedOkHttpClient(builder.build())
         }
 
-        // Prefer the active loopback relay when it matches this account's proxy (supports HTTP/HTTPS/SOCKS5 + auth)
+        // Reuse the active loopback relay when it matches this account's proxy
         val relay = activeRelay
         if (relay != null && trimmed == (appliedKey ?: "")) {
             builder.proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", relay.localPort)))
-            return builder.build()
+            return ScopedOkHttpClient(builder.build())
         }
 
-        val parsed = runCatching { parseProxySpec(trimmed) }.getOrNull() ?: return builder.build()
-        when (parsed.scheme) {
-            "http" -> {
+        val parsed = parseProxySpec(trimmed)
+        return when {
+            parsed.scheme == "http" -> {
                 builder.proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress(parsed.host, parsed.port)))
                 if (parsed.hasAuth) {
                     val cred = Credentials.basic(parsed.username.orEmpty(), parsed.password.orEmpty())
@@ -161,14 +175,20 @@ class AccountProxyManager {
                         else response.request.newBuilder().header("Proxy-Authorization", cred).build()
                     }
                 }
+                ScopedOkHttpClient(builder.build())
             }
-            "socks5" -> {
-                if (!parsed.hasAuth) {
-                    builder.proxy(Proxy(Proxy.Type.SOCKS, InetSocketAddress(parsed.host, parsed.port)))
-                }
+            parsed.scheme == "socks5" && !parsed.hasAuth -> {
+                builder.proxy(Proxy(Proxy.Type.SOCKS, InetSocketAddress(parsed.host, parsed.port)))
+                ScopedOkHttpClient(builder.build())
+            }
+            else -> {
+                // Authenticated SOCKS5 or HTTPS proxy: spin a scoped loopback relay (fail-closed)
+                val scopedRelay = LocalLoopbackProxyRelay(parsed)
+                scopedRelay.start()
+                builder.proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", scopedRelay.localPort)))
+                ScopedOkHttpClient(builder.build()) { scopedRelay.stop() }
             }
         }
-        return builder.build()
     }
 
     @Synchronized

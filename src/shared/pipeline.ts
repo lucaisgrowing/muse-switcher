@@ -235,7 +235,8 @@ export function filterAccountsForSidebar(
   query: string,
   filterMode: "all" | "available" | "video_cooldown" | string,
   videoCooldowns: VideoCooldownMap,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  restrictedAccountIds?: Set<string>
 ): MuseAccountRecord[] {
   const q = String(query || "").trim().toLowerCase();
   return accounts.filter((acc) => {
@@ -252,6 +253,7 @@ export function filterAccountsForSidebar(
     }
     if (filterMode === "available") {
       if (acc.authState === "logged_out") return false;
+      if (restrictedAccountIds?.has(acc.id)) return false;
       if (isVideoCooldownActive(acc.id, videoCooldowns, nowMs)) return false;
       const rem = getAccountRemainingPercent(acc);
       if (rem !== null && rem <= MIN_AVAILABLE_QUOTA_PCT) return false;
@@ -279,6 +281,7 @@ export function selectNextPipelineAccount(params: {
   strategy: PipelineDispatchStrategy;
   roundRobinCursor: number;
   nowMs?: number;
+  restrictedAccountIds?: Set<string>;
 }): { account: MuseAccountRecord | null; nextCursor: number } {
   const now = params.nowMs ?? Date.now();
   const triedSet = new Set(params.triedAccountIds || []);
@@ -286,6 +289,7 @@ export function selectNextPipelineAccount(params: {
   const isEligible = (acc: MuseAccountRecord): boolean => {
     if (params.selectedAccountIds !== null && !params.selectedAccountIds.has(acc.id)) return false;
     if (acc.authState === "logged_out") return false;
+    if (params.restrictedAccountIds?.has(acc.id)) return false;
     if (params.busyAccountIds.has(acc.id)) return false;
     if (triedSet.has(acc.id)) return false;
     if (params.skipVideoCooldown && isVideoCooldownActive(acc.id, params.videoCooldowns, now)) {

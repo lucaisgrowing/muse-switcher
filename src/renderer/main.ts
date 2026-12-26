@@ -93,6 +93,18 @@ import {
   getAccountRemainingPercent,
 } from "../shared/relay-vault";
 import { renderReleaseNotesMarkdown } from "../shared/markdown";
+import {
+  DEFAULT_COMPACT_NAV_PREFS,
+  SAFE_LOW_FREQ_PRESET_PATCH,
+  detectAccountRestrictionText,
+  getFreshVerifiedExitInfo,
+  isNavTabVisible,
+  isSafeLowFreqPresetActive,
+  normalizeCompactNavPrefs,
+  runAccountHygieneAudit,
+  type CompactNavPrefs,
+  type RestrictedAccountMap,
+} from "../shared/safety-hygiene";
 import { BUILTIN_SKILL_PRESETS, SAMPLE_CUSTOM_PLUGIN_MANIFEST } from "../shared/skills-plugins";
 import {
   getLatestWhatsNew,
@@ -1185,7 +1197,18 @@ async function capturePipelineTaskOutput(task: PipelineTask): Promise<void> {
       task.sourceUrl = res.pageUrl;
     }
     if (norm.media.length > 0) task.media = norm.media;
-    if (norm.replySnippet) task.replySnippet = norm.replySnippet;
+    if (norm.replySnippet) {
+      task.replySnippet = norm.replySnippet;
+      const restriction = detectAccountRestrictionText(norm.replySnippet);
+      if (restriction.restricted) {
+        markAccountRestricted(
+          task.accountId,
+          bi(restriction.reasonZh || "检测到官方账号受限提示", restriction.reasonEn || "Account restriction detected")
+        );
+        task.status = "failed";
+        task.error = bi("回复中检测到官方账号受限提示，已暂停该号自动任务", "Restriction notice detected in reply; account paused");
+      }
+    }
     refreshPipelineUi();
   } catch {
     // non-fatal: user can still click Open -> to view in account container
@@ -1802,23 +1825,47 @@ async function pipelineTick(): Promise<void> {
     const elapsedMs = task.startedAtMs ? now - task.startedAtMs : 0;
 
     // Ignore pre-existing stale errors from before this task started
-    if (pageErr && pageErr !== task.preExistingError && detectQuotaLimitText(pageErr)) {
-      markAccountVideoCooldown(accId, "auto_quota_limit", undefined, pageErr);
-      delete pipelineState.idleSinceByTask[task.id];
-      if (pipelineState.autoRequeueOnLimit && task.attempts < 3) {
-        task.status = "requeued";
-        task.accountId = null;
-        task.accountAlias = null;
-        task.startedAtMs = null;
-        task.sawWorking = false;
-        task.error = bi("检测到限额，已标记视频冷却并自动转派", "Quota limit hit; cooled down & requeued");
-      } else {
-        task.status = "failed";
-        task.finishedAtMs = now;
-        task.error = pageErr;
+    if (pageErr && pageErr !== task.preExistingError) {
+      const restriction = detectAccountRestrictionText(pageErr);
+      if (restriction.restricted) {
+        markAccountRestricted(
+          accId,
+          bi(restriction.reasonZh || "检测到官方账号受限提示", restriction.reasonEn || "Account restriction detected")
+        );
+        delete pipelineState.idleSinceByTask[task.id];
+        if (pipelineState.autoRequeueOnLimit && task.attempts < 3) {
+          task.status = "requeued";
+          task.accountId = null;
+          task.accountAlias = null;
+          task.startedAtMs = null;
+          task.sawWorking = false;
+          task.error = bi("检测到账号受限，已暂停该号自动任务并转派", "Account restricted; paused & requeued");
+        } else {
+          task.status = "failed";
+          task.finishedAtMs = now;
+          task.error = pageErr;
+        }
+        changed = true;
+        continue;
       }
-      changed = true;
-      continue;
+      if (detectQuotaLimitText(pageErr)) {
+        markAccountVideoCooldown(accId, "auto_quota_limit", undefined, pageErr);
+        delete pipelineState.idleSinceByTask[task.id];
+        if (pipelineState.autoRequeueOnLimit && task.attempts < 3) {
+          task.status = "requeued";
+          task.accountId = null;
+          task.accountAlias = null;
+          task.startedAtMs = null;
+          task.sawWorking = false;
+          task.error = bi("检测到限额，已标记视频冷却并自动转派", "Quota limit hit; cooled down & requeued");
+        } else {
+          task.status = "failed";
+          task.finishedAtMs = now;
+          task.error = pageErr;
+        }
+        changed = true;
+        continue;
+      }
     }
 
     if (botState === "working") {
@@ -1884,6 +1931,7 @@ async function pipelineTick(): Promise<void> {
 
     if (activeTasks.length < pipelineState.maxConcurrency && now >= pipelineState.nextDispatchAllowedAtMs) {
       const cooldowns = loadVideoCooldowns();
+      const restrictedIds = new Set(Object.keys(loadRestrictedAccounts()));
       let dispatchedOne = false;
       for (const candidateTask of pipelineState.tasks) {
         if (candidateTask.status !== "queued" && candidateTask.status !== "requeued") continue;
@@ -1897,6 +1945,7 @@ async function pipelineTick(): Promise<void> {
           strategy: pipelineState.strategy,
           roundRobinCursor: pipelineState.roundRobinCursor,
           nowMs: now,
+          restrictedAccountIds: restrictedIds,
         });
 
         if (!picked.account) {
@@ -1911,11 +1960,12 @@ async function pipelineTick(): Promise<void> {
             strategy: pipelineState.strategy,
             roundRobinCursor: pipelineState.roundRobinCursor,
             nowMs: now,
+            restrictedAccountIds: restrictedIds,
           });
           if (!everEligible.account) {
             candidateTask.status = "failed";
             candidateTask.finishedAtMs = now;
-            candidateTask.error = bi("暂无可用账号（均已冷却 / 额度耗尽 / 未勾选或已尝试过）", "No eligible accounts left (cooldown/depleted/tried)");
+            candidateTask.error = bi("暂无可用账号（均已冷却 / 受限暂停 / 额度耗尽 / 未勾选或已尝试过）", "No eligible accounts left (cooldown/restricted/depleted/tried)");
             changed = true;
           }
           continue;
@@ -1960,7 +2010,13 @@ async function pipelineTick(): Promise<void> {
             candidateTask.userTurnIndex = typeof res.userTurnIndex === "number" ? res.userTurnIndex : null;
           } else {
             const errMsg = res?.error || bi("注入 Prompt 失败", "Failed to inject prompt");
-            if (detectQuotaLimitText(errMsg)) {
+            const restriction = detectAccountRestrictionText(errMsg);
+            if (restriction.restricted) {
+              markAccountRestricted(
+                acc.id,
+                bi(restriction.reasonZh || "检测到官方账号受限提示", restriction.reasonEn || "Account restriction detected")
+              );
+            } else if (detectQuotaLimitText(errMsg)) {
               markAccountVideoCooldown(acc.id, "auto_quota_limit", undefined, errMsg);
             }
             if (pipelineState.autoRequeueOnLimit && candidateTask.attempts < 3) {
@@ -1982,6 +2038,13 @@ async function pipelineTick(): Promise<void> {
             candidateTask.attempts === expectedAttempts;
           if (stillSameDispatch) {
             const msg = err instanceof Error ? err.message : String(err);
+            const restriction = detectAccountRestrictionText(msg);
+            if (restriction.restricted) {
+              markAccountRestricted(
+                acc.id,
+                bi(restriction.reasonZh || "检测到官方账号受限提示", restriction.reasonEn || "Account restriction detected")
+              );
+            }
             candidateTask.status = pipelineState.running ? "failed" : "canceled";
             candidateTask.finishedAtMs = Date.now();
             candidateTask.error = msg;
@@ -2064,6 +2127,116 @@ window.addEventListener("unhandledrejection", (ev) => {
   const msg = reason instanceof Error ? reason.message : String(reason || "Unhandled rejection");
   recordRuntimeError("unhandledrejection", msg);
 });
+
+const COMPACT_NAV_STORAGE_KEY = "muse.compactNavPrefs.v1";
+const RESTRICTED_ACCOUNTS_STORAGE_KEY = "muse.restrictedAccounts.v1";
+
+function loadCompactNavPrefs(): CompactNavPrefs {
+  try {
+    const raw = localStorage.getItem(COMPACT_NAV_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_COMPACT_NAV_PREFS };
+    return normalizeCompactNavPrefs(JSON.parse(raw));
+  } catch {
+    return { ...DEFAULT_COMPACT_NAV_PREFS };
+  }
+}
+
+function saveCompactNavPrefs(patch: Partial<CompactNavPrefs>): CompactNavPrefs {
+  const next = normalizeCompactNavPrefs({ ...loadCompactNavPrefs(), ...patch });
+  try {
+    localStorage.setItem(COMPACT_NAV_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+  return next;
+}
+
+function loadRestrictedAccounts(): RestrictedAccountMap {
+  try {
+    const raw = localStorage.getItem(RESTRICTED_ACCOUNTS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: RestrictedAccountMap = {};
+    for (const [id, entry] of Object.entries(parsed)) {
+      if (entry && typeof entry === "object" && typeof (entry as { sinceMs?: unknown }).sinceMs === "number") {
+        out[id] = {
+          sinceMs: (entry as { sinceMs: number }).sinceMs,
+          reason: String((entry as { reason?: unknown }).reason || ""),
+        };
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function saveRestrictedAccounts(map: RestrictedAccountMap): void {
+  try {
+    localStorage.setItem(RESTRICTED_ACCOUNTS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function markAccountRestricted(accountId: string, reason: string): boolean {
+  const cur = loadRestrictedAccounts();
+  if (cur[accountId]) return false;
+  cur[accountId] = { sinceMs: Date.now(), reason };
+  saveRestrictedAccounts(cur);
+  const alias = snapshot?.accounts.find((a) => a.id === accountId)?.alias || accountId;
+  showToast(
+    bi(
+      `账号「${alias}」检测到官方受限提示，已自动暂停该号的自动化任务，请先前往官方页面确认状态`,
+      `Account "${alias}" hit a restriction notice; automated tasks paused until you clear it`
+    ),
+    true
+  );
+  return true;
+}
+
+function clearAccountRestricted(accountId: string): void {
+  const cur = loadRestrictedAccounts();
+  if (!cur[accountId]) return;
+  delete cur[accountId];
+  saveRestrictedAccounts(cur);
+}
+
+function ensureVisibleSection(snap: ManagerSnapshot | null = snapshot): void {
+  if (!snap) return;
+  const sec = snap.activeSection;
+  if (sec === "groups" || sec === "skills_plugins" || sec === "muse_code") {
+    if (!isNavTabVisible(sec, loadCompactNavPrefs())) {
+      void runAction(() => api.setSection("accounts"));
+    }
+  }
+}
+
+function scanSnapshotForRestrictions(next: ManagerSnapshot): void {
+  const validIds = new Set(next.accounts.map((a) => a.id));
+  const cur = loadRestrictedAccounts();
+  let pruned = false;
+  for (const id of Object.keys(cur)) {
+    if (!validIds.has(id)) {
+      delete cur[id];
+      pruned = true;
+    }
+  }
+  if (pruned) saveRestrictedAccounts(cur);
+
+  const errs = next.accountErrors || [];
+  if (errs.length === 0) return;
+  for (const ae of errs) {
+    const res = detectAccountRestrictionText(ae.message || "");
+    if (res.restricted) {
+      markAccountRestricted(
+        ae.accountId,
+        bi(res.reasonZh || "检测到官方账号受限提示", res.reasonEn || "Account restriction detected")
+      );
+    }
+  }
+}
 
 function loadProxyChecks(): Record<string, ProxyCheckCacheEntry> {
   try {
@@ -2275,6 +2448,9 @@ function renderTopBar(): string {
       </div>
 
       <nav class="topbar-nav" data-no-drag="1">
+        ${(() => {
+          const navPrefs = loadCompactNavPrefs();
+          return `
         <button class="nav-pill ${sec === "accounts" ? "active" : ""}" data-nav="accounts">
           ${ICO.layers}
           <span>${t("navAccounts", languagePref)}</span>
@@ -2286,20 +2462,34 @@ function renderTopBar(): string {
                 : ""
           }
         </button>
-        <button class="nav-pill ${sec === "groups" ? "active" : ""}" data-nav="groups">
-          ${ICO.groups}
-          <span>${t("navGroups", languagePref)}</span>
-          ${snapshot.groupChats.length > 0 ? `<span class="nav-count">${snapshot.groupChats.length}</span>` : ""}
-        </button>
-        <button class="nav-pill ${sec === "skills_plugins" ? "active" : ""}" data-nav="skills_plugins">
-          ${ICO.puzzle}
-          <span>${t("navSkills", languagePref)}</span>
-        </button>
-        <button class="nav-pill ${sec === "muse_code" ? "active" : ""}" data-nav="muse_code">
-          ${ICO.terminal}
-          <span>Muse Code</span>
-          ${(snapshot.museCodeProviders?.length ?? 0) > 0 ? `<span class="nav-count">${snapshot.museCodeProviders!.length}</span>` : ""}
-        </button>
+        ${
+          isNavTabVisible("groups", navPrefs)
+            ? `<button class="nav-pill ${sec === "groups" ? "active" : ""}" data-nav="groups">
+                ${ICO.groups}
+                <span>${t("navGroups", languagePref)}</span>
+                ${snapshot.groupChats.length > 0 ? `<span class="nav-count">${snapshot.groupChats.length}</span>` : ""}
+              </button>`
+            : ""
+        }
+        ${
+          isNavTabVisible("skills_plugins", navPrefs)
+            ? `<button class="nav-pill ${sec === "skills_plugins" ? "active" : ""}" data-nav="skills_plugins">
+                ${ICO.puzzle}
+                <span>${t("navSkills", languagePref)}</span>
+              </button>`
+            : ""
+        }
+        ${
+          isNavTabVisible("muse_code", navPrefs)
+            ? `<button class="nav-pill ${sec === "muse_code" ? "active" : ""}" data-nav="muse_code">
+                ${ICO.terminal}
+                <span>Muse Code</span>
+                ${(snapshot.museCodeProviders?.length ?? 0) > 0 ? `<span class="nav-count">${snapshot.museCodeProviders!.length}</span>` : ""}
+              </button>`
+            : ""
+        }
+          `;
+        })()}
       </nav>
 
       <div class="topbar-right">
@@ -2364,7 +2554,13 @@ function renderTopBar(): string {
 
 let draggedAccountId: string | null = null;
 
-function renderAccountCard(acc: MuseAccountRecord, idx: number, videoCooldowns: VideoCooldownMap = {}): string {
+function renderAccountCard(
+  acc: MuseAccountRecord,
+  idx: number,
+  videoCooldowns: VideoCooldownMap = {},
+  allChecks: Record<string, ProxyCheckCacheEntry> = loadProxyChecks(),
+  restrictedMap: RestrictedAccountMap = loadRestrictedAccounts()
+): string {
   if (!snapshot) return "";
   const isActive = snapshot.activeAccountId === acc.id;
   const isWarm = snapshot.warmAccountIds.includes(acc.id);
@@ -2559,7 +2755,6 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number, videoCooldowns: 
         ${(() => {
           if (!acc.proxyUrl) return "";
           const normKey = normalizeProxyInput(acc.proxyUrl);
-          const allChecks = loadProxyChecks();
           const cached = allChecks[acc.id];
           const baseBadge = `<span class="badge muted" title="${esc(maskProxyUrl(acc.proxyUrl))}">${bi("独立代理", "Proxy")}</span>`;
           let html = baseBadge;
@@ -2569,30 +2764,49 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number, videoCooldowns: 
           }
           const alertMode: ProxyConflictAlertMode = snapshot?.settings.proxyConflictAlertMode ?? "soft";
           if (alertMode !== "off" && snapshot) {
-            const curExitIp = cached && cached.proxyKey === normKey ? (cached.exitIp || "").trim() : "";
-            const peerNames = new Set<string>();
-            let matchedByIp = false;
+            const nowMs = Date.now();
+            const curFresh = getFreshVerifiedExitInfo(cached, normKey, nowMs);
+            const curExitIp = curFresh?.exitIp || "";
+            const sameIpPeers: string[] = [];
+            const sameProxyPeers: string[] = [];
             for (const other of snapshot.accounts) {
               if (other.id === acc.id) continue;
               const otherNorm = normalizeProxyInput(other.proxyUrl || "");
-              const otherCheck = allChecks[other.id];
-              const otherIp = otherCheck && otherCheck.proxyKey === otherNorm ? (otherCheck.exitIp || "").trim() : "";
+              const otherFresh = getFreshVerifiedExitInfo(allChecks[other.id], otherNorm, nowMs);
+              const otherIp = otherFresh?.exitIp || "";
               if (curExitIp && otherIp && curExitIp === otherIp) {
-                peerNames.add(other.alias);
-                matchedByIp = true;
+                sameIpPeers.push(other.alias);
               } else if (normKey && otherNorm && otherNorm === normKey) {
-                peerNames.add(other.alias);
+                // Skip same-proxy conflict if both accounts have fresh, verified distinct exit IPs (rotating pool)
+                if (curExitIp && otherIp && curExitIp !== otherIp) continue;
+                sameProxyPeers.push(other.alias);
               }
             }
-            if (peerNames.size > 0) {
-              const namesList = Array.from(peerNames).join("、");
+            const totalPeers = sameIpPeers.length + sameProxyPeers.length;
+            if (totalPeers > 0) {
               const tone = alertMode === "strict" ? "danger" : "warn";
-              const label = matchedByIp
-                ? bi(`同出口 IP (${peerNames.size + 1})`, `Same IP (${peerNames.size + 1})`)
-                : bi(`同代理 (${peerNames.size + 1})`, `Same Proxy (${peerNames.size + 1})`);
-              const tip = matchedByIp
-                ? bi(`与账号「${namesList}」共享出口 IP ${curExitIp}（可在设置中调整告警级别或关闭）`, `Shares exit IP ${curExitIp} with ${namesList} (configurable in Settings)`)
-                : bi(`与账号「${namesList}」配置了相同代理（可在设置中调整告警级别或关闭）`, `Shares the same proxy with ${namesList} (configurable in Settings)`);
+              const label =
+                sameIpPeers.length > 0
+                  ? bi(`同出口 IP (${sameIpPeers.length + 1})`, `Same IP (${sameIpPeers.length + 1})`)
+                  : bi(`同代理 (${sameProxyPeers.length + 1})`, `Same Proxy (${sameProxyPeers.length + 1})`);
+              const tipParts: string[] = [];
+              if (sameIpPeers.length > 0) {
+                tipParts.push(
+                  bi(
+                    `与「${sameIpPeers.join("、")}」共享出口 IP ${curExitIp}`,
+                    `Shares exit IP ${curExitIp} with ${sameIpPeers.join(", ")}`
+                  )
+                );
+              }
+              if (sameProxyPeers.length > 0) {
+                tipParts.push(
+                  bi(
+                    `与「${sameProxyPeers.join("、")}」配置了相同代理`,
+                    `Shares proxy URL with ${sameProxyPeers.join(", ")}`
+                  )
+                );
+              }
+              const tip = `${tipParts.join("；")}（${bi("可在设置调整或关闭", "configurable in Settings")}）`;
               html += `<span class="badge ${tone}" title="${esc(tip)}">${esc(label)}</span>`;
             }
           }
@@ -2600,6 +2814,15 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number, videoCooldowns: 
         })()}
         ${botState === "working" ? `<span class="badge">工作中</span>` : botState === "needs_auth" ? `<span class="badge warn">待授权</span>` : isWarm ? `<span class="badge ok">在线</span>` : ""}
         ${isSyncing ? `<span class="badge muted">同步中</span>` : ""}
+        ${(() => {
+          const restricted = restrictedMap[acc.id];
+          if (!restricted) return "";
+          const tip = bi(
+            `${restricted.reason || "检测到官方账号受限提示"} · 已暂停自动化任务，点击可手动解除标记`,
+            `${restricted.reason || "Account restriction detected"} · Automated tasks paused; click to clear`
+          );
+          return `<button type="button" class="badge danger clickable" data-clear-restricted="${esc(acc.id)}" data-stop-prop="1" title="${esc(tip)}">${bi("受限暂停 ✕", "Restricted ✕")}</button>`;
+        })()}
         ${(() => {
           const vidCd = videoCooldowns[acc.id];
           if (!vidCd || vidCd.untilMs <= Date.now()) return "";
@@ -2712,8 +2935,11 @@ function renderSidebar(): string {
           : selectedAccountTag
             ? `tag:${selectedAccountTag}`
             : "all";
+    const allChecks = loadProxyChecks();
+    const restrictedMap = loadRestrictedAccounts();
+    const restrictedIds = new Set(Object.keys(restrictedMap));
     const allowedIds = new Set(
-      filterAccountsForSidebar(snapshot.accounts, accountSearch, filterMode, videoCooldowns).map((a) => a.id)
+      filterAccountsForSidebar(snapshot.accounts, accountSearch, filterMode, videoCooldowns, Date.now(), restrictedIds).map((a) => a.id)
     );
     const filtered = snapshot.accounts
       .map((acc, idx) => ({ acc, idx }))
@@ -2739,7 +2965,7 @@ function renderSidebar(): string {
         ? `<div class="hint-text" style="padding:18px 8px;text-align:center">暂无 Muse 账号。<br/>点击右上角「添加账号」开始使用。</div>`
         : filtered.length === 0
           ? `<div class="hint-text" style="padding:16px 8px;text-align:center">未找到匹配的账号。</div>`
-          : filtered.map(({ acc, idx }) => renderAccountCard(acc, idx, videoCooldowns)).join("");
+          : filtered.map(({ acc, idx }) => renderAccountCard(acc, idx, videoCooldowns, allChecks, restrictedMap)).join("");
 
     const bgPendingAuth = snapshot.accounts.filter(
       (a) =>
@@ -5562,6 +5788,66 @@ function renderSettingsStage(): string {
           </div>
           ${noticeHtml}
 
+          ${(() => {
+            const navPrefs = loadCompactNavPrefs();
+            const safeActive = isSafeLowFreqPresetActive(st);
+            const findings = runAccountHygieneAudit({
+              accounts: snapshot.accounts,
+              settings: st,
+              proxyChecks: loadProxyChecks(),
+              restrictedAccounts: loadRestrictedAccounts(),
+            });
+            const findingsHtml =
+              findings.length === 0
+                ? `<div class="hygiene-ok">${bi("✅ 当前本地配置卫生良好，未发现同出口 IP、时区冲突或高频预热隐患。", "✅ Local account hygiene looks healthy — no shared exit IP, timezone mismatch, or high-concurrency risks detected.")}</div>`
+                : `<div class="hygiene-list">
+                    ${findings
+                      .map(
+                        (f) => `
+                          <div class="hygiene-item sev-${f.severity}">
+                            <div class="hygiene-item-title">${esc(bi(f.titleZh, f.titleEn))}</div>
+                            <div class="hygiene-item-detail">${esc(bi(f.detailZh, f.detailEn))}</div>
+                          </div>
+                        `
+                      )
+                      .join("")}
+                  </div>`;
+            return `
+              <div class="panel-card">
+                <div class="panel-card-title">${bi("界面精简（极简视图）", "Compact UI & Navigation")}</div>
+                <div class="toggle-row">
+                  <div>
+                    <strong>${bi("极简模式（纯切号视图）", "Minimal Mode (Pure Switcher)")}</strong>
+                    <small>${bi("一键隐藏顶栏的「AI 群聊」「Skill 与插件」「Muse Code」，只保留干净的工作台与设置入口，随时可恢复。", "Hide Groups, Skills/Plugins, and Muse Code from the top bar for a distraction-free switcher.")}</small>
+                  </div>
+                  <input type="checkbox" class="switch" id="set-minimal-mode" ${navPrefs.minimalMode ? "checked" : ""} />
+                </div>
+                ${
+                  !navPrefs.minimalMode
+                    ? `<div class="compact-nav-checks">
+                        <span class="compact-nav-label">${bi("按需显示顶栏模块：", "Visible topbar modules:")}</span>
+                        <label class="compact-nav-check"><input type="checkbox" id="set-show-groups" ${!navPrefs.hideGroups ? "checked" : ""} /> ${bi("AI 群聊", "Groups")}</label>
+                        <label class="compact-nav-check"><input type="checkbox" id="set-show-skills" ${!navPrefs.hideSkillsPlugins ? "checked" : ""} /> ${bi("Skill 与插件", "Skills & Plugins")}</label>
+                        <label class="compact-nav-check"><input type="checkbox" id="set-show-muse-code" ${!navPrefs.hideMuseCode ? "checked" : ""} /> Muse Code</label>
+                      </div>`
+                    : ""
+                }
+              </div>
+
+              <div class="panel-card">
+                <div class="panel-card-title">${bi("账号安全卫生与防误伤（纯本地只读体检）", "Account Safety & Hygiene (Local Read-Only)")}</div>
+                <div class="toggle-row">
+                  <div>
+                    <strong>${bi("一键「稳妥低频」保护预设", "One-Click Safe Low-Freq Preset")} ${safeActive ? `<span class="badge ok">${bi("已启用", "Active")}</span>` : ""}</strong>
+                    <small>${bi("设为同网络仅预热 1 个、开启后台休眠、关闭定时静默轮询并开启同 IP 强警示，模拟正常单人使用节奏以降低误伤风险。", "Sets warm limit to 1, enables background sleep, disables periodic polling, and turns on strict IP alerts.")}</small>
+                  </div>
+                  <button class="btn sm ${safeActive ? "" : "primary"}" id="btn-apply-safe-preset" type="button" ${safeActive ? "disabled" : ""}>${safeActive ? bi("已是稳妥档", "Already Safe") : bi("一键应用稳妥档", "Apply Safe Preset")}</button>
+                </div>
+                ${findingsHtml}
+              </div>
+            `;
+          })()}
+
           <div class="panel-card">
             <div class="panel-card-title">常规与保活</div>
             <div class="toggle-row">
@@ -8150,6 +8436,7 @@ function bindGroupFeedEvents(): void {
         videoCooldownUntilMs,
         busyAccountIds: busyIds,
         preferredMemberIds,
+        restrictedAccountIds: new Set(Object.keys(loadRestrictedAccounts())),
       });
       if (!alt) {
         showToast(bi("暂无其他有额度的可用 Muse 账号", "No other healthy Muse account available"), true);
@@ -8653,6 +8940,26 @@ function bindEvents(): void {
     };
   });
 
+  document.querySelectorAll<HTMLElement>("[data-clear-restricted]").forEach((el) => {
+    el.onclick = (e) => {
+      e.stopPropagation();
+      const accId = el.dataset.clearRestricted!;
+      const alias = snapshot?.accounts.find((a) => a.id === accId)?.alias || accId;
+      if (
+        !confirm(
+          bi(
+            `确认已在官方页面核实账号「${alias}」恢复正常，并解除受限暂停标记吗？`,
+            `Have you verified account "${alias}" is healthy on the official page and want to clear the restriction pause?`
+          )
+        )
+      ) {
+        return;
+      }
+      clearAccountRestricted(accId);
+      showToast(bi(`已解除「${alias}」的受限暂停标记`, `Cleared restriction pause for "${alias}"`));
+      render();
+    };
+  });
   document.querySelectorAll<HTMLElement>("[data-toggle-video-cooldown]").forEach((el) => {
     el.onclick = (e) => {
       e.stopPropagation();
@@ -8773,11 +9080,21 @@ function bindEvents(): void {
         if (act === "open_pipeline") {
           void openModal({ kind: "pipeline" });
         } else if (act === "open_groups") {
-          void openModal(null).then(() => runAction(() => api.setSection("groups")));
+          const prefs = loadCompactNavPrefs();
+          if (isNavTabVisible("groups", prefs)) {
+            void openModal(null).then(() => runAction(() => api.setSection("groups")));
+          } else {
+            void openModal(null).then(() => runAction(() => api.setSection("accounts")));
+          }
         } else if (act === "open_relay") {
           void openModal(null).then(() => document.getElementById("btn-open-relay-modal")?.click());
         } else if (act === "open_muse_code") {
-          void openModal(null).then(() => runAction(() => api.setSection("muse_code")));
+          const prefs = loadCompactNavPrefs();
+          if (isNavTabVisible("muse_code", prefs)) {
+            void openModal(null).then(() => runAction(() => api.setSection("muse_code")));
+          } else {
+            void openModal(null).then(() => runAction(() => api.setSection("accounts")));
+          }
         } else if (act === "open_quick_send") {
           void openModal({
             kind: "quick_send",
@@ -10038,6 +10355,36 @@ function bindEvents(): void {
     });
   });
 
+  document.getElementById("set-minimal-mode")?.addEventListener("change", (e) => {
+    const minimalMode = (e.target as HTMLInputElement).checked;
+    saveCompactNavPrefs({ minimalMode });
+    showToast(minimalMode ? bi("已切换为极简模式", "Minimal mode enabled") : bi("已恢复完整顶栏", "Full navigation restored"));
+    render();
+  });
+  document.getElementById("set-show-groups")?.addEventListener("change", (e) => {
+    saveCompactNavPrefs({ hideGroups: !(e.target as HTMLInputElement).checked });
+    render();
+  });
+  document.getElementById("set-show-skills")?.addEventListener("change", (e) => {
+    saveCompactNavPrefs({ hideSkillsPlugins: !(e.target as HTMLInputElement).checked });
+    render();
+  });
+  document.getElementById("set-show-muse-code")?.addEventListener("change", (e) => {
+    saveCompactNavPrefs({ hideMuseCode: !(e.target as HTMLInputElement).checked });
+    render();
+  });
+  document.getElementById("btn-apply-safe-preset")?.addEventListener("click", () => {
+    void runAction(async () => {
+      await api.updateSettings(SAFE_LOW_FREQ_PRESET_PATCH);
+      showToast(
+        bi(
+          "已应用稳妥低频保护预设（预热上限 1 · 后台休眠 · 关闭静默轮询 · 同 IP 强警示）",
+          "Applied Safe Low-Freq preset (warm limit 1, bg sleep on, polling off, strict IP alerts)"
+        )
+      );
+    });
+  });
+
   document.getElementById("set-auto-updates")?.addEventListener("change", (e) => {
     void runAction(() => api.updateSettings({ autoCheckUpdates: (e.target as HTMLInputElement).checked }));
   });
@@ -10313,9 +10660,11 @@ function bindEvents(): void {
         showToast(bi("请先输入提问内容或截取屏幕", "Enter a prompt or capture a screenshot first"), true);
         return;
       }
+      const restrictedIds = new Set(Object.keys(loadRestrictedAccounts()));
       const signedIn = snapshot.accounts.filter((a) => a.authState !== "logged_out");
+      const autoPool = signedIn.filter((a) => !restrictedIds.has(a.id));
       let targetAcc = qm.accountId === "auto"
-        ? [...signedIn].sort((a, b) => (getAccountRemainingPercent(b) ?? 50) - (getAccountRemainingPercent(a) ?? 50))[0]
+        ? [...(autoPool.length > 0 ? autoPool : signedIn)].sort((a, b) => (getAccountRemainingPercent(b) ?? 50) - (getAccountRemainingPercent(a) ?? 50))[0]
         : signedIn.find((a) => a.id === qm.accountId);
       if (!targetAcc) {
         showToast(bi("暂无已登录账号可用", "No signed-in account available"), true);
@@ -10858,38 +11207,42 @@ function bindEvents(): void {
       let softConflictToast: string | null = null;
       const alertMode: ProxyConflictAlertMode = snapshot?.settings.proxyConflictAlertMode ?? "soft";
       if (proxyUrl && snapshot && alertMode !== "off") {
+        const nowMs = Date.now();
         const allChecks = loadProxyChecks();
-        const curIp =
-          m.pendingProxyCheck && m.pendingProxyCheck.proxyKey === proxyUrl && m.pendingProxyCheck.exitIp
-            ? m.pendingProxyCheck.exitIp.trim()
-            : m.editingId && allChecks[m.editingId]?.proxyKey === proxyUrl
-              ? (allChecks[m.editingId]?.exitIp || "").trim()
-              : "";
+        const pendingFresh =
+          m.pendingProxyCheck && m.pendingProxyCheck.proxyKey === proxyUrl && m.pendingProxyCheck.ok
+            ? (m.pendingProxyCheck.exitIp || "").trim()
+            : "";
+        const cachedFresh = m.editingId
+          ? getFreshVerifiedExitInfo(allChecks[m.editingId], proxyUrl, nowMs)?.exitIp || ""
+          : "";
+        const curIp = pendingFresh || cachedFresh;
         const sameProxyPeers: string[] = [];
         const sameIpPeers: string[] = [];
         for (const a of snapshot.accounts) {
           if (a.id === m.editingId) continue;
           const otherNorm = normalizeProxyInput(a.proxyUrl || "");
-          const otherCheck = allChecks[a.id];
-          const otherIp = otherCheck && otherCheck.proxyKey === otherNorm ? (otherCheck.exitIp || "").trim() : "";
+          const otherIp = getFreshVerifiedExitInfo(allChecks[a.id], otherNorm, nowMs)?.exitIp || "";
           if (curIp && otherIp && curIp === otherIp) {
             sameIpPeers.push(a.alias);
           } else if (otherNorm === proxyUrl) {
+            if (curIp && otherIp && curIp !== otherIp) continue;
             sameProxyPeers.push(a.alias);
           }
         }
-        const allPeers = Array.from(new Set([...sameIpPeers, ...sameProxyPeers]));
-        if (allPeers.length > 0) {
-          const namesZh = allPeers.join("、");
-          const namesEn = allPeers.join(", ");
-          const detailZh =
-            sameIpPeers.length > 0 && curIp
-              ? `账号「${namesZh}」与当前代理出口 IP（${curIp}）相同`
-              : `账号「${namesZh}」已在使用相同代理`;
-          const detailEn =
-            sameIpPeers.length > 0 && curIp
-              ? `Account(s) "${namesEn}" share exit IP ${curIp}`
-              : `Account(s) "${namesEn}" already use this proxy`;
+        if (sameIpPeers.length > 0 || sameProxyPeers.length > 0) {
+          const partsZh: string[] = [];
+          const partsEn: string[] = [];
+          if (sameIpPeers.length > 0 && curIp) {
+            partsZh.push(`账号「${sameIpPeers.join("、")}」与当前代理出口 IP（${curIp}）相同`);
+            partsEn.push(`Account(s) "${sameIpPeers.join(", ")}" share exit IP ${curIp}`);
+          }
+          if (sameProxyPeers.length > 0) {
+            partsZh.push(`账号「${sameProxyPeers.join("、")}」已配置相同代理`);
+            partsEn.push(`Account(s) "${sameProxyPeers.join(", ")}" already use this proxy`);
+          }
+          const detailZh = partsZh.join("；");
+          const detailEn = partsEn.join("; ");
           if (alertMode === "strict") {
             const okShare = confirm(
               bi(
@@ -12117,6 +12470,8 @@ async function init(): Promise<void> {
     }
     const prevSnap = snapshot;
     snapshot = next;
+    scanSnapshotForRestrictions(next);
+    ensureVisibleSection(next);
     // Never interrupt an active modal with unrelated background account/quota snapshots
     if (modal && modal.kind !== "update" && modal.kind !== "downloads") {
       if (modal.kind === "relay") {
@@ -12132,6 +12487,8 @@ async function init(): Promise<void> {
     maybeAutoPromptUpdate(next);
   });
   snapshot = await api.getSnapshot();
+  scanSnapshotForRestrictions(snapshot);
+  ensureVisibleSection(snapshot);
   document.documentElement.dataset.platform = snapshot.platform || "darwin";
   render();
   maybeAutoPromptUpdate(snapshot);

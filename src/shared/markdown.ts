@@ -10,6 +10,7 @@ function escapeHtml(raw: string): string {
 function renderInlineMarkdown(rawText: string): string {
   const escaped = escapeHtml(rawText);
   const codeTokens: string[] = [];
+  const linkTokens: string[] = [];
 
   // 1. Protect inline code spans first so ** or * inside code are untouched
   let text = escaped.replace(/`([^`\n]+)`/g, (_m, code: string) => {
@@ -18,9 +19,18 @@ function renderInlineMarkdown(rawText: string): string {
     return `\u0000CODE${idx}\u0000`;
   });
 
-  // 2. Safe external links [label](https://...)
+  // 2. Protect safe external links before bold/italic expansion so URLs with * or __ are never mangled;
+  //    use href="#" so middle-click/Cmd-click cannot bypass data-open-url external handler.
   text = text.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_m, label: string, url: string) => {
-    return `<a class="rn-link" href="${url}" data-open-url="${url}" rel="noopener noreferrer">${label}</a>`;
+    const idx = linkTokens.length;
+    const formattedLabel = label
+      .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/__([^_\n]+)__/g, "<strong>$1</strong>")
+      .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
+    linkTokens.push(
+      `<a class="rn-link" href="#" data-open-url="${url}" rel="noopener noreferrer">${formattedLabel}</a>`
+    );
+    return `\u0000LINK${idx}\u0000`;
   });
 
   // 3. Bold (**text** or __text__)
@@ -30,7 +40,8 @@ function renderInlineMarkdown(rawText: string): string {
   // 4. Italic (*text*)
   text = text.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
 
-  // 5. Restore inline code tokens
+  // 5. Restore protected link and inline code tokens
+  text = text.replace(/\u0000LINK(\d+)\u0000/g, (_m, idxStr: string) => linkTokens[Number(idxStr)] ?? "");
   text = text.replace(/\u0000CODE(\d+)\u0000/g, (_m, idxStr: string) => codeTokens[Number(idxStr)] ?? "");
   return text;
 }

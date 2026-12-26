@@ -419,12 +419,24 @@
         const slice = blob.slice(offset, Math.min(offset + CHUNK_SIZE, total));
         const b64 = await new Promise((resolve, reject) => {
           const reader = new FileReader();
-          reader.onloadend = () => {
+          const timer = setTimeout(() => {
+            try { reader.abort(); } catch (_) {}
+            reject(new Error("FileReader timeout"));
+          }, 30000);
+          reader.onload = () => {
+            clearTimeout(timer);
             const out = String(reader.result || "");
             const idx = out.indexOf(",");
             resolve(idx >= 0 ? out.slice(idx + 1) : out);
           };
-          reader.onerror = () => reject(reader.error || new Error("FileReader error"));
+          reader.onabort = () => {
+            clearTimeout(timer);
+            reject(new Error("FileReader aborted"));
+          };
+          reader.onerror = () => {
+            clearTimeout(timer);
+            reject(reader.error || new Error("FileReader error"));
+          };
           reader.readAsDataURL(slice);
         });
         if (b64) sendChunk(b64);

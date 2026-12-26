@@ -16,6 +16,7 @@ permissions:
 jobs:
   notify:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - name: Broadcast Release to Telegram Group
         env:
@@ -63,7 +64,11 @@ jobs:
           rel = fetch_release()
           deadline = time.time() + 900
           while True:
-              names = [a.get("name", "").lower() for a in rel.get("assets", [])]
+              names = [
+                  a.get("name", "").lower()
+                  for a in rel.get("assets", [])
+                  if a.get("state", "uploaded") == "uploaded"
+              ]
               has_mac = any(n.endswith(".dmg") for n in names)
               has_win = any(n.endswith(".exe") for n in names)
               has_apk = any(n.endswith(".apk") for n in names)
@@ -75,7 +80,10 @@ jobs:
                   break
               print(f"Waiting for remaining assets (mac={has_mac}, win={has_win}, apk={has_apk})...")
               time.sleep(20)
-              rel = fetch_release()
+              try:
+                  rel = fetch_release()
+              except Exception as err:
+                  print(f"Transient GitHub API error while polling release assets: {err}; retrying...")
 
           tag_name = rel.get("tag_name") or tag or "latest"
           title = rel.get("name") or f"Muse Switcher {tag_name}"

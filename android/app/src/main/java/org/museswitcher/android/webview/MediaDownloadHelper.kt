@@ -9,6 +9,8 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import android.util.Base64
+import okhttp3.Call
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import org.museswitcher.android.net.AccountProxyManager
 import org.museswitcher.android.ui.AppLang
@@ -18,11 +20,14 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.OutputStream
+import java.net.InetAddress
 import java.net.URI
 import java.net.URLDecoder
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class MediaCategory {
     VIDEO,
@@ -44,8 +49,8 @@ data class SavedMediaResult(
 
 /**
  * Handles WebView downloads on Android:
- * - Supports `https://` via OkHttp routed through the account's active proxy + cookies
- * - Supports `blob:` and `data:` downloads via chunked JS-to-native streaming (no OOM / Binder limits)
+ * - Supports `https://` via fail-closed proxied OkHttp with safe redirect handling (no cross-origin cookie leak, no HTTPS downgrade, no loopback/private redirect)
+ * - Supports `blob:` and `data:` downloads via chunked JS-to-native streaming (lazy background disk I/O, 60s inactivity reaper)
  * - Sniffs real media magic bytes and saves videos/images directly into Android MediaStore
  *   (`Movies/MuseSwitcher` / `Pictures/MuseSwitcher`) so they immediately appear in the phone Gallery.
  */
@@ -55,111 +60,212 @@ class MediaDownloadHelper(
 ) {
     private data class BlobTransfer(
         val id: String,
-        val tempFile: File,
-        val output: OutputStream,
         val suggestedFileName: String?,
         val declaredMime: String?,
+        val locale: UiLocale,
+        val onToast: (String) -> Unit,
+        var tempFile: File? = null,
+        var output: OutputStream? = null,
         var bytesWritten: Long = 0L,
-        var failed: Boolean = false,
+        var failureReason: String? = null,
+        @Volatile var lastActivityMs: Long = System.currentTimeMillis(),
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val destroyed = AtomicBoolean(false)
+    private val activeHttpCalls = ConcurrentHashMap.newKeySet<Call>()
     private val httpExecutor = Executors.newCachedThreadPool { r ->
         Thread(r, "muse-dl-http").apply { isDaemon = true }
     }
     private val blobExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "muse-dl-blob").apply { isDaemon = true }
     }
+    private val reaperExecutor = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "muse-dl-reaper").apply { isDaemon = true }
+    }
     private val activeBlobTransfers = ConcurrentHashMap<String, BlobTransfer>()
+
+    init {
+        // Prune orphaned temp files older than 1 hour from prior crashes
+        blobExecutor.execute {
+            runCatching {
+                val dir = File(context.cacheDir, "downloads")
+                val cutoff = System.currentTimeMillis() - 3_600_000L
+                dir.listFiles()?.forEach { f ->
+                    if (f.isFile && f.name.endsWith(".tmp") && f.lastModified() < cutoff) {
+                        f.delete()
+                    }
+                }
+            }
+        }
+        reaperExecutor.scheduleWithFixedDelay({
+            if (destroyed.get()) return@scheduleWithFixedDelay
+            val now = System.currentTimeMillis()
+            val expired = activeBlobTransfers.values.filter { now - it.lastActivityMs > BLOB_IDLE_TIMEOUT_MS }
+            if (expired.isEmpty()) return@scheduleWithFixedDelay
+            blobExecutor.execute {
+                for (t in expired) {
+                    if (activeBlobTransfers.remove(t.id) != null) {
+                        closeAndDelete(t)
+                        postToastSafe(
+                            t.onToast,
+                            AppLang.tr(
+                                t.locale,
+                                "保存超时，请重试",
+                                "Save timed out, please retry",
+                                "저장 시간이 초과되었습니다. 다시 시도해 주세요",
+                            ),
+                        )
+                    }
+                }
+            }
+        }, 30, 30, TimeUnit.SECONDS)
+    }
 
     private fun cacheDownloadDir(): File =
         File(context.cacheDir, "downloads").apply { mkdirs() }
 
+    private fun postToastSafe(onToast: (String) -> Unit, msg: String) {
+        if (destroyed.get()) return
+        mainHandler.post {
+            if (!destroyed.get()) onToast(msg)
+        }
+    }
+
     fun downloadHttpsUrl(
         url: String,
         proxyUrl: String?,
-        cookieHeader: String?,
+        cookieProvider: (String) -> String?,
         userAgent: String,
         contentDisposition: String?,
         declaredMime: String?,
         locale: UiLocale,
         onToast: (String) -> Unit,
     ) {
+        if (destroyed.get()) return
         val initialName = pickBestFileName(contentDisposition, null, url)
-        mainHandler.post {
-            onToast(
-                AppLang.tr(
-                    locale,
-                    "开始下载：$initialName",
-                    "Download started: $initialName",
-                    "다운로드 시작: $initialName",
-                )
-            )
-        }
+        postToastSafe(
+            onToast,
+            AppLang.tr(
+                locale,
+                "开始下载：$initialName",
+                "Download started: $initialName",
+                "다운로드 시작: $initialName",
+            ),
+        )
 
         httpExecutor.execute {
+            if (destroyed.get()) return@execute
             val tempFile = File(cacheDownloadDir(), "http_${UUID.randomUUID()}.tmp")
             try {
-                val client = proxyManager.buildOkHttpClient(proxyUrl)
-                val reqBuilder = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", userAgent)
-                    .header("Referer", "https://muse.ai/")
-                if (!cookieHeader.isNullOrBlank()) {
-                    reqBuilder.header("Cookie", cookieHeader)
-                }
+                val originHost = url.toHttpUrlOrNull()?.host?.lowercase()
+                    ?: throw IllegalArgumentException("Invalid HTTPS URL")
+                proxyManager.buildDownloadOkHttpClient(proxyUrl).use { scoped ->
+                    val client = scoped.client
+                    var currentUrl = url
+                    var hops = 0
+                    while (true) {
+                        val parsedHttpUrl = currentUrl.toHttpUrlOrNull()
+                            ?: throw IllegalArgumentException("Invalid URL")
+                        if (!parsedHttpUrl.isHttps) {
+                            throw IllegalStateException("Blocked non-HTTPS redirect")
+                        }
+                        if (hops > 0 && isBlockedRedirectHost(parsedHttpUrl.host)) {
+                            throw IllegalStateException("Blocked unsafe redirect target")
+                        }
 
-                client.newCall(reqBuilder.build()).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        throw IllegalStateException("HTTP ${resp.code}")
-                    }
-                    val body = resp.body ?: throw IllegalStateException("Empty response body")
-                    val serverCd = resp.header("Content-Disposition")
-                    val serverMime = resp.header("Content-Type")?.substringBefore(';')?.trim()
-                    val bestName = pickBestFileName(serverCd, contentDisposition, url)
-                    val bestMime = serverMime?.takeIf { it.isNotBlank() } ?: declaredMime
-
-                    var total = 0L
-                    BufferedOutputStream(FileOutputStream(tempFile)).use { out ->
-                        body.byteStream().use { input ->
-                            val buf = ByteArray(32 * 1024)
-                            while (true) {
-                                val n = input.read(buf)
-                                if (n <= 0) break
-                                total += n
-                                if (total > MAX_DOWNLOAD_BYTES) {
-                                    throw IllegalStateException("File exceeds 300 MB limit")
-                                }
-                                out.write(buf, 0, n)
+                        val reqBuilder = Request.Builder()
+                            .url(parsedHttpUrl)
+                            .header("User-Agent", userAgent)
+                        val hostLower = parsedHttpUrl.host.lowercase()
+                        if (hostLower == "muse.ai" || hostLower.endsWith(".muse.ai")) {
+                            reqBuilder.header("Referer", "https://muse.ai/")
+                        }
+                        // Only send cookies matching the current host (never leak muse.ai cookies cross-origin)
+                        if (hostLower == originHost || hostLower == "muse.ai" || hostLower.endsWith(".muse.ai")) {
+                            val cookie = cookieProvider(currentUrl)
+                            if (!cookie.isNullOrBlank()) {
+                                reqBuilder.header("Cookie", cookie)
                             }
                         }
-                    }
 
-                    if (total <= 0L) {
-                        throw IllegalStateException("Downloaded file is empty")
-                    }
+                        val call = client.newCall(reqBuilder.build())
+                        activeHttpCalls.add(call)
+                        try {
+                            call.execute().use { resp ->
+                                if (resp.code in setOf(301, 302, 303, 307, 308)) {
+                                    val loc = resp.header("Location")
+                                        ?: throw IllegalStateException("Redirect missing Location")
+                                    val nextHttpUrl = parsedHttpUrl.resolve(loc)
+                                        ?: throw IllegalStateException("Invalid redirect Location")
+                                    hops += 1
+                                    if (hops > MAX_REDIRECT_HOPS) {
+                                        throw IllegalStateException("Too many redirects")
+                                    }
+                                    currentUrl = nextHttpUrl.toString()
+                                    return@use
+                                }
+                                if (!resp.isSuccessful) {
+                                    throw IllegalStateException("HTTP ${resp.code}")
+                                }
+                                val body = resp.body ?: throw IllegalStateException("Empty response body")
+                                val serverCd = resp.header("Content-Disposition")
+                                val serverMime = resp.header("Content-Type")?.substringBefore(';')?.trim()
+                                val bestName = pickBestFileName(serverCd, contentDisposition, currentUrl)
+                                val bestMime = serverMime?.takeIf { it.isNotBlank() } ?: declaredMime
 
-                    val saved = saveTempFileToPublicStorage(tempFile, bestName, bestMime)
-                    mainHandler.post {
-                        onToast(formatSavedToast(saved, locale))
+                                var total = 0L
+                                BufferedOutputStream(FileOutputStream(tempFile)).use { out ->
+                                    body.byteStream().use { input ->
+                                        val buf = ByteArray(32 * 1024)
+                                        while (true) {
+                                            if (destroyed.get()) throw IllegalStateException("Cancelled")
+                                            val n = input.read(buf)
+                                            if (n <= 0) break
+                                            total += n
+                                            if (total > MAX_DOWNLOAD_BYTES) {
+                                                throw IllegalStateException("File exceeds 300 MB limit")
+                                            }
+                                            out.write(buf, 0, n)
+                                        }
+                                    }
+                                    out.flush()
+                                }
+
+                                if (total <= 0L) {
+                                    throw IllegalStateException("Downloaded file is empty")
+                                }
+
+                                val saved = saveTempFileToPublicStorage(tempFile, bestName, bestMime)
+                                postToastSafe(onToast, formatSavedToast(saved, locale))
+                                return@execute
+                            }
+                        } finally {
+                            activeHttpCalls.remove(call)
+                        }
                     }
                 }
             } catch (e: Exception) {
                 runCatching { tempFile.delete() }
-                mainHandler.post {
-                    onToast(
+                if (!destroyed.get()) {
+                    postToastSafe(
+                        onToast,
                         AppLang.tr(
                             locale,
                             "下载失败：${e.message ?: "网络错误"}",
                             "Download failed: ${e.message ?: "network error"}",
                             "다운로드 실패: ${e.message ?: "네트워크 오류"}",
-                        )
+                        ),
                     )
                 }
             }
         }
     }
 
+    /**
+     * Registers a blob/data transfer without performing disk I/O on the main thread.
+     * The temp file & output stream are lazily opened on [blobExecutor] when chunks arrive.
+     */
     fun registerBlobTransfer(
         suggestedFileName: String?,
         declaredMime: String?,
@@ -167,47 +273,49 @@ class MediaDownloadHelper(
         onToast: (String) -> Unit,
     ): String {
         val transferId = UUID.randomUUID().toString()
-        val tempFile = File(cacheDownloadDir(), "blob_$transferId.tmp")
-        val out = BufferedOutputStream(FileOutputStream(tempFile))
         activeBlobTransfers[transferId] = BlobTransfer(
             id = transferId,
-            tempFile = tempFile,
-            output = out,
             suggestedFileName = suggestedFileName,
             declaredMime = declaredMime,
+            locale = locale,
+            onToast = onToast,
         )
         val display = suggestedFileName?.takeIf { it.isNotBlank() } ?: "media"
-        mainHandler.post {
-            onToast(
-                AppLang.tr(
-                    locale,
-                    "开始保存：$display",
-                    "Saving: $display",
-                    "저장 시작: $display",
-                )
-            )
-        }
+        postToastSafe(
+            onToast,
+            AppLang.tr(
+                locale,
+                "开始保存：$display",
+                "Saving: $display",
+                "저장 시작: $display",
+            ),
+        )
         return transferId
     }
 
     fun appendBlobChunk(transferId: String, base64Chunk: String) {
+        if (destroyed.get()) return
         blobExecutor.execute {
             val t = activeBlobTransfers[transferId] ?: return@execute
-            if (t.failed) return@execute
+            t.lastActivityMs = System.currentTimeMillis()
+            if (t.failureReason != null) return@execute
             try {
                 val bytes = Base64.decode(base64Chunk, Base64.DEFAULT)
                 t.bytesWritten += bytes.size
                 if (t.bytesWritten > MAX_DOWNLOAD_BYTES) {
-                    t.failed = true
+                    t.failureReason = "File exceeds 300 MB limit"
                     closeAndDelete(t)
-                    activeBlobTransfers.remove(transferId)
                     return@execute
                 }
-                t.output.write(bytes)
-            } catch (_: Exception) {
-                t.failed = true
+                val out = t.output ?: run {
+                    val f = File(cacheDownloadDir(), "blob_${t.id}.tmp")
+                    t.tempFile = f
+                    BufferedOutputStream(FileOutputStream(f)).also { t.output = it }
+                }
+                out.write(bytes)
+            } catch (e: Exception) {
+                t.failureReason = e.message ?: "chunk write error"
                 closeAndDelete(t)
-                activeBlobTransfers.remove(transferId)
             }
         }
     }
@@ -219,44 +327,60 @@ class MediaDownloadHelper(
         locale: UiLocale,
         onToast: (String) -> Unit,
     ) {
+        if (destroyed.get()) return
         blobExecutor.execute {
             val t = activeBlobTransfers.remove(transferId) ?: return@execute
             try {
-                runCatching { t.output.flush() }
-                runCatching { t.output.close() }
-                if (t.failed || t.bytesWritten <= 0L) {
-                    runCatching { t.tempFile.delete() }
-                    mainHandler.post {
-                        onToast(
-                            AppLang.tr(
-                                locale,
-                                "保存失败：文件内容为空",
-                                "Save failed: empty file",
-                                "저장 실패: 빈 파일",
-                            )
-                        )
-                    }
+                val priorErr = t.failureReason
+                if (priorErr != null) {
+                    closeAndDelete(t)
+                    postToastSafe(
+                        onToast,
+                        AppLang.tr(
+                            locale,
+                            "保存失败：$priorErr",
+                            "Save failed: $priorErr",
+                            "저장 실패: $priorErr",
+                        ),
+                    )
+                    return@execute
+                }
+
+                // Propagate flush() errors (e.g. ENOSPC) instead of saving a truncated file
+                t.output?.flush()
+                t.output?.close()
+                t.output = null
+
+                val tempFile = t.tempFile
+                if (tempFile == null || t.bytesWritten <= 0L) {
+                    runCatching { tempFile?.delete() }
+                    postToastSafe(
+                        onToast,
+                        AppLang.tr(
+                            locale,
+                            "保存失败：文件内容为空",
+                            "Save failed: empty file",
+                            "저장 실패: 빈 파일",
+                        ),
+                    )
                     return@execute
                 }
 
                 val rawName = reportedFileName?.takeIf { it.isNotBlank() } ?: t.suggestedFileName
                 val rawMime = reportedMime?.takeIf { it.isNotBlank() } ?: t.declaredMime
-                val saved = saveTempFileToPublicStorage(t.tempFile, rawName, rawMime)
-                mainHandler.post {
-                    onToast(formatSavedToast(saved, locale))
-                }
+                val saved = saveTempFileToPublicStorage(tempFile, rawName, rawMime)
+                postToastSafe(onToast, formatSavedToast(saved, locale))
             } catch (e: Exception) {
-                runCatching { t.tempFile.delete() }
-                mainHandler.post {
-                    onToast(
-                        AppLang.tr(
-                            locale,
-                            "保存失败：${e.message ?: "写入出错"}",
-                            "Save failed: ${e.message ?: "write error"}",
-                            "저장 실패: ${e.message ?: "쓰기 오류"}",
-                        )
-                    )
-                }
+                closeAndDelete(t)
+                postToastSafe(
+                    onToast,
+                    AppLang.tr(
+                        locale,
+                        "保存失败：${e.message ?: "写入出错"}",
+                        "Save failed: ${e.message ?: "write error"}",
+                        "저장 실패: ${e.message ?: "쓰기 오류"}",
+                    ),
+                )
             }
         }
     }
@@ -267,38 +391,49 @@ class MediaDownloadHelper(
         locale: UiLocale,
         onToast: (String) -> Unit,
     ) {
+        if (destroyed.get()) return
         blobExecutor.execute {
-            val t = activeBlobTransfers.remove(transferId)
-            if (t != null) {
-                t.failed = true
-                closeAndDelete(t)
-            }
-            mainHandler.post {
-                onToast(
-                    AppLang.tr(
-                        locale,
-                        "保存失败：${reason?.takeIf { it.isNotBlank() } ?: "读取文件失败"}",
-                        "Save failed: ${reason?.takeIf { it.isNotBlank() } ?: "failed to read media"}",
-                        "저장 실패: ${reason?.takeIf { it.isNotBlank() } ?: "파일 읽기 실패"}",
-                    )
-                )
-            }
+            // Only honor errors for valid, native-initiated transferIds (prevents toast spoofing)
+            val t = activeBlobTransfers.remove(transferId) ?: return@execute
+            t.failureReason = reason ?: "failed"
+            closeAndDelete(t)
+            postToastSafe(
+                onToast,
+                AppLang.tr(
+                    locale,
+                    "保存失败：${reason?.takeIf { it.isNotBlank() } ?: "读取文件失败"}",
+                    "Save failed: ${reason?.takeIf { it.isNotBlank() } ?: "failed to read media"}",
+                    "저장 실패: ${reason?.takeIf { it.isNotBlank() } ?: "파일 읽기 실패"}",
+                ),
+            )
         }
     }
 
     fun cancelAll() {
-        blobExecutor.execute {
-            for ((_, t) in activeBlobTransfers) {
-                t.failed = true
-                closeAndDelete(t)
-            }
-            activeBlobTransfers.clear()
+        destroyed.set(true)
+        for (call in activeHttpCalls.toList()) {
+            runCatching { call.cancel() }
         }
+        activeHttpCalls.clear()
+        runCatching {
+            blobExecutor.execute {
+                for ((_, t) in activeBlobTransfers) {
+                    t.failureReason = "cancelled"
+                    closeAndDelete(t)
+                }
+                activeBlobTransfers.clear()
+            }
+        }
+        runCatching { reaperExecutor.shutdownNow() }
+        runCatching { httpExecutor.shutdownNow() }
+        runCatching { blobExecutor.shutdown() }
     }
 
     private fun closeAndDelete(t: BlobTransfer) {
-        runCatching { t.output.close() }
-        runCatching { t.tempFile.delete() }
+        runCatching { t.output?.close() }
+        t.output = null
+        runCatching { t.tempFile?.delete() }
+        t.tempFile = null
     }
 
     private fun saveTempFileToPublicStorage(
@@ -406,6 +541,23 @@ class MediaDownloadHelper(
     companion object {
         private const val SUBFOLDER_NAME = "MuseSwitcher"
         private const val MAX_DOWNLOAD_BYTES = 300L * 1024 * 1024
+        private const val MAX_REDIRECT_HOPS = 5
+        private const val BLOB_IDLE_TIMEOUT_MS = 60_000L
+
+        fun isBlockedRedirectHost(host: String): Boolean {
+            val h = host.trim().lowercase().trim('[', ']')
+            if (h.isEmpty() || h == "localhost" || h.endsWith(".localhost") || h.endsWith(".local")) {
+                return true
+            }
+            return runCatching {
+                val addr = InetAddress.getByName(h)
+                addr.isLoopbackAddress ||
+                    addr.isAnyLocalAddress ||
+                    addr.isLinkLocalAddress ||
+                    addr.isSiteLocalAddress ||
+                    addr.isMulticastAddress
+            }.getOrDefault(false)
+        }
 
         fun formatSavedToast(saved: SavedMediaResult, locale: UiLocale): String = when (saved.category) {
             MediaCategory.VIDEO, MediaCategory.IMAGE -> AppLang.tr(
@@ -451,7 +603,6 @@ class MediaDownloadHelper(
 
         fun parseFilenameFromContentDisposition(contentDisposition: String?): String? {
             if (contentDisposition.isNullOrBlank()) return null
-            // RFC 5987: filename*=UTF-8''encoded-name
             val starMatch = Regex("""filename\*\s*=\s*(?:UTF-8|utf-8)?''([^;\r\n]+)""", RegexOption.IGNORE_CASE)
                 .find(contentDisposition)
             if (starMatch != null) {
@@ -489,7 +640,6 @@ class MediaDownloadHelper(
             declaredMime: String?,
             fileName: String?,
         ): SniffedMedia {
-            // 1. Magic-byte sniffing (most reliable, immune to application/octet-stream)
             if (header.size >= 12 &&
                 header[4] == 'f'.code.toByte() &&
                 header[5] == 't'.code.toByte() &&
@@ -555,7 +705,6 @@ class MediaDownloadHelper(
                 return SniffedMedia("application/pdf", "pdf")
             }
 
-            // 2. Non-generic declared MIME
             val cleanMime = declaredMime?.substringBefore(';')?.trim()?.lowercase().orEmpty()
             if (cleanMime.isNotEmpty() &&
                 cleanMime != "application/octet-stream" &&
@@ -564,7 +713,6 @@ class MediaDownloadHelper(
                 return SniffedMedia(cleanMime, extensionForMime(cleanMime))
             }
 
-            // 3. Infer from filename extension
             val ext = fileName?.substringAfterLast('.', "")?.lowercase().orEmpty()
             val mimeFromExt = when (ext) {
                 "mp4", "m4v" -> "video/mp4"
@@ -616,7 +764,6 @@ class MediaDownloadHelper(
                 val stem = if (dot > 0) base.substring(0, dot) else base
                 return "$stem.$sniffedExt"
             }
-            // If magic bytes proved a known media format and current ext is not a matching media ext, replace it
             if (sniffedExt in mediaExts && curExt !in mediaExts) {
                 val stem = if (dot > 0) base.substring(0, dot) else base
                 return "$stem.$sniffedExt"

@@ -18,7 +18,7 @@ test("renderReleaseNotesMarkdown formats headings, bullets, bold, inline code, a
   assert.match(html, /<h4 class="rn-h3">核心新功能<\/h4>/);
   assert.match(html, /<strong>顶栏更新中心<\/strong>/);
   assert.match(html, /<code class="rn-code">v1\.9\.8<\/code>/);
-  assert.match(html, /<a class="rn-link" href="https:\/\/github\.com\/lucaisgrowing\/muse-switcher\/releases" data-open-url="https:\/\/github\.com\/lucaisgrowing\/muse-switcher\/releases"/);
+  assert.match(html, /<a class="rn-link" href="#" data-open-url="https:\/\/github\.com\/lucaisgrowing\/muse-switcher\/releases"/);
   assert.match(html, /<li class="rn-sub-item">子条目 <em>斜体<\/em><\/li>/);
   assert.match(html, /<blockquote class="rn-quote">提示：支持双端<\/blockquote>/);
 });
@@ -30,4 +30,11 @@ test("renderReleaseNotesMarkdown escapes raw HTML and blocks javascript: links",
   assert.ok(html.includes("&lt;img src=x onerror=alert(1)&gt;"));
   assert.ok(!html.includes("href=\"javascript:"));
   assert.ok(html.includes('<code class="rn-code">**not bold**</code>'));
+
+  // URLs containing __ or * must not be mangled by bold/italic expansion
+  const urlMd = `[init](https://example.com/__init__/a*b)`;
+  const urlHtml = renderReleaseNotesMarkdown(urlMd);
+  assert.ok(urlHtml.includes('data-open-url="https://example.com/__init__/a*b"'));
+  assert.ok(!urlHtml.includes("<strong>init</strong>"));
+  assert.ok(!urlHtml.includes("<em>"));
 });

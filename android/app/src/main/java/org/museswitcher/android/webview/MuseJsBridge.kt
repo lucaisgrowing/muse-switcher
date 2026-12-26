@@ -7,6 +7,7 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.museswitcher.android.data.MuseJson
@@ -80,23 +81,23 @@ class MuseJsBridge(
                     }
                 }
                 "download_chunk" -> {
-                    val transferId = obj["transferId"]?.jsonPrimitive?.content?.trim().orEmpty()
-                    val chunk = obj["chunk"]?.jsonPrimitive?.content.orEmpty()
+                    val transferId = obj["transferId"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val chunk = obj["chunk"]?.jsonPrimitive?.contentOrNull.orEmpty()
                     if (transferId.isNotEmpty() && chunk.isNotEmpty()) {
                         onDownloadChunk(transferId, chunk)
                     }
                 }
                 "download_end" -> {
-                    val transferId = obj["transferId"]?.jsonPrimitive?.content?.trim().orEmpty()
-                    val fileName = obj["fileName"]?.jsonPrimitive?.content
-                    val mimeType = obj["mimeType"]?.jsonPrimitive?.content
+                    val transferId = obj["transferId"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val fileName = obj["fileName"]?.jsonPrimitive?.contentOrNull
+                    val mimeType = obj["mimeType"]?.jsonPrimitive?.contentOrNull
                     if (transferId.isNotEmpty()) {
                         onDownloadEnd(transferId, fileName, mimeType)
                     }
                 }
                 "download_error" -> {
-                    val transferId = obj["transferId"]?.jsonPrimitive?.content?.trim().orEmpty()
-                    val msg = obj["message"]?.jsonPrimitive?.content
+                    val transferId = obj["transferId"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val msg = obj["message"]?.jsonPrimitive?.contentOrNull
                     if (transferId.isNotEmpty()) {
                         onDownloadError(transferId, msg)
                     }
