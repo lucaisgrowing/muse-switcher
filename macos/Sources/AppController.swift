@@ -826,8 +826,17 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
     let switchMenuItem = NSMenuItem()
     let switchMenu = NSMenu(title: "账号")
-    for idx in 1...9 {
-      let item = NSMenuItem(title: "切换到账号 \(idx)", action: #selector(handleShortcutSwitch(_:)), keyEquivalent: "\(idx)")
+    for idx in 1...10 {
+      let key = idx == 10 ? "0" : "\(idx)"
+      let item = NSMenuItem(title: "切换到账号 \(idx)", action: #selector(handleShortcutSwitch(_:)), keyEquivalent: key)
+      item.tag = idx
+      item.target = self
+      switchMenu.addItem(item)
+    }
+    for idx in 11...20 {
+      let key = idx == 20 ? "0" : "\(idx - 10)"
+      let item = NSMenuItem(title: "切换到账号 \(idx)", action: #selector(handleShortcutSwitch(_:)), keyEquivalent: key)
+      item.keyEquivalentModifierMask = [.command, .option]
       item.tag = idx
       item.target = self
       switchMenu.addItem(item)

@@ -196,7 +196,7 @@ export function runAccountHygieneAudit(params: {
   const { accounts, settings, proxyChecks, restrictedAccounts } = params;
   const nowMs = params.nowMs ?? Date.now();
 
-  // 1. Restricted accounts currently paused
+  // 1. Restricted accounts notice (reminder-only, never blocks normal usage)
   const restrictedList = accounts.filter((a) => Boolean(restrictedAccounts[a.id]));
   if (restrictedList.length > 0) {
     const namesZh = restrictedList.map((a) => a.alias).join("、");
@@ -204,10 +204,10 @@ export function runAccountHygieneAudit(params: {
     findings.push({
       code: "restricted_accounts",
       severity: "high",
-      titleZh: `${restrictedList.length} 个账号触发受限熔断（已暂停自动任务）`,
-      titleEn: `${restrictedList.length} account(s) paused by restriction circuit breaker`,
-      detailZh: `账号「${namesZh}」曾检测到官方受限/验证提示，已自动跳过生产线与后台派单；请前往官方页面确认恢复后再手动解除标记。`,
-      detailEn: `Account(s) ${namesEn} triggered an official restriction notice and are skipped by automated tasks until you clear the flag.`,
+      titleZh: `${restrictedList.length} 个账号曾出现官方受限提醒`,
+      titleEn: `${restrictedList.length} account(s) showed an official restriction notice`,
+      detailZh: `账号「${namesZh}」曾检测到官方受限/验证提示（仅作提醒，不中断正常使用）；建议前往官方页面核实状态后点击账号卡片徽标清除。`,
+      detailEn: `Account(s) ${namesEn} showed an official restriction notice (reminder only, does not block usage). Click the card badge to clear after verifying.`,
       affectedAccountIds: restrictedList.map((a) => a.id),
     });
   }

@@ -203,7 +203,6 @@ export function pickRerouteMuseAccount(params: {
   videoCooldownUntilMs?: Readonly<Record<string, number>>;
   busyAccountIds?: ReadonlySet<string>;
   preferredMemberIds?: ReadonlySet<string>;
-  restrictedAccountIds?: ReadonlySet<string>;
   nowMs?: number;
 }): MuseAccountRecord | null {
   const {
@@ -212,17 +211,11 @@ export function pickRerouteMuseAccount(params: {
     videoCooldownUntilMs = {},
     busyAccountIds = new Set<string>(),
     preferredMemberIds,
-    restrictedAccountIds,
     nowMs = Date.now(),
   } = params;
 
   const candidates = accounts
-    .filter(
-      (a) =>
-        a.id !== currentAccountId &&
-        a.authState !== "logged_out" &&
-        !restrictedAccountIds?.has(a.id)
-    )
+    .filter((a) => a.id !== currentAccountId && a.authState !== "logged_out")
     .map((a) => {
       const q = evaluateAccountQuota(a);
       const cdUntil = Number(videoCooldownUntilMs[a.id] ?? 0);

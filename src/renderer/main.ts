@@ -1205,8 +1205,6 @@ async function capturePipelineTaskOutput(task: PipelineTask): Promise<void> {
           task.accountId,
           bi(restriction.reasonZh || "检测到官方账号受限提示", restriction.reasonEn || "Account restriction detected")
         );
-        task.status = "failed";
-        task.error = bi("回复中检测到官方账号受限提示，已暂停该号自动任务", "Restriction notice detected in reply; account paused");
       }
     }
     refreshPipelineUi();
@@ -1828,25 +1826,11 @@ async function pipelineTick(): Promise<void> {
     if (pageErr && pageErr !== task.preExistingError) {
       const restriction = detectAccountRestrictionText(pageErr);
       if (restriction.restricted) {
+        // Reminder-only: never interrupt or abort the user's running task
         markAccountRestricted(
           accId,
           bi(restriction.reasonZh || "检测到官方账号受限提示", restriction.reasonEn || "Account restriction detected")
         );
-        delete pipelineState.idleSinceByTask[task.id];
-        if (pipelineState.autoRequeueOnLimit && task.attempts < 3) {
-          task.status = "requeued";
-          task.accountId = null;
-          task.accountAlias = null;
-          task.startedAtMs = null;
-          task.sawWorking = false;
-          task.error = bi("检测到账号受限，已暂停该号自动任务并转派", "Account restricted; paused & requeued");
-        } else {
-          task.status = "failed";
-          task.finishedAtMs = now;
-          task.error = pageErr;
-        }
-        changed = true;
-        continue;
       }
       if (detectQuotaLimitText(pageErr)) {
         markAccountVideoCooldown(accId, "auto_quota_limit", undefined, pageErr);
@@ -1931,7 +1915,6 @@ async function pipelineTick(): Promise<void> {
 
     if (activeTasks.length < pipelineState.maxConcurrency && now >= pipelineState.nextDispatchAllowedAtMs) {
       const cooldowns = loadVideoCooldowns();
-      const restrictedIds = new Set(Object.keys(loadRestrictedAccounts()));
       let dispatchedOne = false;
       for (const candidateTask of pipelineState.tasks) {
         if (candidateTask.status !== "queued" && candidateTask.status !== "requeued") continue;
@@ -1945,7 +1928,6 @@ async function pipelineTick(): Promise<void> {
           strategy: pipelineState.strategy,
           roundRobinCursor: pipelineState.roundRobinCursor,
           nowMs: now,
-          restrictedAccountIds: restrictedIds,
         });
 
         if (!picked.account) {
@@ -1960,12 +1942,11 @@ async function pipelineTick(): Promise<void> {
             strategy: pipelineState.strategy,
             roundRobinCursor: pipelineState.roundRobinCursor,
             nowMs: now,
-            restrictedAccountIds: restrictedIds,
           });
           if (!everEligible.account) {
             candidateTask.status = "failed";
             candidateTask.finishedAtMs = now;
-            candidateTask.error = bi("暂无可用账号（均已冷却 / 受限暂停 / 额度耗尽 / 未勾选或已尝试过）", "No eligible accounts left (cooldown/restricted/depleted/tried)");
+            candidateTask.error = bi("暂无可用账号（均已冷却 / 额度耗尽 / 未勾选或已尝试过）", "No eligible accounts left (cooldown/depleted/tried)");
             changed = true;
           }
           continue;
@@ -2188,8 +2169,8 @@ function markAccountRestricted(accountId: string, reason: string): boolean {
   const alias = snapshot?.accounts.find((a) => a.id === accountId)?.alias || accountId;
   showToast(
     bi(
-      `账号「${alias}」检测到官方受限提示，已自动暂停该号的自动化任务，请先前往官方页面确认状态`,
-      `Account "${alias}" hit a restriction notice; automated tasks paused until you clear it`
+      `提醒：账号「${alias}」检测到官方受限/验证提示（不影响正常使用，建议打开页面确认）`,
+      `Notice: Account "${alias}" showed a restriction notice (non-blocking; check the page)`
     ),
     true
   );
@@ -2554,6 +2535,14 @@ function renderTopBar(): string {
 
 let draggedAccountId: string | null = null;
 
+function formatAccountShortcutBadge(idx: number): string {
+  if (idx < 9) return `${modKeyLabel()}${idx + 1}`;
+  if (idx === 9) return `${modKeyLabel()}0`;
+  if (idx < 19) return `${isWinPlatform() ? "Ctrl+Alt+" : "⌥⌘"}${idx - 9}`;
+  if (idx === 19) return `${isWinPlatform() ? "Ctrl+Alt+" : "⌥⌘"}0`;
+  return `#${idx + 1}`;
+}
+
 function renderAccountCard(
   acc: MuseAccountRecord,
   idx: number,
@@ -2705,7 +2694,7 @@ function renderAccountCard(
               ${warmPill}
               ${vidCdPill}
               <span class="compact-expiry ${expiry.tone}">${esc(compactExpiry)}</span>
-              ${idx < 9 ? `<span class="kbd">${modKeyLabel()}${idx + 1}</span>` : ""}
+              <span class="kbd">${formatAccountShortcutBadge(idx)}</span>
             </div>
             ${
               needsAuth
@@ -2741,7 +2730,7 @@ function renderAccountCard(
           <div class="acc-name-row">
             ${acc.pinned ? `<span class="acc-pin-badge" title="已置顶">${ICO.pin}</span>` : ""}
             <span class="acc-name">${esc(acc.alias)}</span>
-            ${idx < 9 ? `<span class="kbd">${modKeyLabel()}${idx + 1}</span>` : ""}
+            <span class="kbd">${formatAccountShortcutBadge(idx)}</span>
           </div>
           <div class="acc-sub">${esc(subText)}</div>
         </div>
@@ -2818,10 +2807,10 @@ function renderAccountCard(
           const restricted = restrictedMap[acc.id];
           if (!restricted) return "";
           const tip = bi(
-            `${restricted.reason || "检测到官方账号受限提示"} · 已暂停自动化任务，点击可手动解除标记`,
-            `${restricted.reason || "Account restriction detected"} · Automated tasks paused; click to clear`
+            `${restricted.reason || "检测到官方账号受限提示"} · 仅作提醒，不影响正常使用，点击可清除`,
+            `${restricted.reason || "Account restriction detected"} · Reminder only; click to clear`
           );
-          return `<button type="button" class="badge danger clickable" data-clear-restricted="${esc(acc.id)}" data-stop-prop="1" title="${esc(tip)}">${bi("受限暂停 ✕", "Restricted ✕")}</button>`;
+          return `<button type="button" class="badge danger clickable" data-clear-restricted="${esc(acc.id)}" data-stop-prop="1" title="${esc(tip)}">${bi("受限提醒 ✕", "Notice ✕")}</button>`;
         })()}
         ${(() => {
           const vidCd = videoCooldowns[acc.id];
@@ -2937,9 +2926,8 @@ function renderSidebar(): string {
             : "all";
     const allChecks = loadProxyChecks();
     const restrictedMap = loadRestrictedAccounts();
-    const restrictedIds = new Set(Object.keys(restrictedMap));
     const allowedIds = new Set(
-      filterAccountsForSidebar(snapshot.accounts, accountSearch, filterMode, videoCooldowns, Date.now(), restrictedIds).map((a) => a.id)
+      filterAccountsForSidebar(snapshot.accounts, accountSearch, filterMode, videoCooldowns, Date.now()).map((a) => a.id)
     );
     const filtered = snapshot.accounts
       .map((acc, idx) => ({ acc, idx }))
@@ -8436,7 +8424,6 @@ function bindGroupFeedEvents(): void {
         videoCooldownUntilMs,
         busyAccountIds: busyIds,
         preferredMemberIds,
-        restrictedAccountIds: new Set(Object.keys(loadRestrictedAccounts())),
       });
       if (!alt) {
         showToast(bi("暂无其他有额度的可用 Muse 账号", "No other healthy Muse account available"), true);
@@ -8945,18 +8932,8 @@ function bindEvents(): void {
       e.stopPropagation();
       const accId = el.dataset.clearRestricted!;
       const alias = snapshot?.accounts.find((a) => a.id === accId)?.alias || accId;
-      if (
-        !confirm(
-          bi(
-            `确认已在官方页面核实账号「${alias}」恢复正常，并解除受限暂停标记吗？`,
-            `Have you verified account "${alias}" is healthy on the official page and want to clear the restriction pause?`
-          )
-        )
-      ) {
-        return;
-      }
       clearAccountRestricted(accId);
-      showToast(bi(`已解除「${alias}」的受限暂停标记`, `Cleared restriction pause for "${alias}"`));
+      showToast(bi(`已清除「${alias}」的受限提醒`, `Cleared restriction notice for "${alias}"`));
       render();
     };
   });
@@ -10660,11 +10637,9 @@ function bindEvents(): void {
         showToast(bi("请先输入提问内容或截取屏幕", "Enter a prompt or capture a screenshot first"), true);
         return;
       }
-      const restrictedIds = new Set(Object.keys(loadRestrictedAccounts()));
       const signedIn = snapshot.accounts.filter((a) => a.authState !== "logged_out");
-      const autoPool = signedIn.filter((a) => !restrictedIds.has(a.id));
       let targetAcc = qm.accountId === "auto"
-        ? [...(autoPool.length > 0 ? autoPool : signedIn)].sort((a, b) => (getAccountRemainingPercent(b) ?? 50) - (getAccountRemainingPercent(a) ?? 50))[0]
+        ? [...signedIn].sort((a, b) => (getAccountRemainingPercent(b) ?? 50) - (getAccountRemainingPercent(a) ?? 50))[0]
         : signedIn.find((a) => a.id === qm.accountId);
       if (!targetAcc) {
         showToast(bi("暂无已登录账号可用", "No signed-in account available"), true);
@@ -12311,9 +12286,12 @@ function setupNativeWindowInteractions(): void {
       return;
     }
     if (isWinPlatform() && snapshot && snapshot.accounts.length > 0 && !modal) {
-      if (e.key >= "1" && e.key <= "9") {
-        const idx = Number(e.key) - 1;
-        if (idx < snapshot.accounts.length) {
+      const digitMatch = /^Digit([0-9])$/.exec(e.code || "");
+      const digitChar = digitMatch ? digitMatch[1] : e.key >= "0" && e.key <= "9" ? e.key : null;
+      if (digitChar !== null && !e.shiftKey) {
+        const base = digitChar === "0" ? 9 : Number(digitChar) - 1;
+        const idx = e.altKey ? base + 10 : base;
+        if (idx >= 0 && idx < snapshot.accounts.length) {
           e.preventDefault();
           void runAction(() => api.selectAccount(snapshot!.accounts[idx].id));
         }

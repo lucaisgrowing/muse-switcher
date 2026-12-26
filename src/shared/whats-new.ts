@@ -34,6 +34,38 @@ export interface WhatsNewRelease {
  */
 export const WHATS_NEW_RELEASES: readonly WhatsNewRelease[] = [
   {
+    version: "1.9.9",
+    headlineZh: "v1.9.9 新功能指引",
+    headlineEn: "What's New in v1.9.9",
+    items: [
+      {
+        id: "minimal-mode-and-hygiene",
+        badgeZh: "极简与体检",
+        badgeEn: "COMPACT",
+        titleZh: "极简模式、账号安全体检与同 IP 三档告警",
+        titleEn: "Minimal Mode, Hygiene Audit & Same-IP Alerts",
+        descZh: "设置页新增极简模式（隐藏用不到的顶栏模块）、本地账号安全只读体检、一键稳妥低频预设以及同出口 IP 三档提醒。",
+        descEn: "Hide unused topbar modules in Minimal Mode, run local read-only account hygiene checks, apply the Safe Low-Freq preset, and tune Same-IP alerts.",
+        targetSelector: '[data-nav="settings"]',
+        action: "open_settings",
+        actionLabelZh: "去设置看看",
+        actionLabelEn: "Open Settings",
+      },
+      {
+        id: "shortcuts-20-and-markdown-notes",
+        badgeZh: "效率细节",
+        badgeEn: "POLISH",
+        titleZh: "前 20 个账号直达快捷键 & Markdown 更新说明",
+        titleEn: "1–20 Account Shortcuts & Markdown Changelogs",
+        descZh: "多号快捷键扩展到前 20 个（⌘1–⌘0 + ⌥⌘1–⌥⌘0 / Win 为 Ctrl + Alt），版本更新中心也支持清晰 Markdown 排版。",
+        descEn: "Direct shortcuts now cover accounts 1–20 (⌘1–⌘0 and ⌥⌘1–⌥⌘0), and release notes render cleanly as Markdown.",
+        targetSelector: "#btn-open-update-modal",
+        actionLabelZh: "知道了",
+        actionLabelEn: "Got it",
+      },
+    ],
+  },
+  {
     version: "1.9.8",
     headlineZh: "v1.9.8 新功能指引",
     headlineEn: "What's New in v1.9.8",
