@@ -11,6 +11,7 @@ import android.os.Message
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -46,6 +47,8 @@ class ProfileWebViewPool(
         callback: ValueCallback<Array<Uri>>,
         params: WebChromeClient.FileChooserParams,
     ) -> Unit,
+    private val onAudioPermissionRequest: (request: PermissionRequest) -> Unit = { it.deny() },
+    private val onAudioPermissionCanceled: (request: PermissionRequest) -> Unit = {},
     private val onStatusUpdate: (accountId: String, authState: String, botState: String) -> Unit,
     private val onQuotaUpdate: (accountId: String, quota: QuotaInfo) -> Unit,
     private val onAutoApproved: (accountId: String, label: String) -> Unit,
@@ -496,6 +499,24 @@ class ProfileWebViewPool(
             ): Boolean {
                 onFileChooserRequest(filePathCallback, fileChooserParams)
                 return true
+            }
+
+            override fun onPermissionRequest(request: PermissionRequest?) {
+                val req = request ?: return
+                val origin = req.origin
+                val host = origin?.host?.lowercase() ?: ""
+                val isMuseOrigin = origin?.scheme == "https" && (host == "muse.ai" || host.endsWith(".muse.ai"))
+                val wantsAudio = req.resources?.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE) == true
+                if (!isMuseOrigin || !wantsAudio) {
+                    runCatching { req.deny() }
+                    return
+                }
+                mainHandler.post { onAudioPermissionRequest(req) }
+            }
+
+            override fun onPermissionRequestCanceled(request: PermissionRequest?) {
+                val req = request ?: return
+                mainHandler.post { onAudioPermissionCanceled(req) }
             }
 
             override fun onCreateWindow(

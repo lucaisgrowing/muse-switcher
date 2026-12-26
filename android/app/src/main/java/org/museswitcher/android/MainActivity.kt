@@ -5,11 +5,14 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
@@ -95,6 +98,28 @@ class MainActivity : ComponentActivity() {
     private var pendingExportUri by mutableStateOf<Uri?>(null)
 
     private var pendingFileCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingAudioPermissionRequest: PermissionRequest? = null
+
+    private val audioPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val req = pendingAudioPermissionRequest
+        pendingAudioPermissionRequest = null
+        if (req == null) return@registerForActivityResult
+        if (granted) {
+            runCatching { req.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) }
+        } else {
+            runCatching { req.deny() }
+            showMessage(
+                AppLang.tr(
+                    uiLocale(),
+                    "未授予麦克风权限，可在系统设置 → 应用权限中开启麦克风",
+                    "Microphone permission denied. Enable it in System Settings → App Permissions.",
+                    "마이크 권한이 거부되었습니다. 시스템 설정 → 앱 권한에서 허용해 주세요.",
+                )
+            )
+        }
+    }
 
     private val webFileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -184,6 +209,29 @@ class MainActivity : ComponentActivity() {
                     pendingFileCallback = null
                     callback.onReceiveValue(null)
                     showMessage(AppLang.tr(uiLocale(), "无法打开系统文件选择器", "Unable to open file picker", "파일 선택기를 열 수 없습니다"))
+                }
+            },
+            onAudioPermissionRequest = { req ->
+                val hasPerm = ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.RECORD_AUDIO,
+                ) == PackageManager.PERMISSION_GRANTED
+                if (hasPerm) {
+                    runCatching { req.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) }
+                } else {
+                    pendingAudioPermissionRequest?.let { runCatching { it.deny() } }
+                    pendingAudioPermissionRequest = req
+                    try {
+                        audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    } catch (_: Exception) {
+                        pendingAudioPermissionRequest = null
+                        runCatching { req.deny() }
+                    }
+                }
+            },
+            onAudioPermissionCanceled = { req ->
+                if (pendingAudioPermissionRequest === req) {
+                    pendingAudioPermissionRequest = null
                 }
             },
             onStatusUpdate = { accId, authState, botState ->
@@ -497,6 +545,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        pendingAudioPermissionRequest?.let { runCatching { it.deny() } }
+        pendingAudioPermissionRequest = null
         webViewPool.destroyAll()
         super.onDestroy()
     }
