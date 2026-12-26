@@ -1,0 +1,33 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { renderReleaseNotesMarkdown } from "../shared/markdown";
+
+test("renderReleaseNotesMarkdown formats headings, bullets, bold, inline code, and links", () => {
+  const md = [
+    "## 中文更新说明",
+    "",
+    "### 核心新功能",
+    "- **顶栏更新中心**：支持 `v1.9.8` 升级，详见 [Release](https://github.com/lucaisgrowing/muse-switcher/releases)",
+    "  - 子条目 *斜体*",
+    "",
+    "> 提示：支持双端",
+  ].join("\n");
+
+  const html = renderReleaseNotesMarkdown(md);
+  assert.match(html, /<h3 class="rn-h2">中文更新说明<\/h3>/);
+  assert.match(html, /<h4 class="rn-h3">核心新功能<\/h4>/);
+  assert.match(html, /<strong>顶栏更新中心<\/strong>/);
+  assert.match(html, /<code class="rn-code">v1\.9\.8<\/code>/);
+  assert.match(html, /<a class="rn-link" href="https:\/\/github\.com\/lucaisgrowing\/muse-switcher\/releases" data-open-url="https:\/\/github\.com\/lucaisgrowing\/muse-switcher\/releases"/);
+  assert.match(html, /<li class="rn-sub-item">子条目 <em>斜体<\/em><\/li>/);
+  assert.match(html, /<blockquote class="rn-quote">提示：支持双端<\/blockquote>/);
+});
+
+test("renderReleaseNotesMarkdown escapes raw HTML and blocks javascript: links", () => {
+  const md = `<img src=x onerror=alert(1)> [bad](javascript:alert(1)) \`**not bold**\``;
+  const html = renderReleaseNotesMarkdown(md);
+  assert.ok(!html.includes("<img"));
+  assert.ok(html.includes("&lt;img src=x onerror=alert(1)&gt;"));
+  assert.ok(!html.includes("href=\"javascript:"));
+  assert.ok(html.includes('<code class="rn-code">**not bold**</code>'));
+});

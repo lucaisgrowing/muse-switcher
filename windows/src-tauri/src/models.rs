@@ -705,6 +705,8 @@ pub struct AppSettings {
   pub isolate_same_proxy_keep_alive: bool,
   #[serde(default = "default_warm_limit")]
   pub same_proxy_warm_limit: i32,
+  #[serde(default = "default_proxy_conflict_alert_mode")]
+  pub proxy_conflict_alert_mode: String,
   #[serde(default = "default_true")]
   pub pause_background_connections: bool,
   #[serde(default = "default_true")]
@@ -743,6 +745,9 @@ fn default_quick_send_hotkey() -> String {
 fn default_warm_limit() -> i32 {
   2
 }
+fn default_proxy_conflict_alert_mode() -> String {
+  "soft".to_string()
+}
 fn default_sync_mins() -> i32 {
   15
 }
@@ -757,6 +762,7 @@ impl Default for AppSettings {
       auto_approve: false,
       isolate_same_proxy_keep_alive: false,
       same_proxy_warm_limit: 2,
+      proxy_conflict_alert_mode: default_proxy_conflict_alert_mode(),
       pause_background_connections: true,
       desktop_notifications: true,
       silent_sync_interval_mins: 15,

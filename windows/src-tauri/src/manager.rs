@@ -4493,6 +4493,11 @@ impl AppManager {
             st.store.settings.isolate_same_proxy_keep_alive = iso;
             st.store.settings.same_proxy_warm_limit = if iso { 1 } else { st.store.settings.same_proxy_warm_limit.max(2) };
           }
+          if let Some(pcam) = arg0.get("proxyConflictAlertMode").and_then(|v| v.as_str()) {
+            if matches!(pcam, "soft" | "strict" | "off") {
+              st.store.settings.proxy_conflict_alert_mode = pcam.to_string();
+            }
+          }
           if let Some(pbg) = arg0.get("pauseBackgroundConnections").and_then(|v| v.as_bool()) {
             st.store.settings.pause_background_connections = pbg;
           }

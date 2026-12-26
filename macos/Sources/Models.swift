@@ -774,6 +774,7 @@ struct AppSettings: Codable, Equatable {
   var autoApprove: Bool
   var isolateSameProxyKeepAlive: Bool
   var sameProxyWarmLimit: Int = 2
+  var proxyConflictAlertMode: String = "soft" // "soft" | "strict" | "off"
   var pauseBackgroundConnections: Bool = true
   var desktopNotifications: Bool = true
   var silentSyncIntervalMins: Int
@@ -788,7 +789,7 @@ struct AppSettings: Codable, Equatable {
 
   enum CodingKeys: String, CodingKey {
     case theme, minimizeToTray, globalShortcut, quickSendHotkey, autoApprove, isolateSameProxyKeepAlive
-    case sameProxyWarmLimit, pauseBackgroundConnections, desktopNotifications
+    case sameProxyWarmLimit, proxyConflictAlertMode, pauseBackgroundConnections, desktopNotifications
     case silentSyncIntervalMins, skillsWatchDir, downloadDir, webdav, autoCheckUpdates, autoWarmupOnStart, relay, relayVault, localBridge
   }
 
@@ -800,6 +801,7 @@ struct AppSettings: Codable, Equatable {
     autoApprove: Bool,
     isolateSameProxyKeepAlive: Bool,
     sameProxyWarmLimit: Int = 2,
+    proxyConflictAlertMode: String = "soft",
     pauseBackgroundConnections: Bool = true,
     desktopNotifications: Bool = true,
     silentSyncIntervalMins: Int,
@@ -819,6 +821,7 @@ struct AppSettings: Codable, Equatable {
     self.autoApprove = autoApprove
     self.isolateSameProxyKeepAlive = isolateSameProxyKeepAlive
     self.sameProxyWarmLimit = sameProxyWarmLimit
+    self.proxyConflictAlertMode = proxyConflictAlertMode
     self.pauseBackgroundConnections = pauseBackgroundConnections
     self.desktopNotifications = desktopNotifications
     self.silentSyncIntervalMins = silentSyncIntervalMins
@@ -842,6 +845,7 @@ struct AppSettings: Codable, Equatable {
     let iso = try c.decodeIfPresent(Bool.self, forKey: .isolateSameProxyKeepAlive) ?? false
     isolateSameProxyKeepAlive = iso
     sameProxyWarmLimit = try c.decodeIfPresent(Int.self, forKey: .sameProxyWarmLimit) ?? (iso ? 1 : 2)
+    proxyConflictAlertMode = try c.decodeIfPresent(String.self, forKey: .proxyConflictAlertMode) ?? "soft"
     pauseBackgroundConnections = try c.decodeIfPresent(Bool.self, forKey: .pauseBackgroundConnections) ?? true
     desktopNotifications = try c.decodeIfPresent(Bool.self, forKey: .desktopNotifications) ?? true
     silentSyncIntervalMins = try c.decodeIfPresent(Int.self, forKey: .silentSyncIntervalMins) ?? 15

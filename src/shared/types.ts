@@ -470,6 +470,8 @@ export interface LocalBridgeConfig {
   allowShell: boolean;
 }
 
+export type ProxyConflictAlertMode = "soft" | "strict" | "off";
+
 export interface AppSettings {
   theme: ThemeMode;
   language?: LanguageMode;
@@ -479,6 +481,7 @@ export interface AppSettings {
   autoApprove: boolean;
   isolateSameProxyKeepAlive: boolean;
   sameProxyWarmLimit?: number;
+  proxyConflictAlertMode?: ProxyConflictAlertMode;
   pauseBackgroundConnections?: boolean;
   desktopNotifications?: boolean;
   silentSyncIntervalMins: number;

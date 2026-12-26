@@ -92,6 +92,7 @@ import {
   createDefaultRelayVaultConfig,
   getAccountRemainingPercent,
 } from "../shared/relay-vault";
+import { renderReleaseNotesMarkdown } from "../shared/markdown";
 import { BUILTIN_SKILL_PRESETS, SAMPLE_CUSTOM_PLUGIN_MANIFEST } from "../shared/skills-plugins";
 import {
   getLatestWhatsNew,
@@ -118,6 +119,7 @@ import type {
   GroupSharedSkill,
   GroupWorkflowMode,
   LanguageMode,
+  ProxyConflictAlertMode,
   ManagerSnapshot,
   MemberKey,
   MemberKind,
@@ -2557,13 +2559,44 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number, videoCooldowns: 
         ${(() => {
           if (!acc.proxyUrl) return "";
           const normKey = normalizeProxyInput(acc.proxyUrl);
-          const cached = loadProxyChecks()[acc.id];
+          const allChecks = loadProxyChecks();
+          const cached = allChecks[acc.id];
           const baseBadge = `<span class="badge muted" title="${esc(maskProxyUrl(acc.proxyUrl))}">${bi("独立代理", "Proxy")}</span>`;
+          let html = baseBadge;
           if (cached && cached.proxyKey === normKey && (cached.exitIp || cached.ok)) {
             const info = formatProxyCheckBadge(cached, uiLocaleForAcc);
-            return `${baseBadge}<span class="badge ${info.stale ? "muted proxy-check-badge stale" : "ok proxy-check-badge"}" title="${esc(info.title)}">${esc(info.label)}</span>`;
+            html += `<span class="badge ${info.stale ? "muted proxy-check-badge stale" : "ok proxy-check-badge"}" title="${esc(info.title)}">${esc(info.label)}</span>`;
           }
-          return baseBadge;
+          const alertMode: ProxyConflictAlertMode = snapshot?.settings.proxyConflictAlertMode ?? "soft";
+          if (alertMode !== "off" && snapshot) {
+            const curExitIp = cached && cached.proxyKey === normKey ? (cached.exitIp || "").trim() : "";
+            const peerNames = new Set<string>();
+            let matchedByIp = false;
+            for (const other of snapshot.accounts) {
+              if (other.id === acc.id) continue;
+              const otherNorm = normalizeProxyInput(other.proxyUrl || "");
+              const otherCheck = allChecks[other.id];
+              const otherIp = otherCheck && otherCheck.proxyKey === otherNorm ? (otherCheck.exitIp || "").trim() : "";
+              if (curExitIp && otherIp && curExitIp === otherIp) {
+                peerNames.add(other.alias);
+                matchedByIp = true;
+              } else if (normKey && otherNorm && otherNorm === normKey) {
+                peerNames.add(other.alias);
+              }
+            }
+            if (peerNames.size > 0) {
+              const namesList = Array.from(peerNames).join("、");
+              const tone = alertMode === "strict" ? "danger" : "warn";
+              const label = matchedByIp
+                ? bi(`同出口 IP (${peerNames.size + 1})`, `Same IP (${peerNames.size + 1})`)
+                : bi(`同代理 (${peerNames.size + 1})`, `Same Proxy (${peerNames.size + 1})`);
+              const tip = matchedByIp
+                ? bi(`与账号「${namesList}」共享出口 IP ${curExitIp}（可在设置中调整告警级别或关闭）`, `Shares exit IP ${curExitIp} with ${namesList} (configurable in Settings)`)
+                : bi(`与账号「${namesList}」配置了相同代理（可在设置中调整告警级别或关闭）`, `Shares the same proxy with ${namesList} (configurable in Settings)`);
+              html += `<span class="badge ${tone}" title="${esc(tip)}">${esc(label)}</span>`;
+            }
+          }
+          return html;
         })()}
         ${botState === "working" ? `<span class="badge">工作中</span>` : botState === "needs_auth" ? `<span class="badge warn">待授权</span>` : isWarm ? `<span class="badge ok">在线</span>` : ""}
         ${isSyncing ? `<span class="badge muted">同步中</span>` : ""}
@@ -5576,6 +5609,24 @@ function renderSettingsStage(): string {
             </div>
             <div class="toggle-row">
               <div>
+                <strong>${bi("同出口 IP / 同代理告警级别", "Same Exit IP / Proxy Alert Level")}</strong>
+                <small>${bi("检测多个账号共用相同代理或相同出口 IP 时的提醒策略；若使用动态住宅代理或本地同端口分流，可切为「关闭」。", "Controls warnings when multiple accounts share the same proxy or exit IP. Set to Off for rotating residential proxies.")}</small>
+              </div>
+              <select id="set-proxy-conflict-mode" class="select" style="min-width:205px">
+                ${([
+                  { v: "soft", label: bi("软提醒（推荐：徽标 + 轻提示）", "Soft (Badge + Toast)") },
+                  { v: "strict", label: bi("强警示（标红 + 保存确认）", "Strict (Red Badge + Confirm)") },
+                  { v: "off", label: bi("关闭（不提示）", "Off (Silent)") },
+                ] as const)
+                  .map((opt) => {
+                    const cur = st.proxyConflictAlertMode ?? "soft";
+                    return `<option value="${opt.v}" ${cur === opt.v ? "selected" : ""}>${opt.label}</option>`;
+                  })
+                  .join("")}
+              </select>
+            </div>
+            <div class="toggle-row">
+              <div>
                 <strong>后台账号静默休眠（降低同 IP 风控）</strong>
                 <small>切走后自动暂停隐藏账号的后台长连接与心跳请求，减少同网络下的并发活动并节省内存与电量；切回时自动无感恢复。</small>
               </div>
@@ -6055,7 +6106,7 @@ function renderModal(): string {
             }
             ${
               upd?.releaseNotes
-                ? `<div class="release-notes-box" data-no-i18n="1">${esc(pickLocalizedReleaseNotes(upd.releaseNotes, resolveLang(languagePref)))}</div>`
+                ? `<div class="release-notes-box" data-no-i18n="1">${renderReleaseNotesMarkdown(pickLocalizedReleaseNotes(upd.releaseNotes, resolveLang(languagePref)))}</div>`
                 : ""
             }
             <div class="toggle-row" style="border-top:1px solid var(--border);padding-top:10px;margin-top:4px">
@@ -10006,6 +10057,11 @@ function bindEvents(): void {
       })
     );
   });
+  document.getElementById("set-proxy-conflict-mode")?.addEventListener("change", (e) => {
+    const raw = (e.target as HTMLSelectElement).value;
+    const mode: ProxyConflictAlertMode = raw === "strict" || raw === "off" ? raw : "soft";
+    void runAction(() => api.updateSettings({ proxyConflictAlertMode: mode }));
+  });
   document.getElementById("set-pause-bg-conns")?.addEventListener("change", (e) => {
     void runAction(() =>
       api.updateSettings({ pauseBackgroundConnections: (e.target as HTMLInputElement).checked })
@@ -10799,19 +10855,55 @@ function bindEvents(): void {
           : ((document.getElementById("m-acc-tz") as HTMLInputElement)?.value || "").trim();
       const timezone = tzRaw;
       const cookieText = (document.getElementById("m-acc-cookie") as HTMLTextAreaElement)?.value || "";
-      if (proxyUrl && snapshot) {
-        const duplicates = snapshot.accounts.filter(
-          (a) => a.id !== m.editingId && normalizeProxyInput(a.proxyUrl || "") === proxyUrl
-        );
-        if (duplicates.length > 0) {
-          const names = duplicates.map((d) => d.alias).join("、");
-          const okShare = confirm(
-            bi(
-              `账号「${names}」已在使用相同代理。确定要让多个账号共用同一出口吗？`,
-              `Account(s) "${duplicates.map((d) => d.alias).join(", ")}" already use this proxy. Share the same exit anyway?`
-            )
-          );
-          if (!okShare) return;
+      let softConflictToast: string | null = null;
+      const alertMode: ProxyConflictAlertMode = snapshot?.settings.proxyConflictAlertMode ?? "soft";
+      if (proxyUrl && snapshot && alertMode !== "off") {
+        const allChecks = loadProxyChecks();
+        const curIp =
+          m.pendingProxyCheck && m.pendingProxyCheck.proxyKey === proxyUrl && m.pendingProxyCheck.exitIp
+            ? m.pendingProxyCheck.exitIp.trim()
+            : m.editingId && allChecks[m.editingId]?.proxyKey === proxyUrl
+              ? (allChecks[m.editingId]?.exitIp || "").trim()
+              : "";
+        const sameProxyPeers: string[] = [];
+        const sameIpPeers: string[] = [];
+        for (const a of snapshot.accounts) {
+          if (a.id === m.editingId) continue;
+          const otherNorm = normalizeProxyInput(a.proxyUrl || "");
+          const otherCheck = allChecks[a.id];
+          const otherIp = otherCheck && otherCheck.proxyKey === otherNorm ? (otherCheck.exitIp || "").trim() : "";
+          if (curIp && otherIp && curIp === otherIp) {
+            sameIpPeers.push(a.alias);
+          } else if (otherNorm === proxyUrl) {
+            sameProxyPeers.push(a.alias);
+          }
+        }
+        const allPeers = Array.from(new Set([...sameIpPeers, ...sameProxyPeers]));
+        if (allPeers.length > 0) {
+          const namesZh = allPeers.join("、");
+          const namesEn = allPeers.join(", ");
+          const detailZh =
+            sameIpPeers.length > 0 && curIp
+              ? `账号「${namesZh}」与当前代理出口 IP（${curIp}）相同`
+              : `账号「${namesZh}」已在使用相同代理`;
+          const detailEn =
+            sameIpPeers.length > 0 && curIp
+              ? `Account(s) "${namesEn}" share exit IP ${curIp}`
+              : `Account(s) "${namesEn}" already use this proxy`;
+          if (alertMode === "strict") {
+            const okShare = confirm(
+              bi(
+                `${detailZh}。多号同出口可能增加风控风险，确定继续保存吗？`,
+                `${detailEn}. Sharing an exit may increase risk. Save anyway?`
+              )
+            );
+            if (!okShare) return;
+          } else {
+            softConflictToast = bi(
+              `提示：${detailZh}（可在设置调整同出口 IP 告警级别）`,
+              `Notice: ${detailEn} (adjustable in Settings)`
+            );
+          }
         }
       }
       void runAction(async () => {
@@ -10847,6 +10939,9 @@ function bindEvents(): void {
           }
         }
         await openModal(null);
+        if (softConflictToast) {
+          showToast(softConflictToast);
+        }
       });
     });
   }

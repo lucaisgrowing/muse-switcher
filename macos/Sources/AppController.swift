@@ -4143,6 +4143,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           }
         }
       }
+      if let pcam = p["proxyConflictAlertMode"] as? String, ["soft", "strict", "off"].contains(pcam) {
+        store.settings.proxyConflictAlertMode = pcam
+      }
       if let pbg = p["pauseBackgroundConnections"] as? Bool {
         store.settings.pauseBackgroundConnections = pbg
         for (_, entry) in warmPool {
