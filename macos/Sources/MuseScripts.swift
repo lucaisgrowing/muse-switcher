@@ -4693,6 +4693,86 @@ enum MuseScripts {
         return links;
       };
 
+      const FILE_EXT_RE = /\b([A-Za-z0-9_\-\u4e00-\u9fff][A-Za-z0-9_\-\s.\u4e00-\u9fff]{0,80}\.(ovpn|pdf|docx?|xlsx?|pptx?|csv|txt|md|json|yaml|yml|xml|html?|css|js|ts|py|sh|zip|tar|gz|lpx|conf|ini|sql|mp3|wav|m4a|mp4|mov|webm|png|jpe?g|webp|gif))\b/i;
+      const extractCards = (rootNode) => {
+        const cards = [];
+        const seen = new Set();
+        if (!rootNode || !rootNode.querySelectorAll) return cards;
+        // 1. Embedded Muse Space cards / links
+        for (const a of rootNode.querySelectorAll('a[href*="/spaces/"], a[href*="/s/"], [data-testid*="space" i], [class*="space-card" i]')) {
+          if (a.closest && a.closest('nav, aside, header, footer')) continue;
+          if (!isLayoutVisible(a, 48, 24)) continue;
+          let href = '';
+          const anchor = a.tagName === 'A' ? a : a.querySelector('a[href]');
+          if (anchor) {
+            try {
+              const u = new URL(anchor.getAttribute('href') || '', location.href);
+              if (u.protocol === 'https:' || u.protocol === 'http:') href = u.href;
+            } catch (_) {}
+          }
+          const lines = (a.innerText || a.getAttribute('aria-label') || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+          const title = (lines[0] || 'Muse Space').slice(0, 72);
+          const subtitle = lines.slice(1).join(' · ').slice(0, 96);
+          const key = 'space:' + (href || title);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          cards.push({ kind: 'space', title, subtitle, badge: 'Space', href });
+          if (cards.length >= 6) return cards;
+        }
+        // 2. Document / File / Presentation cards (e.g. .ovpn, .pdf, .js, .md)
+        const fileSel = '[class*="presentation-file" i], [data-testid*="file" i], [data-testid*="document" i], [data-testid*="artifact" i], a[download], [role="button"], button, div';
+        for (const el of rootNode.querySelectorAll(fileSel)) {
+          if (el.closest && el.closest('nav, aside, header, footer, form, pre, code')) continue;
+          const isExplicit = el.matches('[class*="presentation-file" i], [data-testid*="file" i], [data-testid*="document" i], [data-testid*="artifact" i], a[download]');
+          if (!isExplicit) {
+            const r = el.getBoundingClientRect();
+            if (r.width < 110 || r.width > 560 || r.height < 34 || r.height > 150) continue;
+          }
+          if (!isLayoutVisible(el, 60, 28)) continue;
+          const rawTxt = (el.innerText || el.getAttribute('download') || '').trim();
+          if (!rawTxt || rawTxt.length > 260) continue;
+          const m = rawTxt.match(FILE_EXT_RE);
+          if (!m && !isExplicit) continue;
+          const title = (m ? m[1] : rawTxt.split(/\r?\n/)[0]).trim().slice(0, 80);
+          const badge = m ? m[2].toUpperCase() : 'FILE';
+          const key = 'file:' + title.toLowerCase();
+          if (seen.has(key)) continue;
+          seen.add(key);
+          let href = '';
+          const anchor = el.tagName === 'A' ? el : el.querySelector('a[href]');
+          if (anchor) {
+            const h = anchor.getAttribute('href') || '';
+            if (h.startsWith('https://') || h.startsWith('http://')) href = h;
+          }
+          cards.push({ kind: 'file', title, subtitle: badge + ' 文件 · 可在电脑端下载查看', badge, href });
+          if (cards.length >= 6) break;
+        }
+        return cards;
+      };
+
+      const OPTION_IGNORE_RE = /^(?:复制|copy|copy code|赞|踩|like|dislike|分享|share|重试|retry|重新生成|regenerate|回复|reply|编辑|edit|更多|more|下载|download|关闭|close|取消|cancel|停止|stop|播放|play|暂停|pause|静音|mute|全屏|fullscreen|允许|拒绝|批准|allow|deny|approve|reject|总是允许|允许一次|always allow|allow once|收起|展开|show more|show less|留下心情|共享页面)$/i;
+      const extractOptions = (rootNode) => {
+        const opts = [];
+        const seen = new Set();
+        if (!rootNode || !rootNode.querySelectorAll) return opts;
+        for (const btn of rootNode.querySelectorAll('button, [role="button"]')) {
+          if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
+          if (btn.closest && btn.closest('nav, aside, header, footer, form, pre, code, [class*="presentation-file" i], [data-testid*="file" i]')) continue;
+          if (!isLayoutVisible(btn, 36, 22)) continue;
+          const r = btn.getBoundingClientRect();
+          if (r.height > 76 || r.width < 36) continue;
+          const label = (btn.innerText || btn.textContent || '').replace(/\s+/g, ' ').trim();
+          if (label.length < 2 || label.length > 64) continue;
+          if (CHROME_LINE_RE.test(label) || OPTION_IGNORE_RE.test(label)) continue;
+          if (FILE_EXT_RE.test(label)) continue;
+          if (seen.has(label)) continue;
+          seen.add(label);
+          opts.push(label);
+          if (opts.length >= 6) break;
+        }
+        return opts;
+      };
+
       const parseRgb = (bg) => {
         const m = String(bg || '').match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)/i);
         if (!m) return null;
@@ -4830,8 +4910,10 @@ enum MuseScripts {
         const imgs = extractImages(n);
         const vids = extractVideos(n);
         const links = extractLinks(n);
-        if (!txt && imgs.length === 0 && vids.length === 0 && links.length === 0) continue;
-        rawItems.push({ el: n, probe: n, rect: r, top: r.top, roleHint: detectRoleHint(n, n), content: txt, images: imgs, videos: vids, links });
+        const cards = extractCards(n);
+        const options = extractOptions(n);
+        if (!txt && imgs.length === 0 && vids.length === 0 && links.length === 0 && cards.length === 0 && options.length === 0) continue;
+        rawItems.push({ el: n, probe: n, rect: r, top: r.top, roleHint: detectRoleHint(n, n), content: txt, images: imgs, videos: vids, links, cards, options });
       }
 
       // Tier 2: Meta Messenger / Muse row-based DOM ([role="row"], [role="listitem"], [role="gridcell"])
@@ -4865,9 +4947,11 @@ enum MuseScripts {
           const imgs = extractImages(row);
           const vids = extractVideos(row);
           const links = extractLinks(row);
-          if (!txt && imgs.length === 0 && vids.length === 0 && links.length === 0) continue;
+          const cards = extractCards(row);
+          const options = extractOptions(row);
+          if (!txt && imgs.length === 0 && vids.length === 0 && links.length === 0 && cards.length === 0 && options.length === 0) continue;
           const pr = innerBubble.getBoundingClientRect();
-          rowItems.push({ el: row, probe: innerBubble, rect: pr, top: rr.top, roleHint: detectRoleHint(row, innerBubble), content: txt, images: imgs, videos: vids, links });
+          rowItems.push({ el: row, probe: innerBubble, rect: pr, top: rr.top, roleHint: detectRoleHint(row, innerBubble), content: txt, images: imgs, videos: vids, links, cards, options });
         }
         if (rowItems.length > rawItems.length) {
           rawItems.length = 0;
@@ -4982,30 +5066,40 @@ enum MuseScripts {
         const images = Array.isArray(item.images) ? item.images : [];
         const videos = Array.isArray(item.videos) ? item.videos : [];
         const links = Array.isArray(item.links) ? item.links : [];
-        if (!content && images.length === 0 && videos.length === 0 && links.length === 0) continue;
+        const cards = Array.isArray(item.cards) ? item.cards : [];
+        const options = item.role === 'assistant' && Array.isArray(item.options) ? item.options : [];
+        if (!content && images.length === 0 && videos.length === 0 && links.length === 0 && cards.length === 0 && options.length === 0) continue;
         const prev = messages[messages.length - 1];
-        // Attach standalone media card directly onto the immediately preceding assistant bubble
-        if (!content && prev && prev.role === item.role && (images.length > 0 || videos.length > 0)) {
+        // Attach standalone media/cards/options directly onto the immediately preceding assistant bubble
+        if (!content && prev && prev.role === item.role && (images.length > 0 || videos.length > 0 || cards.length > 0 || options.length > 0)) {
           if (images.length > 0) {
             prev.images = Array.from(new Set([...(prev.images || []), ...images])).slice(0, 4);
           }
           if (videos.length > 0) {
             prev.videos = [...(prev.videos || []), ...videos].slice(0, 2);
           }
+          if (cards.length > 0) {
+            prev.cards = [...(prev.cards || []), ...cards].slice(0, 6);
+          }
+          if (options.length > 0) {
+            prev.options = Array.from(new Set([...(prev.options || []), ...options])).slice(0, 6);
+          }
           continue;
         }
         // Avoid exact duplicate of immediately previous item
-        if (prev && prev.role === item.role && prev.content === content && (prev.images || []).join(',') === images.join(',') && (prev.videos || []).length === videos.length) {
+        if (prev && prev.role === item.role && prev.content === content && (prev.images || []).join(',') === images.join(',') && (prev.videos || []).length === videos.length && (prev.cards || []).length === cards.length && (prev.options || []).length === options.length) {
           continue;
         }
         // Drop substring duplicate from nested extraction
-        if (prev && prev.role === item.role && content && prev.content && prev.content.includes(content) && images.length === 0 && videos.length === 0 && links.length === 0) {
+        if (prev && prev.role === item.role && content && prev.content && prev.content.includes(content) && images.length === 0 && videos.length === 0 && links.length === 0 && cards.length === 0 && options.length === 0) {
           continue;
         }
         const msg = { role: item.role, content };
         if (images.length > 0) msg.images = images;
         if (videos.length > 0) msg.videos = videos;
         if (links.length > 0) msg.links = links;
+        if (cards.length > 0) msg.cards = cards;
+        if (options.length > 0) msg.options = options;
         messages.push(msg);
       }
 
@@ -5031,6 +5125,34 @@ enum MuseScripts {
     }
   })();
   """#
+
+  static func buildRelayClickOptionJs(label: String) -> String {
+    let encoded = (try? String(data: JSONSerialization.data(withJSONObject: [label], options: []), encoding: .utf8)) ?? "[]"
+    return """
+    (() => {
+      try {
+        const target = (\(encoded))[0] || '';
+        if (!target) return JSON.stringify({ ok: false, clicked: false });
+        const norm = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
+        const btns = Array.from(document.querySelectorAll('button, [role="button"]')).reverse();
+        for (const btn of btns) {
+          if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
+          if (btn.closest && btn.closest('nav, aside, header, footer, form')) continue;
+          const r = btn.getBoundingClientRect();
+          if (r.width < 24 || r.height < 18) continue;
+          if (norm(btn.innerText || btn.textContent) === norm(target)) {
+            btn.scrollIntoView({ block: 'center', behavior: 'instant' });
+            btn.click();
+            return JSON.stringify({ ok: true, clicked: true });
+          }
+        }
+        return JSON.stringify({ ok: true, clicked: false });
+      } catch (err) {
+        return JSON.stringify({ ok: false, clicked: false, error: String(err && (err.message || err)) });
+      }
+    })();
+    """
+  }
 
   static func buildRelayApprovePendingJs(decision: String = "allow") -> String {
     let decJson = jsonString(decision.lowercased() == "deny" ? "deny" : "allow")

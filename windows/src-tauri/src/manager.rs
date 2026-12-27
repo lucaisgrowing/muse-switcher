@@ -140,6 +140,7 @@ pub struct AppManager {
   minimize_to_tray_flag: AtomicBool,
   download_dir_cache: std::sync::RwLock<String>,
   download_tracker: std::sync::Mutex<DownloadTracker>,
+  relay_media_cache: std::sync::Mutex<HashMap<String, String>>,
   layout_watchdog_seq: std::sync::atomic::AtomicU64,
 }
 
@@ -242,6 +243,7 @@ impl AppManager {
       minimize_to_tray_flag,
       download_dir_cache,
       download_tracker: std::sync::Mutex::new(DownloadTracker::default()),
+      relay_media_cache: std::sync::Mutex::new(HashMap::new()),
       layout_watchdog_seq: std::sync::atomic::AtomicU64::new(0),
       inner: Mutex::new(InnerState {
         user_data_dir: base,
@@ -7515,6 +7517,129 @@ impl AppManager {
     self.emit_snapshot(app).await;
   }
 
+  async fn fetch_relay_image_as_data_url(&self, raw_url: &str) -> Option<String> {
+    if let Ok(cache) = self.relay_media_cache.lock() {
+      if let Some(hit) = cache.get(raw_url) {
+        return Some(hit.clone());
+      }
+    }
+    if !raw_url.starts_with("https://") {
+      return None;
+    }
+    let parsed = reqwest::Url::parse(raw_url).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    if host.is_empty()
+      || host == "localhost"
+      || host.ends_with(".localhost")
+      || host.ends_with(".local")
+      || host == "127.0.0.1"
+      || host == "::1"
+      || host.starts_with("10.")
+      || host.starts_with("192.168.")
+      || host.starts_with("169.254.")
+    {
+      return None;
+    }
+    let client = reqwest::Client::builder()
+      .timeout(Duration::from_millis(2500))
+      .redirect(reqwest::redirect::Policy::limited(3))
+      .build()
+      .ok()?;
+    let resp = client
+      .get(parsed)
+      .header("Referer", "https://muse.ai/")
+      .send()
+      .await
+      .ok()?;
+    if !resp.status().is_success() {
+      return None;
+    }
+    let mime = resp
+      .headers()
+      .get(reqwest::header::CONTENT_TYPE)
+      .and_then(|v| v.to_str().ok())
+      .unwrap_or("")
+      .split(';')
+      .next()
+      .unwrap_or("")
+      .trim()
+      .to_ascii_lowercase();
+    if !matches!(
+      mime.as_str(),
+      "image/jpeg" | "image/png" | "image/webp" | "image/gif"
+    ) {
+      return None;
+    }
+    let bytes = resp.bytes().await.ok()?;
+    if bytes.is_empty() || bytes.len() > 260_000 {
+      return None;
+    }
+    use base64::Engine;
+    let data_url = format!(
+      "data:{mime};base64,{}",
+      base64::engine::general_purpose::STANDARD.encode(&bytes)
+    );
+    if let Ok(mut cache) = self.relay_media_cache.lock() {
+      if cache.len() >= 60 {
+        cache.clear();
+      }
+      cache.insert(raw_url.to_string(), data_url.clone());
+    }
+    Some(data_url)
+  }
+
+  async fn inline_relay_media_images(&self, messages_val: &mut Value) {
+    let Some(msgs) = messages_val.as_array_mut() else {
+      return;
+    };
+    let start = msgs.len().saturating_sub(12);
+    let mut fetched = 0usize;
+    for msg in msgs[start..].iter_mut().rev() {
+      if let Some(imgs) = msg.get_mut("images").and_then(|v| v.as_array_mut()) {
+        for slot in imgs.iter_mut() {
+          if let Some(u) = slot.as_str().map(String::from) {
+            if u.starts_with("https://") {
+              let cached = self
+                .relay_media_cache
+                .lock()
+                .ok()
+                .and_then(|c| c.get(&u).cloned());
+              if let Some(hit) = cached {
+                *slot = Value::String(hit);
+              } else if fetched < 6 {
+                fetched += 1;
+                if let Some(inlined) = self.fetch_relay_image_as_data_url(&u).await {
+                  *slot = Value::String(inlined);
+                }
+              }
+            }
+          }
+        }
+      }
+      if let Some(vids) = msg.get_mut("videos").and_then(|v| v.as_array_mut()) {
+        for v in vids.iter_mut() {
+          if let Some(poster) = v.get("poster").and_then(|p| p.as_str()).map(String::from) {
+            if poster.starts_with("https://") {
+              let cached = self
+                .relay_media_cache
+                .lock()
+                .ok()
+                .and_then(|c| c.get(&poster).cloned());
+              if let Some(hit) = cached {
+                v["poster"] = Value::String(hit);
+              } else if fetched < 6 {
+                fetched += 1;
+                if let Some(inlined) = self.fetch_relay_image_as_data_url(&poster).await {
+                  v["poster"] = Value::String(inlined);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
   pub async fn handle_relay_rpc(
     self: &Arc<Self>,
     app: &AppHandle,
@@ -7634,6 +7759,8 @@ impl AppManager {
           .cloned()
           .unwrap_or_else(|| "idle".into());
         let url_str = wv.url().ok().map(|u| u.to_string()).unwrap_or_else(|| "https://muse.ai/".into());
+        let mut messages_val = obj.get("messages").cloned().unwrap_or_else(|| json!([]));
+        self.inline_relay_media_images(&mut messages_val).await;
         Ok(json!({
           "accountId": acc_id,
           "title": obj.get("title").and_then(|v| v.as_str()).unwrap_or("Muse"),
@@ -7641,7 +7768,7 @@ impl AppManager {
           "isGenerating": obj.get("isGenerating").and_then(|v| v.as_bool()).unwrap_or(bot_state == "working"),
           "hasPendingApproval": obj.get("hasPendingApproval").and_then(|v| v.as_bool()).unwrap_or(bot_state == "needs_auth"),
           "approvalDetail": obj.get("approvalDetail").and_then(|v| v.as_str()).unwrap_or(""),
-          "messages": obj.get("messages").cloned().unwrap_or_else(|| json!([])),
+          "messages": messages_val,
         }))
       }
 
@@ -7664,6 +7791,8 @@ impl AppManager {
           .cloned()
           .unwrap_or_else(|| "idle".into());
         let url_str = wv.url().ok().map(|u| u.to_string()).unwrap_or_else(|| "https://muse.ai/".into());
+        let mut messages_val = obj.get("messages").cloned().unwrap_or_else(|| json!([]));
+        self.inline_relay_media_images(&mut messages_val).await;
         Ok(json!({
           "accountId": acc_id,
           "title": obj.get("title").and_then(|v| v.as_str()).unwrap_or("Muse"),
@@ -7671,7 +7800,7 @@ impl AppManager {
           "isGenerating": obj.get("isGenerating").and_then(|v| v.as_bool()).unwrap_or(bot_state == "working"),
           "hasPendingApproval": obj.get("hasPendingApproval").and_then(|v| v.as_bool()).unwrap_or(bot_state == "needs_auth"),
           "approvalDetail": obj.get("approvalDetail").and_then(|v| v.as_str()).unwrap_or(""),
-          "messages": obj.get("messages").cloned().unwrap_or_else(|| json!([])),
+          "messages": messages_val,
         }))
       }
 
@@ -8054,6 +8183,8 @@ impl AppManager {
           .unwrap_or_else(|| json!({}));
         let url_str = wv.url().ok().map(|u| u.to_string()).unwrap_or_else(|| "https://muse.ai/".into());
         let bot_state = self.inner.lock().await.account_bot_states.get(acc_id).cloned().unwrap_or_else(|| "idle".into());
+        let mut messages_val = obj.get("messages").cloned().unwrap_or_else(|| json!([]));
+        self.inline_relay_media_images(&mut messages_val).await;
         Ok(json!({
           "accountId": acc_id,
           "title": obj.get("title").and_then(|v| v.as_str()).unwrap_or("Muse"),
@@ -8061,7 +8192,7 @@ impl AppManager {
           "isGenerating": obj.get("isGenerating").and_then(|v| v.as_bool()).unwrap_or(bot_state == "working"),
           "hasPendingApproval": obj.get("hasPendingApproval").and_then(|v| v.as_bool()).unwrap_or(bot_state == "needs_auth"),
           "approvalDetail": obj.get("approvalDetail").and_then(|v| v.as_str()).unwrap_or(""),
-          "messages": obj.get("messages").cloned().unwrap_or_else(|| json!([])),
+          "messages": messages_val,
         }))
       }
 
@@ -8155,6 +8286,35 @@ impl AppManager {
           "navTabs": view_obj.get("navTabs").cloned().unwrap_or_else(|| json!([])),
           "summaryText": view_obj.get("summaryText").and_then(|v| v.as_str()).unwrap_or(""),
         }))
+      }
+
+      "relay.clickOption" => {
+        let acc_id = params.get("accountId").and_then(|v| v.as_str()).ok_or("缺少 accountId")?;
+        let label = params.get("label").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if label.is_empty() {
+          return Err("缺少选项内容".into());
+        }
+        let wv_label = self.ensure_account_view(app, acc_id, false).await?;
+        let wv = app.get_webview(&wv_label).ok_or("账号视图不可用")?;
+        let _ = wv.eval(muse_scripts::WAKE_GROUP_WEBVIEW_JS);
+        let js = muse_scripts::build_relay_click_option_js(label);
+        let obj = Self::eval_json(&wv, &js)
+          .await
+          .unwrap_or_else(|| json!({ "ok": true, "clicked": false }));
+        if obj.get("clicked").and_then(|v| v.as_bool()) == Some(true) {
+          self.inner.lock().await.account_bot_states.insert(acc_id.to_string(), "working".into());
+          self.emit_snapshot(app).await;
+          return Ok(json!({ "clicked": true, "accountId": acc_id }));
+        }
+        let sent = self
+          .inject_text_to_account_internal(app, acc_id, label, true)
+          .await;
+        if sent {
+          self.inner.lock().await.account_bot_states.insert(acc_id.to_string(), "working".into());
+          self.emit_snapshot(app).await;
+          return Ok(json!({ "clicked": false, "sent": true, "accountId": acc_id }));
+        }
+        Err("选项点击失败".into())
       }
 
       "relay.approvePending" => {

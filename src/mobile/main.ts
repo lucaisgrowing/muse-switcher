@@ -91,12 +91,22 @@ interface ChatLink {
   url: string;
 }
 
+interface ChatCard {
+  kind: "space" | "file" | "card";
+  title: string;
+  subtitle?: string;
+  badge?: string;
+  href?: string;
+}
+
 interface ChatMessage {
   role: "user" | "assistant";
   content: string;
   images?: string[];
   videos?: ChatVideo[];
   links?: ChatLink[];
+  cards?: ChatCard[];
+  options?: string[];
 }
 
 interface RelayChatData {
@@ -544,7 +554,16 @@ function buildAccountMessagesHtml(acc: MobileAccount): { html: string; fp: strin
   const isWorking = Boolean(chat?.isGenerating || acc.botState === "working");
   const needsApproval = Boolean(chat?.hasPendingApproval || acc.botState === "needs_auth");
   const approvalDetail = String(chat?.approvalDetail || "").trim();
-  const mediaSig = msgs.reduce((n, m) => n + (m.images?.length || 0) * 100 + (m.videos?.length || 0) * 10 + (m.links?.length || 0), 0);
+  const mediaSig = msgs.reduce(
+    (n, m) =>
+      n +
+      (m.images?.length || 0) * 1000 +
+      (m.videos?.length || 0) * 100 +
+      (m.cards?.length || 0) * 10 +
+      (m.options?.length || 0) * 3 +
+      (m.links?.length || 0),
+    0
+  );
   const fp = `${acc.id}|${isWorking ? 1 : 0}|${needsApproval ? 1 : 0}|${approvalDetail.slice(0, 40)}|${msgs.length}|${mediaSig}|${msgs[msgs.length - 1]?.content.slice(-80) || ""}|${chat ? 1 : 0}`;
 
   if (!chat && msgs.length === 0) {
@@ -604,6 +623,27 @@ function buildAccountMessagesHtml(acc: MobileAccount): { html: string; fp: strin
                     .map((l) => `<a class="msg-link-chip" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">🔗 ${esc(l.label || l.url)}</a>`)
                     .join("")}</div>`
                 : "";
+            const cardsHtml =
+              Array.isArray(m.cards) && m.cards.length > 0
+                ? `<div class="msg-cards">${m.cards
+                    .map((c) => {
+                      const isSpace = c.kind === "space";
+                      const badge = esc(c.badge || (isSpace ? "Space" : "FILE"));
+                      const safeHref = c.href && /^https?:\/\/[^\s"'<>]+$/i.test(c.href) ? c.href : "";
+                      const sub = c.subtitle ? `<div class="msg-card-sub">${esc(c.subtitle)}</div>` : "";
+                      if (isSpace) {
+                        return `<button type="button" class="msg-rich-card is-space" data-relay-open-space-href="${esc(safeHref)}" data-relay-open-space-title="${esc(c.title)}"><span class="msg-card-badge space">${badge}</span><span class="msg-card-body"><span class="msg-card-title">${esc(c.title)}</span>${sub}</span><span class="msg-card-arrow">›</span></button>`;
+                      }
+                      return `<div class="msg-rich-card is-file"><span class="msg-card-badge file">${badge}</span><span class="msg-card-body"><span class="msg-card-title">${esc(c.title)}</span>${sub}</span></div>`;
+                    })
+                    .join("")}</div>`
+                : "";
+            const optionsHtml =
+              m.role === "assistant" && Array.isArray(m.options) && m.options.length > 0
+                ? `<div class="msg-options">${m.options
+                    .map((opt) => `<button type="button" class="msg-option-pill" data-relay-option="${esc(opt)}">${esc(opt)}</button>`)
+                    .join("")}</div>`
+                : "";
             const textHtml = m.content ? renderMarkdownLite(m.content) : "";
             const roleCls = m.role === "user" ? "user" : "assistant";
             const senderHtml = showSender
@@ -617,7 +657,7 @@ function buildAccountMessagesHtml(acc: MobileAccount): { html: string; fp: strin
             return `
             <div class="msg-row ${roleCls}">
               ${senderHtml}
-              <div class="bubble">${textHtml}${imgsHtml}${videosHtml}${linksHtml}</div>
+              <div class="bubble">${textHtml}${imgsHtml}${videosHtml}${cardsHtml}${linksHtml}${optionsHtml}</div>
             </div>
           `;
           })
@@ -1729,6 +1769,7 @@ function patchAccountChatInPlace(accountId: string): boolean {
   }
   document.getElementById("btn-stop-generation")?.addEventListener("click", () => void stopGenerationNow());
   bindChatImageLightbox(scrollBox);
+  bindChatRichInteractions(scrollBox);
   return true;
 }
 
@@ -2268,6 +2309,43 @@ function navigateTab(tab: ViewMode): void {
     void transport?.rpc("relay.navigateSection", { accountId: targetId, section: "chat" }).catch(() => {});
     void fetchAccountChat(targetId, true);
   }
+}
+
+function bindChatRichInteractions(root: ParentNode): void {
+  root.querySelectorAll<HTMLButtonElement>("[data-relay-option]").forEach((btn) => {
+    if (btn.dataset.optBound === "1") return;
+    btn.dataset.optBound = "1";
+    btn.addEventListener("click", () => {
+      const label = (btn.dataset.relayOption || "").trim();
+      if (!label || !openAccountId || !transport) return;
+      btn.disabled = true;
+      btn.classList.add("picked");
+      const accId = openAccountId;
+      void (async () => {
+        try {
+          await transport.rpc("relay.clickOption", { accountId: accId, label });
+          showToast(`已选择：${label}`);
+          window.setTimeout(() => openAccountId === accId && void fetchAccountChat(accId, true), 850);
+        } catch (err) {
+          btn.disabled = false;
+          btn.classList.remove("picked");
+          showToast(err instanceof Error ? err.message : "选项点击失败", 2400);
+        }
+      })();
+    });
+  });
+  root.querySelectorAll<HTMLButtonElement>("[data-relay-open-space-title]").forEach((btn) => {
+    if (btn.dataset.spBound === "1") return;
+    btn.dataset.spBound = "1";
+    btn.addEventListener("click", () => {
+      const href = (btn.dataset.relayOpenSpaceHref || "").trim();
+      const title = (btn.dataset.relayOpenSpaceTitle || "Space").trim();
+      if (!openAccountId) return;
+      viewMode = "spaces";
+      render();
+      void openSpaceNow(href, title);
+    });
+  });
 }
 
 function bindChatImageLightbox(root: ParentNode): void {
@@ -2836,7 +2914,10 @@ function bindEvents(): void {
   document.getElementById("btn-deny-pending")?.addEventListener("click", () => void approvePendingNow("deny"));
   document.getElementById("btn-stop-generation")?.addEventListener("click", () => void stopGenerationNow());
   const msgScrollEl = document.getElementById("chat-messages-scroll");
-  if (msgScrollEl) bindChatImageLightbox(msgScrollEl);
+  if (msgScrollEl) {
+    bindChatImageLightbox(msgScrollEl);
+    bindChatRichInteractions(msgScrollEl);
+  }
   document.getElementById("btn-close-lightbox")?.addEventListener("click", () => {
     lightboxImageSrc = null;
     render(false);

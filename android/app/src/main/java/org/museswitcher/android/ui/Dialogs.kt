@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -48,10 +50,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import org.museswitcher.android.data.AccountRecord
 import org.museswitcher.android.data.QuickPromptRecord
 import org.museswitcher.android.data.ReleaseUpdateInfo
@@ -493,18 +498,7 @@ fun UpdateAvailableDialog(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 val notes = info.notesFor(locale != UiLocale.CHINESE)
                 if (notes.isNotBlank()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 260.dp)
-                            .verticalScroll(rememberScrollState()),
-                    ) {
-                        Text(
-                            text = notes,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    ReleaseNotesCard(notes = notes)
                 }
                 if (downloadProgress != null) {
                     HorizontalDivider(thickness = 0.5.dp)
@@ -553,6 +547,169 @@ fun UpdateAvailableDialog(
             }
         },
     )
+}
+
+private enum class ReleaseNoteTagKind { NEW, IMPROVE, FIX }
+
+private sealed class ReleaseNoteRow {
+    data class Heading(val text: String) : ReleaseNoteRow()
+    data class Tagged(val kind: ReleaseNoteTagKind, val label: String, val text: String) : ReleaseNoteRow()
+    data class Bullet(val text: String) : ReleaseNoteRow()
+    data class Paragraph(val text: String) : ReleaseNoteRow()
+}
+
+private val ANDROID_TAGGED_BULLET_RE = Regex(
+    """^(?:\[\s*|\*\*\s*)?(新增|新功能|改进|优化|修复|New|Added|Feat|Improved|Perf|Fixed|Fix|신규|개선|수정|Новое|Улучшено|Исправлено)(?:\s*]|\s*\*\*)?(?:\s*[:：\-—]\s*|\s+)(.+)$""",
+    RegexOption.IGNORE_CASE,
+)
+
+private fun cleanInlineMarkdownForAndroid(raw: String): String = raw
+    .replace(Regex("""\[([^\]]+)]\((https?://[^\s)]+)\)"""), "$1")
+    .replace(Regex("""\*\*([^*\n]+)\*\*"""), "$1")
+    .replace(Regex("""__([^_\n]+)__"""), "$1")
+    .replace(Regex("""`([^`\n]+)`"""), "$1")
+    .trim()
+
+private fun parseReleaseNotesForAndroid(raw: String): List<ReleaseNoteRow> {
+    val rows = mutableListOf<ReleaseNoteRow>()
+    for (line in raw.replace("\r\n", "\n").split("\n")) {
+        val trimmed = line.trim()
+        if (trimmed.isEmpty() || trimmed.matches(Regex("""^(?:-{3,}|\*{3,}|_{3,})$"""))) continue
+        val heading = Regex("""^#{1,4}\s+(.+)$""").matchEntire(trimmed)
+        if (heading != null) {
+            rows.add(ReleaseNoteRow.Heading(cleanInlineMarkdownForAndroid(heading.groupValues[1])))
+            continue
+        }
+        val bullet = Regex("""^[-*•]\s+(.+)$""").matchEntire(trimmed)
+        if (bullet != null) {
+            val itemBody = bullet.groupValues[1].trim()
+            val tagged = ANDROID_TAGGED_BULLET_RE.matchEntire(itemBody)
+            if (tagged != null) {
+                val label = tagged.groupValues[1].trim()
+                val text = cleanInlineMarkdownForAndroid(tagged.groupValues[2])
+                val lower = label.lowercase()
+                val kind = when {
+                    lower in setOf("新增", "新功能", "new", "added", "feat", "신규", "новое") -> ReleaseNoteTagKind.NEW
+                    lower in setOf("修复", "fixed", "fix", "수정", "исправлено") -> ReleaseNoteTagKind.FIX
+                    else -> ReleaseNoteTagKind.IMPROVE
+                }
+                rows.add(ReleaseNoteRow.Tagged(kind, label, text))
+            } else {
+                rows.add(ReleaseNoteRow.Bullet(cleanInlineMarkdownForAndroid(itemBody)))
+            }
+            continue
+        }
+        rows.add(ReleaseNoteRow.Paragraph(cleanInlineMarkdownForAndroid(trimmed.removePrefix(">").trim())))
+    }
+    return rows
+}
+
+@Composable
+private fun ReleaseNotesCard(notes: String) {
+    val rows = remember(notes) { parseReleaseNotesForAndroid(notes) }
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    Column(
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 280.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+            .border(0.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+            .padding(12.dp)
+            .verticalScroll(rememberScrollState()),
+    ) {
+        rows.forEach { row ->
+            when (row) {
+                is ReleaseNoteRow.Heading -> {
+                    Text(
+                        text = row.text,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+                is ReleaseNoteRow.Tagged -> {
+                    val (fg, bg, bd) = when (row.kind) {
+                        ReleaseNoteTagKind.NEW -> if (isDark) {
+                            Triple(Color(0xFF93C5FD), Color(0x293B82F6), Color(0x4760A5FA))
+                        } else {
+                            Triple(Color(0xFF1D4ED8), Color(0x1A2563EB), Color(0x382563EB))
+                        }
+                        ReleaseNoteTagKind.IMPROVE -> if (isDark) {
+                            Triple(Color(0xFF6EE7B7), Color(0x2910B981), Color(0x4734D399))
+                        } else {
+                            Triple(Color(0xFF0F766E), Color(0x1C10B981), Color(0x3D10B981))
+                        }
+                        ReleaseNoteTagKind.FIX -> if (isDark) {
+                            Triple(Color(0xFFFCD34D), Color(0x29F59E0B), Color(0x47FBBF24))
+                        } else {
+                            Triple(Color(0xFFB45309), Color(0x1CD97706), Color(0x3DD97706))
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .padding(top = 1.dp)
+                                .widthIn(min = 38.dp)
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(bg)
+                                .border(0.75.dp, bd, RoundedCornerShape(99.dp))
+                                .padding(horizontal = 7.dp, vertical = 1.5.dp),
+                        ) {
+                            Text(
+                                text = row.label,
+                                fontSize = 10.5.sp,
+                                lineHeight = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fg,
+                                maxLines = 1,
+                            )
+                        }
+                        Text(
+                            text = row.text,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                is ReleaseNoteRow.Bullet -> {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.Top,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "•",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = row.text,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                is ReleaseNoteRow.Paragraph -> {
+                    Text(
+                        text = row.text,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable

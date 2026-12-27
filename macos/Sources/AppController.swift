@@ -564,6 +564,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   private var modalOpen: Bool = false
   private var sidebarCollapsed: Bool = false
   private var measuredSidebarWidth: CGFloat? = nil
+  private var relayMediaDataUrlCache: [String: String] = [:]
   private var miniMode: Bool = false
   private var preMiniFrame: NSRect?
   private var splitSecondaryAccountId: String? = nil
@@ -6244,6 +6245,123 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     return ("data:image/jpeg;base64,\(finalData.base64EncodedString())", hash)
   }
 
+  private static func isSafeRelayImageUrl(_ raw: String) -> URL? {
+    guard raw.hasPrefix("https://"), let url = URL(string: raw), let host = url.host?.lowercased(), !host.isEmpty else {
+      return nil
+    }
+    if host == "localhost" || host.hasSuffix(".localhost") || host.hasSuffix(".local") || host == "127.0.0.1" || host == "::1" || host.hasPrefix("10.") || host.hasPrefix("192.168.") || host.hasPrefix("169.254.") {
+      return nil
+    }
+    return url
+  }
+
+  private func fetchRelayImageAsDataUrl(_ rawUrl: String, entry: WarmMuseView) async -> String? {
+    if let cached = relayMediaDataUrlCache[rawUrl] {
+      return cached
+    }
+    guard let url = Self.isSafeRelayImageUrl(rawUrl) else { return nil }
+    var req = URLRequest(url: url, timeoutInterval: 2.5)
+    req.setValue("https://muse.ai/", forHTTPHeaderField: "Referer")
+    let hostLower = url.host?.lowercased() ?? ""
+    if hostLower == "muse.ai" || hostLower.hasSuffix(".muse.ai") {
+      let cookies = await entry.webView.configuration.websiteDataStore.httpCookieStore.allCookies()
+      let matching = cookies.filter { c in
+        let d = c.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        return !d.isEmpty && (hostLower == d || hostLower.hasSuffix("." + d))
+      }
+      if !matching.isEmpty {
+        let header = matching.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+        req.setValue(header, forHTTPHeaderField: "Cookie")
+      }
+    }
+    guard let (data, resp) = try? await URLSession.shared.data(for: req),
+          let http = resp as? HTTPURLResponse,
+          (200...299).contains(http.statusCode),
+          !data.isEmpty, data.count <= 4 * 1024 * 1024 else {
+      return nil
+    }
+    let mime = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+    var outData: Data? = nil
+    var outMime = "image/jpeg"
+    if data.count <= 160_000 && (mime.hasPrefix("image/jpeg") || mime.hasPrefix("image/png") || mime.hasPrefix("image/webp") || mime.hasPrefix("image/gif")) {
+      outData = data
+      outMime = mime.components(separatedBy: ";").first?.trimmingCharacters(in: .whitespaces) ?? "image/jpeg"
+    } else if let nsImg = NSImage(data: data) {
+      let orig = nsImg.size
+      if orig.width > 0 && orig.height > 0 {
+        let maxSide: CGFloat = 720
+        let scale = min(1.0, maxSide / max(orig.width, orig.height))
+        let targetW = max(1, Int(round(orig.width * scale)))
+        let targetH = max(1, Int(round(orig.height * scale)))
+        if let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: targetW, pixelsHigh: targetH, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) {
+          NSGraphicsContext.saveGraphicsState()
+          NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+          nsImg.draw(in: NSRect(x: 0, y: 0, width: targetW, height: targetH))
+          NSGraphicsContext.restoreGraphicsState()
+          if let jpg = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.78]), jpg.count <= 190_000 {
+            outData = jpg
+            outMime = "image/jpeg"
+          }
+        }
+      }
+    }
+    guard let finalBytes = outData else { return nil }
+    let dataUrl = "data:\(outMime);base64,\(finalBytes.base64EncodedString())"
+    if relayMediaDataUrlCache.count >= 60 {
+      relayMediaDataUrlCache.removeAll()
+    }
+    relayMediaDataUrlCache[rawUrl] = dataUrl
+    return dataUrl
+  }
+
+  private func inlineRelayMediaImages(_ obj: [String: Any], entry: WarmMuseView) async -> [String: Any] {
+    guard var msgs = obj["messages"] as? [[String: Any]], !msgs.isEmpty else { return obj }
+    var fetchedCount = 0
+    let startIdx = max(0, msgs.count - 12)
+    for i in stride(from: msgs.count - 1, through: startIdx, by: -1) {
+      if var imgs = msgs[i]["images"] as? [String] {
+        var changed = false
+        for j in 0..<imgs.count {
+          let u = imgs[j]
+          if u.hasPrefix("https://") {
+            if let cached = relayMediaDataUrlCache[u] {
+              imgs[j] = cached
+              changed = true
+            } else if fetchedCount < 6 {
+              fetchedCount += 1
+              if let inlined = await fetchRelayImageAsDataUrl(u, entry: entry) {
+                imgs[j] = inlined
+                changed = true
+              }
+            }
+          }
+        }
+        if changed { msgs[i]["images"] = imgs }
+      }
+      if var vids = msgs[i]["videos"] as? [[String: Any]] {
+        var changed = false
+        for j in 0..<vids.count {
+          if let poster = vids[j]["poster"] as? String, poster.hasPrefix("https://") {
+            if let cached = relayMediaDataUrlCache[poster] {
+              vids[j]["poster"] = cached
+              changed = true
+            } else if fetchedCount < 6 {
+              fetchedCount += 1
+              if let inlined = await fetchRelayImageAsDataUrl(poster, entry: entry) {
+                vids[j]["poster"] = inlined
+                changed = true
+              }
+            }
+          }
+        }
+        if changed { msgs[i]["videos"] = vids }
+      }
+    }
+    var next = obj
+    next["messages"] = msgs
+    return next
+  }
+
   private func readChatWithHydrationRetry(_ entry: WarmMuseView, maxAttempts: Int = 6) async -> [String: Any] {
     var lastObj: [String: Any] = [:]
     let tries = max(1, maxAttempts)
@@ -6261,7 +6379,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         try? await Task.sleep(nanoseconds: 450_000_000)
       }
     }
-    return lastObj
+    return await inlineRelayMediaImages(lastObj, entry: entry)
   }
 
   private func handleRelayRpc(method: String, params: [String: Any]) async -> (ok: Bool, data: Any?, error: String?) {
@@ -6697,6 +6815,36 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           "navTabs": (viewObj["navTabs"] as? [[String: Any]]) ?? [],
           "summaryText": (viewObj["summaryText"] as? String) ?? "",
         ], nil)
+
+      case "relay.clickOption":
+        guard let accId = params["accountId"] as? String,
+              store.accounts.contains(where: { $0.id == accId }) else {
+          return (false, nil, "账号不存在")
+        }
+        let label = ((params["label"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !label.isEmpty else { return (false, nil, "缺少选项内容") }
+        let entry = try await prepareAccountViewForRelay(accId)
+        let js = MuseScripts.buildRelayClickOptionJs(label: label)
+        let raw = (try? await entry.webView.evaluateJavaScript(js)) as? String ?? "{}"
+        let obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
+        if (obj["clicked"] as? Bool) == true {
+          accountBotStates[accId] = "working"
+          emitSnapshot()
+          return (true, ["clicked": true, "accountId": accId], nil)
+        }
+        // Fallback: send the option label text directly if button scrolled out
+        let host = entry.webView.url?.host ?? "muse.ai"
+        let adapter = resolveAdapterForHost(store.siteAdapterOverrides, host: host)
+        let jobId = "relay_opt_\(UUID().uuidString.prefix(8))"
+        let sendJs = MuseScripts.buildGroupSendJs(adapter: adapter, jobId: jobId, promptText: label, attachments: [])
+        let sendRaw = (try? await entry.webView.evaluateJavaScript(sendJs)) as? String ?? "{}"
+        let sendObj = (try? JSONSerialization.jsonObject(with: Data(sendRaw.utf8)) as? [String: Any]) ?? [:]
+        if (sendObj["ok"] as? Bool) == true {
+          accountBotStates[accId] = "working"
+          emitSnapshot()
+          return (true, ["clicked": false, "sent": true, "accountId": accId], nil)
+        }
+        return (false, nil, (sendObj["error"] as? String) ?? "选项点击失败")
 
       case "relay.approvePending":
         guard let accId = params["accountId"] as? String,
