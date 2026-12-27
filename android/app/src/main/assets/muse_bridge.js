@@ -386,6 +386,61 @@
     } catch (_) {}
   }
 
+  function requestNativeDownload(url, fileName, mimeType) {
+    if (!url || typeof url !== "string") return false;
+    if (postBridge({ type: "download_request", url: url, fileName: fileName || "", mimeType: mimeType || "" })) {
+      return true;
+    }
+    if (window.MuseAndroid && typeof window.MuseAndroid.reportDownloadRequest === "function") {
+      try {
+        window.MuseAndroid.reportDownloadRequest(url, fileName || "", mimeType || "");
+        return true;
+      } catch (_) {}
+    }
+    return false;
+  }
+
+  function maybeInterceptAnchorDownload(anchor) {
+    if (!anchor || anchor.tagName !== "A") return false;
+    const rawHref = anchor.getAttribute("href") || anchor.href || "";
+    if (!rawHref) return false;
+    const dlName = (anchor.getAttribute("download") || anchor.download || "").trim();
+    const isBlobOrData = rawHref.startsWith("blob:") || rawHref.startsWith("data:");
+    if (isBlobOrData) {
+      return requestNativeDownload(rawHref, dlName, "");
+    }
+    if (anchor.hasAttribute("download") && rawHref.startsWith("https://")) {
+      return requestNativeDownload(rawHref, dlName, "");
+    }
+    return false;
+  }
+
+  // Intercept both programmatic `a.click()` and user-clicked `<a download>` links so blob:/data:
+  // document downloads (e.g. .ovpn, .txt, .js) preserve exact filenames and never get silently dropped.
+  if (!window.__museAnchorDownloadHooked) {
+    window.__museAnchorDownloadHooked = true;
+    try {
+      const origAnchorClick = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function () {
+        try {
+          if (maybeInterceptAnchorDownload(this)) return;
+        } catch (_) {}
+        return origAnchorClick.apply(this, arguments);
+      };
+    } catch (_) {}
+    try {
+      document.addEventListener("click", function (ev) {
+        try {
+          const target = ev.target && ev.target.closest ? ev.target.closest("a[href]") : null;
+          if (target && maybeInterceptAnchorDownload(target)) {
+            ev.preventDefault();
+            ev.stopPropagation();
+          }
+        } catch (_) {}
+      }, true);
+    } catch (_) {}
+  }
+
   window.__museExportBlobDownload = async function (transferId, url, suggestedName, mimeType) {
     const sendChunk = (chunk) => {
       if (postBridge({ type: "download_chunk", transferId: transferId, chunk: chunk })) return;

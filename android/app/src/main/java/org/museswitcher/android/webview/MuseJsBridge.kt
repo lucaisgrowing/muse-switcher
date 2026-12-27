@@ -28,6 +28,7 @@ class MuseJsBridge(
     private val onDownloadChunk: (transferId: String, base64Chunk: String) -> Unit = { _, _ -> },
     private val onDownloadEnd: (transferId: String, fileName: String?, mimeType: String?) -> Unit = { _, _, _ -> },
     private val onDownloadError: (transferId: String, message: String?) -> Unit = { _, _ -> },
+    private val onDownloadRequest: (url: String, fileName: String?, mimeType: String?) -> Unit = { _, _, _ -> },
 ) {
     companion object {
         const val WEB_MESSAGE_OBJ = "MuseAndroidBridge"
@@ -100,6 +101,14 @@ class MuseJsBridge(
                     val msg = obj["message"]?.jsonPrimitive?.contentOrNull
                     if (transferId.isNotEmpty()) {
                         onDownloadError(transferId, msg)
+                    }
+                }
+                "download_request" -> {
+                    val url = obj["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val fileName = obj["fileName"]?.jsonPrimitive?.contentOrNull?.trim()?.take(160)
+                    val mimeType = obj["mimeType"]?.jsonPrimitive?.contentOrNull?.trim()?.take(120)
+                    if (url.startsWith("blob:") || url.startsWith("data:") || url.startsWith("https://")) {
+                        mainHandler.post { onDownloadRequest(url, fileName, mimeType) }
                     }
                 }
             }
@@ -176,5 +185,14 @@ class MuseJsBridge(
     fun reportDownloadError(transferId: String, message: String?) {
         if (transferId.isBlank()) return
         runIfMuseOrigin { onDownloadError(transferId, message) }
+    }
+
+    @JavascriptInterface
+    fun reportDownloadRequest(url: String, fileName: String?, mimeType: String?) {
+        val cleanUrl = url.trim()
+        if (!cleanUrl.startsWith("blob:") && !cleanUrl.startsWith("data:") && !cleanUrl.startsWith("https://")) return
+        runIfMuseOrigin {
+            onDownloadRequest(cleanUrl, fileName?.trim()?.take(160), mimeType?.trim()?.take(120))
+        }
     }
 }

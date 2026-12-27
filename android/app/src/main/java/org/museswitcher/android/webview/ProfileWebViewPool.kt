@@ -76,6 +76,7 @@ class ProfileWebViewPool(
     // Fallback cookie vault when system WebView < 119 lacks native MULTI_PROFILE
     private val fallbackCookiesByAccount = HashMap<String, List<CookieSpec>>()
     private val activePopupDialogs = LinkedHashSet<Dialog>()
+    private val recentDownloadUrls = HashMap<String, Long>()
     private var switchGeneration = 0L
     private val mainHandler = Handler(Looper.getMainLooper())
     private var injectGeneration = 0L
@@ -453,6 +454,13 @@ class ProfileWebViewPool(
             onDownloadError = { transferId, msg ->
                 downloadHelper.failBlobTransfer(transferId, msg, uiLocale(), onToast)
             },
+            onDownloadRequest = { url, fileName, mimeType ->
+                val cd = fileName?.takeIf { it.isNotBlank() }?.let {
+                    val safe = MediaDownloadHelper.sanitizeFileName(it)
+                    "attachment; filename=\"$safe\""
+                }
+                enqueueDownload(wv, account, url, wv.settings.userAgentString, cd, mimeType)
+            },
         ).attachTo(wv)
 
         wv.webViewClient = object : WebViewClient() {
@@ -461,6 +469,12 @@ class ProfileWebViewPool(
                 val scheme = uri.scheme?.lowercase() ?: ""
                 if (scheme == "http" || scheme == "https") {
                     return false
+                }
+                // Route blob:/data: link navigations directly into MediaDownloadHelper instead of swallowing them
+                if (scheme == "blob" || scheme == "data") {
+                    val target = view ?: wv
+                    enqueueDownload(target, account, uri.toString(), target.settings.userAgentString, null, null)
+                    return true
                 }
                 // Only allow explicit user-gesture mailto: links; block arbitrary intent:// / tel: / custom schemes
                 if (request.hasGesture() && scheme == "mailto") {
@@ -526,7 +540,7 @@ class ProfileWebViewPool(
                 resultMsg: Message?,
             ): Boolean {
                 val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
-                val popup = createOAuthPopupWebView(account)
+                val popup = createOAuthPopupWebView(account, view ?: wv)
                 transport.webView = popup
                 resultMsg.sendToTarget()
                 return true
@@ -541,7 +555,7 @@ class ProfileWebViewPool(
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun createOAuthPopupWebView(account: AccountRecord): WebView {
+    private fun createOAuthPopupWebView(account: AccountRecord, hostWebView: WebView): WebView {
         val dialog = Dialog(context, android.R.style.Theme_DeviceDefault_Light_NoActionBar_Fullscreen)
         val popup = WebView(context)
         if (isMultiProfileSupported) {
@@ -559,6 +573,10 @@ class ProfileWebViewPool(
                 dialog.dismiss()
                 popup.destroy()
             }
+        }
+        popup.setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
+            enqueueDownload(hostWebView, account, url, userAgent, contentDisposition, mimetype)
+            runCatching { dialog.dismiss() }
         }
         dialog.setContentView(popup)
         activePopupDialogs.add(dialog)
@@ -642,6 +660,14 @@ class ProfileWebViewPool(
         contentDisposition: String?,
         mimetype: String?,
     ) {
+        val now = System.currentTimeMillis()
+        recentDownloadUrls.entries.removeAll { now - it.value > 5_000L }
+        val prevAt = recentDownloadUrls[url]
+        if (prevAt != null && now - prevAt < 2_500L) {
+            return
+        }
+        recentDownloadUrls[url] = now
+
         val fresh = getLatestAccount(account.id) ?: account
         val locale = uiLocale()
         when {

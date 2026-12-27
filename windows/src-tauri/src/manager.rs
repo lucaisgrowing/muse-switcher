@@ -108,7 +108,6 @@ struct InnerState {
   sticky_channel_account: HashMap<String, MemberKey>,
   group_context_synced: HashMap<String, String>,
   downloads: Vec<DownloadItemRecord>,
-  pending_dl_by_url: HashMap<String, VecDeque<(String, PathBuf)>>,
   relay_state: RelayState,
   relay_vault_status: RelayVaultStatus,
   relay_vault_cooldowns: HashMap<String, i64>,
@@ -120,6 +119,18 @@ struct InnerState {
   window_bounds_dirty: bool,
 }
 
+struct PendingDownloadEntry {
+  id: String,
+  url: String,
+  dest: PathBuf,
+}
+
+#[derive(Default)]
+struct DownloadTracker {
+  pending: VecDeque<PendingDownloadEntry>,
+  finished: HashMap<String, (PathBuf, bool)>,
+}
+
 pub struct AppManager {
   inner: Mutex<InnerState>,
   relay_vault_sem: Arc<tokio::sync::Semaphore>,
@@ -128,6 +139,7 @@ pub struct AppManager {
   mcp_gateway: Arc<crate::mcp_gateway::McpGatewayServer>,
   minimize_to_tray_flag: AtomicBool,
   download_dir_cache: std::sync::RwLock<String>,
+  download_tracker: std::sync::Mutex<DownloadTracker>,
   layout_watchdog_seq: std::sync::atomic::AtomicU64,
 }
 
@@ -229,6 +241,7 @@ impl AppManager {
       mcp_gateway,
       minimize_to_tray_flag,
       download_dir_cache,
+      download_tracker: std::sync::Mutex::new(DownloadTracker::default()),
       layout_watchdog_seq: std::sync::atomic::AtomicU64::new(0),
       inner: Mutex::new(InnerState {
         user_data_dir: base,
@@ -267,7 +280,6 @@ impl AppManager {
         sticky_channel_account: HashMap::new(),
         group_context_synced: HashMap::new(),
         downloads: Vec::new(),
-        pending_dl_by_url: HashMap::new(),
         relay_state: RelayState::idle(17420),
         relay_vault_status: RelayVaultStatus::default(),
         relay_vault_cooldowns: HashMap::new(),
@@ -1140,52 +1152,149 @@ impl AppManager {
           .to_string();
         let path_str = dest.to_string_lossy().to_string();
 
+        // Register synchronously BEFORE returning so fast/small files cannot race Finished ahead of Requested.
+        if let Ok(mut tracker) = self.download_tracker.lock() {
+          tracker.pending.push_back(PendingDownloadEntry {
+            id: dl_id.clone(),
+            url: url_key,
+            dest: dest.clone(),
+          });
+          while tracker.pending.len() > 64 {
+            tracker.pending.pop_front();
+          }
+          if tracker.finished.len() > 64 {
+            tracker.finished.clear();
+          }
+        }
+
         let mgr = Arc::clone(self);
         let app_c = app.clone();
         tauri::async_runtime::spawn(async move {
-          {
+          let early_finished = mgr
+            .download_tracker
+            .lock()
+            .ok()
+            .and_then(|mut t| t.finished.remove(&dl_id));
+
+          let initial_done = {
             let mut st = mgr.inner.lock().await;
-            st.pending_dl_by_url
-              .entry(url_key)
-              .or_default()
-              .push_back((dl_id.clone(), dest.clone()));
+            let (status, final_path_str, recv, tot, err) =
+              if let Some((final_path, success)) = early_finished {
+                let sz = fs::metadata(&final_path).map(|m| m.len() as i64).unwrap_or(0);
+                if success {
+                  ("done".to_string(), final_path.to_string_lossy().to_string(), sz, sz, None)
+                } else {
+                  (
+                    "error".to_string(),
+                    final_path.to_string_lossy().to_string(),
+                    sz,
+                    0,
+                    Some("下载未完成".to_string()),
+                  )
+                }
+              } else {
+                ("downloading".to_string(), path_str, 0, 0, None)
+              };
+            let is_done = status != "downloading";
             st.downloads.insert(
               0,
               DownloadItemRecord {
                 id: dl_id.clone(),
                 filename: fname,
-                path: path_str,
-                received_bytes: 0,
-                total_bytes: 0,
-                status: "downloading".into(),
-                error: None,
+                path: final_path_str,
+                received_bytes: recv,
+                total_bytes: tot,
+                status,
+                error: err,
                 updated_at_ms: now_ms(),
               },
             );
             if st.downloads.len() > 12 {
               st.downloads.truncate(12);
             }
-          }
+            is_done
+          };
           mgr.emit_snapshot(&app_c).await;
-          // Poll on-disk file growth every 180ms while downloading so Telegram-style pill updates live!
+          if initial_done {
+            return;
+          }
+
+          // Poll on-disk file growth every 180ms while downloading.
+          // Also acts as a completion fallback for WebView2 dangerous-extension files (e.g. .js/.bat/.ps1)
+          // where the final file is already written and renamed on disk (no .crdownload) but WebView2's
+          // suppressed SmartScreen prompt prevents StateChanged from firing COMPLETED.
+          let mut last_size: i64 = 0;
+          let mut last_mtime: Option<std::time::SystemTime> = None;
+          let mut stable_ticks: u32 = 0;
           loop {
             tokio::time::sleep(Duration::from_millis(180)).await;
+            let late_finished = mgr
+              .download_tracker
+              .lock()
+              .ok()
+              .and_then(|mut t| t.finished.remove(&dl_id));
             let mut changed = false;
             let still_active = {
               let mut st = mgr.inner.lock().await;
               if let Some(item) = st.downloads.iter_mut().find(|d| d.id == dl_id) {
                 if item.status != "downloading" {
                   false
+                } else if let Some((final_path, success)) = late_finished {
+                  let final_size = fs::metadata(&final_path).map(|m| m.len() as i64).unwrap_or(0);
+                  item.path = final_path.to_string_lossy().to_string();
+                  if success {
+                    item.status = "done".into();
+                    item.received_bytes = final_size.max(item.received_bytes);
+                    item.total_bytes = final_size.max(item.total_bytes);
+                    item.error = None;
+                  } else if item.status != "canceled" {
+                    item.status = "error".into();
+                    item.error = Some("下载未完成".into());
+                  }
+                  item.updated_at_ms = now_ms();
+                  changed = true;
+                  false
                 } else {
                   if let Ok(meta) = fs::metadata(&item.path) {
                     let sz = meta.len() as i64;
+                    let mt = meta.modified().ok();
                     if sz != item.received_bytes {
                       item.received_bytes = sz;
                       item.updated_at_ms = now_ms();
                       changed = true;
                     }
+                    let crdl = PathBuf::from(format!("{}.crdownload", item.path));
+                    if sz > 0 && !crdl.exists() {
+                      if sz == last_size && mt == last_mtime {
+                        stable_ticks = stable_ticks.saturating_add(1);
+                      } else {
+                        last_size = sz;
+                        last_mtime = mt;
+                        stable_ticks = 0;
+                      }
+                      // ~2.5s of unchanged finalized file with no .crdownload sibling and readable handle
+                      if stable_ticks >= 14 && fs::File::open(&item.path).is_ok() {
+                        item.status = "done".into();
+                        item.received_bytes = sz;
+                        item.total_bytes = sz;
+                        item.error = None;
+                        item.updated_at_ms = now_ms();
+                        changed = true;
+                        if let Ok(mut tracker) = mgr.download_tracker.lock() {
+                          tracker.pending.retain(|e| e.id != dl_id);
+                        }
+                        false
+                      } else {
+                        true
+                      }
+                    } else {
+                      stable_ticks = 0;
+                      true
+                    }
+                  } else {
+                    stable_ticks = 0;
+                    true
                   }
-                  true
                 }
               } else {
                 false
@@ -1203,34 +1312,59 @@ impl AppManager {
       }
       tauri::webview::DownloadEvent::Finished { url, path, success } => {
         let url_key = url.as_str().to_string();
+        let matched = self.download_tracker.lock().ok().and_then(|mut tracker| {
+          let idx = path
+            .as_ref()
+            .and_then(|p| tracker.pending.iter().position(|e| &e.dest == p))
+            .or_else(|| tracker.pending.iter().position(|e| e.url == url_key))
+            .or_else(|| {
+              let target_name = path.as_ref().and_then(|p| p.file_name())?;
+              tracker
+                .pending
+                .iter()
+                .position(|e| e.dest.file_name() == Some(target_name))
+            })?;
+          let entry = tracker.pending.remove(idx)?;
+          let final_path = path.unwrap_or(entry.dest);
+          tracker
+            .finished
+            .insert(entry.id.clone(), (final_path.clone(), success));
+          Some((entry.id, final_path))
+        });
+
+        let Some((dl_id, final_path)) = matched else {
+          return true;
+        };
+
         let mgr = Arc::clone(self);
         let app_c = app.clone();
         tauri::async_runtime::spawn(async move {
-          {
+          let updated = {
             let mut st = mgr.inner.lock().await;
-            let popped = st
-              .pending_dl_by_url
-              .get_mut(&url_key)
-              .and_then(VecDeque::pop_front);
-            if let Some((dl_id, planned)) = popped {
-              let final_path = path.unwrap_or(planned);
-              let final_size = fs::metadata(&final_path).map(|m| m.len() as i64).unwrap_or(0);
-              if let Some(item) = st.downloads.iter_mut().find(|d| d.id == dl_id) {
-                item.path = final_path.to_string_lossy().to_string();
-                if success {
-                  item.status = "done".into();
-                  item.received_bytes = final_size.max(item.received_bytes);
-                  item.total_bytes = final_size.max(item.total_bytes);
-                  item.error = None;
-                } else if item.status != "canceled" {
-                  item.status = "error".into();
-                  item.error = Some("下载未完成".into());
-                }
-                item.updated_at_ms = now_ms();
+            let final_size = fs::metadata(&final_path).map(|m| m.len() as i64).unwrap_or(0);
+            if let Some(item) = st.downloads.iter_mut().find(|d| d.id == dl_id) {
+              if let Ok(mut tracker) = mgr.download_tracker.lock() {
+                tracker.finished.remove(&dl_id);
               }
+              item.path = final_path.to_string_lossy().to_string();
+              if success {
+                item.status = "done".into();
+                item.received_bytes = final_size.max(item.received_bytes);
+                item.total_bytes = final_size.max(item.total_bytes);
+                item.error = None;
+              } else if item.status != "canceled" && item.status != "done" {
+                item.status = "error".into();
+                item.error = Some("下载未完成".into());
+              }
+              item.updated_at_ms = now_ms();
+              true
+            } else {
+              false
             }
+          };
+          if updated {
+            mgr.emit_snapshot(&app_c).await;
           }
-          mgr.emit_snapshot(&app_c).await;
         });
         true
       }

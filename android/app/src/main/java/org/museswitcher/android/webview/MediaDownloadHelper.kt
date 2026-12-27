@@ -460,15 +460,27 @@ class MediaDownloadHelper(
                         MediaStore.Downloads.EXTERNAL_CONTENT_URI to "${Environment.DIRECTORY_DOWNLOADS}/$SUBFOLDER_NAME"
                 }
 
+                val storeMime = if (category == MediaCategory.DOWNLOAD) {
+                    safeDownloadStoreMime(finalName, sniffed.mimeType)
+                } else {
+                    sniffed.mimeType
+                }
+
                 val values = ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, finalName)
-                    put(MediaStore.MediaColumns.MIME_TYPE, sniffed.mimeType)
+                    put(MediaStore.MediaColumns.MIME_TYPE, storeMime)
                     put(MediaStore.MediaColumns.RELATIVE_PATH, relativeDir)
                     put(MediaStore.MediaColumns.IS_PENDING, 1)
                 }
 
                 val resolver = context.contentResolver
-                val itemUri = resolver.insert(collectionUri, values)
+                val itemUri = runCatching { resolver.insert(collectionUri, values) }.getOrNull()
+                    ?: if (category == MediaCategory.DOWNLOAD && storeMime != "application/octet-stream") {
+                        values.put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
+                        runCatching { resolver.insert(collectionUri, values) }.getOrNull()
+                    } else {
+                        null
+                    }
                     ?: throw IllegalStateException("MediaStore insert returned null")
 
                 try {
@@ -580,6 +592,24 @@ class MediaDownloadHelper(
                 lower.startsWith("video/") -> MediaCategory.VIDEO
                 lower.startsWith("image/") -> MediaCategory.IMAGE
                 else -> MediaCategory.DOWNLOAD
+            }
+        }
+
+        /**
+         * On Android 10+ MediaStore.Downloads, OEM MediaProviders (e.g. HyperOS/MIUI) may auto-append
+         * `.txt` or reject inserts when custom extensions like `.ovpn` / `.lpx` / `.conf` are paired
+         * with `text/plain` or non-standard MIME types. Use `application/octet-stream` for non-standard
+         * document extensions so the exact filename and extension are preserved.
+         */
+        fun safeDownloadStoreMime(fileName: String, sniffedMime: String): String {
+            val ext = fileName.substringAfterLast('.', "").lowercase()
+            return when (ext) {
+                "pdf" -> "application/pdf"
+                "zip" -> "application/zip"
+                "json" -> "application/json"
+                "txt", "log" -> "text/plain"
+                "csv" -> "text/csv"
+                else -> if (sniffedMime.startsWith("audio/")) sniffedMime else "application/octet-stream"
             }
         }
 

@@ -45,4 +45,17 @@ class MediaDownloadHelperTest {
     fun sanitizeStripsPathTraversalAndIllegalChars() {
         assertEquals("_.._evil_video.mp4", MediaDownloadHelper.sanitizeFileName("../../evil:video.mp4"))
     }
+
+    @Test
+    fun safeDownloadStoreMimePreservesCustomExtensions() {
+        val ovpnHeader = "client\ndev tun\nproto tcp\n".toByteArray(Charsets.UTF_8)
+        val sniffed = MediaDownloadHelper.sniffMediaType(ovpnHeader, "text/plain", "JP-01-laud-6f4d.ovpn")
+        val finalName = MediaDownloadHelper.ensureFileNameExtension("JP-01-laud-6f4d.ovpn", sniffed.extension)
+        assertEquals("JP-01-laud-6f4d.ovpn", finalName)
+        assertEquals(MediaCategory.DOWNLOAD, MediaDownloadHelper.categoryForMime(sniffed.mimeType))
+        assertEquals("application/octet-stream", MediaDownloadHelper.safeDownloadStoreMime(finalName, sniffed.mimeType))
+        assertEquals("application/octet-stream", MediaDownloadHelper.safeDownloadStoreMime("script.js", "text/javascript"))
+        assertEquals("application/octet-stream", MediaDownloadHelper.safeDownloadStoreMime("plugin.lpx", "text/plain"))
+        assertEquals("application/pdf", MediaDownloadHelper.safeDownloadStoreMime("report.pdf", "application/pdf"))
+    }
 }
