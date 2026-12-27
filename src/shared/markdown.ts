@@ -46,6 +46,35 @@ function renderInlineMarkdown(rawText: string): string {
   return text;
 }
 
+type ReleaseTagKind = "new" | "improve" | "fix";
+
+interface ParsedTaggedBullet {
+  kind: ReleaseTagKind;
+  label: string;
+  body: string;
+}
+
+const TAGGED_BULLET_RE =
+  /^(?:\[\s*|\*\*\s*)?(新增|新功能|改进|优化|修复|New|Added|Feat|Improved|Perf|Fixed|Fix|신규|개선|수정)(?:\s*\]|\s*\*\*)?(?:\s*[:：\-—]\s*|\s+)(.+)$/i;
+
+function parseTaggedBullet(rawItem: string): ParsedTaggedBullet | null {
+  const m = rawItem.match(TAGGED_BULLET_RE);
+  if (!m) return null;
+  const rawLabel = m[1].trim();
+  const body = m[2].trim();
+  if (!body) return null;
+  const lower = rawLabel.toLowerCase();
+  let kind: ReleaseTagKind;
+  if (lower === "新增" || lower === "新功能" || lower === "new" || lower === "added" || lower === "feat" || lower === "신규") {
+    kind = "new";
+  } else if (lower === "修复" || lower === "fixed" || lower === "fix" || lower === "수정") {
+    kind = "fix";
+  } else {
+    kind = "improve";
+  }
+  return { kind, label: rawLabel, body };
+}
+
 /**
  * Safely renders GitHub Release Notes Markdown into clean HTML for the in-app Update Hub.
  * All raw text is HTML-escaped before Markdown tokens are expanded, and only http(s) links are allowed.
@@ -120,8 +149,17 @@ export function renderReleaseNotesMarkdown(raw: string): string {
         listType = "ul";
         out.push('<ul class="rn-list">');
       }
-      const subCls = ulMatch[1].length >= 2 ? ' class="rn-sub-item"' : "";
-      out.push(`<li${subCls}>${renderInlineMarkdown(ulMatch[2].trim())}</li>`);
+      const isSub = ulMatch[1].length >= 2;
+      const itemRaw = ulMatch[2].trim();
+      const tagged = !isSub ? parseTaggedBullet(itemRaw) : null;
+      if (tagged) {
+        out.push(
+          `<li class="rn-tagged-item"><span class="rn-tag rn-tag-${tagged.kind}">${escapeHtml(tagged.label)}</span><span class="rn-item-text">${renderInlineMarkdown(tagged.body)}</span></li>`
+        );
+      } else {
+        const subCls = isSub ? ' class="rn-sub-item"' : "";
+        out.push(`<li${subCls}>${renderInlineMarkdown(itemRaw)}</li>`);
+      }
       continue;
     }
 

@@ -38,3 +38,20 @@ test("renderReleaseNotesMarkdown escapes raw HTML and blocks javascript: links",
   assert.ok(!urlHtml.includes("<strong>init</strong>"));
   assert.ok(!urlHtml.includes("<em>"));
 });
+
+test("renderReleaseNotesMarkdown renders semantic pills for tagged changelog items", () => {
+  const md = [
+    "- [新增] 支持极简模式，可一键隐藏顶栏多余模块",
+    "- 改进：前 20 个账号支持快捷键直切",
+    "- **修复** Windows 下载 `.js` 文件后一直显示下载中",
+    "- [Fixed] Android microphone permission in voice calls",
+    "- 普通条目保持原有圆点",
+  ].join("\n");
+
+  const html = renderReleaseNotesMarkdown(md);
+  assert.match(html, /<li class="rn-tagged-item"><span class="rn-tag rn-tag-new">新增<\/span><span class="rn-item-text">支持极简模式，可一键隐藏顶栏多余模块<\/span><\/li>/);
+  assert.match(html, /<li class="rn-tagged-item"><span class="rn-tag rn-tag-improve">改进<\/span><span class="rn-item-text">前 20 个账号支持快捷键直切<\/span><\/li>/);
+  assert.match(html, /<li class="rn-tagged-item"><span class="rn-tag rn-tag-fix">修复<\/span><span class="rn-item-text">Windows 下载 <code class="rn-code">\.js<\/code> 文件后一直显示下载中<\/span><\/li>/);
+  assert.match(html, /<li class="rn-tagged-item"><span class="rn-tag rn-tag-fix">Fixed<\/span><span class="rn-item-text">Android microphone permission in voice calls<\/span><\/li>/);
+  assert.match(html, /<li>普通条目保持原有圆点<\/li>/);
+});
