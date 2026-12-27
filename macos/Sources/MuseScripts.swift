@@ -4669,6 +4669,27 @@ enum MuseScripts {
         return vids;
       };
 
+      const extractAudios = (rootNode) => {
+        const audios = [];
+        const seen = new Set();
+        if (!rootNode || !rootNode.querySelectorAll) return audios;
+        const nodes = rootNode.tagName === 'AUDIO' ? [rootNode] : Array.from(rootNode.querySelectorAll('audio'));
+        for (const a of nodes) {
+          const sourceEl = a.querySelector('source[src]');
+          const rawSrc = a.currentSrc || a.src || (sourceEl && sourceEl.src) || '';
+          if (!rawSrc || seen.has(rawSrc)) continue;
+          const isHttps = rawSrc.startsWith('https://') || rawSrc.startsWith('http://');
+          const isData = rawSrc.startsWith('data:audio/');
+          const isBlob = rawSrc.startsWith('blob:');
+          if (!isHttps && !isData && !isBlob) continue;
+          seen.add(rawSrc);
+          const dur = Number.isFinite(a.duration) && a.duration > 0 ? Math.round(a.duration) : 0;
+          audios.push({ url: isHttps || isData ? rawSrc : '', durationSec: dur, isBlob });
+          if (audios.length >= 2) break;
+        }
+        return audios;
+      };
+
       const extractLinks = (rootNode) => {
         const links = [];
         const seen = new Set();
@@ -4909,11 +4930,12 @@ enum MuseScripts {
         const txt = extractCleanText(n);
         const imgs = extractImages(n);
         const vids = extractVideos(n);
+        const audios = extractAudios(n);
         const links = extractLinks(n);
         const cards = extractCards(n);
         const options = extractOptions(n);
-        if (!txt && imgs.length === 0 && vids.length === 0 && links.length === 0 && cards.length === 0 && options.length === 0) continue;
-        rawItems.push({ el: n, probe: n, rect: r, top: r.top, roleHint: detectRoleHint(n, n), content: txt, images: imgs, videos: vids, links, cards, options });
+        if (!txt && imgs.length === 0 && vids.length === 0 && audios.length === 0 && links.length === 0 && cards.length === 0 && options.length === 0) continue;
+        rawItems.push({ el: n, probe: n, rect: r, top: r.top, roleHint: detectRoleHint(n, n), content: txt, images: imgs, videos: vids, audios, links, cards, options });
       }
 
       // Tier 2: Meta Messenger / Muse row-based DOM ([role="row"], [role="listitem"], [role="gridcell"])
@@ -4946,12 +4968,13 @@ enum MuseScripts {
           const txt = extractCleanText(row);
           const imgs = extractImages(row);
           const vids = extractVideos(row);
+          const audios = extractAudios(row);
           const links = extractLinks(row);
           const cards = extractCards(row);
           const options = extractOptions(row);
-          if (!txt && imgs.length === 0 && vids.length === 0 && links.length === 0 && cards.length === 0 && options.length === 0) continue;
+          if (!txt && imgs.length === 0 && vids.length === 0 && audios.length === 0 && links.length === 0 && cards.length === 0 && options.length === 0) continue;
           const pr = innerBubble.getBoundingClientRect();
-          rowItems.push({ el: row, probe: innerBubble, rect: pr, top: rr.top, roleHint: detectRoleHint(row, innerBubble), content: txt, images: imgs, videos: vids, links, cards, options });
+          rowItems.push({ el: row, probe: innerBubble, rect: pr, top: rr.top, roleHint: detectRoleHint(row, innerBubble), content: txt, images: imgs, videos: vids, audios, links, cards, options });
         }
         if (rowItems.length > rawItems.length) {
           rawItems.length = 0;
@@ -5065,18 +5088,22 @@ enum MuseScripts {
         const content = (item.content || '').trim();
         const images = Array.isArray(item.images) ? item.images : [];
         const videos = Array.isArray(item.videos) ? item.videos : [];
+        const audios = Array.isArray(item.audios) ? item.audios : [];
         const links = Array.isArray(item.links) ? item.links : [];
         const cards = Array.isArray(item.cards) ? item.cards : [];
         const options = item.role === 'assistant' && Array.isArray(item.options) ? item.options : [];
-        if (!content && images.length === 0 && videos.length === 0 && links.length === 0 && cards.length === 0 && options.length === 0) continue;
+        if (!content && images.length === 0 && videos.length === 0 && audios.length === 0 && links.length === 0 && cards.length === 0 && options.length === 0) continue;
         const prev = messages[messages.length - 1];
         // Attach standalone media/cards/options directly onto the immediately preceding assistant bubble
-        if (!content && prev && prev.role === item.role && (images.length > 0 || videos.length > 0 || cards.length > 0 || options.length > 0)) {
+        if (!content && prev && prev.role === item.role && (images.length > 0 || videos.length > 0 || audios.length > 0 || cards.length > 0 || options.length > 0)) {
           if (images.length > 0) {
             prev.images = Array.from(new Set([...(prev.images || []), ...images])).slice(0, 4);
           }
           if (videos.length > 0) {
             prev.videos = [...(prev.videos || []), ...videos].slice(0, 2);
+          }
+          if (audios.length > 0) {
+            prev.audios = [...(prev.audios || []), ...audios].slice(0, 2);
           }
           if (cards.length > 0) {
             prev.cards = [...(prev.cards || []), ...cards].slice(0, 6);
@@ -5087,16 +5114,17 @@ enum MuseScripts {
           continue;
         }
         // Avoid exact duplicate of immediately previous item
-        if (prev && prev.role === item.role && prev.content === content && (prev.images || []).join(',') === images.join(',') && (prev.videos || []).length === videos.length && (prev.cards || []).length === cards.length && (prev.options || []).length === options.length) {
+        if (prev && prev.role === item.role && prev.content === content && (prev.images || []).join(',') === images.join(',') && (prev.videos || []).length === videos.length && (prev.audios || []).length === audios.length && (prev.cards || []).length === cards.length && (prev.options || []).length === options.length) {
           continue;
         }
         // Drop substring duplicate from nested extraction
-        if (prev && prev.role === item.role && content && prev.content && prev.content.includes(content) && images.length === 0 && videos.length === 0 && links.length === 0 && cards.length === 0 && options.length === 0) {
+        if (prev && prev.role === item.role && content && prev.content && prev.content.includes(content) && images.length === 0 && videos.length === 0 && audios.length === 0 && links.length === 0 && cards.length === 0 && options.length === 0) {
           continue;
         }
         const msg = { role: item.role, content };
         if (images.length > 0) msg.images = images;
         if (videos.length > 0) msg.videos = videos;
+        if (audios.length > 0) msg.audios = audios;
         if (links.length > 0) msg.links = links;
         if (cards.length > 0) msg.cards = cards;
         if (options.length > 0) msg.options = options;

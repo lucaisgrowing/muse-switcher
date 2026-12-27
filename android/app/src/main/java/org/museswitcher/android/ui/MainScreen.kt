@@ -242,93 +242,95 @@ fun MainScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(54.dp)
-                                .padding(horizontal = 4.dp),
+                                .height(46.dp)
+                                .padding(horizontal = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            IconButton(
-                                onClick = onOpenDrawer,
-                                modifier = Modifier.size(36.dp),
-                            ) {
-                                Icon(
-                                    Icons.Default.Menu,
-                                    contentDescription = AppLang.tr(locale, "账号列表", "Accounts", "계정 목록", "Аккаунты"),
-                                )
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .size(30.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(MaterialTheme.colorScheme.surface)
-                                    .border(0.5.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(8.dp))
-                                    .clickable { onOpenDrawer() },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Image(
-                                    painter = painterResource(id = R.mipmap.ic_launcher_foreground),
-                                    contentDescription = "Muse Switcher",
+                            if (activeAccount != null) {
+                                val remPct = AccountRouting.remainingQuotaPercent(activeAccount)
+                                Row(
                                     modifier = Modifier
-                                        .fillMaxSize()
-                                        .graphicsLayer(scaleX = 1.55f, scaleY = 1.55f),
-                                )
-                            }
-                            Spacer(Modifier.width(7.dp))
-
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clickable { onOpenDrawer() },
-                            ) {
+                                        .weight(1f, fill = false)
+                                        .clip(RoundedCornerShape(99.dp))
+                                        .background(MaterialTheme.colorScheme.surface)
+                                        .border(0.75.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), RoundedCornerShape(99.dp))
+                                        .clickable { onOpenDrawer() }
+                                        .padding(start = 5.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                ) {
+                                    AccountAvatar(
+                                        alias = activeAccount.alias,
+                                        colorHex = activeAccount.avatarColor,
+                                        statusColor = statusDotColor(activeAccount),
+                                        sizeDp = 26,
+                                    )
+                                    Text(
+                                        text = activeAccount.alias,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 132.dp),
+                                    )
+                                    if (remPct != null) {
+                                        Text(
+                                            text = "$remPct%",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = when {
+                                                remPct <= 15 -> AtelierDanger
+                                                remPct >= 60 -> AtelierOnline
+                                                else -> MaterialTheme.colorScheme.primary
+                                            },
+                                        )
+                                    }
+                                    if (sortedAccounts.size >= 2) {
+                                        Text(
+                                            text = "▾ ${sortedAccounts.size}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.weight(1f))
+                            } else {
+                                IconButton(
+                                    onClick = onOpenDrawer,
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.Menu,
+                                        contentDescription = AppLang.tr(locale, "账号列表", "Accounts", "계정 목록", "Аккаунты"),
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(MaterialTheme.colorScheme.surface)
+                                        .border(0.5.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(8.dp))
+                                        .clickable { onOpenDrawer() },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Image(
+                                        painter = painterResource(id = R.mipmap.ic_launcher_foreground),
+                                        contentDescription = "Muse Switcher",
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .graphicsLayer(scaleX = 1.55f, scaleY = 1.55f),
+                                    )
+                                }
+                                Spacer(Modifier.width(7.dp))
                                 Text(
                                     text = "Muse Switcher",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable { onOpenDrawer() },
                                 )
-                                if (activeAccount != null) {
-                                    val sub = buildAccountSubtitle(activeAccount, locale)
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .widthIn(max = if (sub.isNotEmpty()) 116.dp else 190.dp)
-                                                .clip(RoundedCornerShape(99.dp))
-                                                .background(MaterialTheme.colorScheme.primaryContainer)
-                                                .padding(horizontal = 6.dp, vertical = 1.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(5.5.dp)
-                                                    .clip(CircleShape)
-                                                    .background(statusDotColor(activeAccount))
-                                            )
-                                            Spacer(Modifier.width(4.dp))
-                                            Text(
-                                                text = activeAccount.alias,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                        if (sub.isNotEmpty()) {
-                                            Text(
-                                                text = sub,
-                                                modifier = Modifier.weight(1f, fill = false),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
-                                }
                             }
 
                             if (sortedAccounts.size >= 2) {
@@ -469,86 +471,15 @@ fun MainScreen(
                 }
             },
             bottomBar = {
-                if (sortedAccounts.size >= 2) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.background,
-                        tonalElevation = 2.dp,
-                    ) {
-                        Column(modifier = Modifier.navigationBarsPadding()) {
-                            HorizontalDivider(thickness = 0.5.dp)
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                sortedAccounts.forEach { acc ->
-                                    val selected = acc.id == activeAccountId
-                                    val bg = if (selected) {
-                                        MaterialTheme.colorScheme.primaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.surface
-                                    }
-                                    val borderCol = if (selected) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.outline
-                                    }
-                                    Row(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(99.dp))
-                                            .background(bg)
-                                            .border(1.dp, borderCol, RoundedCornerShape(99.dp))
-                                            .clickable { onSelectAccount(acc) }
-                                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(7.dp)
-                                                .clip(CircleShape)
-                                                .background(statusDotColor(acc))
-                                        )
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(
-                                            text = acc.alias,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (selected) {
-                                                MaterialTheme.colorScheme.onPrimaryContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurface
-                                            },
-                                            maxLines = 1,
-                                        )
-                                        AccountRouting.remainingQuotaPercent(acc)?.let { rem ->
-                                            Spacer(Modifier.width(5.dp))
-                                            Text(
-                                                text = "$rem%",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = when {
-                                                    rem <= 15 -> AtelierDanger
-                                                    rem >= 60 -> AtelierOnline
-                                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                                },
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                // Collapsible account switcher lives in the topbar pill -> Drawer so Muse's own
+                // bottom bar gets 100% of the viewport with zero crowding or overlap.
             },
         ) { innerPadding ->
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
-                    .then(if (sortedAccounts.size < 2) Modifier.navigationBarsPadding() else Modifier)
+                    .navigationBarsPadding()
                     .consumeWindowInsets(innerPadding)
                     .imePadding(),
             ) {
@@ -583,32 +514,51 @@ private fun DrawerAccountCard(
     onDelete: () -> Unit,
 ) {
     val bg = if (isActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f) else MaterialTheme.colorScheme.surface
-    val border = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+    val border = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+    val remPct = AccountRouting.remainingQuotaPercent(account)
+    val usedFraction = remPct?.let { ((100 - it).coerceIn(0, 100)) / 100f }
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(bg)
-            .border(1.dp, border, RoundedCornerShape(12.dp))
+            .border(1.dp, border, RoundedCornerShape(14.dp))
             .clickable { onSelect() }
-            .padding(10.dp),
+            .padding(11.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             AccountAvatar(
                 alias = account.alias,
                 colorHex = account.avatarColor,
                 statusColor = statusDotColor(account),
-                sizeDp = 34,
+                sizeDp = 36,
             )
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = account.alias,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(
+                        text = account.alias,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (!account.proxyUrl.isNullOrBlank()) {
+                        Text(
+                            text = AppLang.tr(locale, "代理", "Proxy", "프록시", "Прокси"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer)
+                                .padding(horizontal = 6.dp, vertical = 1.dp),
+                        )
+                    }
+                }
                 val sub = buildAccountSubtitle(account, locale)
                     .ifEmpty { account.email ?: AppLang.tr(locale, "点击进入登录", "Tap to sign in", "눌러서 로그인", "Нажмите для входа") }
                 Text(
@@ -619,6 +569,22 @@ private fun DrawerAccountCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+        if (usedFraction != null) {
+            Spacer(Modifier.height(7.dp))
+            LinearProgressIndicator(
+                progress = { usedFraction },
+                color = when {
+                    remPct <= 15 -> AtelierDanger
+                    remPct >= 60 -> AtelierOnline
+                    else -> MaterialTheme.colorScheme.primary
+                },
+                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(99.dp)),
+            )
         }
 
         if (isActive) {

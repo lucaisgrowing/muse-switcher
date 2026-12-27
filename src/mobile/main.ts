@@ -99,11 +99,18 @@ interface ChatCard {
   href?: string;
 }
 
+interface ChatAudio {
+  url?: string;
+  durationSec?: number;
+  isBlob?: boolean;
+}
+
 interface ChatMessage {
   role: "user" | "assistant";
   content: string;
   images?: string[];
   videos?: ChatVideo[];
+  audios?: ChatAudio[];
   links?: ChatLink[];
   cards?: ChatCard[];
   options?: string[];
@@ -559,6 +566,7 @@ function buildAccountMessagesHtml(acc: MobileAccount): { html: string; fp: strin
       n +
       (m.images?.length || 0) * 1000 +
       (m.videos?.length || 0) * 100 +
+      (m.audios?.length || 0) * 30 +
       (m.cards?.length || 0) * 10 +
       (m.options?.length || 0) * 3 +
       (m.links?.length || 0),
@@ -616,6 +624,22 @@ function buildAccountMessagesHtml(acc: MobileAccount): { html: string; fp: strin
                     })
                     .join("")}</div>`
                 : "";
+            const audiosHtml =
+              Array.isArray(m.audios) && m.audios.length > 0
+                ? `<div class="msg-audios">${m.audios
+                    .map((a) => {
+                      const aUrl =
+                        a.url && (/^https?:\/\/[^\s"'<>]+$/i.test(a.url) || /^data:audio\/[a-z0-9.+-]+;base64,/i.test(a.url))
+                          ? a.url
+                          : "";
+                      const durLabel = a.durationSec && a.durationSec > 0 ? `${a.durationSec}"` : "";
+                      if (aUrl) {
+                        return `<div class="msg-audio-card"><audio class="msg-audio" controls preload="metadata" src="${esc(aUrl)}"></audio></div>`;
+                      }
+                      return `<div class="msg-audio-card fallback"><span class="msg-audio-wave">${VOICE_WAVE_SVG}</span><span>语音消息${durLabel ? ` · ${durLabel}` : ""} · 可在电脑端收听</span></div>`;
+                    })
+                    .join("")}</div>`
+                : "";
             const linksHtml =
               Array.isArray(m.links) && m.links.length > 0
                 ? `<div class="msg-links">${m.links
@@ -657,7 +681,7 @@ function buildAccountMessagesHtml(acc: MobileAccount): { html: string; fp: strin
             return `
             <div class="msg-row ${roleCls}">
               ${senderHtml}
-              <div class="bubble">${textHtml}${imgsHtml}${videosHtml}${cardsHtml}${linksHtml}${optionsHtml}</div>
+              <div class="bubble">${textHtml}${imgsHtml}${videosHtml}${audiosHtml}${cardsHtml}${linksHtml}${optionsHtml}</div>
             </div>
           `;
           })
@@ -1081,6 +1105,9 @@ function renderAccountChatScreen(accountId: string | null): string {
       ${renderComposerAccountBtn()}
       <div class="composer-pill">
         <input type="file" id="chat-photo-input" accept="image/*" multiple hidden />
+        <button class="composer-inline-btn voice-wave-btn ${voiceListeningTarget === "chat-input" ? "listening" : ""}" id="btn-voice-chat" type="button" title="语音转文字输入" aria-label="语音输入">
+          ${VOICE_WAVE_SVG}
+        </button>
         <button class="composer-inline-btn" id="btn-pick-photo" type="button" title="发送图片" aria-label="发送图片">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
         </button>
@@ -1573,6 +1600,9 @@ function renderGroupChatScreen(groupId: string): string {
     <div class="composer-bar">
       ${renderComposerAccountBtn()}
       <div class="composer-pill">
+        <button class="composer-inline-btn voice-wave-btn ${voiceListeningTarget === "group-input" ? "listening" : ""}" id="btn-voice-group" type="button" title="语音转文字输入" aria-label="语音输入">
+          ${VOICE_WAVE_SVG}
+        </button>
         <textarea id="group-input" class="composer-input" rows="1" enterkeyhint="send" placeholder="在群里发言，可 @成员 或 @Muse…"></textarea>
         <button id="btn-send-group" class="send-btn" ${sending ? "disabled" : ""} aria-label="发送">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
@@ -1768,6 +1798,12 @@ function patchAccountChatInPlace(accountId: string): boolean {
     document.getElementById("btn-deny-pending")?.addEventListener("click", () => void approvePendingNow("deny"));
   }
   document.getElementById("btn-stop-generation")?.addEventListener("click", () => void stopGenerationNow());
+  document.getElementById("btn-voice-chat")?.addEventListener("click", (e) => {
+    toggleVoiceDictation("chat-input", e.currentTarget as HTMLButtonElement);
+  });
+  document.getElementById("btn-voice-group")?.addEventListener("click", (e) => {
+    toggleVoiceDictation("group-input", e.currentTarget as HTMLButtonElement);
+  });
   bindChatImageLightbox(scrollBox);
   bindChatRichInteractions(scrollBox);
   return true;
@@ -2308,6 +2344,71 @@ function navigateTab(tab: ViewMode): void {
     const targetId = openAccountId;
     void transport?.rpc("relay.navigateSection", { accountId: targetId, section: "chat" }).catch(() => {});
     void fetchAccountChat(targetId, true);
+  }
+}
+
+const VOICE_WAVE_SVG = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><circle cx="8.2" cy="12" r="0.9" fill="currentColor" stroke="none"/><path d="M11 9.6a3.4 3.4 0 0 1 0 4.8"/><path d="M13.8 7.6a6.2 6.2 0 0 1 0 8.8"/></svg>`;
+
+let voiceRecognition: any = null;
+let voiceListeningTarget: string | null = null;
+
+function stopVoiceDictation(): void {
+  if (voiceRecognition) {
+    try { voiceRecognition.stop(); } catch {}
+    voiceRecognition = null;
+  }
+  voiceListeningTarget = null;
+  document.querySelectorAll(".voice-wave-btn.listening").forEach((el) => el.classList.remove("listening"));
+}
+
+function toggleVoiceDictation(inputId: string, btn: HTMLButtonElement): void {
+  if (voiceListeningTarget === inputId) {
+    stopVoiceDictation();
+    return;
+  }
+  stopVoiceDictation();
+  const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+  if (!SR) {
+    showToast("当前浏览器暂不支持网页语音识别，可直接点键盘上的语音键输入", 2600);
+    return;
+  }
+  const inputEl = document.getElementById(inputId) as HTMLTextAreaElement | null;
+  if (!inputEl) return;
+  const baseText = inputEl.value;
+  try {
+    const rec = new SR();
+    rec.lang = navigator.language || "zh-CN";
+    rec.interimResults = true;
+    rec.continuous = false;
+    voiceRecognition = rec;
+    voiceListeningTarget = inputId;
+    btn.classList.add("listening");
+    showToast("正在聆听，请说话…", 1800);
+    rec.onresult = (ev: any) => {
+      let transcript = "";
+      for (let i = 0; i < ev.results.length; i++) {
+        transcript += ev.results[i][0]?.transcript || "";
+      }
+      const cur = document.getElementById(inputId) as HTMLTextAreaElement | null;
+      if (cur && transcript) {
+        cur.value = baseText ? `${baseText}${baseText.endsWith(" ") ? "" : " "}${transcript}` : transcript;
+        cur.style.height = "auto";
+        cur.style.height = `${Math.min(cur.scrollHeight, 118)}px`;
+      }
+    };
+    rec.onerror = (ev: any) => {
+      stopVoiceDictation();
+      if (ev?.error && ev.error !== "aborted" && ev.error !== "no-speech") {
+        showToast("语音识别未授权或失败，请检查麦克风权限", 2400);
+      }
+    };
+    rec.onend = () => {
+      stopVoiceDictation();
+    };
+    rec.start();
+  } catch {
+    stopVoiceDictation();
+    showToast("无法启动语音输入，请检查浏览器麦克风权限", 2400);
   }
 }
 
@@ -2913,6 +3014,12 @@ function bindEvents(): void {
   document.getElementById("btn-approve-pending")?.addEventListener("click", () => void approvePendingNow("allow"));
   document.getElementById("btn-deny-pending")?.addEventListener("click", () => void approvePendingNow("deny"));
   document.getElementById("btn-stop-generation")?.addEventListener("click", () => void stopGenerationNow());
+  document.getElementById("btn-voice-chat")?.addEventListener("click", (e) => {
+    toggleVoiceDictation("chat-input", e.currentTarget as HTMLButtonElement);
+  });
+  document.getElementById("btn-voice-group")?.addEventListener("click", (e) => {
+    toggleVoiceDictation("group-input", e.currentTarget as HTMLButtonElement);
+  });
   const msgScrollEl = document.getElementById("chat-messages-scroll");
   if (msgScrollEl) {
     bindChatImageLightbox(msgScrollEl);

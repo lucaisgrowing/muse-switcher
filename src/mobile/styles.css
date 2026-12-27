@@ -1597,6 +1597,45 @@ input, textarea, select {
   100% { transform: scale(1.45); opacity: 0; }
 }
 
+.msg-audios {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+.msg-audio-card {
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  padding: 6px 10px;
+}
+.msg-audio {
+  width: 100%;
+  height: 36px;
+  display: block;
+}
+.msg-audio-card.fallback {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-sub);
+  padding: 9px 12px;
+}
+.msg-audio-wave {
+  display: inline-flex;
+  color: var(--primary);
+}
+.voice-wave-btn.listening {
+  background: var(--primary-soft);
+  color: var(--primary);
+  animation: voiceWavePulse 1.1s ease-in-out infinite;
+}
+@keyframes voiceWavePulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.1); opacity: 0.72; }
+}
+
 .msg-cards {
   display: flex;
   flex-direction: column;
