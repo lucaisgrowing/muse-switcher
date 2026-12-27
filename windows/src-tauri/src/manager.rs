@@ -558,7 +558,7 @@ impl AppManager {
     } else {
       measured
         .and_then(|m| m.sidebar_width)
-        .map(|v| (v * fx).clamp(120.0, (win_w - 200.0).max(120.0)))
+        .map(|v| (v * fx).clamp(56.0, (win_w - 200.0).max(56.0)))
         .unwrap_or(SIDEBAR_WIDTH)
     };
     let top_inset = if mini_mode {

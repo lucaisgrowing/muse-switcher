@@ -563,6 +563,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   private var activeGroupId: String?
   private var modalOpen: Bool = false
   private var sidebarCollapsed: Bool = false
+  private var measuredSidebarWidth: CGFloat? = nil
   private var miniMode: Bool = false
   private var preMiniFrame: NSRect?
   private var splitSecondaryAccountId: String? = nil
@@ -1351,7 +1352,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     guard let bounds = containerView?.bounds else {
       return NSRect(x: SIDEBAR_WIDTH, y: 0, width: 1000, height: 760)
     }
-    let leftW: CGFloat = (sidebarCollapsed || miniMode) ? 0 : SIDEBAR_WIDTH
+    let effectiveSidebarW = measuredSidebarWidth ?? SIDEBAR_WIDTH
+    let leftW: CGFloat = (sidebarCollapsed || miniMode) ? 0 : effectiveSidebarW
     let topInset: CGFloat = miniMode ? TOP_BAR_HEIGHT : (TOP_BAR_HEIGHT + ACCOUNT_SUBBAR_HEIGHT)
     let w = max(200, bounds.width - leftW)
     let h = max(200, bounds.height - topInset)
@@ -2474,7 +2476,21 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       return true
 
     case "reportStageLayout":
-      // WKWebView layout already follows the window; nothing to reconcile.
+      if let dict = args.first as? [String: Any] {
+        let rawW = (dict["sidebarWidth"] as? Double) ?? (dict["sidebarWidth"] as? NSNumber)?.doubleValue
+        let nextW: CGFloat? = rawW.map { CGFloat(min(max($0, 56.0), 420.0)) }
+        let changed: Bool = {
+          switch (measuredSidebarWidth, nextW) {
+          case (nil, nil): return false
+          case let (a?, b?): return abs(a - b) >= 1.0
+          default: return true
+          }
+        }()
+        if changed {
+          measuredSidebarWidth = nextW
+          layoutWebViews()
+        }
+      }
       return true
 
     case "startWindowDrag":

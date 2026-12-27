@@ -174,7 +174,28 @@ let snapshotNoticeTimer: number | null = null;
 let toastTimer: number | null = null;
 
 // Local UI state
+const SIDEBAR_RAIL_MODE_KEY = "muse_sidebar_rail_mode";
+function loadSidebarRailMode(): boolean {
+  try {
+    const v = localStorage.getItem(SIDEBAR_RAIL_MODE_KEY);
+    if (v === "0" || v === "pinned") return false;
+    if (v === "1" || v === "rail") return true;
+    return true;
+  } catch {
+    return true;
+  }
+}
+function saveSidebarRailMode(enabled: boolean): void {
+  try {
+    localStorage.setItem(SIDEBAR_RAIL_MODE_KEY, enabled ? "rail" : "pinned");
+  } catch {}
+}
+
 let sidebarCollapsed = false;
+let sidebarRailMode = loadSidebarRailMode();
+let railHoverExpanded = false;
+let railEnterTimer: number | null = null;
+let railLeaveTimer: number | null = null;
 let accountSearch = "";
 let selectedAccountTag = "";
 let skillsTab: "skills" | "plugins" | "sync_hub" = "skills";
@@ -2627,6 +2648,25 @@ function renderAccountCard(
   const quotaHoverTip = buildQuotaHoverTooltip(acc, uiLocaleForAcc);
   const initial = (acc.alias || "M").slice(0, 1).toUpperCase();
   const grad = avatarGradientFor(acc.id || acc.alias);
+  const railQuotaPct = (() => {
+    if (acc.authState === "logged_out" || pageErr) return 100;
+    const d = acc.quotaDetail;
+    if (!d) return 0;
+    const p = typeof d.planUsedPercent === "number" ? d.planUsedPercent : null;
+    const e = typeof d.extraUsedPercent === "number" ? d.extraUsedPercent : null;
+    if (p !== null && p >= 100 && e !== null) return Math.min(100, Math.max(0, e));
+    return p !== null ? Math.min(100, Math.max(0, p)) : 0;
+  })();
+  const railRingColor =
+    acc.authState === "logged_out" || pageErr || railQuotaPct >= 95
+      ? "#ef4444"
+      : railQuotaPct >= 80
+        ? "#f59e0b"
+        : railQuotaPct >= 55
+          ? "#3b82f6"
+          : "#10b981";
+  const railRingStyle = `--ring-pct:${railQuotaPct};--ring-color:${railRingColor}`;
+  const railShortcutNum = idx < 9 ? String(idx + 1) : idx === 9 ? "0" : "";
 
   let quotaHtml = "";
   if (acc.quotaDetail) {
@@ -2736,11 +2776,12 @@ function renderAccountCard(
     return `
       <div class="acc-card compact ${isWarm ? "warm-ready" : ""} ${acc.pinned ? "pinned" : ""} ${needsAuth ? "needs-auth" : ""}" data-select-account="${esc(acc.id)}" draggable="true" title="${esc(compactTitle)}">
         <div class="acc-head">
-          <div class="acc-avatar-wrap">
+          <div class="acc-avatar-wrap" style="${railRingStyle}">
             <div class="acc-avatar compact ${acc.avatarUrl ? "has-photo" : ""}" style="${acc.avatarUrl ? "" : `background:${grad}`}">
               ${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" draggable="false" />` : esc(initial)}
             </div>
             <span class="acc-status-ring ${statusCls}"></span>
+            ${railShortcutNum ? `<span class="rail-kbd-mini">${railShortcutNum}</span>` : ""}
           </div>
           <div class="acc-main">
             <div class="acc-name-row">
@@ -2775,11 +2816,12 @@ function renderAccountCard(
   return `
     <div class="acc-card ${isActive ? "active" : ""} ${acc.pinned ? "pinned" : ""} ${botState === "needs_auth" ? "needs-auth" : ""}" data-select-account="${esc(acc.id)}" draggable="true">
       <div class="acc-head">
-        <div class="acc-avatar-wrap">
+        <div class="acc-avatar-wrap" style="${railRingStyle}">
           <div class="acc-avatar ${acc.avatarUrl ? "has-photo" : ""}" style="${acc.avatarUrl ? "" : `background:${grad}`}">
             ${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" draggable="false" />` : esc(initial)}
           </div>
           <span class="acc-status-ring ${statusCls}" title="${esc(pageErr?.message || (botState === "working" ? "Muse Bot 工作中" : botState === "needs_auth" ? "等待授权确认" : acc.authState))}"></span>
+          ${railShortcutNum ? `<span class="rail-kbd-mini">${railShortcutNum}</span>` : ""}
         </div>
         <div class="acc-main">
           <div class="acc-name-row">
@@ -3028,8 +3070,11 @@ function renderSidebar(): string {
           </button>`
         : "";
 
+    const useRailMode = sidebarRailMode && snapshot.accounts.length > 0 && !sidebarCollapsed;
+    const railCls = useRailMode ? (railHoverExpanded ? "rail-mode rail-expanded" : "rail-mode") : "";
+
     return `
-      <aside class="sidebar ${collapsedCls}">
+      <aside class="sidebar accounts-sidebar ${collapsedCls} ${railCls}" id="accounts-sidebar">
         <div class="sidebar-top">
           <div class="search-box">
             <span class="search-box-ico">${ICO.search}</span>
@@ -3037,6 +3082,7 @@ function renderSidebar(): string {
           </div>
           <button class="icon-op ${pipelineState.running ? "active" : ""}" id="btn-open-pipeline" title="${bi("多号生产线（批量视频/内容队列派发）", "Batch Production Pipeline (Multi-Account Queue)")}">${ICO.pipeline}</button>
           <button class="icon-op" id="btn-refresh-all" title="刷新所有账号额度">${ICO.refresh}</button>
+          <button class="icon-op ${!sidebarRailMode ? "active" : ""}" id="btn-toggle-rail-mode" title="${sidebarRailMode ? bi("固定展开宽栏", "Pin wide sidebar") : bi("切为悬停细轨抽屉（更省空间）", "Switch to slim hover rail")}">${ICO.pin}</button>
         </div>
         ${tagBarHtml}
         ${renderSidebarPipelinePill()}
@@ -3047,7 +3093,7 @@ function renderSidebar(): string {
         ${renderSidebarCommunityBanner()}
         <div class="sidebar-foot">
           <span>${snapshot.accounts.length} 账号 · ${snapshot.warmAccountIds.length} 已预热</span>
-          <button class="sidebar-foot-link" data-nav="sync" title="${bi("一键导出全部账号加密备份，迁移到另一台电脑", "Export encrypted backup of all accounts to migrate to another device")}">${ICO.sync} ${bi("备份/迁移", "Backup")}</button>
+          <button class="sidebar-foot-link" data-nav="sync" title="${bi("一键导出全部账号加密备份，迁移到另一台电脑", "Export encrypted backup of all accounts to migrate to another device")}">${ICO.sync} <em class="rail-hide-label">${bi("备份/迁移", "Backup")}</em></button>
         </div>
       </aside>
     `;
@@ -7896,7 +7942,7 @@ function scheduleStageLayoutReport(): void {
     reportStageLayout();
   }, 260);
 }
-function reportStageLayout(): void {
+function reportStageLayout(explicitSidebarWidth?: number | null): void {
   const sidebar = document.querySelector(".sidebar:not(.collapsed)");
   const topbar = document.querySelector(".topbar");
   const promptBar = document.querySelector(".prompt-bar");
@@ -7904,8 +7950,14 @@ function reportStageLayout(): void {
   const sidebarRect = rect(sidebar);
   const topbarRect = rect(topbar);
   const promptRect = rect(promptBar);
+  const resolvedSidebarW =
+    typeof explicitSidebarWidth === "number"
+      ? explicitSidebarWidth
+      : sidebarRect && sidebarRect.width > 40
+        ? sidebarRect.width
+        : null;
   const layout = {
-    sidebarWidth: sidebarRect && sidebarRect.width > 40 ? sidebarRect.width : null,
+    sidebarWidth: resolvedSidebarW,
     stageTop: promptRect && promptRect.bottom > 40 ? promptRect.bottom : null,
     topBarHeight: topbarRect && topbarRect.height > 10 ? topbarRect.height : null,
     viewportWidth: window.innerWidth,
@@ -8931,6 +8983,50 @@ function bindEvents(): void {
     }
     render();
   });
+
+  document.getElementById("btn-toggle-rail-mode")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (railEnterTimer !== null) { window.clearTimeout(railEnterTimer); railEnterTimer = null; }
+    if (railLeaveTimer !== null) { window.clearTimeout(railLeaveTimer); railLeaveTimer = null; }
+    sidebarRailMode = !sidebarRailMode;
+    railHoverExpanded = false;
+    saveSidebarRailMode(sidebarRailMode);
+    render();
+    reportStageLayout(sidebarRailMode ? 68 : 284);
+  });
+
+  const accSidebar = document.getElementById("accounts-sidebar");
+  if (accSidebar && accSidebar.classList.contains("rail-mode")) {
+    accSidebar.addEventListener("mouseenter", () => {
+      if (railLeaveTimer !== null) { window.clearTimeout(railLeaveTimer); railLeaveTimer = null; }
+      if (railHoverExpanded) return;
+      if (railEnterTimer !== null) window.clearTimeout(railEnterTimer);
+      // 140ms hover-intent delay prevents accidental expansion when brushing the left edge
+      railEnterTimer = window.setTimeout(() => {
+        railEnterTimer = null;
+        if (!sidebarRailMode || sidebarCollapsed) return;
+        railHoverExpanded = true;
+        accSidebar.classList.add("rail-expanded");
+        reportStageLayout(284);
+      }, 140);
+    });
+    accSidebar.addEventListener("mouseleave", () => {
+      if (railEnterTimer !== null) { window.clearTimeout(railEnterTimer); railEnterTimer = null; }
+      if (!railHoverExpanded) return;
+      const activeEl = document.activeElement as HTMLElement | null;
+      if (activeEl && accSidebar.contains(activeEl) && activeEl.tagName === "INPUT") return;
+      if (railLeaveTimer !== null) window.clearTimeout(railLeaveTimer);
+      railLeaveTimer = window.setTimeout(() => {
+        railLeaveTimer = null;
+        if (!sidebarRailMode || sidebarCollapsed) return;
+        const curActive = document.activeElement as HTMLElement | null;
+        if (curActive && accSidebar.contains(curActive) && curActive.tagName === "INPUT") return;
+        railHoverExpanded = false;
+        accSidebar.classList.remove("rail-expanded");
+        reportStageLayout(68);
+      }, 280);
+    });
+  }
 
   document.getElementById("btn-refresh-all")?.addEventListener("click", () => {
     void runAction(() => api.refreshAccountQuota());
