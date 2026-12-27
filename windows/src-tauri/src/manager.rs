@@ -6102,7 +6102,7 @@ impl AppManager {
     let cmd_media = self.capture_relay_attachments(app, &cmd_m).await;
     let mut worker_attachments = attachments.to_vec();
     for att in cmd_media {
-      if worker_attachments.len() >= 2 {
+      if worker_attachments.len() >= 4 {
         break;
       }
       worker_attachments.push(att);
@@ -6163,7 +6163,7 @@ impl AppManager {
       if let Ok(Some((alias, reply, gen_media))) = h.await {
         worker_results.push((alias, reply));
         for att in gen_media {
-          if synth_attachments.len() < 2 {
+          if synth_attachments.len() < 4 {
             synth_attachments.push(att);
           }
         }
@@ -6446,7 +6446,7 @@ impl AppManager {
       return vec![];
     };
     let mut out = Vec::new();
-    for item in arr.iter().take(2) {
+    for item in arr.iter().take(4) {
       let data_url = item
         .get("dataUrl")
         .and_then(|v| v.as_str())

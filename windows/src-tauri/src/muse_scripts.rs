@@ -6820,7 +6820,7 @@ pub const EXTRACT_LATEST_ASSISTANT_IMAGES_DATA_URLS_JS: &str = r####"(() => {
           dataUrl,
           size: Math.round((dataUrl.length * 3) / 4)
         });
-        if (images.length >= 2) break;
+        if (images.length >= 4) break;
       } catch (_) {
         // Cross-origin tainted canvas: skip gracefully
       }

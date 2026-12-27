@@ -4767,7 +4767,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     }
     layoutWebViews()
     let cmdMedia = await captureRelayAttachments(from: planRes.member)
-    let workerAttachments: [GroupChatAttachment] = Array((attachments + cmdMedia).prefix(2))
+    let workerAttachments: [GroupChatAttachment] = Array((attachments + cmdMedia).prefix(4))
     var workerResults: [(String, String)] = []
     var synthAttachments: [GroupChatAttachment] = []
     var workerColdIdx = 0
@@ -4800,7 +4800,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       for await item in tg {
         if let item {
           workerResults.append((item.0, item.1))
-          for att in item.2 where synthAttachments.count < 2 {
+          for att in item.2 where synthAttachments.count < 4 {
             synthAttachments.append(att)
           }
         }
@@ -4932,7 +4932,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       return []
     }
     var out: [GroupChatAttachment] = []
-    for item in list.prefix(2) {
+    for item in list.prefix(4) {
       guard let dataUrl = item["dataUrl"] as? String, dataUrl.hasPrefix("data:image/") else { continue }
       let name = (item["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
       let mime = (item["mimeType"] as? String) ?? "image/jpeg"
