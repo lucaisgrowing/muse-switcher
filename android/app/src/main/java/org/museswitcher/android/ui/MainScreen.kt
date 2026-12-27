@@ -545,6 +545,7 @@ fun MainScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
+                    .then(if (sortedAccounts.size < 2) Modifier.navigationBarsPadding() else Modifier)
                     .consumeWindowInsets(innerPadding)
                     .imePadding(),
             ) {

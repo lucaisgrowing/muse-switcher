@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.app.Dialog
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Color
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -22,6 +24,7 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.webkit.Profile
 import androidx.webkit.ProfileStore
+import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import kotlinx.serialization.json.JsonPrimitive
@@ -100,15 +103,46 @@ class ProfileWebViewPool(
 
     fun updateSettings(settings: AppSettings) {
         val uaChanged = currentSettings.desktopUserAgent != settings.desktopUserAgent
+        val darkChanged = currentSettings.darkMode != settings.darkMode
         currentSettings = settings
+        val dark = isDarkModeEnabled()
+        hostContainer.setBackgroundColor(if (dark) Color.parseColor("#141518") else Color.parseColor("#FAF8F4"))
         for ((_, wv) in warmViews) {
             pushAutoApproveFlags(wv)
+            if (darkChanged) {
+                applyDarkMode(wv, dark)
+            }
             if (uaChanged) {
                 applyUserAgent(wv, settings.desktopUserAgent)
                 wv.reload()
             }
         }
         evictExcessWarmViews()
+    }
+
+    private fun isDarkModeEnabled(): Boolean = when (currentSettings.darkMode) {
+        "dark" -> true
+        "light" -> false
+        else -> (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applyDarkMode(wv: WebView, dark: Boolean) {
+        wv.setBackgroundColor(if (dark) Color.parseColor("#141518") else Color.parseColor("#FAF8F4"))
+        runCatching {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+                WebSettingsCompat.setAlgorithmicDarkeningAllowed(wv.settings, dark)
+            } else if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)) {
+                WebSettingsCompat.setForceDark(
+                    wv.settings,
+                    if (dark) WebSettingsCompat.FORCE_DARK_ON else WebSettingsCompat.FORCE_DARK_OFF,
+                )
+            }
+        }
+        wv.evaluateJavascript(
+            "window.__museDarkModeEnabled = $dark; if (typeof window.__museApplyDarkTheme === 'function') { window.__museApplyDarkTheme($dark); }",
+            null,
+        )
     }
 
     fun showAccount(account: AccountRecord, reloadIfExisting: Boolean = false) {
@@ -465,9 +499,14 @@ class ProfileWebViewPool(
 
         wv.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                val uri = request?.url ?: return false
+                val req = request ?: return false
+                // Never block subframe (iframe) navigations such as embedded Muse Spaces or sandboxed previews
+                if (!req.isForMainFrame) {
+                    return false
+                }
+                val uri = req.url ?: return false
                 val scheme = uri.scheme?.lowercase() ?: ""
-                if (scheme == "http" || scheme == "https") {
+                if (scheme == "http" || scheme == "https" || scheme == "about") {
                     return false
                 }
                 // Route blob:/data: link navigations directly into MediaDownloadHelper instead of swallowing them
@@ -477,7 +516,7 @@ class ProfileWebViewPool(
                     return true
                 }
                 // Only allow explicit user-gesture mailto: links; block arbitrary intent:// / tel: / custom schemes
-                if (request.hasGesture() && scheme == "mailto") {
+                if (req.hasGesture() && scheme == "mailto") {
                     return try {
                         context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                         true
@@ -567,7 +606,26 @@ class ProfileWebViewPool(
         cm.setAcceptCookie(true)
         cm.setAcceptThirdPartyCookies(popup, true)
 
-        popup.webViewClient = WebViewClient()
+        popup.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                val req = request ?: return false
+                if (!req.isForMainFrame) return false
+                val uri = req.url ?: return false
+                val host = uri.host?.lowercase() ?: ""
+                val path = uri.path?.lowercase() ?: ""
+                val isMuseSpaceOrApp = uri.scheme == "https" &&
+                    (host == "muse.ai" || host.endsWith(".muse.ai")) &&
+                    !path.startsWith("/login") &&
+                    !path.startsWith("/auth") &&
+                    !path.startsWith("/oauth")
+                if (isMuseSpaceOrApp) {
+                    hostWebView.loadUrl(uri.toString())
+                    runCatching { dialog.dismiss() }
+                    return true
+                }
+                return false
+            }
+        }
         popup.webChromeClient = object : WebChromeClient() {
             override fun onCloseWindow(window: WebView?) {
                 dialog.dismiss()
@@ -610,6 +668,7 @@ class ProfileWebViewPool(
             displayZoomControls = false
         }
         applyUserAgent(wv, desktopUa)
+        applyDarkMode(wv, isDarkModeEnabled())
     }
 
     private fun applyUserAgent(wv: WebView, desktopUa: Boolean) {
@@ -624,6 +683,7 @@ class ProfileWebViewPool(
 
     private fun injectTimezoneAndBridge(wv: WebView, account: AccountRecord) {
         pushAutoApproveFlags(wv)
+        applyDarkMode(wv, isDarkModeEnabled())
         val tz = account.timezone?.trim().orEmpty()
         if (tz.isNotEmpty() && tz.matches(Regex("^[A-Za-z0-9_+\\-/]{1,64}$"))) {
             val tzJs = """

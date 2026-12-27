@@ -502,6 +502,53 @@
     }
   };
 
+  function parseRgbLuminance(bg) {
+    if (!bg || bg === "transparent" || bg === "rgba(0, 0, 0, 0)") return null;
+    const m = bg.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+    if (!m) return null;
+    if (m[4] !== undefined && parseFloat(m[4]) < 0.1) return null;
+    const r = Number(m[1]) / 255;
+    const g = Number(m[2]) / 255;
+    const b = Number(m[3]) / 255;
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+
+  window.__museApplyDarkTheme = function (enabled) {
+    try {
+      const dark = Boolean(enabled);
+      document.documentElement.style.colorScheme = dark ? "dark" : "light";
+      let styleEl = document.getElementById("muse-switcher-dark-css");
+      if (!dark) {
+        document.documentElement.removeAttribute("data-muse-dark");
+        if (styleEl) styleEl.remove();
+        return;
+      }
+      // Check if Muse natively switched to dark mode; only apply smart inversion if page is still white
+      document.documentElement.removeAttribute("data-muse-dark");
+      const bodyLum = document.body ? parseRgbLuminance(getComputedStyle(document.body).backgroundColor) : null;
+      const htmlLum = parseRgbLuminance(getComputedStyle(document.documentElement).backgroundColor);
+      const effectiveLum = bodyLum !== null ? bodyLum : htmlLum;
+      if (effectiveLum !== null && effectiveLum < 0.35) {
+        if (styleEl) styleEl.remove();
+        return;
+      }
+      if (!styleEl) {
+        styleEl = document.createElement("style");
+        styleEl.id = "muse-switcher-dark-css";
+        styleEl.textContent = [
+          'html[data-muse-dark="1"] { filter: invert(0.91) hue-rotate(180deg); background: #141518 !important; }',
+          'html[data-muse-dark="1"] img, html[data-muse-dark="1"] video, html[data-muse-dark="1"] picture, html[data-muse-dark="1"] canvas, html[data-muse-dark="1"] iframe, html[data-muse-dark="1"] [data-hatch-avatar-host] { filter: invert(1) hue-rotate(180deg); }',
+        ].join("\n");
+        (document.head || document.documentElement).appendChild(styleEl);
+      }
+      document.documentElement.setAttribute("data-muse-dark", "1");
+    } catch (_) {}
+  };
+
+  if (typeof window.__museDarkModeEnabled === "boolean") {
+    window.__museApplyDarkTheme(window.__museDarkModeEnabled);
+  }
+
   setInterval(scanPage, 1600);
   setTimeout(scanPage, 600);
 })();
