@@ -162,7 +162,7 @@ import {
   type ShareCardRenderResult,
 } from "./group-share-card";
 import { loadLanguagePref, resolveLang, saveLanguagePref, t } from "./i18n";
-import { applyLocaleDomPass, pickLocalizedReleaseNotes, translateZhForLang, translateZhToKo } from "./i18n-dom";
+import { applyLocaleDomPass, pickLocalizedReleaseNotes, translateZhForLang, translateZhToKo, translateZhToRu } from "./i18n-dom";
 import { BRAND_LOGO_SVG, ICO } from "./icons";
 
 const api: MuseDesktopApi = createNativeMuseApi();
@@ -355,16 +355,24 @@ function bi(zh: string, en: string): string {
     const ko = translateZhToKo(zh);
     return ko === zh && /[\u4e00-\u9fff]/.test(zh) ? en : ko;
   }
+  if (lang === "ru-RU") {
+    const ru = translateZhToRu(zh);
+    return ru === zh && /[\u4e00-\u9fff]/.test(zh) ? en : ru;
+  }
   return zh;
 }
 
-/** Localize shipped templates and presets, falling back to English for untranslated Korean fields. */
+/** Localize shipped templates and presets, falling back to English for untranslated fields. */
 function pickLocaleField(zh: string, en: string): string {
   const lang = resolvedUiLang();
   if (lang === "zh-CN") return zh;
   if (lang === "ko-KR") {
     const ko = translateZhToKo(zh);
     if (ko !== zh && !/[\u4e00-\u9fff]/.test(ko)) return ko;
+  }
+  if (lang === "ru-RU") {
+    const ru = translateZhToRu(zh);
+    if (ru !== zh && !/[\u4e00-\u9fff]/.test(ru)) return ru;
   }
   return en;
 }
@@ -377,6 +385,7 @@ function cycleLanguageMode(): LanguageMode {
   const cur = resolvedUiLang();
   if (cur === "zh-CN") return "en-US";
   if (cur === "en-US") return "ko-KR";
+  if (cur === "ko-KR") return "ru-RU";
   return "zh-CN";
 }
 
@@ -384,6 +393,7 @@ function langToggleButtonLabel(): string {
   const cur = resolvedUiLang();
   if (cur === "zh-CN") return "EN";
   if (cur === "en-US") return "한";
+  if (cur === "ko-KR") return "RU";
   return "中";
 }
 
@@ -391,6 +401,7 @@ function langToggleButtonTitle(): string {
   const cur = resolvedUiLang();
   if (cur === "zh-CN") return "Switch to English";
   if (cur === "en-US") return "한국어로 전환";
+  if (cur === "ko-KR") return "Переключить на русский";
   return "切换为简体中文";
 }
 
@@ -1316,6 +1327,7 @@ function refreshGroupTelemetryTimers(): void {
   const uiLocale = resolvedUiLang();
   const isEn = uiLocale === "en-US";
   const isKo = uiLocale === "ko-KR";
+  const isRu = uiLocale === "ru-RU";
   pills.forEach((pill) => {
     const since = Number(pill.dataset.activeSince || 0);
     if (!since) return;
@@ -1331,9 +1343,11 @@ function refreshGroupTelemetryTimers(): void {
       if (stateEl) {
         stateEl.textContent = isKo
           ? `응답 지연 ${elapsedSec}초`
-          : isEn
-            ? `Stalled ${elapsedSec}s`
-            : `疑似假死 ${elapsedSec}s`;
+          : isRu
+            ? `Зависание ${elapsedSec}с`
+            : isEn
+              ? `Stalled ${elapsedSec}s`
+              : `疑似假死 ${elapsedSec}s`;
       }
     } else {
       pill.classList.remove("stalled");
@@ -1343,14 +1357,18 @@ function refreshGroupTelemetryTimers(): void {
           kind === "sending"
             ? isKo
               ? `전송 중 ${elapsedSec}초`
-              : isEn
-                ? `Sending ${elapsedSec}s`
-                : `派发中 ${elapsedSec}s`
+              : isRu
+                ? `Отправка ${elapsedSec}с`
+                : isEn
+                  ? `Sending ${elapsedSec}s`
+                  : `派发中 ${elapsedSec}s`
             : isKo
               ? `작업 중 ${elapsedSec}초`
-              : isEn
-                ? `Working ${elapsedSec}s`
-                : `干活中 ${elapsedSec}s`;
+              : isRu
+                ? `В работе ${elapsedSec}с`
+                : isEn
+                  ? `Working ${elapsedSec}s`
+                  : `干活中 ${elapsedSec}s`;
       }
     }
   });
@@ -3101,7 +3119,7 @@ function renderAccountsStage(): string {
           <div class="atelier-card">
             <div class="atelier-left">
               <div class="atelier-emblem">${BRAND_LOGO_SVG}</div>
-              <div class="atelier-kicker">MUSE SWITCHER · MACOS NATIVE</div>
+              <div class="atelier-kicker">${resolvedUiLang() === "ru-RU" ? (isWinPlatform() ? "MUSE SWITCHER · WINDOWS" : "MUSE SWITCHER · MACOS") : (isWinPlatform() ? "MUSE SWITCHER · WINDOWS NATIVE" : "MUSE SWITCHER · MACOS NATIVE")}</div>
               <h2>在一个桌面里，<br/>并行驾驭多个 Muse</h2>
               <p>告别浏览器反复扫码与 Cookie 串号。为每个 Meta Muse 账号分配独立 WebKit 容器、独立代理与额度探测，同时支持多号群聊与 SKILL.md 扩展。</p>
               <div class="atelier-actions">
@@ -4673,6 +4691,9 @@ function formatHourAxisLabel(ms: number): string {
     if (h === 12) return "오후 12시";
     return `오후 ${h - 12}시`;
   }
+  if (axisLang === "ru-RU") {
+    return `${String(h).padStart(2, "0")}:00`;
+  }
   if (h === 0) return "凌晨0时";
   if (h < 6) return `凌晨${h}时`;
   if (h < 12) return `上午${h}时`;
@@ -5971,6 +5992,7 @@ function renderSettingsStage(): string {
                 <option value="zh-CN" ${languagePref === "zh-CN" ? "selected" : ""}>简体中文</option>
                 <option value="en-US" ${languagePref === "en-US" ? "selected" : ""}>English</option>
                 <option value="ko-KR" ${languagePref === "ko-KR" ? "selected" : ""}>한국어</option>
+                <option value="ru-RU" ${languagePref === "ru-RU" ? "selected" : ""}>Русский</option>
               </select>
             </div>
             <div class="toggle-row">

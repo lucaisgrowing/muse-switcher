@@ -7,7 +7,7 @@ const LANG_STORAGE_KEY = "muse_switcher_language_v1";
 export function loadLanguagePref(): LanguageMode {
   try {
     const raw = localStorage.getItem(LANG_STORAGE_KEY);
-    if (raw === "zh-CN" || raw === "en-US" || raw === "ko-KR" || raw === "auto") return raw;
+    if (raw === "zh-CN" || raw === "en-US" || raw === "ko-KR" || raw === "ru-RU" || raw === "auto") return raw;
   } catch {
     // ignore
   }
@@ -24,11 +24,12 @@ export function saveLanguagePref(mode: LanguageMode): void {
 
 export function resolveLang(pref?: LanguageMode): ResolvedLang {
   const mode = pref ?? loadLanguagePref();
-  if (mode === "zh-CN" || mode === "en-US" || mode === "ko-KR") return mode;
+  if (mode === "zh-CN" || mode === "en-US" || mode === "ko-KR" || mode === "ru-RU") return mode;
   const nav = (typeof navigator !== "undefined" ? navigator.language : "zh-CN") || "zh-CN";
   const lower = nav.toLowerCase();
   if (lower.startsWith("zh")) return "zh-CN";
   if (lower.startsWith("ko")) return "ko-KR";
+  if (lower.startsWith("ru")) return "ru-RU";
   return "en-US";
 }
 
@@ -67,14 +68,14 @@ const DICT = {
     cmdHandoff: "携带上下文接力续聊",
     cmdRelay: "打开手机互联（Muse Relay）",
     cmdTheme: "切换浅色 / 深色主题",
-    cmdLang: "切换界面语言 (中 / EN / 한)",
+    cmdLang: "切换界面语言 (中 / EN / 한 / RU)",
     cmdLock: "立即锁定应用",
     cmdZoomIn: "放大当前 Muse 页面 (⌘+)",
     cmdZoomOut: "缩小当前 Muse 页面 (⌘-)",
     cmdZoomReset: "重置当前 Muse 页面缩放 (⌘0)",
     settingsTitle: "偏好设置与更新",
     settingsLangTitle: "界面语言",
-    settingsLangDesc: "默认跟随系统语言，支持中文、英文和韩文实时切换。",
+    settingsLangDesc: "默认跟随系统语言，支持中文、英文、韩文和俄文实时切换。",
     settingsLangAuto: "跟随系统",
     settingsThemeTitle: "界面主题",
     settingsThemeDesc: "跟随系统外观或手动固定浅色 / 深色主题。",
@@ -135,14 +136,14 @@ const DICT = {
     cmdHandoff: "Continue Conversation on Best Account",
     cmdRelay: "Open Mobile Relay Pairing",
     cmdTheme: "Toggle Light / Dark Theme",
-    cmdLang: "Switch UI Language (ZH / EN / KO)",
+    cmdLang: "Switch UI Language (ZH / EN / KO / RU)",
     cmdLock: "Lock App Now",
     cmdZoomIn: "Zoom In Active Muse Page (⌘+)",
     cmdZoomOut: "Zoom Out Active Muse Page (⌘-)",
     cmdZoomReset: "Reset Active Muse Zoom (⌘0)",
     settingsTitle: "Preferences & Updates",
     settingsLangTitle: "Interface Language",
-    settingsLangDesc: "Follows the system language by default; switch between Chinese, English, and Korean instantly.",
+    settingsLangDesc: "Follows the system language by default; switch between Chinese, English, Korean, and Russian instantly.",
     settingsLangAuto: "Auto (System)",
     settingsThemeTitle: "Appearance Theme",
     settingsThemeDesc: "Follow system appearance or pin Light / Dark mode.",
@@ -204,14 +205,14 @@ const DICT = {
     cmdHandoff: "대화 맥락을 인계해 이어서 대화하기",
     cmdRelay: "모바일 릴레이(Muse Relay) 열기",
     cmdTheme: "라이트/다크 테마",
-    cmdLang: "화면 언어 전환 (중국어 / 영어 / 한국어)",
+    cmdLang: "화면 언어 전환 (중국어 / 영어 / 한국어 / 러시아어)",
     cmdLock: "앱 잠금",
     cmdZoomIn: "현재 Muse 페이지 확대 (⌘+)",
     cmdZoomOut: "현재 Muse 페이지 축소 (⌘-)",
     cmdZoomReset: "Muse 페이지 확대/축소 초기화 (⌘0)",
     settingsTitle: "설정 및 업데이트",
     settingsLangTitle: "화면 언어",
-    settingsLangDesc: "기본적으로 시스템 언어를 따르며 중국어, 영어, 한국어 간 즉시 전환할 수 있습니다.",
+    settingsLangDesc: "기본적으로 시스템 언어를 따르며 중국어, 영어, 한국어, 러시아어 간 즉시 전환할 수 있습니다.",
     settingsLangAuto: "시스템 따름",
     settingsThemeTitle: "테마",
     settingsThemeDesc: "시스템 설정을 따르거나 라이트 또는 다크 모드를 직접 지정합니다.",
@@ -244,6 +245,78 @@ const DICT = {
       "공유 라이브러리가 비어 있습니다. 「1. 현재 계정에 점검 프롬프트 전송」 후 Muse 답변이 오면 「2. 답변 읽고 등록」를 누르세요.",
     capDelete: "제거",
     capSyncedTag: "동기화됨",
+  },
+  "ru-RU": {
+    navAccounts: "Рабочая область",
+    navGroups: "Групповой чат",
+    navSkills: "Навыки и плагины",
+    addAccount: "Добавить аккаунт",
+    newGroup: "Новый чат",
+    newSkill: "Новый навык",
+    installPlugin: "Установить плагин",
+    backWorkspace: "Назад к рабочему месту",
+    pendingApprovalCount: "Ожидает",
+    updating: "Обновление",
+    updatePrefix: "Обновление",
+    miniModeTitle: "Мини-окно компаньона (⌘M)",
+    miniExpand: "Развернуть окно",
+    tasksTitle: "Доска расписания задач",
+    tasksEmpty:
+      "В прогретых аккаунтах не обнаружено запланированных задач. Откройте аккаунт Muse с расписанием и повторите сканирование.",
+    tasksRefresh: "Сканировать снова",
+    tasksOpenAccount: "Открыть",
+    cmdPlaceholder: "Поиск аккаунтов, команд или промптов… (Esc — закрыть)",
+    cmdTitle: "Палитра команд",
+    cmdEmpty: "Совпадающих команд или аккаунтов не найдено",
+    cmdSectionAccounts: "Переключить аккаунт",
+    cmdSectionActions: "Быстрые действия",
+    cmdSectionPrompts: "Быстрые промпты",
+    cmdMiniToggle: "Переключить мини-окно",
+    cmdTasksOpen: "Открыть доску расписания задач",
+    cmdBestQuota: "Переключиться на аккаунт с макс. квотой",
+    cmdHandoff: "Продолжить диалог на лучшем аккаунте",
+    cmdRelay: "Открыть мобильный ретранслятор (Muse Relay)",
+    cmdTheme: "Переключить светлую / тёмную тему",
+    cmdLang: "Сменить язык интерфейса (中 / EN / 한 / RU)",
+    cmdLock: "Заблокировать приложение",
+    cmdZoomIn: "Увеличить страницу Muse (⌘+)",
+    cmdZoomOut: "Уменьшить страницу Muse (⌘-)",
+    cmdZoomReset: "Сбросить масштаб Muse (⌘0)",
+    settingsTitle: "Настройки и обновления",
+    settingsLangTitle: "Язык интерфейса",
+    settingsLangDesc: "По умолчанию используется язык системы; мгновенное переключение между китайским, английским, корейским и русским.",
+    settingsLangAuto: "Авто (системный)",
+    settingsThemeTitle: "Тема оформления",
+    settingsThemeDesc: "Следовать системной теме или зафиксировать светлый / тёмный режим.",
+    settingsThemeAuto: "Авто (системная)",
+    settingsThemeLight: "Светлая",
+    settingsThemeDark: "Тёмная",
+    settingsPinTitle: "Блокировка PIN-кодом",
+    settingsPinDesc: "Задайте PIN-код из 4–8 цифр, чтобы блокировать рабочую область одним нажатием.",
+    settingsPinSet: "Задать PIN",
+    settingsPinChange: "Изменить PIN",
+    settingsPinClear: "Отключить PIN",
+    settingsPinLockNow: "Заблокировать",
+    lockHeading: "Muse Switcher заблокирован",
+    lockSub: "Введите PIN-код для продолжения",
+    lockPlaceholder: "Введите PIN…",
+    lockUnlock: "Разблокировать",
+    lockWrong: "Неверный PIN-код, попробуйте снова",
+    groupIsolateMem: "Изолировать основную память",
+    groupIsolateMemTip:
+      "Автоматически добавляет уведомление об изоляции памяти к сообщениям группы, чтобы групповые обсуждения не смешивались с основной памятью аккаунта.",
+    capHubTitle: "Синхронизация навыков и MCP между аккаунтами",
+    capHubDesc:
+      "Проведите аудит пользовательских навыков и MCP/коннекторов в текущем аккаунте Muse и синхронизируйте их с другими аккаунтами (ключи и токены никогда не считываются).",
+    capStepAudit: "1. Отправить запрос аудита",
+    capStepRead: "2. Импортировать ответ",
+    capStepPaste: "Вставить JSON",
+    capBatchSync: "Синхронизировать с выбранным аккаунтом",
+    capSyncSelected: "Целевой аккаунт:",
+    capEmpty:
+      "Общая библиотека пока пуста. Нажмите «1. Отправить запрос аудита», дождитесь ответа Muse, затем нажмите «2. Импортировать ответ».",
+    capDelete: "Удалить",
+    capSyncedTag: "Синхронизировано",
   },
 } as const;
 

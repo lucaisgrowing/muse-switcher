@@ -74,7 +74,7 @@ class ProfileWebViewPool(
 
     val systemWebViewVersion: String
         get() = WebViewCompat.getCurrentWebViewPackage(context)?.versionName
-            ?: AppLang.tr(uiLocale(), "未知", "Unknown", "알 수 없음")
+            ?: AppLang.tr(uiLocale(), "未知", "Unknown", "알 수 없음", "Неизвестно")
 
     // Fallback cookie vault when system WebView < 119 lacks native MULTI_PROFILE
     private val fallbackCookiesByAccount = HashMap<String, List<CookieSpec>>()
@@ -754,6 +754,7 @@ class ProfileWebViewPool(
                             "仅支持在 muse.ai 页面内保存媒体文件",
                             "Blob downloads are only supported on muse.ai pages",
                             "muse.ai 페이지에서만 미디어 저장이 지원됩니다",
+                            "Сохранение blob-файлов поддерживается только на страницах muse.ai",
                         )
                     )
                     return
@@ -786,6 +787,7 @@ class ProfileWebViewPool(
                         "不支持下载该链接类型",
                         "Unsupported download link scheme",
                         "지원되지 않는 다운로드 링크 형식입니다",
+                        "Неподдерживаемый тип ссылки для скачивания",
                     )
                 )
             }

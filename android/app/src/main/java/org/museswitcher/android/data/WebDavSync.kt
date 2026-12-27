@@ -49,7 +49,7 @@ object WebDavSync {
                 } else {
                     "${(maxBytes / 1024).coerceAtLeast(1)}KB"
                 }
-                AppLang.tr(locale, "文件过大（超过 $limitLabel 安全上限）", "File too large (exceeds the $limitLabel safety limit)", "파일 크기가 안전 한도($limitLabel)를 초과했습니다")
+                AppLang.tr(locale, "文件过大（超过 $limitLabel 安全上限）", "File too large (exceeds the $limitLabel safety limit)", "파일 크기가 안전 한도($limitLabel)를 초과했습니다", "Файл слишком большой (превышен лимит $limitLabel)")
             }
             out.write(buf, 0, n)
         }
@@ -58,10 +58,10 @@ object WebDavSync {
 
     fun resolveRemoteUrl(cfg: WebDavConfig, locale: UiLocale = AppLang.resolve("system")): HttpUrl {
         val base = cfg.url.trim().trimEnd('/')
-        require(base.isNotEmpty()) { AppLang.tr(locale, "请先填写 WebDAV 服务器地址", "Enter the WebDAV server URL first", "먼저 WebDAV 서버 URL을 입력하세요") }
-        val parsed = base.toHttpUrlOrNull() ?: throw IllegalArgumentException(AppLang.tr(locale, "WebDAV 地址格式无效", "Invalid WebDAV URL", "WebDAV URL 형식이 올바르지 않습니다"))
+        require(base.isNotEmpty()) { AppLang.tr(locale, "请先填写 WebDAV 服务器地址", "Enter the WebDAV server URL first", "먼저 WebDAV 서버 URL을 입력하세요", "Сначала введите URL сервера WebDAV") }
+        val parsed = base.toHttpUrlOrNull() ?: throw IllegalArgumentException(AppLang.tr(locale, "WebDAV 地址格式无效", "Invalid WebDAV URL", "WebDAV URL 형식이 올바르지 않습니다", "Некорректный URL WebDAV"))
         require(parsed.scheme == "https" || (parsed.scheme == "http" && isLocalOrLanHost(parsed.host))) {
-            AppLang.tr(locale, "仅支持 HTTPS WebDAV（或本机/局域网 HTTP）", "Only HTTPS WebDAV (or local/LAN HTTP) is supported", "HTTPS WebDAV(또는 로컬/내부 네트워크 HTTP)만 지원합니다")
+            AppLang.tr(locale, "仅支持 HTTPS WebDAV（或本机/局域网 HTTP）", "Only HTTPS WebDAV (or local/LAN HTTP) is supported", "HTTPS WebDAV(또는 로컬/내부 네트워크 HTTP)만 지원합니다", "Поддерживается только HTTPS WebDAV (или локальный/LAN HTTP)")
         }
         val rawName = cfg.filename.trim().ifEmpty { "muse-switcher-sync.musebackup" }
         require(
@@ -72,7 +72,7 @@ object WebDavSync {
                 !rawName.contains('?') &&
                 !rawName.contains('#')
         ) {
-            AppLang.tr(locale, "同步文件名非法", "Invalid sync filename", "동기화 파일 이름이 올바르지 않습니다")
+            AppLang.tr(locale, "同步文件名非法", "Invalid sync filename", "동기화 파일 이름이 올바르지 않습니다", "Недопустимое имя файла синхронизации")
         }
         return parsed.newBuilder()
             .query(null)
@@ -100,9 +100,9 @@ object WebDavSync {
 
     suspend fun testConnection(cfg: WebDavConfig, locale: UiLocale = AppLang.resolve("system")): String = withContext(Dispatchers.IO) {
         val rawBase = cfg.url.trim()
-        val initial = rawBase.toHttpUrlOrNull() ?: throw IllegalArgumentException(AppLang.tr(locale, "WebDAV 地址格式无效", "Invalid WebDAV URL", "WebDAV URL 형식이 올바르지 않습니다"))
+        val initial = rawBase.toHttpUrlOrNull() ?: throw IllegalArgumentException(AppLang.tr(locale, "WebDAV 地址格式无效", "Invalid WebDAV URL", "WebDAV URL 형식이 올바르지 않습니다", "Некорректный URL WebDAV"))
         require(initial.scheme == "https" || (initial.scheme == "http" && isLocalOrLanHost(initial.host))) {
-            AppLang.tr(locale, "仅支持 HTTPS WebDAV（或本机/局域网 HTTP）", "Only HTTPS WebDAV (or local/LAN HTTP) is supported", "HTTPS WebDAV(또는 로컬/내부 네트워크 HTTP)만 지원합니다")
+            AppLang.tr(locale, "仅支持 HTTPS WebDAV（或本机/局域网 HTTP）", "Only HTTPS WebDAV (or local/LAN HTTP) is supported", "HTTPS WebDAV(또는 로컬/내부 네트워크 HTTP)만 지원합니다", "Поддерживается только HTTPS WebDAV (или локальный/LAN HTTP)")
         }
         val builder = initial.newBuilder().query(null).fragment(null)
         if (initial.pathSegments.lastOrNull()?.isNotEmpty() == true) {
@@ -117,11 +117,11 @@ object WebDavSync {
 
         httpClient.newCall(reqBuilder.build()).execute().use { resp ->
             if (resp.code in 200..299 || resp.code == 207) {
-                AppLang.tr(locale, "WebDAV 连接正常（HTTP ${resp.code}）", "WebDAV connection successful (HTTP ${resp.code})", "WebDAV 연결 성공(HTTP ${resp.code})")
+                AppLang.tr(locale, "WebDAV 连接正常（HTTP ${resp.code}）", "WebDAV connection successful (HTTP ${resp.code})", "WebDAV 연결 성공(HTTP ${resp.code})", "Соединение с WebDAV успешно (HTTP ${resp.code})")
             } else if (resp.code == 401 || resp.code == 403) {
-                throw IllegalStateException(AppLang.tr(locale, "鉴权失败（HTTP ${resp.code}），请检查用户名与应用密码", "Authentication failed (HTTP ${resp.code}); check the username and app password", "인증 실패(HTTP ${resp.code}). 사용자 이름과 앱 암호를 확인하세요"))
+                throw IllegalStateException(AppLang.tr(locale, "鉴权失败（HTTP ${resp.code}），请检查用户名与应用密码", "Authentication failed (HTTP ${resp.code}); check the username and app password", "인증 실패(HTTP ${resp.code}). 사용자 이름과 앱 암호를 확인하세요", "Ошибка авторизации (HTTP ${resp.code}); проверьте логин и пароль приложения"))
             } else {
-                throw IllegalStateException(AppLang.tr(locale, "服务器返回 HTTP ${resp.code}", "Server returned HTTP ${resp.code}", "서버 응답: HTTP ${resp.code}"))
+                throw IllegalStateException(AppLang.tr(locale, "服务器返回 HTTP ${resp.code}", "Server returned HTTP ${resp.code}", "서버 응답: HTTP ${resp.code}", "Сервер вернул HTTP ${resp.code}"))
             }
         }
     }
@@ -136,9 +136,9 @@ object WebDavSync {
 
         httpClient.newCall(reqBuilder.build()).execute().use { resp ->
             if (resp.code in 200..299) {
-                AppLang.tr(locale, "已加密上传到 WebDAV（${cfg.filename.ifBlank { "muse-switcher-sync.musebackup" }}）", "Encrypted backup uploaded to WebDAV (${cfg.filename.ifBlank { "muse-switcher-sync.musebackup" }})", "WebDAV에 암호화된 백업을 업로드했습니다(${cfg.filename.ifBlank { "muse-switcher-sync.musebackup" }})")
+                AppLang.tr(locale, "已加密上传到 WebDAV（${cfg.filename.ifBlank { "muse-switcher-sync.musebackup" }}）", "Encrypted backup uploaded to WebDAV (${cfg.filename.ifBlank { "muse-switcher-sync.musebackup" }})", "WebDAV에 암호화된 백업을 업로드했습니다(${cfg.filename.ifBlank { "muse-switcher-sync.musebackup" }})", "Шифрованный бэкап загружен в WebDAV (${cfg.filename.ifBlank { "muse-switcher-sync.musebackup" }})")
             } else {
-                throw IllegalStateException(AppLang.tr(locale, "上传失败（HTTP ${resp.code}）", "Upload failed (HTTP ${resp.code})", "업로드 실패(HTTP ${resp.code})"))
+                throw IllegalStateException(AppLang.tr(locale, "上传失败（HTTP ${resp.code}）", "Upload failed (HTTP ${resp.code})", "업로드 실패(HTTP ${resp.code})", "Ошибка загрузки (HTTP ${resp.code})"))
             }
         }
     }
@@ -153,14 +153,14 @@ object WebDavSync {
 
         httpClient.newCall(reqBuilder.build()).execute().use { resp ->
             if (resp.code == 404) {
-                throw IllegalStateException(AppLang.tr(locale, "云端尚未找到备份文件，请先在电脑端或本机上传", "No backup file found on server; upload from desktop or this device first", "서버에서 백업 파일을 찾지 못했습니다. 먼저 데스크톱 또는 이 기기에서 업로드하세요"))
+                throw IllegalStateException(AppLang.tr(locale, "云端尚未找到备份文件，请先在电脑端或本机上传", "No backup file found on server; upload from desktop or this device first", "서버에서 백업 파일을 찾지 못했습니다. 먼저 데스크톱 또는 이 기기에서 업로드하세요", "Файл бэкапа не найден на сервере; сначала загрузите его с ПК или этого устройства"))
             }
             if (resp.code !in 200..299) {
-                throw IllegalStateException(AppLang.tr(locale, "拉取失败（HTTP ${resp.code}）", "Download failed (HTTP ${resp.code})", "다운로드 실패(HTTP ${resp.code})"))
+                throw IllegalStateException(AppLang.tr(locale, "拉取失败（HTTP ${resp.code}）", "Download failed (HTTP ${resp.code})", "다운로드 실패(HTTP ${resp.code})", "Ошибка скачивания (HTTP ${resp.code})"))
             }
             val contentLen = resp.body?.contentLength() ?: -1L
-            require(contentLen <= MAX_BACKUP_BYTES) { AppLang.tr(locale, "备份文件过大（超过 32MB 安全上限）", "Backup file exceeds the 32MB safety limit", "백업 파일 크기가 안전 한도(32MB)를 초과했습니다") }
-            val stream = resp.body?.byteStream() ?: throw IllegalStateException(AppLang.tr(locale, "云端返回内容为空", "Empty server response", "서버 응답이 비어 있습니다"))
+            require(contentLen <= MAX_BACKUP_BYTES) { AppLang.tr(locale, "备份文件过大（超过 32MB 安全上限）", "Backup file exceeds the 32MB safety limit", "백업 파일 크기가 안전 한도(32MB)를 초과했습니다", "Размер файла бэкапа превышает безопасный лимит 32 МБ") }
+            val stream = resp.body?.byteStream() ?: throw IllegalStateException(AppLang.tr(locale, "云端返回内容为空", "Empty server response", "서버 응답이 비어 있습니다", "Пустой ответ сервера"))
             stream.use { readBoundedBytes(it, MAX_BACKUP_BYTES, locale) }
         }
     }
@@ -174,7 +174,7 @@ object WebDavSync {
 
         httpClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {
-                throw IllegalStateException(AppLang.tr(locale, "检查更新失败 / Update check failed (HTTP ${resp.code})", "Update check failed (HTTP ${resp.code})", "업데이트 확인 실패(HTTP ${resp.code})"))
+                throw IllegalStateException(AppLang.tr(locale, "检查更新失败 / Update check failed (HTTP ${resp.code})", "Update check failed (HTTP ${resp.code})", "업데이트 확인 실패(HTTP ${resp.code})", "Не удалось проверить обновления (HTTP ${resp.code})"))
             }
             val text = resp.body?.string().orEmpty()
             val dto = MuseJson.decodeFromString(GitHubReleaseDto.serializer(), text)

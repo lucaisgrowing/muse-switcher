@@ -81,27 +81,49 @@ val DEFAULT_QUICK_PROMPTS = listOf(
     ),
 )
 
-// Translate only the unchanged built-in prompts for Korean UI. User-created or
+// Translate only the unchanged built-in prompts for Korean and Russian UI. User-created or
 // imported customized prompts remain exactly as stored, and backups stay portable.
 fun QuickPromptRecord.localizedFor(locale: UiLocale): QuickPromptRecord {
-    if (locale != UiLocale.KOREAN || this !in DEFAULT_QUICK_PROMPTS) return this
-    return when (id) {
-        "qp-summary" -> copy(
-            label = "핵심 요약",
-            content = "위 내용을 3~5개의 핵심 결론과 다음 단계의 실행 항목으로 정리해 주세요.",
-        )
-        "qp-polish" -> copy(
-            label = "문장 다듬기",
-            content = "아래 글을 더 명확하고 자연스럽고 간결하게 다듬어 주세요.",
-        )
-        "qp-translate" -> copy(
-            label = "한영 번역",
-            content = "다음 내용을 자연스러운 영어로 번역해 주세요. 영어로 작성된 내용은 한국어로 번역해 주세요.",
-        )
-        "qp-review" -> copy(
-            label = "코드 검토",
-            content = "숙련된 엔지니어의 관점으로 아래 설계 또는 코드를 검토하고, 우선순위가 높은 위험과 최소한의 수정 사항만 알려 주세요.",
-        )
+    if (this !in DEFAULT_QUICK_PROMPTS) return this
+    return when (locale) {
+        UiLocale.KOREAN -> when (id) {
+            "qp-summary" -> copy(
+                label = "핵심 요약",
+                content = "위 내용을 3~5개의 핵심 결론과 다음 단계의 실행 항목으로 정리해 주세요.",
+            )
+            "qp-polish" -> copy(
+                label = "문장 다듬기",
+                content = "아래 글을 더 명확하고 자연스럽고 간결하게 다듬어 주세요.",
+            )
+            "qp-translate" -> copy(
+                label = "한영 번역",
+                content = "다음 내용을 자연스러운 영어로 번역해 주세요. 영어로 작성된 내용은 한국어로 번역해 주세요.",
+            )
+            "qp-review" -> copy(
+                label = "코드 검토",
+                content = "숙련된 엔지니어의 관점으로 아래 설계 또는 코드를 검토하고, 우선순위가 높은 위험과 최소한의 수정 사항만 알려 주세요.",
+            )
+            else -> this
+        }
+        UiLocale.RUSSIAN -> when (id) {
+            "qp-summary" -> copy(
+                label = "Краткие итоги",
+                content = "Собери из текста выше 3–5 главных выводов и следующих шагов.",
+            )
+            "qp-polish" -> copy(
+                label = "Улучшить текст",
+                content = "Перепиши текст ниже так, чтобы он стал яснее, естественнее и лаконичнее:",
+            )
+            "qp-translate" -> copy(
+                label = "Перевод RU/EN",
+                content = "Переведи следующий текст на естественный английский (а если он на английском — на русский):",
+            )
+            "qp-review" -> copy(
+                label = "Код-ревью",
+                content = "Проверь это решение или код как старший инженер и укажи только критичные риски и минимальные правки:",
+            )
+            else -> this
+        }
         else -> this
     }
 }
@@ -194,7 +216,7 @@ data class AppSettings(
     val maxWarmWebViews: Int = 4,
     val desktopUserAgent: Boolean = false,
     val darkMode: String = "system", // "system" | "light" | "dark"
-    val language: String = "system", // "system" | "zh-CN" | "en-US" | "ko-KR"
+    val language: String = "system", // "system" | "zh-CN" | "en-US" | "ko-KR" | "ru-RU"
     val notificationsEnabled: Boolean = true,
     val autoCheckUpdates: Boolean = true,
     val quickPrompts: List<QuickPromptRecord> = DEFAULT_QUICK_PROMPTS,

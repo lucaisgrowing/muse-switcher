@@ -113,6 +113,23 @@ test("buildQuotaHoverTooltip includes used/remaining percent and reset countdown
   assert.ok(tipKo.includes("추가 한도: 10% 사용 (90% 남음)"));
   assert.ok(tipKo.includes("동기화: 10분 전"));
   assert.doesNotMatch(tipKo, /[\u4e00-\u9fff]/);
+
+  const tipRu = buildQuotaHoverTooltip({
+    ...acc,
+    quotaDetail: {
+      ...acc.quotaDetail!,
+      planLabel: "周限额",
+      planValue: "已使用 40%",
+      planSubtext: "3小时20分后重置",
+      extraLabel: "Top-up",
+      extraValue: "10% used",
+    },
+  }, "ru-RU", now);
+  assert.ok(tipRu.includes("Недельный лимит: использовано 40% (осталось 60%)"));
+  assert.ok(tipRu.includes("Сброс: через 3 ч 20 мин"));
+  assert.ok(tipRu.includes("Доп. квота: использовано 10% (осталось 90%)"));
+  assert.ok(tipRu.includes("Обновлено: 10 мин назад"));
+  assert.doesNotMatch(tipRu, /[\u4e00-\u9fff]/);
 });
 
 test("formatProxyCheckBadge marks stale after 4 hours", () => {
@@ -132,4 +149,21 @@ test("formatProxyCheckBadge marks stale after 4 hours", () => {
   );
   assert.equal(stale.stale, true);
   assert.ok(stale.title.includes(">4h ago"));
+
+  const freshRu = formatProxyCheckBadge(
+    { proxyKey: "http://a:1", ok: true, exitIp: "1.2.3.4", exitCountry: "US", latencyMs: 120, checkedAtMs: now - 15 * 60_000 },
+    "ru-RU",
+    now
+  );
+  assert.equal(freshRu.stale, false);
+  assert.ok(freshRu.label.includes("15 мин назад"));
+  assert.ok(freshRu.title.includes("Последний тест прокси"));
+
+  const staleRu = formatProxyCheckBadge(
+    { proxyKey: "http://a:1", ok: true, exitIp: "1.2.3.4", exitCountry: "US", latencyMs: 120, checkedAtMs: now - PROXY_CHECK_STALE_MS - 60_000 },
+    "ru-RU",
+    now
+  );
+  assert.equal(staleRu.stale, true);
+  assert.ok(staleRu.title.includes(">4 ч назад"));
 });
