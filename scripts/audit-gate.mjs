@@ -240,6 +240,38 @@ assert(
   "Both platforms: require >=2 core-auth 401 failures and never invalidate on quota action or arbitrary /api/* errors"
 );
 
+// 12. Release version sync across all platforms and official website
+{
+  const pkgVersion = JSON.parse(read("package.json")).version;
+  const tauriConfRaw = read("windows/src-tauri/tauri.conf.json");
+  const cargoTomlRaw = read("windows/src-tauri/Cargo.toml");
+  const androidGradleRaw = read("android/app/build.gradle.kts");
+  const docsEn = read("docs/index.html");
+  const docsZh = read("docs/zh.html");
+  const docsV2En = read("docs/v2/index.html");
+  const docsV2Zh = read("docs/v2/zh.html");
+  assert(
+    tauriConfRaw.includes(`"version": "${pkgVersion}"`) &&
+      cargoTomlRaw.includes(`version = "${pkgVersion}"`) &&
+      (androidGradleRaw.includes(`versionName = "${pkgVersion}"`) ||
+        androidGradleRaw.includes("versionName = appVersionName")),
+    `Platform manifests match package.json version (${pkgVersion})`
+  );
+  assert(
+    docsEn.includes(`v${pkgVersion}`) &&
+      docsEn.includes(`Muse-Switcher-${pkgVersion}-macOS-arm64.dmg`) &&
+      docsEn.includes(`Muse-Switcher-${pkgVersion}-Windows-x64-setup.exe`) &&
+      docsEn.includes(`Muse-Switcher-${pkgVersion}-Android.apk`) &&
+      docsZh.includes(`v${pkgVersion}`) &&
+      docsZh.includes(`Muse-Switcher-${pkgVersion}-macOS-arm64.dmg`) &&
+      docsZh.includes(`Muse-Switcher-${pkgVersion}-Windows-x64-setup.exe`) &&
+      docsZh.includes(`Muse-Switcher-${pkgVersion}-Android.apk`) &&
+      docsV2En.includes(`v${pkgVersion}`) &&
+      docsV2Zh.includes(`v${pkgVersion}`),
+    `Official website (docs/index.html, docs/zh.html, docs/v2/*) synced to v${pkgVersion}`
+  );
+}
+
 console.log(`[audit:gate] ${checks.length} passed, ${errors.length} failed.`);
 if (errors.length > 0) {
   for (const e of errors) console.error("  " + e);
