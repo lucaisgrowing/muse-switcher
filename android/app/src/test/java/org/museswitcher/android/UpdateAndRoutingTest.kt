@@ -90,6 +90,14 @@ class UpdateAndRoutingTest {
         val emptyKo = AccountRouting.buildContinueHandoffPrompt("", "", locale = UiLocale.KOREAN)
         assertTrue(emptyKo.contains("최근 대화 내용이 없습니다"))
         assertTrue(emptyKo.contains("Muse"))
+
+        val promptRu = AccountRouting.buildContinueHandoffPrompt("Недавний диалог", "Основной", locale = UiLocale.RUSSIAN)
+        assertTrue(promptRu.contains("[Эстафета диалога · из «Основной»]"))
+        assertTrue(promptRu.contains("Недавний диалог"))
+        assertTrue(promptRu.contains("следующему шагу"))
+        val emptyRu = AccountRouting.buildContinueHandoffPrompt("", "", locale = UiLocale.RUSSIAN)
+        assertTrue(emptyRu.contains("Недавние сообщения не найдены"))
+        assertTrue(emptyRu.contains("Muse"))
     }
 
     @Test

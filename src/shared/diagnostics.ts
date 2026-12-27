@@ -202,6 +202,11 @@ export function formatDurationCompact(ms: number, locale: ResolvedLang): string 
     if (hours > 0) return `${hours}시간${mins > 0 ? ` ${mins}분` : ""}`;
     return `${mins}분`;
   }
+  if (locale === "ru-RU") {
+    if (days > 0) return `${days} дн.${hours > 0 ? ` ${hours} ч` : ""}`;
+    if (hours > 0) return `${hours} ч${mins > 0 ? ` ${mins} мин` : ""}`;
+    return `${mins} мин`;
+  }
   if (locale === "zh-CN") {
     if (days > 0) return `${days}天${hours > 0 ? `${hours}小时` : ""}`;
     if (hours > 0) return `${hours}小时${mins > 0 ? `${mins}分` : ""}`;
@@ -308,6 +313,38 @@ function localizeQuotaFieldKo(raw: string): string {
   return raw;
 }
 
+/** Localize known Muse quota metadata into Russian without translating arbitrary provider text. */
+function localizeQuotaFieldRu(raw: string): string {
+  const labels: Record<string, string> = {
+    "基础额度": "Базовая квота",
+    "基础": "Базовая",
+    "基础版": "Базовый",
+    "免费版": "Бесплатный",
+    "专业版": "Pro",
+    "团队版": "Командный",
+    "额外的使用额度": "Доп. квота",
+    "额外额度": "Доп. квота",
+    "周限额": "Недельный лимит",
+    "weekly": "Недельный лимит",
+    "weekly quota": "Недельный лимит",
+    "base quota": "Базовая квота",
+    "free": "Бесплатный",
+    "basic": "Базовый",
+    "pro": "Pro",
+    "team": "Командный",
+    "top-up": "Доп. квота",
+    "extra quota": "Доп. квота",
+  };
+  const source = raw.trim();
+  const key = source.toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(labels, key)) return labels[key];
+  const used = source.match(/^(?:(?:已使用|已用)\s*([\d.]+)%|([\d.]+)%\s*used)$/i);
+  if (used) return `использовано ${used[1] || used[2]}%`;
+  const left = source.match(/^(?:(?:剩余)\s*([\d.]+)%|([\d.]+)%\s*left)$/i);
+  if (left) return `осталось ${left[1] || left[2]}%`;
+  return raw;
+}
+
 export function buildQuotaHoverTooltip(
   acc: MuseAccountRecord,
   locale: ResolvedLang,
@@ -315,21 +352,24 @@ export function buildQuotaHoverTooltip(
 ): string {
   const isZh = locale === "zh-CN";
   const isKo = locale === "ko-KR";
+  const isRu = locale === "ru-RU";
   const lines: string[] = [];
   const d = acc.quotaDetail;
   if (d) {
     const pct = typeof d.planUsedPercent === "number" ? Math.max(0, Math.min(100, Math.round(d.planUsedPercent))) : null;
     const rem = pct !== null ? 100 - pct : null;
-    const rawPlanLabel = d.planLabel || (isKo ? "기본 한도" : isZh ? "基础额度" : "Base Quota");
-    const planLabel = isKo ? localizeQuotaFieldKo(rawPlanLabel) : rawPlanLabel;
-    const planValue = d.planValue && isKo ? localizeQuotaFieldKo(d.planValue) : d.planValue;
+    const rawPlanLabel = d.planLabel || (isKo ? "기본 한도" : isRu ? "Базовая квота" : isZh ? "基础额度" : "Base Quota");
+    const planLabel = isKo ? localizeQuotaFieldKo(rawPlanLabel) : isRu ? localizeQuotaFieldRu(rawPlanLabel) : rawPlanLabel;
+    const planValue = d.planValue && isKo ? localizeQuotaFieldKo(d.planValue) : d.planValue && isRu ? localizeQuotaFieldRu(d.planValue) : d.planValue;
     const planSummary =
       pct !== null
         ? isKo
           ? `${planLabel}: ${pct}% 사용 (${rem}% 남음)${planValue ? ` · ${planValue}` : ""}`
-          : isZh
-            ? `${planLabel}：已用 ${pct}%（剩余 ${rem}%）${planValue ? ` · ${planValue}` : ""}`
-            : `${planLabel}: ${pct}% used (${rem}% left)${planValue ? ` · ${planValue}` : ""}`
+          : isRu
+            ? `${planLabel}: использовано ${pct}% (осталось ${rem}%)${planValue ? ` · ${planValue}` : ""}`
+            : isZh
+              ? `${planLabel}：已用 ${pct}%（剩余 ${rem}%）${planValue ? ` · ${planValue}` : ""}`
+              : `${planLabel}: ${pct}% used (${rem}% left)${planValue ? ` · ${planValue}` : ""}`
         : isZh
           ? `${planLabel}：${planValue || "-"}`
           : `${planLabel}: ${planValue || "-"}`;
@@ -337,47 +377,51 @@ export function buildQuotaHoverTooltip(
 
     if (d.planSubtext) {
       const countdownMs = extractResetCountdownMs(d.planSubtext, nowMs);
-      if (isKo && countdownMs !== null &&
+      if ((isKo || isRu) && countdownMs !== null &&
           /(?:\b(?:in|left|remain|reset)\b|\b(?:resets|remaining)\b|后(?:重置|刷新|恢复))/i.test(d.planSubtext)) {
-        lines.push(`초기화: ${formatDurationCompact(countdownMs, locale)} 후`);
+        lines.push(isKo ? `초기화: ${formatDurationCompact(countdownMs, locale)} 후` : `Сброс: через ${formatDurationCompact(countdownMs, locale)}`);
       } else if (countdownMs !== null && !/\b(in\s+\d+|后重置|后刷新|后恢复)/i.test(d.planSubtext)) {
         const cd = formatDurationCompact(countdownMs, locale);
         lines.push(
           isKo
             ? `초기화: ${d.planSubtext} (${cd} 후)`
-            : isZh
-              ? `重置：${d.planSubtext}（约 ${cd} 后）`
-              : `Reset: ${d.planSubtext} (in ${cd})`
+            : isRu
+              ? `Сброс: ${d.planSubtext} (через ${cd})`
+              : isZh
+                ? `重置：${d.planSubtext}（约 ${cd} 后）`
+                : `Reset: ${d.planSubtext} (in ${cd})`
         );
       } else {
         lines.push(
-          isKo ? `초기화: ${d.planSubtext}` : isZh ? `重置：${d.planSubtext}` : `Reset: ${d.planSubtext}`
+          isKo ? `초기화: ${d.planSubtext}` : isRu ? `Сброс: ${d.planSubtext}` : isZh ? `重置：${d.planSubtext}` : `Reset: ${d.planSubtext}`
         );
       }
     }
 
     if (d.extraLabel) {
-      const extraLabel = isKo ? localizeQuotaFieldKo(d.extraLabel) : d.extraLabel;
-      const extraValue = d.extraValue && isKo ? localizeQuotaFieldKo(d.extraValue) : d.extraValue;
+      const extraLabel = isKo ? localizeQuotaFieldKo(d.extraLabel) : isRu ? localizeQuotaFieldRu(d.extraLabel) : d.extraLabel;
+      const extraValue = d.extraValue && isKo ? localizeQuotaFieldKo(d.extraValue) : d.extraValue && isRu ? localizeQuotaFieldRu(d.extraValue) : d.extraValue;
       const ePct = typeof d.extraUsedPercent === "number" ? Math.max(0, Math.min(100, Math.round(d.extraUsedPercent))) : null;
       const eRem = ePct !== null ? 100 - ePct : null;
       lines.push(
         ePct !== null
           ? isKo
             ? `${extraLabel}: ${ePct}% 사용 (${eRem}% 남음)${extraValue ? ` · ${extraValue}` : ""}`
-            : isZh
-              ? `${extraLabel}：已用 ${ePct}%（剩余 ${eRem}%）${extraValue ? ` · ${extraValue}` : ""}`
-              : `${extraLabel}: ${ePct}% used (${eRem}% left)${extraValue ? ` · ${extraValue}` : ""}`
+            : isRu
+              ? `${extraLabel}: использовано ${ePct}% (осталось ${eRem}%)${extraValue ? ` · ${extraValue}` : ""}`
+              : isZh
+                ? `${extraLabel}：已用 ${ePct}%（剩余 ${eRem}%）${extraValue ? ` · ${extraValue}` : ""}`
+                : `${extraLabel}: ${ePct}% used (${eRem}% left)${extraValue ? ` · ${extraValue}` : ""}`
           : isZh
             ? `${extraLabel}：${extraValue || "-"}`
             : `${extraLabel}: ${extraValue || "-"}`
       );
       if (d.extraSubtext) {
-        lines.push(isKo ? `추가 안내: ${d.extraSubtext}` : isZh ? `额外说明：${d.extraSubtext}` : `Extra note: ${d.extraSubtext}`);
+        lines.push(isKo ? `추가 안내: ${d.extraSubtext}` : isRu ? `Доп. инфо: ${d.extraSubtext}` : isZh ? `额外说明：${d.extraSubtext}` : `Extra note: ${d.extraSubtext}`);
       }
     }
   } else if (acc.quotaText) {
-    lines.push(isKo ? `한도: ${localizeQuotaFieldKo(acc.quotaText)}` : isZh ? `额度：${acc.quotaText}` : `Quota: ${acc.quotaText}`);
+    lines.push(isKo ? `한도: ${localizeQuotaFieldKo(acc.quotaText)}` : isRu ? `Квота: ${localizeQuotaFieldRu(acc.quotaText)}` : isZh ? `额度：${acc.quotaText}` : `Quota: ${acc.quotaText}`);
   }
 
   if (acc.lastSyncedAtMs && acc.lastSyncedAtMs > 0) {
@@ -386,15 +430,19 @@ export function buildQuotaHoverTooltip(
       ageMs < 60_000
         ? isKo
           ? "방금"
-          : isZh
-            ? "刚刚"
-            : "just now"
+          : isRu
+            ? "только что"
+            : isZh
+              ? "刚刚"
+              : "just now"
         : isKo
           ? `${formatDurationCompact(ageMs, locale)} 전`
-          : isZh
-            ? `${formatDurationCompact(ageMs, locale)}前`
-            : `${formatDurationCompact(ageMs, locale)} ago`;
-    lines.push(isKo ? `동기화: ${ageLabel}` : isZh ? `同步于：${ageLabel}` : `Updated: ${ageLabel}`);
+          : isRu
+            ? `${formatDurationCompact(ageMs, locale)} назад`
+            : isZh
+              ? `${formatDurationCompact(ageMs, locale)}前`
+              : `${formatDurationCompact(ageMs, locale)} ago`;
+    lines.push(isKo ? `동기화: ${ageLabel}` : isRu ? `Обновлено: ${ageLabel}` : isZh ? `同步于：${ageLabel}` : `Updated: ${ageLabel}`);
   }
 
   return lines.join("\n");
@@ -407,47 +455,60 @@ export function formatProxyCheckBadge(
 ): { label: string; title: string; stale: boolean } {
   const isZh = locale === "zh-CN";
   const isKo = locale === "ko-KR";
+  const isRu = locale === "ru-RU";
   const ageMs = Math.max(0, nowMs - entry.checkedAtMs);
   const stale = ageMs >= PROXY_CHECK_STALE_MS;
   const ageStr =
     ageMs < 60_000
       ? isKo
         ? "방금"
-        : isZh
-          ? "刚刚"
-          : "just now"
+        : isRu
+          ? "только что"
+          : isZh
+            ? "刚刚"
+            : "just now"
       : isKo
         ? `${formatDurationCompact(ageMs, locale)} 전`
-        : isZh
-          ? `${formatDurationCompact(ageMs, locale)}前`
-          : `${formatDurationCompact(ageMs, locale)} ago`;
+        : isRu
+          ? `${formatDurationCompact(ageMs, locale)} назад`
+          : isZh
+            ? `${formatDurationCompact(ageMs, locale)}前`
+            : `${formatDurationCompact(ageMs, locale)} ago`;
   const ipPart = entry.exitIp
     ? `${entry.exitIp}${entry.exitCountry ? ` ${entry.exitCountry}` : ""}`
     : entry.ok
       ? isKo
         ? "정상"
-        : isZh
-          ? "连通"
-          : "OK"
+        : isRu
+          ? "ОК"
+          : isZh
+            ? "连通"
+            : "OK"
       : isKo
         ? "실패"
-        : isZh
-          ? "异常"
-          : "Failed";
+        : isRu
+          ? "Ошибка"
+          : isZh
+            ? "异常"
+            : "Failed";
   const label = `${ipPart} · ${ageStr}`;
-  const timeFormatted = new Date(entry.checkedAtMs).toLocaleString(isKo ? "ko-KR" : undefined);
-  const latStr = typeof entry.latencyMs === "number" ? ` · ${entry.latencyMs}ms` : "";
+  const timeFormatted = new Date(entry.checkedAtMs).toLocaleString(isKo ? "ko-KR" : isRu ? "ru-RU" : undefined);
+  const latStr = typeof entry.latencyMs === "number" ? (isRu ? ` · ${entry.latencyMs} мс` : ` · ${entry.latencyMs}ms`) : "";
   const staleNote = stale
     ? isKo
       ? "\n(4시간 이상 경과 — 다시 테스트하세요)"
-      : isZh
-        ? "\n（测量已超过 4 小时，建议重新测速刷新）"
-        : "\n(Measured >4h ago — re-test to refresh)"
+      : isRu
+        ? "\n(Проверено >4 ч назад — проверьте снова)"
+        : isZh
+          ? "\n（测量已超过 4 小时，建议重新测速刷新）"
+          : "\n(Measured >4h ago — re-test to refresh)"
     : "";
   const title = isKo
     ? `최근 프록시 테스트: ${ipPart}${latStr}\n측정 시각: ${timeFormatted}${staleNote}`
-    : isZh
-      ? `上次代理测速：${ipPart}${latStr}\n测量时间：${timeFormatted}${staleNote}`
-      : `Last proxy test: ${ipPart}${latStr}\nMeasured at: ${timeFormatted}${staleNote}`;
+    : isRu
+      ? `Последний тест прокси: ${ipPart}${latStr}\nВремя проверки: ${timeFormatted}${staleNote}`
+      : isZh
+        ? `上次代理测速：${ipPart}${latStr}\n测量时间：${timeFormatted}${staleNote}`
+        : `Last proxy test: ${ipPart}${latStr}\nMeasured at: ${timeFormatted}${staleNote}`;
   return { label, title, stale };
 }

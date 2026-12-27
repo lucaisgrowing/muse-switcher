@@ -72,12 +72,14 @@ object AccountRouting {
                 "【跨账号续聊 · 来自「$safeAlias」】",
                 "[Continue Handoff from \"$safeAlias\"]",
                 "[계정 간 대화 이어가기 · 「$safeAlias」]",
+                "[Эстафета диалога · из «$safeAlias»]",
             ))
             appendLine(AppLang.tr(
                 locale,
                 "以下是上一个账号的最近对话上下文，请直接衔接进度继续推进：",
                 "Please pick up right where we left off based on the recent conversation context below:",
                 "아래는 이전 계정에서 나눈 최근 대화입니다. 이 내용을 바탕으로 작업을 이어서 진행해 주세요.",
+                "Ниже приведён недавний контекст диалога с предыдущего аккаунта — продолжите работу прямо с этого места:",
             ))
             appendLine()
             appendLine(clipped.ifEmpty {
@@ -86,6 +88,7 @@ object AccountRouting {
                     "（未提取到最近对话内容，请继续我刚才的任务）",
                     "(No recent messages captured — please continue my previous task.)",
                     "(최근 대화 내용이 없습니다. 이전 작업을 계속해 주세요.)",
+                    "(Недавние сообщения не найдены — пожалуйста, продолжите предыдущую задачу.)",
                 )
             })
             appendLine()
@@ -94,6 +97,7 @@ object AccountRouting {
                 "请确认已理解上下文，并直接继续下一步。",
                 "Please confirm you have the context and continue the next step directly.",
                 "대화 내용을 이해했다고 확인하고 바로 다음 단계를 진행해 주세요.",
+                "Подтвердите, что контекст понятен, и сразу переходите к следующему шагу.",
             ))
         }
     }

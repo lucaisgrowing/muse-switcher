@@ -40,7 +40,7 @@ object CookieParser {
 
     fun parseCookieInput(raw: String, locale: UiLocale = AppLang.resolve("system")): List<CookieSpec> {
         val text = raw.trim()
-        require(text.isNotEmpty()) { AppLang.tr(locale, "Cookie 内容为空", "Cookie contents are empty", "쿠키 내용이 비어 있습니다") }
+        require(text.isNotEmpty()) { AppLang.tr(locale, "Cookie 内容为空", "Cookie contents are empty", "쿠키 내용이 비어 있습니다", "Содержимое Cookie пустое") }
         val out = mutableListOf<CookieSpec>()
 
         if (text.startsWith("[") || text.startsWith("{")) {
@@ -149,7 +149,7 @@ object CookieParser {
             }
         }
 
-        require(out.isNotEmpty()) { AppLang.tr(locale, "未解析到有效的 Muse / Meta Cookie", "No valid Muse / Meta cookies found", "유효한 Muse / Meta 쿠키를 찾지 못했습니다") }
+        require(out.isNotEmpty()) { AppLang.tr(locale, "未解析到有效的 Muse / Meta Cookie", "No valid Muse / Meta cookies found", "유효한 Muse / Meta 쿠키를 찾지 못했습니다", "Не найдено действительных Cookie Muse / Meta") }
         return out
     }
 

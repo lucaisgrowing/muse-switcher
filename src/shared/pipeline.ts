@@ -194,6 +194,7 @@ export function formatVideoCooldownRemaining(
   const diff = Math.max(0, untilMs - nowMs);
   if (diff <= 0) {
     if (locale === "ko-KR") return "사용 가능";
+    if (locale === "ru-RU") return "Готово";
     if (locale === "zh-CN") return "已恢复";
     return "Ready";
   }
@@ -203,6 +204,10 @@ export function formatVideoCooldownRemaining(
   if (locale === "ko-KR") {
     if (days > 0) return `${days}일${hours > 0 ? ` ${hours}시간` : ""}`;
     return `${totalHours}시간`;
+  }
+  if (locale === "ru-RU") {
+    if (days > 0) return `${days}д ${hours}ч`;
+    return `${totalHours}ч`;
   }
   if (locale === "zh-CN") {
     if (days > 0) return `${days}天${hours > 0 ? `${hours}h` : ""}`;

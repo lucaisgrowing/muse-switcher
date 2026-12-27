@@ -69,7 +69,7 @@ class AccountProxyManager {
 
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
             appliedKey = trimmed
-            val warn = if (trimmed.isNotEmpty()) AppLang.tr(locale, "当前系统 WebView 版本不支持自定义代理", "Current system WebView does not support custom proxies", "현재 시스템 WebView 버전은 사용자 지정 프록시를 지원하지 않습니다") else null
+            val warn = if (trimmed.isNotEmpty()) AppLang.tr(locale, "当前系统 WebView 版本不支持自定义代理", "Current system WebView does not support custom proxies", "현재 시스템 WebView 버전은 사용자 지정 프록시를 지원하지 않습니다", "Текущая версия системного WebView не поддерживает свой прокси") else null
             mainExecutor.execute { onComplete(trimmed.isEmpty(), warn) }
             return
         }
@@ -91,7 +91,7 @@ class AccountProxyManager {
         val parsed = try {
             parseProxySpec(trimmed, locale)
         } catch (e: Exception) {
-            mainExecutor.execute { onComplete(false, e.message ?: AppLang.tr(locale, "代理地址格式无效", "Invalid proxy address", "프록시 주소 형식이 올바르지 않습니다")) }
+            mainExecutor.execute { onComplete(false, e.message ?: AppLang.tr(locale, "代理地址格式无效", "Invalid proxy address", "프록시 주소 형식이 올바르지 않습니다", "Некорректный адрес прокси")) }
             return
         }
 
@@ -103,7 +103,7 @@ class AccountProxyManager {
                 activeRelay = relay
                 "http://127.0.0.1:${relay.localPort}"
             } catch (e: Exception) {
-                mainExecutor.execute { onComplete(false, AppLang.tr(locale, "启动本地代理中转失败：${e.message}", "Failed to start local proxy relay: ${e.message}", "로컬 프록시 중계 시작 실패: ${e.message}")) }
+                mainExecutor.execute { onComplete(false, AppLang.tr(locale, "启动本地代理中转失败：${e.message}", "Failed to start local proxy relay: ${e.message}", "로컬 프록시 중계 시작 실패: ${e.message}", "Не удалось запустить локальный ретранслятор прокси: ${e.message}")) }
                 return
             }
         } else {
@@ -125,7 +125,7 @@ class AccountProxyManager {
         } catch (e: Exception) {
             appliedKey = null
             stopRelayLocked()
-            mainExecutor.execute { onComplete(false, AppLang.tr(locale, "应用代理失败：${e.message}", "Failed to apply proxy: ${e.message}", "프록시 적용 실패: ${e.message}")) }
+            mainExecutor.execute { onComplete(false, AppLang.tr(locale, "应用代理失败：${e.message}", "Failed to apply proxy: ${e.message}", "프록시 적용 실패: ${e.message}", "Не удалось применить прокси: ${e.message}")) }
         }
     }
 
@@ -220,7 +220,7 @@ class AccountProxyManager {
 
         fun parseProxySpec(rawInput: String, locale: UiLocale = AppLang.resolve("system")): ParsedProxySpec {
             var s = rawInput.trim()
-            if (s.isEmpty()) throw IllegalArgumentException(AppLang.tr(locale, "代理地址为空", "Proxy address is empty", "프록시 주소가 비어 있습니다"))
+            if (s.isEmpty()) throw IllegalArgumentException(AppLang.tr(locale, "代理地址为空", "Proxy address is empty", "프록시 주소가 비어 있습니다", "Адрес прокси пуст"))
 
             // Shorthand support:
             //   host:port:user:pass
@@ -240,7 +240,7 @@ class AccountProxyManager {
             val uri = try {
                 URI(s)
             } catch (_: Exception) {
-                throw IllegalArgumentException(AppLang.tr(locale, "代理 URL 格式无效", "Invalid proxy URL", "프록시 URL 형식이 올바르지 않습니다"))
+                throw IllegalArgumentException(AppLang.tr(locale, "代理 URL 格式无效", "Invalid proxy URL", "프록시 URL 형식이 올바르지 않습니다", "Некорректный URL прокси"))
             }
 
             val rawScheme = (uri.scheme ?: "").lowercase()
@@ -248,13 +248,13 @@ class AccountProxyManager {
                 "http" -> "http"
                 "https" -> "https"
                 "socks5", "socks5h", "socks" -> "socks5"
-                else -> throw IllegalArgumentException(AppLang.tr(locale, "仅支持 http / https / socks5 代理协议", "Only HTTP / HTTPS / SOCKS5 proxies are supported", "HTTP / HTTPS / SOCKS5 프록시만 지원합니다"))
+                else -> throw IllegalArgumentException(AppLang.tr(locale, "仅支持 http / https / socks5 代理协议", "Only HTTP / HTTPS / SOCKS5 proxies are supported", "HTTP / HTTPS / SOCKS5 프록시만 지원합니다", "Поддерживаются только прокси HTTP / HTTPS / SOCKS5"))
             }
 
             val host = uri.host?.trim().orEmpty()
-            if (host.isEmpty()) throw IllegalArgumentException(AppLang.tr(locale, "代理地址缺少主机名", "Proxy hostname is missing", "프록시 호스트 이름이 없습니다"))
+            if (host.isEmpty()) throw IllegalArgumentException(AppLang.tr(locale, "代理地址缺少主机名", "Proxy hostname is missing", "프록시 호스트 이름이 없습니다", "Отсутствует имя хоста прокси"))
             val port = uri.port
-            if (port !in 1..65535) throw IllegalArgumentException(AppLang.tr(locale, "代理端口无效（需 1–65535）", "Invalid proxy port (must be 1–65535)", "프록시 포트가 올바르지 않습니다(1~65535)"))
+            if (port !in 1..65535) throw IllegalArgumentException(AppLang.tr(locale, "代理端口无效（需 1–65535）", "Invalid proxy port (must be 1–65535)", "프록시 포트가 올바르지 않습니다(1~65535)", "Неверный порт прокси (требуется 1–65535)"))
 
             var username: String? = null
             var password: String? = null

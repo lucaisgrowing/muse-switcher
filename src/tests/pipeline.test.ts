@@ -84,6 +84,9 @@ test("video cooldown lifecycle, pruning (including NaN/array guard), and formatt
   assert.deepEqual(Object.keys(pruned), ["a1"]);
   assert.equal(formatVideoCooldownRemaining(now + 3 * 24 * 3600 * 1000 + 2 * 3600 * 1000, "zh-CN", now), "3天2h");
   assert.equal(formatVideoCooldownRemaining(now + 5 * 3600 * 1000, "en-US", now), "5h");
+  assert.equal(formatVideoCooldownRemaining(now - 1000, "ru-RU", now), "Готово");
+  assert.equal(formatVideoCooldownRemaining(now + 3 * 24 * 3600 * 1000 + 2 * 3600 * 1000, "ru-RU", now), "3д 2ч");
+  assert.equal(formatVideoCooldownRemaining(now + 5 * 3600 * 1000, "ru-RU", now), "5ч");
 });
 
 test("selectNextPipelineAccount skips busy, tried, logged-out, depleted, cooldown, and respects empty Set vs null", () => {

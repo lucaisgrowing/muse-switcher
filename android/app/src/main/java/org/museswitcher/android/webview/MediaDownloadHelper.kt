@@ -114,6 +114,7 @@ class MediaDownloadHelper(
                                 "保存超时，请重试",
                                 "Save timed out, please retry",
                                 "저장 시간이 초과되었습니다. 다시 시도해 주세요",
+                                "Превышено время ожидания сохранения, повторите попытку",
                             ),
                         )
                     }
@@ -151,6 +152,7 @@ class MediaDownloadHelper(
                 "开始下载：$initialName",
                 "Download started: $initialName",
                 "다운로드 시작: $initialName",
+                "Начата загрузка: $initialName",
             ),
         )
 
@@ -255,6 +257,7 @@ class MediaDownloadHelper(
                             "下载失败：${e.message ?: "网络错误"}",
                             "Download failed: ${e.message ?: "network error"}",
                             "다운로드 실패: ${e.message ?: "네트워크 오류"}",
+                            "Ошибка загрузки: ${e.message ?: "ошибка сети"}",
                         ),
                     )
                 }
@@ -288,6 +291,7 @@ class MediaDownloadHelper(
                 "开始保存：$display",
                 "Saving: $display",
                 "저장 시작: $display",
+                "Сохранение: $display",
             ),
         )
         return transferId
@@ -341,6 +345,7 @@ class MediaDownloadHelper(
                             "保存失败：$priorErr",
                             "Save failed: $priorErr",
                             "저장 실패: $priorErr",
+                            "Ошибка сохранения: $priorErr",
                         ),
                     )
                     return@execute
@@ -361,6 +366,7 @@ class MediaDownloadHelper(
                             "保存失败：文件内容为空",
                             "Save failed: empty file",
                             "저장 실패: 빈 파일",
+                            "Ошибка сохранения: пустой файл",
                         ),
                     )
                     return@execute
@@ -379,6 +385,7 @@ class MediaDownloadHelper(
                         "保存失败：${e.message ?: "写入出错"}",
                         "Save failed: ${e.message ?: "write error"}",
                         "저장 실패: ${e.message ?: "쓰기 오류"}",
+                        "Ошибка сохранения: ${e.message ?: "ошибка записи"}",
                     ),
                 )
             }
@@ -404,6 +411,7 @@ class MediaDownloadHelper(
                     "保存失败：${reason?.takeIf { it.isNotBlank() } ?: "读取文件失败"}",
                     "Save failed: ${reason?.takeIf { it.isNotBlank() } ?: "failed to read media"}",
                     "저장 실패: ${reason?.takeIf { it.isNotBlank() } ?: "파일 읽기 실패"}",
+                    "Ошибка сохранения: ${reason?.takeIf { it.isNotBlank() } ?: "не удалось прочитать файл"}",
                 ),
             )
         }
@@ -577,12 +585,14 @@ class MediaDownloadHelper(
                 "已保存到相册：${saved.displayLocation}",
                 "Saved to Gallery: ${saved.displayLocation}",
                 "갤러리에 저장됨: ${saved.displayLocation}",
+                "Сохранено в Галерею: ${saved.displayLocation}",
             )
             MediaCategory.DOWNLOAD -> AppLang.tr(
                 locale,
                 "已保存到：${saved.displayLocation}",
                 "Saved to: ${saved.displayLocation}",
                 "저장됨: ${saved.displayLocation}",
+                "Сохранено в: ${saved.displayLocation}",
             )
         }
 

@@ -10,8 +10,13 @@ import {
   REGEX_RULES_KO,
   localizeEmbeddedUnitsKo,
 } from "./i18n-dom-ko";
+import {
+  EXACT_PHRASES_RU,
+  REGEX_RULES_RU,
+  localizeEmbeddedUnitsRu,
+} from "./i18n-dom-ru";
 
-const EXACT_PHRASES: Record<string, string> = {
+export const EXACT_PHRASES: Record<string, string> = {
   // Topbar & navigation tooltips
   "加密备份与 WebDAV 同步": "Encrypted Backup & WebDAV Sync",
   "偏好设置与检查更新": "Settings & Updates",
@@ -660,9 +665,16 @@ export function translateZhToKo(raw: string): string {
   return translateZhWithTables(raw, EXACT_PHRASES_KO, REGEX_RULES_KO, localizeEmbeddedUnitsKo, false);
 }
 
+export function translateZhToRu(raw: string): string {
+  // Preserve interpolated account names, paths and other user data unless the rule
+  // explicitly captures a date or quota duration that should be localized.
+  return translateZhWithTables(raw, EXACT_PHRASES_RU, REGEX_RULES_RU, localizeEmbeddedUnitsRu, false);
+}
+
 export function translateZhForLang(raw: string, lang: ResolvedLang): string {
   if (lang === "en-US") return translateZhToEn(raw);
   if (lang === "ko-KR") return translateZhToKo(raw);
+  if (lang === "ru-RU") return translateZhToRu(raw);
   return raw;
 }
 
@@ -674,16 +686,24 @@ export function pickLocalizedReleaseNotes(raw: string, lang: ResolvedLang): stri
   const enMatch = text.match(/(?:^|\n)#{1,3}\s*English\s*\n([\s\S]*?)(?=\n#{1,3}\s|$)/i);
   const zhMatch = text.match(/(?:^|\n)#{1,3}\s*中文\s*\n([\s\S]*?)(?=\n#{1,3}\s|$)/);
   const koMatch = text.match(/(?:^|\n)#{1,3}\s*(?:한국어|Korean)\s*\n([\s\S]*?)(?=\n#{1,3}\s|$)/i);
+  const ruMatch = text.match(/(?:^|\n)#{1,3}\s*(?:Русский|Russian)\s*\n([\s\S]*?)(?=\n#{1,3}\s|$)/i);
   if (lang === "en-US" && enMatch?.[1]?.trim()) return enMatch[1].trim();
   if (lang === "ko-KR" && koMatch?.[1]?.trim()) return koMatch[1].trim();
   if (lang === "ko-KR" && enMatch?.[1]?.trim()) return enMatch[1].trim();
+  if (lang === "ru-RU" && ruMatch?.[1]?.trim()) return ruMatch[1].trim();
+  if (lang === "ru-RU" && enMatch?.[1]?.trim()) return enMatch[1].trim();
   if (lang === "zh-CN" && zhMatch?.[1]?.trim()) return zhMatch[1].trim();
   return text;
 }
 
 export function applyLocaleDomPass(root: HTMLElement, lang: ResolvedLang): void {
   if (lang === "zh-CN") return;
-  const translate = lang === "ko-KR" ? translateZhToKo : translateZhToEn;
+  const translate =
+    lang === "ko-KR"
+      ? translateZhToKo
+      : lang === "ru-RU"
+        ? translateZhToRu
+        : translateZhToEn;
 
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   let node: Node | null = walker.nextNode();
