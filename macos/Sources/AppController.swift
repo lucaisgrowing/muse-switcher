@@ -6245,7 +6245,46 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     return ("data:image/jpeg;base64,\(finalData.base64EncodedString())", hash)
   }
 
-  private final class RelayMediaNoRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+  private final class RelayMediaChunkedFetch: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let maxBytes: Int
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<(Data, HTTPURLResponse)?, Never>?
+    private var response: HTTPURLResponse?
+    private var buffer = Data()
+    private var aborted = false
+    private var session: URLSession?
+
+    init(maxBytes: Int) {
+      self.maxBytes = maxBytes
+    }
+
+    private func finish(_ result: (Data, HTTPURLResponse)?) {
+      lock.lock()
+      let cont = continuation
+      continuation = nil
+      let sess = session
+      session = nil
+      lock.unlock()
+      sess?.finishTasksAndInvalidate()
+      cont?.resume(returning: result)
+    }
+
+    func fetch(_ request: URLRequest) async -> (Data, HTTPURLResponse)? {
+      await withCheckedContinuation { cont in
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpShouldSetCookies = false
+        cfg.httpCookieAcceptPolicy = .never
+        cfg.timeoutIntervalForRequest = 2.5
+        cfg.timeoutIntervalForResource = 5.0
+        let sess = URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
+        lock.lock()
+        self.continuation = cont
+        self.session = sess
+        lock.unlock()
+        sess.dataTask(with: request).resume()
+      }
+    }
+
     func urlSession(
       _ session: URLSession,
       task: URLSessionTask,
@@ -6256,17 +6295,61 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       // Block redirects so SSRF and cross-host Cookie forwarding cannot happen via 3xx
       completionHandler(nil)
     }
+
+    func urlSession(
+      _ session: URLSession,
+      dataTask: URLSessionDataTask,
+      didReceive response: URLResponse,
+      completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+      guard let http = response as? HTTPURLResponse,
+            (200...299).contains(http.statusCode),
+            http.expectedContentLength <= Int64(maxBytes) else {
+        lock.lock()
+        aborted = true
+        lock.unlock()
+        completionHandler(.cancel)
+        return
+      }
+      lock.lock()
+      self.response = http
+      if http.expectedContentLength > 0 {
+        buffer.reserveCapacity(min(256 * 1024, Int(http.expectedContentLength)))
+      }
+      lock.unlock()
+      completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+      lock.lock()
+      if aborted || buffer.count + data.count > maxBytes {
+        aborted = true
+        lock.unlock()
+        dataTask.cancel()
+        return
+      }
+      buffer.append(data)
+      lock.unlock()
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+      lock.lock()
+      let ok = error == nil && !aborted && !buffer.isEmpty
+      let http = response
+      let data = ok ? buffer : Data()
+      lock.unlock()
+      if ok, let http {
+        finish((data, http))
+      } else {
+        finish(nil)
+      }
+    }
   }
 
-  private static let relayMediaNoRedirectDelegate = RelayMediaNoRedirectDelegate()
-  private static let relayMediaSession: URLSession = {
-    let cfg = URLSessionConfiguration.ephemeral
-    cfg.httpShouldSetCookies = false
-    cfg.httpCookieAcceptPolicy = .never
-    cfg.timeoutIntervalForRequest = 2.5
-    cfg.timeoutIntervalForResource = 5.0
-    return URLSession(configuration: cfg, delegate: relayMediaNoRedirectDelegate, delegateQueue: nil)
-  }()
+  private nonisolated static func fetchRelayMediaOffMainActor(request: URLRequest, maxBytes: Int) async -> (Data, HTTPURLResponse)? {
+    let fetcher = RelayMediaChunkedFetch(maxBytes: maxBytes)
+    return await fetcher.fetch(request)
+  }
 
   private static func isPrivateOrReservedIpLiteral(_ rawHost: String) -> Bool {
     let host = rawHost.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
@@ -6328,26 +6411,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         req.setValue(header, forHTTPHeaderField: "Cookie")
       }
     }
-    guard let (asyncBytes, resp) = try? await Self.relayMediaSession.bytes(for: req),
-          let http = resp as? HTTPURLResponse,
-          (200...299).contains(http.statusCode) else {
+    guard let (data, http) = await Self.fetchRelayMediaOffMainActor(request: req, maxBytes: 4 * 1024 * 1024) else {
       return nil
     }
-    let maxBytes = 4 * 1024 * 1024
-    if http.expectedContentLength > Int64(maxBytes) {
-      return nil
-    }
-    var data = Data()
-    data.reserveCapacity(min(256 * 1024, max(0, Int(http.expectedContentLength))))
-    do {
-      for try await byte in asyncBytes {
-        if data.count >= maxBytes { return nil }
-        data.append(byte)
-      }
-    } catch {
-      return nil
-    }
-    guard !data.isEmpty else { return nil }
     let mime = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
     var outData: Data? = nil
     var outMime = "image/jpeg"

@@ -626,7 +626,7 @@ function buildAccountMessagesHtml(acc: MobileAccount): { html: string; fp: strin
                       const aUrl =
                         a.url &&
                         (/^https?:\/\/[^\s"'<>]+$/i.test(a.url) ||
-                          /^data:audio\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+$/i.test(a.url))
+                          /^data:audio\/[a-z0-9.+-]+(?:;[a-z0-9.=_-]+)*;base64,[A-Za-z0-9+/=]+$/i.test(a.url))
                           ? a.url
                           : "";
                       const durLabel = a.durationSec && a.durationSec > 0 ? `${a.durationSec}"` : "";

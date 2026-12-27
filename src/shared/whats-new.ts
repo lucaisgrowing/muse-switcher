@@ -34,6 +34,39 @@ export interface WhatsNewRelease {
  */
 export const WHATS_NEW_RELEASES: readonly WhatsNewRelease[] = [
   {
+    version: "1.9.10",
+    headlineZh: "v1.9.10 新功能指引",
+    headlineEn: "What's New in v1.9.10",
+    items: [
+      {
+        id: "avatar-rail-and-russian-i18n",
+        badgeZh: "体验升级",
+        badgeEn: "NEW",
+        titleZh: "左侧头像窄轨悬停抽屉 & 完整俄语支持",
+        titleEn: "Slim Avatar Rail Drawer & Full Russian UI",
+        descZh: "账号栏支持一键收折成 68px 头像窄轨，鼠标划过平滑滑出聚焦抽屉；新增完整俄语界面（感谢社区贡献）。",
+        descEn: "Collapse the sidebar into a 68px avatar rail with smooth hover-intent drawer expansion, plus complete Russian localization.",
+        targetSelector: "#btn-toggle-rail",
+        fallbackSelector: '[data-nav="accounts"]',
+        actionLabelZh: "知道了",
+        actionLabelEn: "Got it",
+      },
+      {
+        id: "relay-rich-media-and-voice",
+        badgeZh: "手机互联",
+        badgeEn: "RELAY",
+        titleZh: "手机端支持富媒体卡片、语音条与语音口喷",
+        titleEn: "Mobile Relay Rich Media, Audio & Voice Input",
+        descZh: "手机远程查看对话可直接浏览图片、音频条、空间卡片并点击选项按钮，输入框支持圆形声波语音输入。",
+        descEn: "View images, audio clips, Space cards, and clickable options on Mobile Relay, with built-in voice dictation.",
+        targetSelector: '[data-nav="settings"]',
+        action: "open_relay",
+        actionLabelZh: "打开手机互联",
+        actionLabelEn: "Open Relay",
+      },
+    ],
+  },
+  {
     version: "1.9.9",
     headlineZh: "v1.9.9 新功能指引",
     headlineEn: "What's New in v1.9.9",
