@@ -475,7 +475,6 @@ fun MainScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
-                    .navigationBarsPadding()
                     .consumeWindowInsets(innerPadding)
                     .imePadding(),
             ) {

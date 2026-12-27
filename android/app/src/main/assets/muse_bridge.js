@@ -402,11 +402,15 @@
 
   function maybeInterceptAnchorDownload(anchor) {
     if (!anchor || anchor.tagName !== "A") return false;
-    const rawHref = anchor.getAttribute("href") || anchor.href || "";
+    const rawHref = anchor.href || anchor.getAttribute("href") || "";
     if (!rawHref) return false;
     const dlName = (anchor.getAttribute("download") || anchor.download || "").trim();
-    const isBlobOrData = rawHref.startsWith("blob:") || rawHref.startsWith("data:");
-    if (isBlobOrData) {
+    if (rawHref.startsWith("blob:")) {
+      return requestNativeDownload(rawHref, dlName, "");
+    }
+    if (rawHref.startsWith("data:")) {
+      // Respect MuseJsBridge's 700,000-char WebMessage cap so oversized data: URLs fall back cleanly
+      if (rawHref.length > 680000) return false;
       return requestNativeDownload(rawHref, dlName, "");
     }
     if (anchor.hasAttribute("download") && rawHref.startsWith("https://")) {
@@ -536,8 +540,9 @@
         styleEl = document.createElement("style");
         styleEl.id = "muse-switcher-dark-css";
         styleEl.textContent = [
-          'html[data-muse-dark="1"] { filter: invert(0.91) hue-rotate(180deg); background: #141518 !important; }',
+          'html[data-muse-dark="1"] { filter: invert(0.91) hue-rotate(180deg); background: #eae9e7 !important; }',
           'html[data-muse-dark="1"] img, html[data-muse-dark="1"] video, html[data-muse-dark="1"] picture, html[data-muse-dark="1"] canvas, html[data-muse-dark="1"] iframe, html[data-muse-dark="1"] [data-hatch-avatar-host] { filter: invert(1) hue-rotate(180deg); }',
+          'html[data-muse-dark="1"] picture img, html[data-muse-dark="1"] [data-hatch-avatar-host] img { filter: none !important; }',
         ].join("\n");
         (document.head || document.documentElement).appendChild(styleEl);
       }

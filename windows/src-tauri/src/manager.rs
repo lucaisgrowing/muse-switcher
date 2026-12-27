@@ -1228,8 +1228,10 @@ impl AppManager {
           let mut last_size: i64 = 0;
           let mut last_mtime: Option<std::time::SystemTime> = None;
           let mut stable_ticks: u32 = 0;
+          let mut total_ticks: u32 = 0;
           loop {
             tokio::time::sleep(Duration::from_millis(180)).await;
+            total_ticks = total_ticks.saturating_add(1);
             let late_finished = mgr
               .download_tracker
               .lock()
@@ -1240,6 +1242,12 @@ impl AppManager {
               let mut st = mgr.inner.lock().await;
               if let Some(item) = st.downloads.iter_mut().find(|d| d.id == dl_id) {
                 if item.status != "downloading" {
+                  false
+                } else if total_ticks >= 1500 {
+                  // Safety cap (~4.5 min) so abandoned/unnotified downloads do not poll forever
+                  if let Ok(mut tracker) = mgr.download_tracker.lock() {
+                    tracker.pending.retain(|e| e.id != dl_id);
+                  }
                   false
                 } else if let Some((final_path, success)) = late_finished {
                   let final_size = fs::metadata(&final_path).map(|m| m.len() as i64).unwrap_or(0);
@@ -7517,6 +7525,52 @@ impl AppManager {
     self.emit_snapshot(app).await;
   }
 
+  fn is_private_or_reserved_ip_host(raw_host: &str) -> bool {
+    let trimmed = raw_host.trim_matches(|c| c == '[' || c == ']');
+    if let Ok(ip) = trimmed.parse::<std::net::IpAddr>() {
+      return match ip {
+        std::net::IpAddr::V4(v4) => {
+          let o = v4.octets();
+          v4.is_private()
+            || v4.is_loopback()
+            || v4.is_link_local()
+            || v4.is_broadcast()
+            || v4.is_documentation()
+            || v4.is_unspecified()
+            || v4.is_multicast()
+            || o[0] == 0
+            || (o[0] == 100 && (64..=127).contains(&o[1]))
+            || o[0] >= 224
+        }
+        std::net::IpAddr::V6(v6) => {
+          let segs = v6.segments();
+          let is_ula = (segs[0] & 0xfe00) == 0xfc00;
+          let is_link_local = (segs[0] & 0xffc0) == 0xfe80;
+          v6.is_loopback()
+            || v6.is_unspecified()
+            || v6.is_multicast()
+            || is_ula
+            || is_link_local
+            || v6.to_ipv4_mapped().is_some()
+        }
+      };
+    }
+    false
+  }
+
+  fn shared_relay_media_client() -> Option<&'static reqwest::Client> {
+    static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
+    CLIENT
+      .get_or_init(|| {
+        reqwest::Client::builder()
+          .timeout(Duration::from_millis(3000))
+          .redirect(reqwest::redirect::Policy::none())
+          .build()
+          .ok()
+      })
+      .as_ref()
+  }
+
   async fn fetch_relay_image_as_data_url(&self, raw_url: &str) -> Option<String> {
     if let Ok(cache) = self.relay_media_cache.lock() {
       if let Some(hit) = cache.get(raw_url) {
@@ -7532,20 +7586,12 @@ impl AppManager {
       || host == "localhost"
       || host.ends_with(".localhost")
       || host.ends_with(".local")
-      || host == "127.0.0.1"
-      || host == "::1"
-      || host.starts_with("10.")
-      || host.starts_with("192.168.")
-      || host.starts_with("169.254.")
+      || Self::is_private_or_reserved_ip_host(&host)
     {
       return None;
     }
-    let client = reqwest::Client::builder()
-      .timeout(Duration::from_millis(2500))
-      .redirect(reqwest::redirect::Policy::limited(3))
-      .build()
-      .ok()?;
-    let resp = client
+    let client = Self::shared_relay_media_client()?;
+    let mut resp = client
       .get(parsed)
       .header("Referer", "https://muse.ai/")
       .send()
@@ -7570,8 +7616,20 @@ impl AppManager {
     ) {
       return None;
     }
-    let bytes = resp.bytes().await.ok()?;
-    if bytes.is_empty() || bytes.len() > 260_000 {
+    const MAX_BYTES: usize = 260_000;
+    if let Some(cl) = resp.content_length() {
+      if cl > MAX_BYTES as u64 {
+        return None;
+      }
+    }
+    let mut bytes = Vec::with_capacity(64 * 1024);
+    while let Some(chunk) = resp.chunk().await.ok()? {
+      if bytes.len().saturating_add(chunk.len()) > MAX_BYTES {
+        return None;
+      }
+      bytes.extend_from_slice(&chunk);
+    }
+    if bytes.is_empty() {
       return None;
     }
     use base64::Engine;

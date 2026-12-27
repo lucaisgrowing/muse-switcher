@@ -561,17 +561,12 @@ function buildAccountMessagesHtml(acc: MobileAccount): { html: string; fp: strin
   const isWorking = Boolean(chat?.isGenerating || acc.botState === "working");
   const needsApproval = Boolean(chat?.hasPendingApproval || acc.botState === "needs_auth");
   const approvalDetail = String(chat?.approvalDetail || "").trim();
-  const mediaSig = msgs.reduce(
-    (n, m) =>
-      n +
-      (m.images?.length || 0) * 1000 +
-      (m.videos?.length || 0) * 100 +
-      (m.audios?.length || 0) * 30 +
-      (m.cards?.length || 0) * 10 +
-      (m.options?.length || 0) * 3 +
-      (m.links?.length || 0),
-    0
-  );
+  const mediaSig = msgs
+    .map(
+      (m) =>
+        `${m.images?.length || 0}:${m.videos?.length || 0}:${m.audios?.length || 0}/${m.audios?.filter((a) => Boolean(a.url)).length || 0}:${m.cards?.length || 0}:${m.options?.length || 0}:${m.links?.length || 0}`
+    )
+    .join(",");
   const fp = `${acc.id}|${isWorking ? 1 : 0}|${needsApproval ? 1 : 0}|${approvalDetail.slice(0, 40)}|${msgs.length}|${mediaSig}|${msgs[msgs.length - 1]?.content.slice(-80) || ""}|${chat ? 1 : 0}`;
 
   if (!chat && msgs.length === 0) {
@@ -629,7 +624,9 @@ function buildAccountMessagesHtml(acc: MobileAccount): { html: string; fp: strin
                 ? `<div class="msg-audios">${m.audios
                     .map((a) => {
                       const aUrl =
-                        a.url && (/^https?:\/\/[^\s"'<>]+$/i.test(a.url) || /^data:audio\/[a-z0-9.+-]+;base64,/i.test(a.url))
+                        a.url &&
+                        (/^https?:\/\/[^\s"'<>]+$/i.test(a.url) ||
+                          /^data:audio\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+$/i.test(a.url))
                           ? a.url
                           : "";
                       const durLabel = a.durationSec && a.durationSec > 0 ? `${a.durationSec}"` : "";
@@ -1777,6 +1774,11 @@ function patchAccountChatInPlace(accountId: string): boolean {
 
   const built = buildAccountMessagesHtml(acc);
   if (built.fp === lastRenderedChatFp) return true;
+  // Avoid interrupting an actively playing <audio>/<video> element during background poll refreshes
+  const playingMedia = Array.from(scrollBox.querySelectorAll<HTMLMediaElement>("audio, video")).some(
+    (el) => !el.paused && !el.ended
+  );
+  if (playingMedia) return true;
   const nearBottom = scrollBox.scrollHeight - scrollBox.scrollTop - scrollBox.clientHeight < 120;
   lastRenderedChatFp = built.fp;
   scrollBox.innerHTML = built.html;
@@ -1798,12 +1800,6 @@ function patchAccountChatInPlace(accountId: string): boolean {
     document.getElementById("btn-deny-pending")?.addEventListener("click", () => void approvePendingNow("deny"));
   }
   document.getElementById("btn-stop-generation")?.addEventListener("click", () => void stopGenerationNow());
-  document.getElementById("btn-voice-chat")?.addEventListener("click", (e) => {
-    toggleVoiceDictation("chat-input", e.currentTarget as HTMLButtonElement);
-  });
-  document.getElementById("btn-voice-group")?.addEventListener("click", (e) => {
-    toggleVoiceDictation("group-input", e.currentTarget as HTMLButtonElement);
-  });
   bindChatImageLightbox(scrollBox);
   bindChatRichInteractions(scrollBox);
   return true;
@@ -2000,6 +1996,7 @@ async function initConnection(cfg: ConnectionConfig): Promise<void> {
 }
 
 function switchToAccount(id: string): void {
+  stopVoiceDictation();
   openAccountId = id;
   saveLastAccountId(id);
   switcherOpen = false;
@@ -2299,6 +2296,7 @@ async function fetchSectionView(
 }
 
 function navigateTab(tab: ViewMode): void {
+  stopVoiceDictation();
   switcherOpen = false;
   threadsDrawerOpen = false;
   quickPromptsOpen = false;
@@ -2354,8 +2352,14 @@ let voiceListeningTarget: string | null = null;
 
 function stopVoiceDictation(): void {
   if (voiceRecognition) {
-    try { voiceRecognition.stop(); } catch {}
+    const prev = voiceRecognition;
     voiceRecognition = null;
+    try {
+      prev.onresult = null;
+      prev.onerror = null;
+      prev.onend = null;
+      prev.stop();
+    } catch {}
   }
   voiceListeningTarget = null;
   document.querySelectorAll(".voice-wave-btn.listening").forEach((el) => el.classList.remove("listening"));
@@ -2385,6 +2389,7 @@ function toggleVoiceDictation(inputId: string, btn: HTMLButtonElement): void {
     btn.classList.add("listening");
     showToast("正在聆听，请说话…", 1800);
     rec.onresult = (ev: any) => {
+      if (voiceRecognition !== rec) return;
       let transcript = "";
       for (let i = 0; i < ev.results.length; i++) {
         transcript += ev.results[i][0]?.transcript || "";
@@ -2397,12 +2402,14 @@ function toggleVoiceDictation(inputId: string, btn: HTMLButtonElement): void {
       }
     };
     rec.onerror = (ev: any) => {
+      if (voiceRecognition !== rec) return;
       stopVoiceDictation();
       if (ev?.error && ev.error !== "aborted" && ev.error !== "no-speech") {
         showToast("语音识别未授权或失败，请检查麦克风权限", 2400);
       }
     };
     rec.onend = () => {
+      if (voiceRecognition !== rec) return;
       stopVoiceDictation();
     };
     rec.start();
@@ -2419,7 +2426,10 @@ function bindChatRichInteractions(root: ParentNode): void {
     btn.addEventListener("click", () => {
       const label = (btn.dataset.relayOption || "").trim();
       if (!label || !openAccountId || !transport) return;
-      btn.disabled = true;
+      const groupBtns = Array.from(
+        (btn.closest(".msg-options") || btn.parentElement || document).querySelectorAll<HTMLButtonElement>("[data-relay-option]")
+      );
+      groupBtns.forEach((b) => { b.disabled = true; });
       btn.classList.add("picked");
       const accId = openAccountId;
       void (async () => {
@@ -2428,7 +2438,7 @@ function bindChatRichInteractions(root: ParentNode): void {
           showToast(`已选择：${label}`);
           window.setTimeout(() => openAccountId === accId && void fetchAccountChat(accId, true), 850);
         } catch (err) {
-          btn.disabled = false;
+          groupBtns.forEach((b) => { b.disabled = false; });
           btn.classList.remove("picked");
           showToast(err instanceof Error ? err.message : "选项点击失败", 2400);
         }
@@ -3104,6 +3114,7 @@ function bindEvents(): void {
   groupInput?.addEventListener("blur", () => window.setTimeout(() => setKb(false), 120));
 
   const sendChatNow = async () => {
+    stopVoiceDictation();
     const input = document.getElementById("chat-input") as HTMLTextAreaElement | null;
     if (!input || !openAccountId || !transport || sending) return;
     const text = input.value.trim();
@@ -3143,6 +3154,7 @@ function bindEvents(): void {
   });
 
   const sendGroupNow = async () => {
+    stopVoiceDictation();
     const input = document.getElementById("group-input") as HTMLTextAreaElement | null;
     if (!input || !openGroupId || !transport || sending) return;
     const text = input.value.trim();

@@ -6245,11 +6245,65 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     return ("data:image/jpeg;base64,\(finalData.base64EncodedString())", hash)
   }
 
+  private final class RelayMediaNoRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(
+      _ session: URLSession,
+      task: URLSessionTask,
+      willPerformHTTPRedirection response: HTTPURLResponse,
+      newRequest request: URLRequest,
+      completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+      // Block redirects so SSRF and cross-host Cookie forwarding cannot happen via 3xx
+      completionHandler(nil)
+    }
+  }
+
+  private static let relayMediaNoRedirectDelegate = RelayMediaNoRedirectDelegate()
+  private static let relayMediaSession: URLSession = {
+    let cfg = URLSessionConfiguration.ephemeral
+    cfg.httpShouldSetCookies = false
+    cfg.httpCookieAcceptPolicy = .never
+    cfg.timeoutIntervalForRequest = 2.5
+    cfg.timeoutIntervalForResource = 5.0
+    return URLSession(configuration: cfg, delegate: relayMediaNoRedirectDelegate, delegateQueue: nil)
+  }()
+
+  private static func isPrivateOrReservedIpLiteral(_ rawHost: String) -> Bool {
+    let host = rawHost.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+    var ipv4 = in_addr()
+    if inet_pton(AF_INET, host, &ipv4) == 1 {
+      let ip = UInt32(bigEndian: ipv4.s_addr)
+      let o1 = (ip >> 24) & 0xff
+      let o2 = (ip >> 16) & 0xff
+      if o1 == 0 || o1 == 10 || o1 == 127 || o1 >= 224 { return true }
+      if o1 == 169 && o2 == 254 { return true }
+      if o1 == 172 && (o2 >= 16 && o2 <= 31) { return true }
+      if o1 == 192 && o2 == 168 { return true }
+      if o1 == 100 && (o2 >= 64 && o2 <= 127) { return true }
+      return false
+    }
+    var ipv6 = in6_addr()
+    if inet_pton(AF_INET6, host, &ipv6) == 1 {
+      let bytes: [UInt8] = withUnsafeBytes(of: &ipv6) { Array($0) }
+      let isAllZero = bytes.allSatisfy { $0 == 0 }
+      let isLoopback = bytes.prefix(15).allSatisfy { $0 == 0 } && bytes[15] == 1
+      let isUniqueLocal = (bytes[0] & 0xfe) == 0xfc // fc00::/7
+      let isLinkLocal = bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80 // fe80::/10
+      let isMulticast = bytes[0] == 0xff
+      let isV4Mapped = bytes.prefix(10).allSatisfy { $0 == 0 } && bytes[10] == 0xff && bytes[11] == 0xff
+      if isAllZero || isLoopback || isUniqueLocal || isLinkLocal || isMulticast || isV4Mapped {
+        return true
+      }
+      return false
+    }
+    return false
+  }
+
   private static func isSafeRelayImageUrl(_ raw: String) -> URL? {
     guard raw.hasPrefix("https://"), let url = URL(string: raw), let host = url.host?.lowercased(), !host.isEmpty else {
       return nil
     }
-    if host == "localhost" || host.hasSuffix(".localhost") || host.hasSuffix(".local") || host == "127.0.0.1" || host == "::1" || host.hasPrefix("10.") || host.hasPrefix("192.168.") || host.hasPrefix("169.254.") {
+    if host == "localhost" || host.hasSuffix(".localhost") || host.hasSuffix(".local") || isPrivateOrReservedIpLiteral(host) {
       return nil
     }
     return url
@@ -6274,12 +6328,26 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         req.setValue(header, forHTTPHeaderField: "Cookie")
       }
     }
-    guard let (data, resp) = try? await URLSession.shared.data(for: req),
+    guard let (asyncBytes, resp) = try? await Self.relayMediaSession.bytes(for: req),
           let http = resp as? HTTPURLResponse,
-          (200...299).contains(http.statusCode),
-          !data.isEmpty, data.count <= 4 * 1024 * 1024 else {
+          (200...299).contains(http.statusCode) else {
       return nil
     }
+    let maxBytes = 4 * 1024 * 1024
+    if http.expectedContentLength > Int64(maxBytes) {
+      return nil
+    }
+    var data = Data()
+    data.reserveCapacity(min(256 * 1024, max(0, Int(http.expectedContentLength))))
+    do {
+      for try await byte in asyncBytes {
+        if data.count >= maxBytes { return nil }
+        data.append(byte)
+      }
+    } catch {
+      return nil
+    }
+    guard !data.isEmpty else { return nil }
     let mime = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
     var outData: Data? = nil
     var outMime = "image/jpeg"

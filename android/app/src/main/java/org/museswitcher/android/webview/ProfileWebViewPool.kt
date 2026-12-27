@@ -617,7 +617,9 @@ class ProfileWebViewPool(
                     (host == "muse.ai" || host.endsWith(".muse.ai")) &&
                     !path.startsWith("/login") &&
                     !path.startsWith("/auth") &&
-                    !path.startsWith("/oauth")
+                    !path.startsWith("/oauth") &&
+                    !path.startsWith("/api/auth") &&
+                    !path.contains("/callback")
                 if (isMuseSpaceOrApp) {
                     hostWebView.loadUrl(uri.toString())
                     runCatching { dialog.dismiss() }

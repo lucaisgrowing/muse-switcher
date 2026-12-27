@@ -1672,12 +1672,12 @@ input, textarea, select {
   letter-spacing: 0.02em;
 }
 .msg-card-badge.space {
-  background: rgba(37, 99, 235, 0.12);
-  color: #1d4ed8;
+  background: var(--primary-soft);
+  color: var(--primary);
 }
 .msg-card-badge.file {
-  background: rgba(217, 119, 6, 0.12);
-  color: #b45309;
+  background: var(--warn-bg);
+  color: var(--warn);
 }
 .msg-card-body {
   flex: 1;

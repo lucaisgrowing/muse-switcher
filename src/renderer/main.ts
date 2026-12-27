@@ -1121,7 +1121,11 @@ function applyTheme(): void {
 }
 
 async function openModal(next: ModalState): Promise<void> {
-  if (next) topbarToolsMenuOpen = false;
+  if (next) {
+    topbarToolsMenuOpen = false;
+    clearRailHoverTimers();
+    railHoverExpanded = false;
+  }
   modalNeedsAnim = Boolean(next) && (!modal || modal.kind !== next?.kind);
   modal = next;
   await api.setModalOpen(Boolean(next));
@@ -1129,9 +1133,22 @@ async function openModal(next: ModalState): Promise<void> {
 }
 
 async function toggleSidebar(): Promise<void> {
+  clearRailHoverTimers();
+  railHoverExpanded = false;
   sidebarCollapsed = !sidebarCollapsed;
   await api.setSidebarCollapsed(sidebarCollapsed);
   render();
+}
+
+function clearRailHoverTimers(): void {
+  if (railEnterTimer !== null) {
+    window.clearTimeout(railEnterTimer);
+    railEnterTimer = null;
+  }
+  if (railLeaveTimer !== null) {
+    window.clearTimeout(railLeaveTimer);
+    railLeaveTimer = null;
+  }
 }
 
 const PROXY_CHECKS_STORAGE_KEY = "muse_proxy_checks_v1";
@@ -7942,7 +7959,7 @@ function scheduleStageLayoutReport(): void {
     reportStageLayout();
   }, 260);
 }
-function reportStageLayout(explicitSidebarWidth?: number | null): void {
+function reportStageLayout(opts?: { sidebarWidth?: number | null }): void {
   const sidebar = document.querySelector(".sidebar:not(.collapsed)");
   const topbar = document.querySelector(".topbar");
   const promptBar = document.querySelector(".prompt-bar");
@@ -7950,9 +7967,10 @@ function reportStageLayout(explicitSidebarWidth?: number | null): void {
   const sidebarRect = rect(sidebar);
   const topbarRect = rect(topbar);
   const promptRect = rect(promptBar);
+  const explicitW = opts && typeof opts.sidebarWidth === "number" ? opts.sidebarWidth : null;
   const resolvedSidebarW =
-    typeof explicitSidebarWidth === "number"
-      ? explicitSidebarWidth
+    explicitW !== null
+      ? explicitW
       : sidebarRect && sidebarRect.width > 40
         ? sidebarRect.width
         : null;
@@ -8143,6 +8161,10 @@ function render(): void {
   lastRenderedShellLang = resolvedLang;
   lastRenderedGroupFeedHtml = hasFeedMarkers ? nextFeedHtml : "";
   lastRenderedGroupShellNoFeed = hasFeedMarkers ? nextShellNoFeed : "";
+  clearRailHoverTimers();
+  if (snapshot.activeSection !== "accounts" || sidebarCollapsed || !sidebarRailMode) {
+    railHoverExpanded = false;
+  }
   root.innerHTML = nextHtml;
   modalNeedsAnim = false;
   if (resolvedLang !== "zh-CN") {
@@ -8150,7 +8172,7 @@ function render(): void {
   }
 
   bindEvents();
-  requestAnimationFrame(reportStageLayout);
+  requestAnimationFrame(() => reportStageLayout());
   // The sidebar animates its width; measure again once it has settled.
   scheduleStageLayoutReport();
 
@@ -8987,16 +9009,39 @@ function bindEvents(): void {
   document.getElementById("btn-toggle-rail-mode")?.addEventListener("click", (e) => {
     e.stopPropagation();
     if (railEnterTimer !== null) { window.clearTimeout(railEnterTimer); railEnterTimer = null; }
-    if (railLeaveTimer !== null) { window.clearTimeout(railLeaveTimer); railLeaveTimer = null; }
+    clearRailHoverTimers();
     sidebarRailMode = !sidebarRailMode;
     railHoverExpanded = false;
     saveSidebarRailMode(sidebarRailMode);
     render();
-    reportStageLayout(sidebarRailMode ? 68 : 284);
+    reportStageLayout({ sidebarWidth: sidebarRailMode ? 68 : 284 });
   });
 
   const accSidebar = document.getElementById("accounts-sidebar");
   if (accSidebar && accSidebar.classList.contains("rail-mode")) {
+    const scheduleRailCollapse = () => {
+      if (railEnterTimer !== null) { window.clearTimeout(railEnterTimer); railEnterTimer = null; }
+      if (!railHoverExpanded) return;
+      const curSidebar = document.getElementById("accounts-sidebar");
+      const activeEl = document.activeElement as HTMLElement | null;
+      if (curSidebar && activeEl && curSidebar.contains(activeEl) && activeEl.tagName === "INPUT") return;
+      if (railLeaveTimer !== null) window.clearTimeout(railLeaveTimer);
+      railLeaveTimer = window.setTimeout(() => {
+        railLeaveTimer = null;
+        if (!sidebarRailMode || sidebarCollapsed) return;
+        const liveSidebar = document.getElementById("accounts-sidebar");
+        if (!liveSidebar) {
+          railHoverExpanded = false;
+          return;
+        }
+        const curActive = document.activeElement as HTMLElement | null;
+        if (curActive && liveSidebar.contains(curActive) && curActive.tagName === "INPUT") return;
+        if (liveSidebar.matches(":hover")) return;
+        railHoverExpanded = false;
+        liveSidebar.classList.remove("rail-expanded");
+        reportStageLayout({ sidebarWidth: 68 });
+      }, 280);
+    };
     accSidebar.addEventListener("mouseenter", () => {
       if (railLeaveTimer !== null) { window.clearTimeout(railLeaveTimer); railLeaveTimer = null; }
       if (railHoverExpanded) return;
@@ -9005,26 +9050,21 @@ function bindEvents(): void {
       railEnterTimer = window.setTimeout(() => {
         railEnterTimer = null;
         if (!sidebarRailMode || sidebarCollapsed) return;
+        const liveSidebar = document.getElementById("accounts-sidebar");
+        if (!liveSidebar || !liveSidebar.matches(":hover")) return;
         railHoverExpanded = true;
-        accSidebar.classList.add("rail-expanded");
-        reportStageLayout(284);
+        liveSidebar.classList.add("rail-expanded");
+        reportStageLayout({ sidebarWidth: 284 });
       }, 140);
     });
-    accSidebar.addEventListener("mouseleave", () => {
-      if (railEnterTimer !== null) { window.clearTimeout(railEnterTimer); railEnterTimer = null; }
-      if (!railHoverExpanded) return;
-      const activeEl = document.activeElement as HTMLElement | null;
-      if (activeEl && accSidebar.contains(activeEl) && activeEl.tagName === "INPUT") return;
-      if (railLeaveTimer !== null) window.clearTimeout(railLeaveTimer);
-      railLeaveTimer = window.setTimeout(() => {
-        railLeaveTimer = null;
-        if (!sidebarRailMode || sidebarCollapsed) return;
-        const curActive = document.activeElement as HTMLElement | null;
-        if (curActive && accSidebar.contains(curActive) && curActive.tagName === "INPUT") return;
-        railHoverExpanded = false;
-        accSidebar.classList.remove("rail-expanded");
-        reportStageLayout(68);
-      }, 280);
+    accSidebar.addEventListener("mouseleave", scheduleRailCollapse);
+    accSidebar.addEventListener("focusout", () => {
+      window.setTimeout(() => {
+        const liveSidebar = document.getElementById("accounts-sidebar");
+        if (!liveSidebar || !liveSidebar.matches(":hover")) {
+          scheduleRailCollapse();
+        }
+      }, 0);
     });
   }
 
@@ -12590,7 +12630,7 @@ function playPendingAuthChime(): void {
 
 async function init(): Promise<void> {
   setupNativeWindowInteractions();
-  window.addEventListener("resize", () => requestAnimationFrame(reportStageLayout));
+  window.addEventListener("resize", () => requestAnimationFrame(() => reportStageLayout()));
   api.onSnapshot((next) => {
     const nextPendingIds = new Set(
       (next.accountBotStates || []).filter((b) => b.status === "needs_auth").map((b) => b.accountId)
