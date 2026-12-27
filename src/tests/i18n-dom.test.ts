@@ -181,3 +181,146 @@ test("Russian exact phrase catalog covers 100% of EN & KO keys with zero CJK", a
     assert.equal(translateZhToRu(source), translation, source);
   }
 });
+
+test("Russian translates 100% of BUILTIN_SKILL_PRESETS with zero CJK and Russian concise instruction", async () => {
+  const { BUILTIN_SKILL_PRESETS } = await import("../shared/skills-plugins");
+  assert.equal(BUILTIN_SKILL_PRESETS.length, 5);
+  for (const preset of BUILTIN_SKILL_PRESETS) {
+    for (const field of [preset.name, preset.category, preset.description, preset.content]) {
+      const ru = translateZhToRu(field);
+      assert.notEqual(ru, field, `Untranslated preset field: ${field}`);
+      assert.doesNotMatch(ru, /[\u4e00-\u9fff]/, `CJK leaked in preset RU: ${ru}`);
+    }
+  }
+  const concise = BUILTIN_SKILL_PRESETS.find((p) => p.id === "preset-concise-zh");
+  assert.ok(concise);
+  const ruContent = translateZhToRu(concise.content);
+  assert.match(ruContent, /русском языке/i);
+  assert.doesNotMatch(ruContent, /китайск/i);
+});
+
+test("Russian translates 100% of models.rs default_skills including multiline and CRLF content", () => {
+  const defaultSkills = [
+    {
+      name: "深度调研简报",
+      category: "调研分析",
+      description: "先给结论，再按事实、数据来源、竞品对比、风险与建议分节输出。",
+      content:
+        "# 深度调研简报规范\n- 开篇先给出 3 句以内的核心结论。\n- 区分【已核实事实】与【合理推断】，关键结论标注来源或依据。\n- 至少列出 2 条反面观点或潜在风险。\n- 结尾附带可执行的下一步行动清单。",
+    },
+    {
+      name: "严格代码评审",
+      category: "研发工程",
+      description: "按 P0/P1/P2 优先级定位安全漏洞、并发竞态与边界缺陷并给出最小修复补丁。",
+      content:
+        "# 严格代码评审清单\n- 按 P0（阻断/安全）、P1（逻辑缺陷/性能）、P2（可维护性）分级。\n- 重点核查空值边界、并发锁、鉴权越权、错误吞没与资源泄漏。\n- 每条问题给出具体代码位置与最小可行修复方案。",
+    },
+    {
+      name: "精炼中文表达",
+      category: "写作排版",
+      description: "去除空话与客套，直击要点，优先使用短句与结构化列表。",
+      content:
+        "# 精炼表达约束\n- 禁止开场寒暄和复述问题。\n- 优先用编号列表与 Markdown 表格表达复杂信息。\n- 若问题存在关键前提缺失，先给最优默认答案，再补充 1~2 个澄清问题。",
+    },
+  ];
+  for (const sk of defaultSkills) {
+    for (const field of [sk.name, sk.category, sk.description, sk.content]) {
+      const ru = translateZhToRu(field);
+      assert.notEqual(ru, field, `Untranslated default skill field: ${field}`);
+      assert.doesNotMatch(ru, /[\u4e00-\u9fff]/, `CJK leaked in default skill RU: ${ru}`);
+    }
+    const crlfRu = translateZhToRu(sk.content.replace(/\n/g, "\r\n"));
+    assert.equal(crlfRu, translateZhToRu(sk.content));
+    assert.doesNotMatch(crlfRu, /[\u4e00-\u9fff]/);
+    for (const line of sk.content.split("\n")) {
+      const lineRu = translateZhToRu(line);
+      assert.notEqual(lineRu, line, `Untranslated line: ${line}`);
+      assert.doesNotMatch(lineRu, /[\u4e00-\u9fff]/);
+    }
+  }
+});
+
+test("Russian translates 100% of default built-in plugins (TS & Rust variants), slash commands, and validation strings", async () => {
+  const { createDefaultBuiltinPlugins } = await import("../shared/skills-plugins");
+  const tsPlugins = createDefaultBuiltinPlugins(0);
+  assert.equal(tsPlugins.length, 5);
+  for (const p of tsPlugins) {
+    for (const field of [p.name, p.description, ...(p.customCss ? [p.customCss] : [])]) {
+      const ru = translateZhToRu(field);
+      assert.notEqual(ru, field, `Untranslated TS plugin field: ${field}`);
+      assert.doesNotMatch(ru, /[\u4e00-\u9fff]/, `CJK leaked in TS plugin RU: ${ru}`);
+    }
+    for (const sc of p.slashCommands || []) {
+      for (const field of [sc.title, sc.description, sc.template]) {
+        const ru = translateZhToRu(field);
+        assert.notEqual(ru, field, `Untranslated slash command field: ${field}`);
+        assert.doesNotMatch(ru, /[\u4e00-\u9fff]/, `CJK leaked in slash command RU: ${ru}`);
+      }
+    }
+  }
+
+  const rustPluginVariants = [
+    "Muse 自动授权确认守护",
+    "监听 Muse 工具/网页操作授权弹窗，自动点击「单次允许」；遇到删除、支付、登出等高危操作自动跳过。",
+    "在 Muse 对话框中输入 / 触发全局 Skill 与插件快捷指令补全，一键展开技能模板，并支持顶栏快捷注入。",
+    "一键提取当前 Muse 会话的完整消息记录，导出为结构化 Markdown 文件。",
+    "定时检测已登录 Muse 账号的会话有效性与订阅/额外额度，支持后台预热秒切与可选同代理隔离。",
+  ];
+  for (const s of rustPluginVariants) {
+    const ru = translateZhToRu(s);
+    assert.notEqual(ru, s, `Untranslated Rust plugin string: ${s}`);
+    assert.doesNotMatch(ru, /[\u4e00-\u9fff]/, `CJK leaked in Rust plugin RU: ${ru}`);
+  }
+
+  const validationAndToastStrings = [
+    "未命名技能",
+    "SKILL.md 内容为空",
+    "插件清单必须是 JSON 对象",
+    "插件缺少有效的 name 字段",
+    "自定义插件至少需包含 customCss、slashCommands、webhooks 或 bundledSkills 之一",
+    "已添加预设技能「Краткий русский стиль」",
+    "已将「Аналитическая сводка」填入 Muse 输入框",
+    "Выдели 3–5 ключевых выводов（点击填入，Shift+点击直接发送）",
+    "技能「Demo」缺少指令正文",
+    "插件 JSON 语法无效: Unexpected token",
+    "Webhook「Notify」URL 格式无效",
+    "Webhook「Notify」仅允许 https:// 或本机 http://localhost",
+  ];
+  for (const s of validationAndToastStrings) {
+    const ru = translateZhToRu(s);
+    assert.notEqual(ru, s, `Untranslated validation/toast string: ${s}`);
+    assert.doesNotMatch(ru, /[\u4e00-\u9fff]/, `CJK leaked in validation/toast RU: ${ru}`);
+  }
+});
+
+test("Russian translates 100% of models.rs default_quick_prompts with zero CJK", () => {
+  const quickPrompts = [
+    { label: "总结要点", content: "请将上述内容提炼为 3~5 条核心结论，并列出下一步行动项：" },
+    { label: "核查来源", content: "请逐条核查上述结论中的关键事实与数据来源，标出不确定项：" },
+    { label: "转成表格", content: "请把上述信息整理为结构化 Markdown 对比表格，突出差异与结论：" },
+    { label: "继续深入", content: "请顺着当前思路继续展开细节，补充可执行方案与潜在风险：" },
+  ];
+  for (const qp of quickPrompts) {
+    for (const field of [qp.label, qp.content]) {
+      const ru = translateZhToRu(field);
+      assert.notEqual(ru, field, `Untranslated quick prompt field: ${field}`);
+      assert.doesNotMatch(ru, /[\u4e00-\u9fff]/, `CJK leaked in quick prompt RU: ${ru}`);
+    }
+  }
+});
+
+test("Russian translates 100% of GROUP_SCENARIO_TEMPLATES roles and principles with zero CJK", async () => {
+  const { GROUP_SCENARIO_TEMPLATES } = await import("../shared/group-templates");
+  assert.equal(GROUP_SCENARIO_TEMPLATES.length, 4);
+  let checkedCount = 0;
+  for (const tpl of GROUP_SCENARIO_TEMPLATES) {
+    const fields = [tpl.nameZh, tpl.badgeZh, tpl.descZh, tpl.sharedContext, ...tpl.roles];
+    for (const field of fields) {
+      const ru = translateZhToRu(field);
+      assert.notEqual(ru, field, `Untranslated group template field: ${field}`);
+      assert.doesNotMatch(ru, /[\u4e00-\u9fff]/, `CJK leaked in group template RU: ${ru}`);
+      checkedCount++;
+    }
+  }
+  assert.equal(checkedCount, 28);
+});

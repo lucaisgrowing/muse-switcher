@@ -381,6 +381,43 @@ function resolvedUiLang() {
   return resolveLang(languagePref);
 }
 
+const BUILTIN_DEFAULT_SKILL_IDS = new Set([
+  "skill-research-brief",
+  "skill-code-reviewer",
+  "skill-concise-cn",
+]);
+
+const BUILTIN_DEFAULT_QUICK_PROMPT_IDS = new Set([
+  "qp-summary",
+  "qp-verify",
+  "qp-table",
+  "qp-continue",
+]);
+
+function localizeBuiltinSkillContentForRu(sk: { id: string; content: string }): string {
+  return resolvedUiLang() === "ru-RU" && BUILTIN_DEFAULT_SKILL_IDS.has(sk.id)
+    ? translateZhToRu(sk.content)
+    : sk.content;
+}
+
+function localizeBuiltinSkillNameForRu(sk: { id: string; name: string }): string {
+  return resolvedUiLang() === "ru-RU" && BUILTIN_DEFAULT_SKILL_IDS.has(sk.id)
+    ? translateZhToRu(sk.name)
+    : sk.name;
+}
+
+function localizeBuiltinQuickPromptContentForRu(qp: { id: string; content: string }): string {
+  return resolvedUiLang() === "ru-RU" && BUILTIN_DEFAULT_QUICK_PROMPT_IDS.has(qp.id)
+    ? translateZhToRu(qp.content)
+    : qp.content;
+}
+
+function localizeBuiltinQuickPromptLabelForRu(qp: { id: string; label: string }): string {
+  return resolvedUiLang() === "ru-RU" && BUILTIN_DEFAULT_QUICK_PROMPT_IDS.has(qp.id)
+    ? translateZhToRu(qp.label)
+    : qp.label;
+}
+
 function cycleLanguageMode(): LanguageMode {
   const cur = resolvedUiLang();
   if (cur === "zh-CN") return "en-US";
@@ -3250,7 +3287,7 @@ function renderAccountsStage(): string {
           ${quickPrompts
             .map(
               (qp) =>
-                `<button class="prompt-pill" data-run-prompt="${esc(qp.id)}" title="${esc(qp.content)}（点击填入，Shift+点击直接发送）">${esc(qp.label)}</button>`
+                `<button class="prompt-pill" data-run-prompt="${esc(qp.id)}" title="${esc(localizeBuiltinQuickPromptContentForRu(qp))}（点击填入，Shift+点击直接发送）">${esc(qp.label)}</button>`
             )
             .join("")}
           <button class="prompt-pill manage" id="btn-manage-prompts" title="管理自定义常用指令">${ICO.plus} 管理</button>
@@ -3844,9 +3881,11 @@ function renderSkillsPluginsStage(): string {
         s.category.toLowerCase().includes(q)
     );
 
+    const uiLang = resolvedUiLang();
     const presetChips = BUILTIN_SKILL_PRESETS.map((p, idx) => {
       const exists = snapshot!.skills.some((s) => s.slug === p.slug);
-      return `<button class="btn xs" data-add-preset-skill="${idx}" ${exists ? "disabled" : ""}>${exists ? "✓" : "+"} ${esc(p.name)}</button>`;
+      const displayName = translateZhForLang(p.name, uiLang);
+      return `<button class="btn xs" data-add-preset-skill="${idx}" ${exists ? "disabled" : ""}>${exists ? "✓" : "+"} ${esc(displayName)}</button>`;
     }).join("");
 
     const groupOpts = snapshot.groupChats
@@ -8728,11 +8767,13 @@ function bindEvents(): void {
     el.onclick = () => {
       const qp = snapshot?.quickPrompts?.find((p) => p.id === el.dataset.cmdPrompt);
       if (!qp) return;
+      const content = localizeBuiltinQuickPromptContentForRu(qp);
+      const label = localizeBuiltinQuickPromptLabelForRu(qp);
       void (async () => {
         await openModal(null);
         await api.setSection("accounts");
-        await api.injectTextToActiveMuse(qp.content, false);
-        showToast(bi(`已填入「${qp.label}」`, `Inserted '${qp.label}'`));
+        await api.injectTextToActiveMuse(content, false);
+        showToast(bi(`已填入「${label}」`, `Inserted '${label}'`));
       })();
     };
   });
@@ -9195,22 +9236,24 @@ function bindEvents(): void {
       const qp = (snapshot?.quickPrompts || []).find((p) => p.id === el.dataset.runPrompt);
       if (!qp) return;
       const autoSend = (e as MouseEvent).shiftKey;
+      const content = localizeBuiltinQuickPromptContentForRu(qp);
+      const label = localizeBuiltinQuickPromptLabelForRu(qp);
       if (isSplitViewActive() && splitDualSend && snapshot?.activeAccountId && splitSecondaryAccountId) {
         const leftId = snapshot.activeAccountId;
         const rightId = splitSecondaryAccountId;
         void runAction(async () => {
           const [r1, r2] = await Promise.all([
-            api.injectTextToAccount(leftId, qp.content, autoSend),
-            api.injectTextToAccount(rightId, qp.content, autoSend),
+            api.injectTextToAccount(leftId, content, autoSend),
+            api.injectTextToAccount(rightId, content, autoSend),
           ]);
           if (!r1.ok && !r2.ok) throw new Error(r1.error || r2.error || "注入失败");
-        }, autoSend ? `已向左右双号发送「${qp.label}」` : `已将「${qp.label}」同步填入左右双号`);
+        }, autoSend ? `已向左右双号发送「${label}」` : `已将「${label}」同步填入左右双号`);
         return;
       }
       void runAction(async () => {
-        const res = await api.injectTextToActiveMuse(qp.content, autoSend);
+        const res = await api.injectTextToActiveMuse(content, autoSend);
         if (!res.ok) throw new Error(res.error || "注入失败");
-      }, autoSend ? `已发送「${qp.label}」` : `已填入「${qp.label}」到 Muse 输入框`);
+      }, autoSend ? `已发送「${label}」` : `已填入「${label}」到 Muse 输入框`);
     };
   });
   document.getElementById("btn-manage-prompts")?.addEventListener("click", () => {
@@ -9237,22 +9280,24 @@ function bindEvents(): void {
     const sk = snapshot?.skills.find((s) => s.id === sel.value);
     sel.value = "";
     if (!sk) return;
+    const content = localizeBuiltinSkillContentForRu(sk);
+    const name = localizeBuiltinSkillNameForRu(sk);
     if (isSplitViewActive() && splitDualSend && snapshot?.activeAccountId && splitSecondaryAccountId) {
       const leftId = snapshot.activeAccountId;
       const rightId = splitSecondaryAccountId;
       void runAction(async () => {
         const [r1, r2] = await Promise.all([
-          api.injectTextToAccount(leftId, sk.content, false),
-          api.injectTextToAccount(rightId, sk.content, false),
+          api.injectTextToAccount(leftId, content, false),
+          api.injectTextToAccount(rightId, content, false),
         ]);
         if (!r1.ok && !r2.ok) throw new Error(r1.error || r2.error || "注入失败");
-      }, `已将技能「${sk.name}」同步填入左右双号`);
+      }, `已将技能「${name}」同步填入左右双号`);
       return;
     }
     void runAction(async () => {
-      const res = await api.injectTextToActiveMuse(sk.content, false);
+      const res = await api.injectTextToActiveMuse(content, false);
       if (!res.ok) throw new Error(res.error || "注入失败");
-    }, `已将技能「${sk.name}」填入 Muse 输入框`);
+    }, `已将技能「${name}」填入 Muse 输入框`);
   });
 
   document.getElementById("btn-empty-group")?.addEventListener("click", () => void openCreateGroupModal());
@@ -9898,7 +9943,17 @@ function bindEvents(): void {
     el.onclick = () => {
       const preset = BUILTIN_SKILL_PRESETS[Number(el.dataset.addPresetSkill)];
       if (!preset) return;
-      void runAction(() => api.upsertSkill(preset), `已添加预设技能「${preset.name}」`);
+      const toSave =
+        resolvedUiLang() === "ru-RU"
+          ? {
+              ...preset,
+              name: translateZhToRu(preset.name),
+              description: translateZhToRu(preset.description),
+              category: translateZhToRu(preset.category),
+              content: translateZhToRu(preset.content),
+            }
+          : preset;
+      void runAction(() => api.upsertSkill(toSave), `已添加预设技能「${toSave.name}」`);
     };
   });
 
@@ -9912,11 +9967,13 @@ function bindEvents(): void {
     el.onclick = () => {
       const sk = snapshot?.skills.find((s) => s.id === el.dataset.injectSkill);
       if (!sk) return;
+      const content = localizeBuiltinSkillContentForRu(sk);
+      const name = localizeBuiltinSkillNameForRu(sk);
       void runAction(async () => {
         await api.setSection("accounts");
-        const res = await api.injectTextToActiveMuse(sk.content, false);
+        const res = await api.injectTextToActiveMuse(content, false);
         if (!res.ok) throw new Error(res.error || "请先选中并打开一个 Muse 账号");
-      }, `已将「${sk.name}」填入 Muse 输入框`);
+      }, `已将「${name}」填入 Muse 输入框`);
     };
   });
 

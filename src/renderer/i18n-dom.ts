@@ -637,13 +637,14 @@ function translateZhWithTables(
   const trimmed = raw.trim();
   if (!trimmed) return raw;
 
-  const exact = exactTable[trimmed];
+  const normalized = trimmed.includes("\r") ? trimmed.replace(/\r\n?/g, "\n") : trimmed;
+  const exact = exactTable[trimmed] ?? exactTable[normalized];
   if (exact) {
     return raw.replace(trimmed, () => exact);
   }
   for (const [pattern, replacement, translateUnits = localizeRegexCaptures] of regexRules) {
-    if (pattern.test(trimmed)) {
-      const translated = trimmed.replace(pattern, replacement);
+    if (pattern.test(normalized)) {
+      const translated = normalized.replace(pattern, replacement);
       const replaced = translateUnits ? localizeUnits(translated) : translated;
       return raw.replace(trimmed, () => replaced);
     }
