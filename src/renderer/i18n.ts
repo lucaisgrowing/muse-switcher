@@ -7,7 +7,7 @@ const LANG_STORAGE_KEY = "muse_switcher_language_v1";
 export function loadLanguagePref(): LanguageMode {
   try {
     const raw = localStorage.getItem(LANG_STORAGE_KEY);
-    if (raw === "zh-CN" || raw === "en-US" || raw === "ko-KR" || raw === "ru-RU" || raw === "auto") return raw;
+    if (raw === "zh-CN" || raw === "en-US" || raw === "ko-KR" || raw === "ru-RU" || raw === "vi-VN" || raw === "auto") return raw;
   } catch {
     // ignore
   }
@@ -24,12 +24,13 @@ export function saveLanguagePref(mode: LanguageMode): void {
 
 export function resolveLang(pref?: LanguageMode): ResolvedLang {
   const mode = pref ?? loadLanguagePref();
-  if (mode === "zh-CN" || mode === "en-US" || mode === "ko-KR" || mode === "ru-RU") return mode;
+  if (mode === "zh-CN" || mode === "en-US" || mode === "ko-KR" || mode === "ru-RU" || mode === "vi-VN") return mode;
   const nav = (typeof navigator !== "undefined" ? navigator.language : "zh-CN") || "zh-CN";
   const lower = nav.toLowerCase();
   if (lower.startsWith("zh")) return "zh-CN";
   if (lower.startsWith("ko")) return "ko-KR";
   if (lower.startsWith("ru")) return "ru-RU";
+  if (lower.startsWith("vi")) return "vi-VN";
   return "en-US";
 }
 
@@ -68,14 +69,14 @@ const DICT = {
     cmdHandoff: "携带上下文接力续聊",
     cmdRelay: "打开手机互联（Muse Relay）",
     cmdTheme: "切换浅色 / 深色主题",
-    cmdLang: "切换界面语言 (中 / EN / 한 / RU)",
+    cmdLang: "切换界面语言 (中 / EN / 한 / RU / VI)",
     cmdLock: "立即锁定应用",
     cmdZoomIn: "放大当前 Muse 页面 (⌘+)",
     cmdZoomOut: "缩小当前 Muse 页面 (⌘-)",
     cmdZoomReset: "重置当前 Muse 页面缩放 (⌘0)",
     settingsTitle: "偏好设置与更新",
     settingsLangTitle: "界面语言",
-    settingsLangDesc: "默认跟随系统语言，支持中文、英文、韩文和俄文实时切换。",
+    settingsLangDesc: "默认跟随系统语言，支持中文、英文、韩文、俄文和越南语实时切换。",
     settingsLangAuto: "跟随系统",
     settingsThemeTitle: "界面主题",
     settingsThemeDesc: "跟随系统外观或手动固定浅色 / 深色主题。",
@@ -136,14 +137,14 @@ const DICT = {
     cmdHandoff: "Continue Conversation on Best Account",
     cmdRelay: "Open Mobile Relay Pairing",
     cmdTheme: "Toggle Light / Dark Theme",
-    cmdLang: "Switch UI Language (ZH / EN / KO / RU)",
+    cmdLang: "Switch UI Language (ZH / EN / KO / RU / VI)",
     cmdLock: "Lock App Now",
     cmdZoomIn: "Zoom In Active Muse Page (⌘+)",
     cmdZoomOut: "Zoom Out Active Muse Page (⌘-)",
     cmdZoomReset: "Reset Active Muse Zoom (⌘0)",
     settingsTitle: "Preferences & Updates",
     settingsLangTitle: "Interface Language",
-    settingsLangDesc: "Follows the system language by default; switch between Chinese, English, Korean, and Russian instantly.",
+    settingsLangDesc: "Follows the system language by default; switch between Chinese, English, Korean, Russian, and Vietnamese instantly.",
     settingsLangAuto: "Auto (System)",
     settingsThemeTitle: "Appearance Theme",
     settingsThemeDesc: "Follow system appearance or pin Light / Dark mode.",
@@ -205,14 +206,14 @@ const DICT = {
     cmdHandoff: "대화 맥락을 인계해 이어서 대화하기",
     cmdRelay: "모바일 릴레이(Muse Relay) 열기",
     cmdTheme: "라이트/다크 테마",
-    cmdLang: "화면 언어 전환 (중국어 / 영어 / 한국어 / 러시아어)",
+    cmdLang: "화면 언어 전환 (중국어 / 영어 / 한국어 / 러시아어 / 베트남어)",
     cmdLock: "앱 잠금",
     cmdZoomIn: "현재 Muse 페이지 확대 (⌘+)",
     cmdZoomOut: "현재 Muse 페이지 축소 (⌘-)",
     cmdZoomReset: "Muse 페이지 확대/축소 초기화 (⌘0)",
     settingsTitle: "설정 및 업데이트",
     settingsLangTitle: "화면 언어",
-    settingsLangDesc: "기본적으로 시스템 언어를 따르며 중국어, 영어, 한국어, 러시아어 간 즉시 전환할 수 있습니다.",
+    settingsLangDesc: "기본적으로 시스템 언어를 따르며 중국어, 영어, 한국어, 러시아어, 베트남어 간 즉시 전환할 수 있습니다.",
     settingsLangAuto: "시스템 따름",
     settingsThemeTitle: "테마",
     settingsThemeDesc: "시스템 설정을 따르거나 라이트 또는 다크 모드를 직접 지정합니다.",
@@ -277,14 +278,14 @@ const DICT = {
     cmdHandoff: "Продолжить диалог на лучшем аккаунте",
     cmdRelay: "Открыть мобильный ретранслятор (Muse Relay)",
     cmdTheme: "Переключить светлую / тёмную тему",
-    cmdLang: "Сменить язык интерфейса (中 / EN / 한 / RU)",
+    cmdLang: "Сменить язык интерфейса (中 / EN / 한 / RU / VI)",
     cmdLock: "Заблокировать приложение",
     cmdZoomIn: "Увеличить страницу Muse (⌘+)",
     cmdZoomOut: "Уменьшить страницу Muse (⌘-)",
     cmdZoomReset: "Сбросить масштаб Muse (⌘0)",
     settingsTitle: "Настройки и обновления",
     settingsLangTitle: "Язык интерфейса",
-    settingsLangDesc: "По умолчанию используется язык системы; мгновенное переключение между китайским, английским, корейским и русским.",
+    settingsLangDesc: "По умолчанию используется язык системы; мгновенное переключение между китайским, английским, корейским, русским и вьетнамским.",
     settingsLangAuto: "Авто (системный)",
     settingsThemeTitle: "Тема оформления",
     settingsThemeDesc: "Следовать системной теме или зафиксировать светлый / тёмный режим.",
@@ -317,6 +318,78 @@ const DICT = {
       "Общая библиотека пока пуста. Нажмите «1. Отправить запрос аудита», дождитесь ответа Muse, затем нажмите «2. Импортировать ответ».",
     capDelete: "Удалить",
     capSyncedTag: "Синхронизировано",
+  },
+  "vi-VN": {
+    navAccounts: "Không gian",
+    navGroups: "Chat nhóm",
+    navSkills: "Skill & Plugin",
+    addAccount: "Thêm tài khoản",
+    newGroup: "Tạo nhóm chat",
+    newSkill: "Tạo Skill",
+    installPlugin: "Cài plugin",
+    backWorkspace: "Về không gian",
+    pendingApprovalCount: "Chờ duyệt",
+    updating: "Đang cập nhật",
+    updatePrefix: "Cập nhật",
+    miniModeTitle: "Cửa sổ thu gọn (⌘M)",
+    miniExpand: "Khôi phục cửa sổ",
+    tasksTitle: "Bảng tác vụ định kỳ",
+    tasksEmpty:
+      "Chưa phát hiện tác vụ định kỳ nào ở các tài khoản đã làm nóng. Hãy mở tài khoản Muse có tác vụ định kỳ rồi quét lại.",
+    tasksRefresh: "Quét lại",
+    tasksOpenAccount: "Mở nick",
+    cmdPlaceholder: "Tìm lệnh, tài khoản hoặc prompt nhanh… (Esc để đóng)",
+    cmdTitle: "Bảng lệnh nhanh",
+    cmdEmpty: "Không tìm thấy lệnh hoặc tài khoản khớp",
+    cmdSectionAccounts: "Chuyển tài khoản",
+    cmdSectionActions: "Thao tác nhanh",
+    cmdSectionPrompts: "Lệnh thường dùng",
+    cmdMiniToggle: "Bật/tắt cửa sổ thu gọn",
+    cmdTasksOpen: "Mở bảng tác vụ định kỳ",
+    cmdBestQuota: "Chuyển sang nick còn nhiều quota nhất",
+    cmdHandoff: "Mang ngữ cảnh sang nick tốt nhất để chat tiếp",
+    cmdRelay: "Mở kết nối điện thoại (Muse Relay)",
+    cmdTheme: "Đổi giao diện Sáng / Tối",
+    cmdLang: "Đổi ngôn ngữ giao diện (ZH / EN / KO / RU / VI)",
+    cmdLock: "Khóa ứng dụng ngay",
+    cmdZoomIn: "Phóng to trang Muse (⌘+)",
+    cmdZoomOut: "Thu nhỏ trang Muse (⌘-)",
+    cmdZoomReset: "Đặt lại tỉ lệ Muse (⌘0)",
+    settingsTitle: "Cài đặt & Cập nhật",
+    settingsLangTitle: "Ngôn ngữ giao diện",
+    settingsLangDesc: "Mặc định theo ngôn ngữ hệ thống; chuyển nhanh giữa Tiếng Trung, Tiếng Anh, Tiếng Hàn, Tiếng Nga và Tiếng Việt.",
+    settingsLangAuto: "Theo hệ thống",
+    settingsThemeTitle: "Giao diện",
+    settingsThemeDesc: "Theo giao diện hệ thống hoặc cố định chế độ Sáng / Tối.",
+    settingsThemeAuto: "Theo hệ thống",
+    settingsThemeLight: "Sáng",
+    settingsThemeDark: "Tối",
+    settingsPinTitle: "Khóa riêng tư (PIN)",
+    settingsPinDesc: "Đặt mã PIN 4–8 chữ số để khóa nhanh không gian làm việc khi rời máy.",
+    settingsPinSet: "Đặt PIN",
+    settingsPinChange: "Đổi PIN",
+    settingsPinClear: "Tắt khóa PIN",
+    settingsPinLockNow: "Khóa ngay",
+    lockHeading: "Muse Switcher đã khóa",
+    lockSub: "Nhập mã PIN riêng tư để tiếp tục",
+    lockPlaceholder: "Nhập mã PIN…",
+    lockUnlock: "Mở khóa",
+    lockWrong: "Mã PIN không đúng, vui lòng thử lại",
+    groupIsolateMem: "Cách ly bộ nhớ chat chính",
+    groupIsolateMemTip:
+      "Tự thêm thông báo cách ly bộ nhớ vào tin nhắn nhóm để thảo luận nhóm không làm lẫn bộ nhớ chat chính của từng tài khoản.",
+    capHubTitle: "Đồng bộ Skill & MCP giữa các nick",
+    capHubDesc:
+      "Kiểm kê Skill tùy chỉnh và MCP/Connector đã cài trên tài khoản Muse hiện tại rồi đồng bộ hàng loạt sang tài khoản khác (không bao giờ đọc khóa bí mật hay token).",
+    capStepAudit: "1. Gửi lệnh kiểm kê cho nick này",
+    capStepRead: "2. Đọc phản hồi và lưu",
+    capStepPaste: "Dán JSON thủ công",
+    capBatchSync: "Đồng bộ hàng loạt sang nick đã chọn",
+    capSyncSelected: "Tài khoản đích:",
+    capEmpty:
+      "Thư viện dùng chung chưa có mục nào. Bấm 「1. Gửi lệnh kiểm kê cho nick này」, chờ Muse trả lời rồi bấm 「2. Đọc phản hồi và lưu」.",
+    capDelete: "Gỡ bỏ",
+    capSyncedTag: "Đã đồng bộ",
   },
 } as const;
 

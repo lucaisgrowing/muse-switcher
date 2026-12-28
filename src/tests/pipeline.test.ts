@@ -87,6 +87,9 @@ test("video cooldown lifecycle, pruning (including NaN/array guard), and formatt
   assert.equal(formatVideoCooldownRemaining(now - 1000, "ru-RU", now), "Готово");
   assert.equal(formatVideoCooldownRemaining(now + 3 * 24 * 3600 * 1000 + 2 * 3600 * 1000, "ru-RU", now), "3д 2ч");
   assert.equal(formatVideoCooldownRemaining(now + 5 * 3600 * 1000, "ru-RU", now), "5ч");
+  assert.equal(formatVideoCooldownRemaining(now - 1000, "vi-VN", now), "Sẵn sàng");
+  assert.equal(formatVideoCooldownRemaining(now + 3 * 24 * 3600 * 1000 + 2 * 3600 * 1000, "vi-VN", now), "3ng 2g");
+  assert.equal(formatVideoCooldownRemaining(now + 5 * 3600 * 1000, "vi-VN", now), "5g");
 });
 
 test("selectNextPipelineAccount skips busy, tried, logged-out, depleted, cooldown, and respects empty Set vs null", () => {
