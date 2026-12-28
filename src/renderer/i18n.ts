@@ -7,7 +7,7 @@ const LANG_STORAGE_KEY = "muse_switcher_language_v1";
 export function loadLanguagePref(): LanguageMode {
   try {
     const raw = localStorage.getItem(LANG_STORAGE_KEY);
-    if (raw === "zh-CN" || raw === "en-US" || raw === "ko-KR" || raw === "ru-RU" || raw === "vi-VN" || raw === "auto") return raw;
+    if (raw === "zh-CN" || raw === "zh-TW" || raw === "en-US" || raw === "ko-KR" || raw === "ru-RU" || raw === "vi-VN" || raw === "auto") return raw;
   } catch {
     // ignore
   }
@@ -24,9 +24,11 @@ export function saveLanguagePref(mode: LanguageMode): void {
 
 export function resolveLang(pref?: LanguageMode): ResolvedLang {
   const mode = pref ?? loadLanguagePref();
-  if (mode === "zh-CN" || mode === "en-US" || mode === "ko-KR" || mode === "ru-RU" || mode === "vi-VN") return mode;
+  if (mode === "zh-CN" || mode === "zh-TW" || mode === "en-US" || mode === "ko-KR" || mode === "ru-RU" || mode === "vi-VN") return mode;
   const nav = (typeof navigator !== "undefined" ? navigator.language : "zh-CN") || "zh-CN";
   const lower = nav.toLowerCase();
+  // Traditional Chinese regions and scripts: zh-TW, zh-HK, zh-MO, zh-Hant(-*)
+  if (/^zh-(?:tw|hk|mo|hant)\b/.test(lower)) return "zh-TW";
   if (lower.startsWith("zh")) return "zh-CN";
   if (lower.startsWith("ko")) return "ko-KR";
   if (lower.startsWith("ru")) return "ru-RU";
@@ -35,7 +37,8 @@ export function resolveLang(pref?: LanguageMode): ResolvedLang {
 }
 
 export function isNonZhLang(pref?: LanguageMode): boolean {
-  return resolveLang(pref) !== "zh-CN";
+  const lang = resolveLang(pref);
+  return lang !== "zh-CN" && lang !== "zh-TW";
 }
 
 const DICT = {
@@ -69,14 +72,14 @@ const DICT = {
     cmdHandoff: "携带上下文接力续聊",
     cmdRelay: "打开手机互联（Muse Relay）",
     cmdTheme: "切换浅色 / 深色主题",
-    cmdLang: "切换界面语言 (中 / EN / 한 / RU / VI)",
+    cmdLang: "切换界面语言 (简 / 繁 / EN / 한 / RU / VI)",
     cmdLock: "立即锁定应用",
     cmdZoomIn: "放大当前 Muse 页面 (⌘+)",
     cmdZoomOut: "缩小当前 Muse 页面 (⌘-)",
     cmdZoomReset: "重置当前 Muse 页面缩放 (⌘0)",
     settingsTitle: "偏好设置与更新",
     settingsLangTitle: "界面语言",
-    settingsLangDesc: "默认跟随系统语言，支持中文、英文、韩文、俄文和越南语实时切换。",
+    settingsLangDesc: "默认跟随系统语言，支持简体中文、繁体中文（台湾）、英文、韩文、俄文和越南语实时切换。",
     settingsLangAuto: "跟随系统",
     settingsThemeTitle: "界面主题",
     settingsThemeDesc: "跟随系统外观或手动固定浅色 / 深色主题。",
@@ -104,6 +107,74 @@ const DICT = {
     capBatchSync: "一键批量同步到选中账号",
     capSyncSelected: "已选同步目标：",
     capEmpty: "共享能力库暂无记录。先点「1. 发盘点指令给当前号」，等 Muse 回复完再点「2. 读取回复并入库」。",
+    capDelete: "移除",
+    capSyncedTag: "已同步",
+  },
+  "zh-TW": {
+    navAccounts: "工作台",
+    navGroups: "群組聊天室",
+    navSkills: "技能外掛",
+    addAccount: "新增帳號",
+    newGroup: "新增群組聊天",
+    newSkill: "新增 Skill",
+    installPlugin: "安裝外掛",
+    backWorkspace: "返回工作台",
+    pendingApprovalCount: "待確認",
+    updating: "更新中",
+    updatePrefix: "更新",
+    miniModeTitle: "迷你伴侶小視窗 (⌘M)",
+    miniExpand: "恢復完整視窗",
+    tasksTitle: "多帳號定時任務看板",
+    tasksEmpty: "暫未在已預熱帳號中偵測到定時/預定任務。請先開啟包含定時任務的 Muse 帳號後再點重新整理。",
+    tasksRefresh: "重新掃描",
+    tasksOpenAccount: "切到此帳號",
+    cmdPlaceholder: "輸入指令、帳號名或快捷指令… (Esc 關閉)",
+    cmdTitle: "快速指令面板",
+    cmdEmpty: "沒有符合的指令或帳號",
+    cmdSectionAccounts: "切換帳號",
+    cmdSectionActions: "快捷操作",
+    cmdSectionPrompts: "常用指令",
+    cmdMiniToggle: "切換迷你伴侶小視窗",
+    cmdTasksOpen: "開啟多帳號定時任務看板",
+    cmdBestQuota: "切換至額度最充裕帳號",
+    cmdHandoff: "攜帶上下文接續對話",
+    cmdRelay: "開啟手機連線（Muse Relay）",
+    cmdTheme: "切換淺色 / 深色主題",
+    cmdLang: "切換介面語言 (簡 / 繁 / EN / 한 / RU / VI)",
+    cmdLock: "立即鎖定應用",
+    cmdZoomIn: "放大目前 Muse 頁面 (⌘+)",
+    cmdZoomOut: "縮小目前 Muse 頁面 (⌘-)",
+    cmdZoomReset: "重設目前 Muse 頁面縮放 (⌘0)",
+    settingsTitle: "偏好設定與更新",
+    settingsLangTitle: "介面語言",
+    settingsLangDesc: "預設跟隨系統語言，支援簡體中文、繁體中文（台灣）、英文、韓文、俄文和越南語即時切換。",
+    settingsLangAuto: "跟隨系統",
+    settingsThemeTitle: "介面主題",
+    settingsThemeDesc: "跟隨系統外觀或手動固定淺色 / 深色主題。",
+    settingsThemeAuto: "跟隨系統",
+    settingsThemeLight: "淺色模式",
+    settingsThemeDark: "深色模式",
+    settingsPinTitle: "應用程式隱私鎖 (PIN)",
+    settingsPinDesc: "設定 4–8 位數字密碼，離開電腦時可一鍵鎖定螢幕保護多帳號工作台。",
+    settingsPinSet: "設定 PIN",
+    settingsPinChange: "修改 PIN",
+    settingsPinClear: "關閉鎖定螢幕",
+    settingsPinLockNow: "立即鎖定螢幕",
+    lockHeading: "Muse Switcher 已鎖定",
+    lockSub: "請輸入隱私 PIN 碼繼續使用",
+    lockPlaceholder: "輸入 PIN 碼…",
+    lockUnlock: "解鎖",
+    lockWrong: "PIN 碼不正確，請重試",
+    groupIsolateMem: "隔離主聊天室記憶",
+    groupIsolateMemTip: "傳送群組聊天訊息時自動附加防記憶汙染宣告，避免群組聊天討論影響各帳號日常主記憶",
+    capHubTitle: "跨帳號能力同步（Skill & MCP）",
+    capHubDesc: "盤點目前 Muse 帳號已安裝的自訂 Skill 與 MCP/Connector，收錄後一鍵批次同步給其他帳號（絕不讀取任何金鑰或憑證）。",
+    capStepAudit: "1. 發盤點指令給目前帳號",
+    capStepRead: "2. 讀取回覆並存入庫",
+    capStepPaste: "手動貼上 JSON",
+    capBatchSync: "一鍵批次同步到選中帳號",
+    capSyncSelected: "已選同步目標：",
+    capEmpty: "共享能力庫暫無記錄。先點「1. 發盤點指令給目前帳號」，等 Muse 回覆完再點「2. 讀取回覆並存入庫」。",
     capDelete: "移除",
     capSyncedTag: "已同步",
   },
@@ -137,14 +208,14 @@ const DICT = {
     cmdHandoff: "Continue Conversation on Best Account",
     cmdRelay: "Open Mobile Relay Pairing",
     cmdTheme: "Toggle Light / Dark Theme",
-    cmdLang: "Switch UI Language (ZH / EN / KO / RU / VI)",
+    cmdLang: "Switch UI Language (ZH / TW / EN / KO / RU / VI)",
     cmdLock: "Lock App Now",
     cmdZoomIn: "Zoom In Active Muse Page (⌘+)",
     cmdZoomOut: "Zoom Out Active Muse Page (⌘-)",
     cmdZoomReset: "Reset Active Muse Zoom (⌘0)",
     settingsTitle: "Preferences & Updates",
     settingsLangTitle: "Interface Language",
-    settingsLangDesc: "Follows the system language by default; switch between Chinese, English, Korean, Russian, and Vietnamese instantly.",
+    settingsLangDesc: "Follows the system language by default; switch between Simplified Chinese, Traditional Chinese (Taiwan), English, Korean, Russian, and Vietnamese instantly.",
     settingsLangAuto: "Auto (System)",
     settingsThemeTitle: "Appearance Theme",
     settingsThemeDesc: "Follow system appearance or pin Light / Dark mode.",
@@ -206,14 +277,14 @@ const DICT = {
     cmdHandoff: "대화 맥락을 인계해 이어서 대화하기",
     cmdRelay: "모바일 릴레이(Muse Relay) 열기",
     cmdTheme: "라이트/다크 테마",
-    cmdLang: "화면 언어 전환 (중국어 / 영어 / 한국어 / 러시아어 / 베트남어)",
+    cmdLang: "화면 언어 전환 (중국어 간체 / 중국어 번체 / 영어 / 한국어 / 러시아어 / 베트남어)",
     cmdLock: "앱 잠금",
     cmdZoomIn: "현재 Muse 페이지 확대 (⌘+)",
     cmdZoomOut: "현재 Muse 페이지 축소 (⌘-)",
     cmdZoomReset: "Muse 페이지 확대/축소 초기화 (⌘0)",
     settingsTitle: "설정 및 업데이트",
     settingsLangTitle: "화면 언어",
-    settingsLangDesc: "기본적으로 시스템 언어를 따르며 중국어, 영어, 한국어, 러시아어, 베트남어 간 즉시 전환할 수 있습니다.",
+    settingsLangDesc: "기본적으로 시스템 언어를 따르며 중국어 간체, 중국어 번체(대만), 영어, 한국어, 러시아어, 베트남어 간 즉시 전환할 수 있습니다.",
     settingsLangAuto: "시스템 따름",
     settingsThemeTitle: "테마",
     settingsThemeDesc: "시스템 설정을 따르거나 라이트 또는 다크 모드를 직접 지정합니다.",
@@ -278,14 +349,14 @@ const DICT = {
     cmdHandoff: "Продолжить диалог на лучшем аккаунте",
     cmdRelay: "Открыть мобильный ретранслятор (Muse Relay)",
     cmdTheme: "Переключить светлую / тёмную тему",
-    cmdLang: "Сменить язык интерфейса (中 / EN / 한 / RU / VI)",
+    cmdLang: "Сменить язык интерфейса (简 / 繁 / EN / 한 / RU / VI)",
     cmdLock: "Заблокировать приложение",
     cmdZoomIn: "Увеличить страницу Muse (⌘+)",
     cmdZoomOut: "Уменьшить страницу Muse (⌘-)",
     cmdZoomReset: "Сбросить масштаб Muse (⌘0)",
     settingsTitle: "Настройки и обновления",
     settingsLangTitle: "Язык интерфейса",
-    settingsLangDesc: "По умолчанию используется язык системы; мгновенное переключение между китайским, английским, корейским, русским и вьетнамским.",
+    settingsLangDesc: "По умолчанию используется язык системы; мгновенное переключение между упрощённым китайским, традиционным китайским (Тайвань), английским, корейским, русским и вьетнамским.",
     settingsLangAuto: "Авто (системный)",
     settingsThemeTitle: "Тема оформления",
     settingsThemeDesc: "Следовать системной теме или зафиксировать светлый / тёмный режим.",
@@ -350,14 +421,14 @@ const DICT = {
     cmdHandoff: "Mang ngữ cảnh sang nick tốt nhất để chat tiếp",
     cmdRelay: "Mở kết nối điện thoại (Muse Relay)",
     cmdTheme: "Đổi giao diện Sáng / Tối",
-    cmdLang: "Đổi ngôn ngữ giao diện (ZH / EN / KO / RU / VI)",
+    cmdLang: "Đổi ngôn ngữ giao diện (ZH / TW / EN / KO / RU / VI)",
     cmdLock: "Khóa ứng dụng ngay",
     cmdZoomIn: "Phóng to trang Muse (⌘+)",
     cmdZoomOut: "Thu nhỏ trang Muse (⌘-)",
     cmdZoomReset: "Đặt lại tỉ lệ Muse (⌘0)",
     settingsTitle: "Cài đặt & Cập nhật",
     settingsLangTitle: "Ngôn ngữ giao diện",
-    settingsLangDesc: "Mặc định theo ngôn ngữ hệ thống; chuyển nhanh giữa Tiếng Trung, Tiếng Anh, Tiếng Hàn, Tiếng Nga và Tiếng Việt.",
+    settingsLangDesc: "Mặc định theo ngôn ngữ hệ thống; chuyển nhanh giữa Tiếng Trung giản thể, Tiếng Trung phồn thể (Đài Loan), Tiếng Anh, Tiếng Hàn, Tiếng Nga và Tiếng Việt.",
     settingsLangAuto: "Theo hệ thống",
     settingsThemeTitle: "Giao diện",
     settingsThemeDesc: "Theo giao diện hệ thống hoặc cố định chế độ Sáng / Tối.",

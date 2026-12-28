@@ -1,4 +1,5 @@
 import type { AccountPageError, ManagerSnapshot, MuseAccountRecord, ResolvedLang } from "./types.js";
+import { translateZhToTw } from "./zh-tw.js";
 
 export interface RedactedProxyShape {
   configured: boolean;
@@ -193,6 +194,7 @@ export function buildRedactedDiagnostics(params: {
 }
 
 export function formatDurationCompact(ms: number, locale: ResolvedLang): string {
+  if (locale === "zh-TW") return translateZhToTw(formatDurationCompact(ms, "zh-CN"));
   const totalMins = Math.max(1, Math.round(ms / 60_000));
   const days = Math.floor(totalMins / (24 * 60));
   const hours = Math.floor((totalMins % (24 * 60)) / 60);
@@ -387,6 +389,7 @@ export function buildQuotaHoverTooltip(
   locale: ResolvedLang,
   nowMs: number = Date.now()
 ): string {
+  if (locale === "zh-TW") return translateZhToTw(buildQuotaHoverTooltip(acc, "zh-CN", nowMs));
   const isZh = locale === "zh-CN";
   const isKo = locale === "ko-KR";
   const isRu = locale === "ru-RU";
@@ -507,6 +510,10 @@ export function formatProxyCheckBadge(
   locale: ResolvedLang,
   nowMs: number = Date.now()
 ): { label: string; title: string; stale: boolean } {
+  if (locale === "zh-TW") {
+    const zh = formatProxyCheckBadge(entry, "zh-CN", nowMs);
+    return { ...zh, label: translateZhToTw(zh.label), title: translateZhToTw(zh.title) };
+  }
   const isZh = locale === "zh-CN";
   const isKo = locale === "ko-KR";
   const isRu = locale === "ru-RU";
