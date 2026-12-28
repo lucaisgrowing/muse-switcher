@@ -681,6 +681,15 @@ html, body, #app {
   background: conic-gradient(var(--ring-color, var(--primary)) calc(var(--ring-pct, 0) * 1%), var(--border) 0);
   transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease;
 }
+.sidebar.rail-mode:not(.rail-expanded) .acc-avatar-wrap .acc-avatar,
+.sidebar.rail-mode:not(.rail-expanded) .acc-avatar-wrap .avatar,
+.sidebar.rail-mode:not(.rail-expanded) .acc-avatar-wrap img {
+  border-radius: 50% !important;
+}
+.sidebar.rail-mode:not(.rail-expanded) .acc-avatar-wrap .acc-avatar,
+.sidebar.rail-mode:not(.rail-expanded) .acc-avatar-wrap .avatar {
+  box-shadow: 0 0 0 1.5px var(--card-bg);
+}
 .sidebar.rail-mode:not(.rail-expanded) .acc-card:hover .acc-avatar-wrap {
   transform: scale(1.12);
   box-shadow: 0 4px 14px rgba(37, 99, 235, 0.22);
