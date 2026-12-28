@@ -759,6 +759,39 @@ pub async fn test_webdav_connection(cfg: &WebDavConfig) -> Result<WebDavTestResu
   })
 }
 
+async fn ensure_webdav_parent_dirs(client: &reqwest::Client, remote_url: &str, cfg: &WebDavConfig) {
+  let Ok(parsed) = url::Url::parse(remote_url) else {
+    return;
+  };
+  let parts: Vec<&str> = parsed.path().split('/').filter(|s| !s.is_empty()).collect();
+  if parts.len() < 2 {
+    return;
+  }
+  let dir_parts = &parts[..parts.len() - 1];
+  let start_idx = if dir_parts
+    .first()
+    .map(|s| s.eq_ignore_ascii_case("dav"))
+    .unwrap_or(false)
+    && dir_parts.len() >= 2
+  {
+    1
+  } else {
+    0
+  };
+  let Ok(mkcol) = reqwest::Method::from_bytes(b"MKCOL") else {
+    return;
+  };
+  for end_idx in start_idx..dir_parts.len() {
+    let mut dir_url = parsed.clone();
+    dir_url.set_path(&format!("/{}/", dir_parts[..=end_idx].join("/")));
+    let mut req = client.request(mkcol.clone(), dir_url);
+    if !cfg.username.is_empty() {
+      req = req.basic_auth(&cfg.username, Some(&cfg.password));
+    }
+    let _ = req.send().await;
+  }
+}
+
 pub async fn push_encrypted_webdav(
   cfg: &WebDavConfig,
   payload: &BackupPayload,
@@ -773,14 +806,25 @@ pub async fn push_encrypted_webdav(
     .redirect(reqwest::redirect::Policy::none())
     .build()
     .map_err(|e| e.to_string())?;
-  let mut req = client
-    .put(&remote)
-    .header("Content-Type", "application/json")
-    .body(body);
-  if !cfg.username.is_empty() {
-    req = req.basic_auth(&cfg.username, Some(&cfg.password));
+  let send_put = |bytes: Vec<u8>| {
+    let mut req = client
+      .put(&remote)
+      .header("Content-Type", "application/json")
+      .body(bytes);
+    if !cfg.username.is_empty() {
+      req = req.basic_auth(&cfg.username, Some(&cfg.password));
+    }
+    req.send()
+  };
+  let mut resp = send_put(body.clone())
+    .await
+    .map_err(|e| format!("WebDAV 上传失败：{e}"))?;
+  if matches!(resp.status().as_u16(), 409 | 404) {
+    ensure_webdav_parent_dirs(&client, &remote, cfg).await;
+    resp = send_put(body)
+      .await
+      .map_err(|e| format!("WebDAV 上传失败：{e}"))?;
   }
-  let resp = req.send().await.map_err(|e| format!("WebDAV 上传失败：{e}"))?;
   if !resp.status().is_success() {
     return Err(format!("WebDAV 上传失败（HTTP {}）", resp.status().as_u16()));
   }

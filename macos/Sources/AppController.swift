@@ -4293,6 +4293,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let cfg = try decodeArg(args.first, as: WebDavConfig.self)
       store.settings.webdav = cfg
       StorePersistence.saveAtomic(store, to: storeUrl)
+      emitSnapshot()
       return try toJsonObj(try await testWebDavConnection(cfg))
 
     case "pushWebDav":
@@ -4300,6 +4301,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let pass = (args.count > 1 ? args[1] as? String : nil) ?? ""
       store.settings.webdav = cfg
       StorePersistence.saveAtomic(store, to: storeUrl)
+      emitSnapshot()
       let res = try await pushEncryptedWebDav(cfg, payload: await buildBackupPayload(), passphrase: pass)
       notice = "已加密上传 \(res.accountCount) 个账号至 WebDAV"
       emitSnapshot()
@@ -4310,6 +4312,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let pass = (args.count > 1 ? args[1] as? String : nil) ?? ""
       store.settings.webdav = cfg
       StorePersistence.saveAtomic(store, to: storeUrl)
+      emitSnapshot()
       let payload = try await pullEncryptedWebDav(cfg, passphrase: pass)
       let summary = await mergeBackupPayload(payload)
       notice = "WebDAV 拉取合并完成：新增 \(summary.addedAccounts) 账号"

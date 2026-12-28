@@ -126,20 +126,46 @@ object WebDavSync {
         }
     }
 
+    private fun ensureParentDirs(fileUrl: HttpUrl, cfg: WebDavConfig) {
+        val segs = fileUrl.pathSegments.filter { it.isNotEmpty() }
+        if (segs.size < 2) return
+        val dirSegs = segs.dropLast(1)
+        val startIdx = if (dirSegs.firstOrNull()?.equals("dav", ignoreCase = true) == true && dirSegs.size >= 2) 1 else 0
+        for (endIdx in startIdx until dirSegs.size) {
+            val builder = fileUrl.newBuilder().encodedPath("/")
+            for (i in 0..endIdx) {
+                builder.addPathSegment(dirSegs[i])
+            }
+            builder.addPathSegment("")
+            val reqBuilder = Request.Builder()
+                .url(builder.build())
+                .method("MKCOL", ByteArray(0).toRequestBody(null))
+                .header("User-Agent", "MuseSwitcherAndroid/1.0")
+            authHeader(cfg)?.let { reqBuilder.header("Authorization", it) }
+            runCatching { httpClient.newCall(reqBuilder.build()).execute().close() }
+        }
+    }
+
     suspend fun pushBackup(cfg: WebDavConfig, envelopeJson: String, locale: UiLocale = AppLang.resolve("system")): String = withContext(Dispatchers.IO) {
         val url = resolveRemoteUrl(cfg, locale)
-        val reqBuilder = Request.Builder()
-            .url(url)
-            .put(envelopeJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .header("User-Agent", "MuseSwitcherAndroid/1.0")
-        authHeader(cfg)?.let { reqBuilder.header("Authorization", it) }
+        fun buildPut(): Request {
+            val reqBuilder = Request.Builder()
+                .url(url)
+                .put(envelopeJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .header("User-Agent", "MuseSwitcherAndroid/1.0")
+            authHeader(cfg)?.let { reqBuilder.header("Authorization", it) }
+            return reqBuilder.build()
+        }
 
-        httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-            if (resp.code in 200..299) {
-                AppLang.tr(locale, "已加密上传到 WebDAV（${cfg.filename.ifBlank { "muse-switcher-sync.musebackup" }}）", "Encrypted backup uploaded to WebDAV (${cfg.filename.ifBlank { "muse-switcher-sync.musebackup" }})", "WebDAV에 암호화된 백업을 업로드했습니다(${cfg.filename.ifBlank { "muse-switcher-sync.musebackup" }})", "Шифрованный бэкап загружен в WebDAV (${cfg.filename.ifBlank { "muse-switcher-sync.musebackup" }})")
-            } else {
-                throw IllegalStateException(AppLang.tr(locale, "上传失败（HTTP ${resp.code}）", "Upload failed (HTTP ${resp.code})", "업로드 실패(HTTP ${resp.code})", "Ошибка загрузки (HTTP ${resp.code})"))
-            }
+        var code = httpClient.newCall(buildPut()).execute().use { it.code }
+        if (code == 409 || code == 404) {
+            ensureParentDirs(url, cfg)
+            code = httpClient.newCall(buildPut()).execute().use { it.code }
+        }
+        if (code in 200..299) {
+            AppLang.tr(locale, "已加密上传到 WebDAV（${cfg.filename.ifBlank { "muse-switcher-sync.musebackup" }}）", "Encrypted backup uploaded to WebDAV (${cfg.filename.ifBlank { "muse-switcher-sync.musebackup" }})", "WebDAV에 암호화된 백업을 업로드했습니다(${cfg.filename.ifBlank { "muse-switcher-sync.musebackup" }})", "Шифрованный бэкап загружен в WebDAV (${cfg.filename.ifBlank { "muse-switcher-sync.musebackup" }})")
+        } else {
+            throw IllegalStateException(AppLang.tr(locale, "上传失败（HTTP $code）", "Upload failed (HTTP $code)", "업로드 실패(HTTP $code)", "Ошибка загрузки (HTTP $code)"))
         }
     }
 

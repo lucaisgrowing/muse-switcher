@@ -736,6 +736,7 @@ function getGroupDraftVersion(groupId: string): number {
   return groupDraftVersionByGroup.get(groupId) || 0;
 }
 let syncPassphrase = "";
+let webdavDraft: { url: string; username: string; password: string; filename: string } | null = null;
 
 const AVATAR_GRADIENTS = [
   "linear-gradient(135deg, #0058d6, #2589ff)",
@@ -5424,7 +5425,7 @@ function getEffectiveRelayVaultConfig(): RelayVaultConfig {
 
 function renderSyncStage(): string {
   if (!snapshot) return `<main class="stage"></main>`;
-  const wd = snapshot.settings.webdav;
+  const wd = webdavDraft ?? snapshot.settings.webdav;
   const noticeHtml = renderSubViewNotice();
   const rv = getEffectiveRelayVaultConfig();
   const rvStatus = snapshot.relayVaultStatus;
@@ -10204,18 +10205,37 @@ function bindEvents(): void {
       syncPassphrase = syncPassInp.value;
     });
   }
-  const readWebDavForm = () => ({
-    url: (document.getElementById("wd-url") as HTMLInputElement)?.value || "",
-    username: (document.getElementById("wd-user") as HTMLInputElement)?.value || "",
-    password: (document.getElementById("wd-pass") as HTMLInputElement)?.value || "",
-    filename: (document.getElementById("wd-file") as HTMLInputElement)?.value || "muse-switcher-sync.musebackup",
+  const readSyncPassphrase = (): string => {
+    const inp = document.getElementById("sync-passphrase") as HTMLInputElement | null;
+    if (inp) syncPassphrase = inp.value;
+    return syncPassphrase;
+  };
+  const readWebDavForm = () => {
+    const form = {
+      url: ((document.getElementById("wd-url") as HTMLInputElement)?.value || "").trim(),
+      username: ((document.getElementById("wd-user") as HTMLInputElement)?.value || "").trim(),
+      password: (document.getElementById("wd-pass") as HTMLInputElement)?.value || "",
+      filename: ((document.getElementById("wd-file") as HTMLInputElement)?.value || "").trim() || "muse-switcher-sync.musebackup",
+    };
+    webdavDraft = { ...form };
+    return form;
+  };
+  ["wd-url", "wd-user", "wd-pass", "wd-file"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("input", () => {
+      webdavDraft = {
+        url: (document.getElementById("wd-url") as HTMLInputElement)?.value || "",
+        username: (document.getElementById("wd-user") as HTMLInputElement)?.value || "",
+        password: (document.getElementById("wd-pass") as HTMLInputElement)?.value || "",
+        filename: (document.getElementById("wd-file") as HTMLInputElement)?.value || "",
+      };
+    });
   });
 
   document.getElementById("btn-export-backup")?.addEventListener("click", () => {
-    void runAction(() => api.exportEncryptedBackup(syncPassphrase));
+    void runAction(() => api.exportEncryptedBackup(readSyncPassphrase()));
   });
   document.getElementById("btn-import-backup")?.addEventListener("click", () => {
-    void runAction(() => api.importEncryptedBackup(syncPassphrase));
+    void runAction(() => api.importEncryptedBackup(readSyncPassphrase()));
   });
   document.getElementById("btn-wd-test")?.addEventListener("click", () => {
     void runAction(async () => {
@@ -10224,10 +10244,10 @@ function bindEvents(): void {
     });
   });
   document.getElementById("btn-wd-push")?.addEventListener("click", () => {
-    void runAction(() => api.pushWebDav(readWebDavForm(), syncPassphrase));
+    void runAction(() => api.pushWebDav(readWebDavForm(), readSyncPassphrase()));
   });
   document.getElementById("btn-wd-pull")?.addEventListener("click", () => {
-    void runAction(() => api.pullWebDav(readWebDavForm(), syncPassphrase));
+    void runAction(() => api.pullWebDav(readWebDavForm(), readSyncPassphrase()));
   });
   document.getElementById("btn-import-legacy-chrome")?.addEventListener("click", () => {
     void runAction(() => api.importLegacyChromeExport());

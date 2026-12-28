@@ -4869,6 +4869,7 @@ impl AppManager {
           st.store.settings.webdav = cfg.clone();
           save_store_atomic(&st.store, &st.store_path);
         }
+        self.emit_snapshot(app).await;
         Ok(serde_json::to_value(test_webdav_connection(&cfg).await?).unwrap())
       }
 
@@ -4880,6 +4881,7 @@ impl AppManager {
           st.store.settings.webdav = cfg.clone();
           save_store_atomic(&st.store, &st.store_path);
         }
+        self.emit_snapshot(app).await;
         let payload = self.build_backup_payload(app).await;
         let res = push_encrypted_webdav(&cfg, &payload, pass).await?;
         {
@@ -4898,6 +4900,7 @@ impl AppManager {
           st.store.settings.webdav = cfg.clone();
           save_store_atomic(&st.store, &st.store_path);
         }
+        self.emit_snapshot(app).await;
         let payload = pull_encrypted_webdav(&cfg, pass).await?;
         let summary = self.merge_backup_payload(app, payload).await;
         let snap = self.persist_and_emit(app).await;

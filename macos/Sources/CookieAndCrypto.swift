@@ -701,12 +701,17 @@ func decryptBackupEnvelope(_ rawData: Data, passphrase: String) throws -> Backup
     throw AppError("备份加密迭代次数超出安全允许范围（10,000 ~ 1,000,000）")
   }
   let key = try pbkdf2Sha256(password: pass, salt: salt, iterations: env.iterations)
+  let plain: Data
   do {
     let box = try AES.GCM.SealedBox(nonce: AES.GCM.Nonce(data: iv), ciphertext: ct, tag: tag)
-    let plain = try AES.GCM.open(box, using: key)
-    return try JSONDecoder().decode(BackupPayload.self, from: plain)
+    plain = try AES.GCM.open(box, using: key)
   } catch {
     throw AppError("解密失败：口令不正确或文件已损坏")
+  }
+  do {
+    return try JSONDecoder().decode(BackupPayload.self, from: plain)
+  } catch {
+    throw AppError("解密后备份内容解析失败：\(error.localizedDescription)")
   }
 }
 
@@ -832,6 +837,23 @@ func testWebDavConnection(_ cfg: WebDavConfig) async throws -> WebDavTestResult 
   }
 }
 
+private func ensureWebDavParentDirs(_ fileUrl: URL, cfg: WebDavConfig, session: URLSession) async {
+  guard var comps = URLComponents(url: fileUrl, resolvingAgainstBaseURL: false) else { return }
+  let parts = comps.path.split(separator: "/").map(String.init)
+  guard parts.count >= 2 else { return }
+  let dirParts = Array(parts.dropLast())
+  let startIdx = (dirParts.first?.lowercased() == "dav" && dirParts.count >= 2) ? 1 : 0
+  for endIdx in startIdx..<dirParts.count {
+    comps.path = "/" + dirParts[0...endIdx].joined(separator: "/") + "/"
+    guard let dirUrl = comps.url else { continue }
+    var mk = URLRequest(url: dirUrl)
+    mk.httpMethod = "MKCOL"
+    mk.timeoutInterval = 12
+    if let auth = webDavAuthHeader(cfg) { mk.setValue(auth, forHTTPHeaderField: "Authorization") }
+    _ = try? await session.data(for: mk)
+  }
+}
+
 func pushEncryptedWebDav(_ cfg: WebDavConfig, payload: BackupPayload, passphrase: String) async throws -> WebDavPushResult {
   let url = try resolveWebDavUrl(cfg)
   let env = try encryptBackupPayload(payload, passphrase: passphrase)
@@ -846,8 +868,13 @@ func pushEncryptedWebDav(_ cfg: WebDavConfig, payload: BackupPayload, passphrase
   req.httpBody = body
   let session = makeWebDavSession(timeout: 30)
   defer { session.finishTasksAndInvalidate() }
-  let (_, resp) = try await session.data(for: req)
-  let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+  var (_, resp) = try await session.data(for: req)
+  var code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+  if code == 409 || code == 404 {
+    await ensureWebDavParentDirs(url, cfg: cfg, session: session)
+    (_, resp) = try await session.data(for: req)
+    code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+  }
   guard (200...299).contains(code) else { throw AppError("WebDAV 上传失败（HTTP \(code)）") }
   return WebDavPushResult(
     remoteUrl: url.absoluteString,
