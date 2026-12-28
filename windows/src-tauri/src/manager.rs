@@ -933,6 +933,38 @@ impl AppManager {
     }
   }
 
+  /// 构造 WebView2 `--proxy-server` 参数，避免 `additional_browser_args` 覆盖 `wry` 的 `proxy_url`
+  fn format_webview2_proxy_server_arg(proxy: &Url) -> Option<String> {
+    let (scheme, default_port) = match proxy.scheme() {
+      "socks5" | "socks5h" => ("socks5", 1080u16),
+      "http" => ("http", 8080u16),
+      "https" => ("https", 443u16),
+      _ => return None,
+    };
+    let host = proxy.host_str()?.trim();
+    if host.is_empty()
+      || host
+        .bytes()
+        .any(|b| b <= 0x20 || b == b'"' || b == b'\'' || b == 0x7f)
+    {
+      return None;
+    }
+    let port = proxy.port().unwrap_or(default_port);
+    Some(format!("--proxy-server={scheme}://{host}:{port}"))
+  }
+
+  /// 组合账号 WebView2 的启动参数，确保代理参数与默认禁用项同时生效
+  fn build_account_browser_args(proxy: Option<&Url>) -> String {
+    let mut args = String::from(
+      "--disable-popup-blocking --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection",
+    );
+    if let Some(proxy_arg) = proxy.and_then(Self::format_webview2_proxy_server_arg) {
+      args.push(' ');
+      args.push_str(&proxy_arg);
+    }
+    args
+  }
+
   async fn ensure_account_view(
     self: &Arc<Self>,
     app: &AppHandle,
@@ -989,42 +1021,18 @@ impl AppManager {
     let (left_w, top_inset, stage_w, stage_h) =
       Self::stage_bounds_for_window(app, sidebar_collapsed, mini_mode, measured_layout);
 
-    let url = Url::parse("https://muse.ai/").unwrap();
-    let mut builder = tauri::webview::WebviewBuilder::new(
-      label.clone(),
-      tauri::WebviewUrl::External(url),
-    )
-    .disable_drag_drop_handler()
-    .data_directory(profile_dir)
-    .focused(foreground)
-    .additional_browser_args("--disable-popup-blocking --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection")
-    .on_new_window(|url, _features| {
-      let scheme = url.scheme();
-      if scheme == "https" || scheme == "http" || scheme == "about" {
-        tauri::webview::NewWindowResponse::Allow
-      } else {
-        tauri::webview::NewWindowResponse::Deny
-      }
-    })
-    .initialization_script(muse_scripts::BACKGROUND_RAF_INIT_JS)
-    .initialization_script(muse_scripts::BACKGROUND_SUSPEND_INIT_JS)
-    .initialization_script(muse_scripts::NET_HOOK_INIT_JS)
-    .initialization_script(muse_scripts::RUNTIME_INIT_JS);
-
-    if let Some(tz) = acc.timezone.as_deref().filter(|s| !s.trim().is_empty()) {
-      builder = builder.initialization_script(&muse_scripts::timezone_override_js(tz));
-    }
-    if let Some(px) = acc.proxy_url.as_deref().filter(|s| !s.trim().is_empty()) {
-      // Authenticated SOCKS5/HTTP proxies cannot be used by WebView2
-      // directly; route them through a loopback no-auth relay that
-      // performs upstream authentication (see proxy_relay.rs).
+    // 在创建 WebviewBuilder 前先解析并启动/复用本地代理中转；
+    // wry v0.58 在显式传入 additional_browser_args 时会跳过自动拼接 proxy_url 生成的 --proxy-server。
+    let resolved_proxy: Option<Url> = if let Some(px) =
+      acc.proxy_url.as_deref().filter(|s| !s.trim().is_empty())
+    {
+      // 带认证的 SOCKS5/HTTP 代理无法被 WebView2 直接使用；
+      // 经由本地无认证回环中转服务完成上游认证（见 proxy_relay.rs）。
       let effective = match parse_authenticated_upstream(px) {
         Some(upstream) => {
           let key = px.trim().to_string();
-          // Reuse the account's relay port across proxy changes:
-          // swapping the upstream in place keeps the WebView2 proxy
-          // URL identical, so the saved change applies on webview
-          // recreate without restarting the app.
+          // 切换代理时复用该账号已有的中转端口：
+          // 原地替换上游可保持 WebView2 代理地址不变，重建视图即可生效而无需重启应用。
           let existing = {
             let mut st = self.inner.lock().await;
             match st.proxy_relays.get_mut(&acc.id) {
@@ -1054,10 +1062,42 @@ impl AppManager {
         }
         None => Some(px.trim().to_string()),
       };
-      if let Some(eff) = effective {
-        if let Ok(parsed_px) = Url::parse(&eff) {
-          builder = builder.proxy_url(parsed_px);
-        }
+      effective.and_then(|eff| Url::parse(&eff).ok())
+    } else {
+      None
+    };
+
+    let browser_args = Self::build_account_browser_args(resolved_proxy.as_ref());
+
+    let url = Url::parse("https://muse.ai/").unwrap();
+    let mut builder = tauri::webview::WebviewBuilder::new(
+      label.clone(),
+      tauri::WebviewUrl::External(url),
+    )
+    .disable_drag_drop_handler()
+    .data_directory(profile_dir)
+    .focused(foreground)
+    .additional_browser_args(&browser_args)
+    .on_new_window(|url, _features| {
+      let scheme = url.scheme();
+      if scheme == "https" || scheme == "http" || scheme == "about" {
+        tauri::webview::NewWindowResponse::Allow
+      } else {
+        tauri::webview::NewWindowResponse::Deny
+      }
+    })
+    .initialization_script(muse_scripts::BACKGROUND_RAF_INIT_JS)
+    .initialization_script(muse_scripts::BACKGROUND_SUSPEND_INIT_JS)
+    .initialization_script(muse_scripts::NET_HOOK_INIT_JS)
+    .initialization_script(muse_scripts::RUNTIME_INIT_JS);
+
+    if let Some(tz) = acc.timezone.as_deref().filter(|s| !s.trim().is_empty()) {
+      builder = builder.initialization_script(&muse_scripts::timezone_override_js(tz));
+    }
+    if let Some(parsed_px) = resolved_proxy {
+      // 仅对 wry 支持的协议保留 proxy_url 元数据，避免 https/socks5h 触发异常
+      if matches!(parsed_px.scheme(), "http" | "socks5") {
+        builder = builder.proxy_url(parsed_px);
       }
     }
 
@@ -10207,5 +10247,44 @@ mod tests {
     assert!(AppManager::validate_download_dir("   ").unwrap().is_empty());
     assert!(AppManager::validate_download_dir("D:\\bad\npath").is_err());
     assert!(AppManager::validate_download_dir("relative/dir").is_err());
+  }
+
+  #[test]
+  fn account_browser_args_includes_proxy_server_when_configured() {
+    let base = "--disable-popup-blocking --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
+    assert_eq!(AppManager::build_account_browser_args(None), base);
+
+    let socks = Url::parse("socks5://127.0.0.1:12321").unwrap();
+    assert_eq!(
+      AppManager::build_account_browser_args(Some(&socks)),
+      format!("{base} --proxy-server=socks5://127.0.0.1:12321")
+    );
+
+    let socks5h = Url::parse("socks5h://127.0.0.1:10808").unwrap();
+    assert_eq!(
+      AppManager::build_account_browser_args(Some(&socks5h)),
+      format!("{base} --proxy-server=socks5://127.0.0.1:10808")
+    );
+
+    let http = Url::parse("http://127.0.0.1:7890").unwrap();
+    assert_eq!(
+      AppManager::build_account_browser_args(Some(&http)),
+      format!("{base} --proxy-server=http://127.0.0.1:7890")
+    );
+
+    let https = Url::parse("https://proxy.example.com:8443").unwrap();
+    assert_eq!(
+      AppManager::build_account_browser_args(Some(&https)),
+      format!("{base} --proxy-server=https://proxy.example.com:8443")
+    );
+
+    let ipv6 = Url::parse("socks5://[::1]:1080").unwrap();
+    assert_eq!(
+      AppManager::build_account_browser_args(Some(&ipv6)),
+      format!("{base} --proxy-server=socks5://[::1]:1080")
+    );
+
+    let ftp = Url::parse("ftp://127.0.0.1:21").unwrap();
+    assert_eq!(AppManager::build_account_browser_args(Some(&ftp)), base);
   }
 }
