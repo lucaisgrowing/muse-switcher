@@ -534,6 +534,16 @@
     return false;
   }
 
+  let darkCheckedNodes = new WeakSet();
+
+  function clearDarkModeTags() {
+    darkCheckedNodes = new WeakSet();
+    document.querySelectorAll("[data-muse-dark-bg], [data-muse-dark-fg]").forEach((el) => {
+      el.removeAttribute("data-muse-dark-bg");
+      el.removeAttribute("data-muse-dark-fg");
+    });
+  }
+
   function tagDarkModeSurfaces() {
     try {
       if (document.documentElement.getAttribute("data-muse-dark") !== "1") return;
@@ -547,7 +557,8 @@
       const toFg = [];
       for (let i = 0; i < limit; i++) {
         const el = nodes[i];
-        if (!el || el.nodeType !== 1) continue;
+        if (!el || el.nodeType !== 1 || darkCheckedNodes.has(el)) continue;
+        darkCheckedNodes.add(el);
         const hasBgTag = el.hasAttribute("data-muse-dark-bg");
         const hasFgTag = el.hasAttribute("data-muse-dark-fg");
         if (hasBgTag && hasFgTag) continue;
@@ -580,10 +591,7 @@
       if (!dark) {
         document.documentElement.removeAttribute("data-muse-dark");
         if (styleEl) styleEl.remove();
-        document.querySelectorAll("[data-muse-dark-bg], [data-muse-dark-fg]").forEach((el) => {
-          el.removeAttribute("data-muse-dark-bg");
-          el.removeAttribute("data-muse-dark-fg");
-        });
+        clearDarkModeTags();
         return;
       }
       // Check if Muse natively switched to dark mode; only apply non-destructive dark CSS if page is still light
@@ -593,6 +601,7 @@
       const effectiveLum = bodyC !== null ? bodyC.lum : (htmlC !== null ? htmlC.lum : null);
       if (effectiveLum !== null && effectiveLum < 0.35) {
         if (styleEl) styleEl.remove();
+        clearDarkModeTags();
         return;
       }
       // Non-destructive CSS dark theming: NEVER use filter: invert/hue-rotate on html,
@@ -610,6 +619,7 @@
         ].join("\n");
         (document.head || document.documentElement).appendChild(styleEl);
       }
+      darkCheckedNodes = new WeakSet();
       document.documentElement.setAttribute("data-muse-dark", "1");
       tagDarkModeSurfaces();
     } catch (_) {}

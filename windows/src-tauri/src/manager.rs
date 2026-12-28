@@ -943,9 +943,9 @@ impl AppManager {
     };
     let host = proxy.host_str()?.trim();
     if host.is_empty()
-      || host
+      || !host
         .bytes()
-        .any(|b| b <= 0x20 || b == b'"' || b == b'\'' || b == 0x7f)
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']'))
     {
       return None;
     }

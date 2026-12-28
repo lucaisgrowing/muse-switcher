@@ -564,6 +564,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   private var modalOpen: Bool = false
   private var sidebarCollapsed: Bool = false
   private var measuredSidebarWidth: CGFloat? = nil
+  private var railHoverExpanded: Bool = false
   private var lastRailCollapsePingAt: TimeInterval = 0
   private var relayMediaDataUrlCache: [String: String] = [:]
   private var miniMode: Bool = false
@@ -1349,7 +1350,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       if event.type == .leftMouseDown {
         self.lastWindowMouseDown = event
       }
-      if let w = self.measuredSidebarWidth, w > 120.0 {
+      if self.railHoverExpanded,
+         !self.sidebarCollapsed,
+         !self.miniMode,
+         !self.modalOpen,
+         self.activeSection == "accounts",
+         let w = self.measuredSidebarWidth,
+         w > 120.0 {
         let loc = event.locationInWindow
         if loc.x > w + 4.0 {
           let now = ProcessInfo.processInfo.systemUptime
@@ -2525,6 +2532,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
     case "reportStageLayout":
       if let dict = args.first as? [String: Any] {
+        if let expanded = dict["railHoverExpanded"] as? Bool {
+          railHoverExpanded = expanded
+        }
         let rawW = (dict["sidebarWidth"] as? Double) ?? (dict["sidebarWidth"] as? NSNumber)?.doubleValue
         let nextW: CGFloat? = rawW.map { CGFloat(min(max($0, 56.0), 420.0)) }
         let changed: Bool = {

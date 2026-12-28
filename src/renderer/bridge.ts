@@ -37,6 +37,7 @@ export interface MuseDesktopApi {
     topBarHeight: number | null;
     viewportWidth: number;
     viewportHeight: number;
+    railHoverExpanded?: boolean;
   }) => Promise<void>;
   startWindowDrag: () => Promise<void>;
   toggleWindowZoom: () => Promise<void>;

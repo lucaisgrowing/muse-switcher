@@ -1172,10 +1172,10 @@ function clearRailHoverTimers(): void {
 }
 
 function collapseRailIfHoverExpanded(force = false): void {
+  clearRailHoverTimers();
   if (!sidebarRailMode || sidebarCollapsed || !railHoverExpanded) return;
   const liveSidebar = document.getElementById("accounts-sidebar");
   if (!liveSidebar) {
-    clearRailHoverTimers();
     railHoverExpanded = false;
     return;
   }
@@ -1183,7 +1183,6 @@ function collapseRailIfHoverExpanded(force = false): void {
     const curActive = document.activeElement as HTMLElement | null;
     if (curActive && liveSidebar.contains(curActive) && curActive.tagName === "INPUT") return;
   }
-  clearRailHoverTimers();
   railHoverExpanded = false;
   liveSidebar.classList.remove("rail-expanded");
   reportStageLayout({ sidebarWidth: 68 });
@@ -1464,7 +1463,7 @@ function refreshGroupTelemetryTimers(): void {
           : isRu
             ? `Зависание ${elapsedSec}с`
             : isVi
-              ? `Chậm phản hồi ${elapsedSec}g`
+              ? `Chậm phản hồi ${elapsedSec}s`
               : isEn
                 ? `Stalled ${elapsedSec}s`
                 : `疑似假死 ${elapsedSec}s`;
@@ -1480,7 +1479,7 @@ function refreshGroupTelemetryTimers(): void {
               : isRu
                 ? `Отправка ${elapsedSec}с`
                 : isVi
-                  ? `Đang gửi ${elapsedSec}g`
+                  ? `Đang gửi ${elapsedSec}s`
                   : isEn
                     ? `Sending ${elapsedSec}s`
                     : `派发中 ${elapsedSec}s`
@@ -1489,7 +1488,7 @@ function refreshGroupTelemetryTimers(): void {
               : isRu
                 ? `В работе ${elapsedSec}с`
                 : isVi
-                  ? `Đang chạy ${elapsedSec}g`
+                  ? `Đang chạy ${elapsedSec}s`
                   : isEn
                     ? `Working ${elapsedSec}s`
                   : `干活中 ${elapsedSec}s`;
@@ -8044,6 +8043,7 @@ function reportStageLayout(opts?: { sidebarWidth?: number | null }): void {
     topBarHeight: topbarRect && topbarRect.height > 10 ? topbarRect.height : null,
     viewportWidth: window.innerWidth,
     viewportHeight: window.innerHeight,
+    railHoverExpanded: Boolean(sidebarRailMode && !sidebarCollapsed && railHoverExpanded),
   };
   if (!layout.viewportWidth || !layout.viewportHeight) return;
   const key = JSON.stringify(layout);
@@ -8757,6 +8757,8 @@ function bindEvents(): void {
   const lockAppNow = () => {
     if (!privacyPin) return;
     topbarToolsMenuOpen = false;
+    webdavDraft = null;
+    syncPassphrase = "";
     appLocked = true;
     lockError = "";
     void api.setModalOpen(true);
@@ -10144,16 +10146,17 @@ function bindEvents(): void {
     el.onclick = () => {
       const preset = BUILTIN_SKILL_PRESETS[Number(el.dataset.addPresetSkill)];
       if (!preset) return;
-      const toSave =
-        resolvedUiLang() === "ru-RU"
-          ? {
-              ...preset,
-              name: translateZhToRu(preset.name),
-              description: translateZhToRu(preset.description),
-              category: translateZhToRu(preset.category),
-              content: translateZhToRu(preset.content),
-            }
-          : preset;
+      const lang = resolvedUiLang();
+      const localize = lang === "ru-RU" ? translateZhToRu : lang === "vi-VN" ? translateZhToVi : null;
+      const toSave = localize
+        ? {
+            ...preset,
+            name: localize(preset.name),
+            description: localize(preset.description),
+            category: localize(preset.category),
+            content: localize(preset.content),
+          }
+        : preset;
       void runAction(() => api.upsertSkill(toSave), `已添加预设技能「${toSave.name}」`);
     };
   });
@@ -10299,7 +10302,11 @@ function bindEvents(): void {
     void runAction(() => api.exportEncryptedBackup(readSyncPassphrase()));
   });
   document.getElementById("btn-import-backup")?.addEventListener("click", () => {
-    void runAction(() => api.importEncryptedBackup(readSyncPassphrase()));
+    void runAction(async () => {
+      const snap = await api.importEncryptedBackup(readSyncPassphrase());
+      webdavDraft = null;
+      return snap;
+    });
   });
   document.getElementById("btn-wd-test")?.addEventListener("click", () => {
     void runAction(async () => {
@@ -10308,10 +10315,18 @@ function bindEvents(): void {
     });
   });
   document.getElementById("btn-wd-push")?.addEventListener("click", () => {
-    void runAction(() => api.pushWebDav(readWebDavForm(), readSyncPassphrase()));
+    void runAction(async () => {
+      const snap = await api.pushWebDav(readWebDavForm(), readSyncPassphrase());
+      webdavDraft = null;
+      return snap;
+    });
   });
   document.getElementById("btn-wd-pull")?.addEventListener("click", () => {
-    void runAction(() => api.pullWebDav(readWebDavForm(), readSyncPassphrase()));
+    void runAction(async () => {
+      const snap = await api.pullWebDav(readWebDavForm(), readSyncPassphrase());
+      webdavDraft = null;
+      return snap;
+    });
   });
   document.getElementById("btn-import-legacy-chrome")?.addEventListener("click", () => {
     void runAction(() => api.importLegacyChromeExport());
