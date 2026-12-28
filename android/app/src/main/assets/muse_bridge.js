@@ -506,15 +506,40 @@
     }
   };
 
-  function parseRgbLuminance(bg) {
+  function parseRgbColor(bg) {
     if (!bg || bg === "transparent" || bg === "rgba(0, 0, 0, 0)") return null;
     const m = bg.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)/i);
     if (!m) return null;
     if (m[4] !== undefined && parseFloat(m[4]) < 0.1) return null;
-    const r = Number(m[1]) / 255;
-    const g = Number(m[2]) / 255;
-    const b = Number(m[3]) / 255;
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    const r = Number(m[1]);
+    const g = Number(m[2]);
+    const b = Number(m[3]);
+    const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+    const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+    return { r, g, b, lum, chroma };
+  }
+
+  function tagDarkModeSurfaces() {
+    try {
+      if (document.documentElement.getAttribute("data-muse-dark") !== "1") return;
+      const nodes = document.querySelectorAll(
+        "body, main, header, nav, aside, footer, section, article, div, form, textarea, input, button, ul, li, p, span, h1, h2, h3, h4, a, table, tr, td, th"
+      );
+      const limit = Math.min(nodes.length, 1500);
+      for (let i = 0; i < limit; i++) {
+        const el = nodes[i];
+        if (!el || el.nodeType !== 1) continue;
+        const cs = getComputedStyle(el);
+        const bg = parseRgbColor(cs.backgroundColor);
+        if (bg && bg.lum > 0.72 && bg.chroma < 42) {
+          el.setAttribute("data-muse-dark-bg", bg.lum > 0.92 ? "1" : "2");
+        }
+        const fg = parseRgbColor(cs.color);
+        if (fg && fg.lum < 0.42 && fg.chroma < 45) {
+          el.setAttribute("data-muse-dark-fg", "1");
+        }
+      }
+    } catch (_) {}
   }
 
   window.__museApplyDarkTheme = function (enabled) {
@@ -527,26 +552,32 @@
         if (styleEl) styleEl.remove();
         return;
       }
-      // Check if Muse natively switched to dark mode; only apply smart inversion if page is still white
+      // Check if Muse natively switched to dark mode; only apply non-destructive dark CSS if page is still light
       document.documentElement.removeAttribute("data-muse-dark");
-      const bodyLum = document.body ? parseRgbLuminance(getComputedStyle(document.body).backgroundColor) : null;
-      const htmlLum = parseRgbLuminance(getComputedStyle(document.documentElement).backgroundColor);
-      const effectiveLum = bodyLum !== null ? bodyLum : htmlLum;
+      const bodyC = document.body ? parseRgbColor(getComputedStyle(document.body).backgroundColor) : null;
+      const htmlC = parseRgbColor(getComputedStyle(document.documentElement).backgroundColor);
+      const effectiveLum = bodyC !== null ? bodyC.lum : (htmlC !== null ? htmlC.lum : null);
       if (effectiveLum !== null && effectiveLum < 0.35) {
         if (styleEl) styleEl.remove();
         return;
       }
+      // Non-destructive CSS dark theming: NEVER use filter: invert/hue-rotate on html,
+      // because CSS hue-rotate(180deg) clamps saturated reds into pink even when double-inverted on <img>.
       if (!styleEl) {
         styleEl = document.createElement("style");
         styleEl.id = "muse-switcher-dark-css";
         styleEl.textContent = [
-          'html[data-muse-dark="1"] { filter: invert(0.91) hue-rotate(180deg); background: #eae9e7 !important; }',
-          'html[data-muse-dark="1"] img, html[data-muse-dark="1"] video, html[data-muse-dark="1"] picture, html[data-muse-dark="1"] canvas, html[data-muse-dark="1"] iframe[src*="youtube.com"], html[data-muse-dark="1"] iframe[src*="youtu.be"], html[data-muse-dark="1"] iframe[src*="vimeo.com"], html[data-muse-dark="1"] iframe[src*="bilibili.com"], html[data-muse-dark="1"] [data-hatch-avatar-host] { filter: invert(1) hue-rotate(180deg); }',
-          'html[data-muse-dark="1"] picture img, html[data-muse-dark="1"] [data-hatch-avatar-host] img, html[data-muse-dark="1"] [data-hatch-avatar-host] video, html[data-muse-dark="1"] [data-hatch-avatar-host] canvas { filter: none !important; }',
+          'html[data-muse-dark="1"], html[data-muse-dark="1"] body { background-color: #141518 !important; color: #eceef2 !important; }',
+          'html[data-muse-dark="1"] [data-muse-dark-bg="1"] { background-color: #141518 !important; border-color: rgba(255,255,255,0.10) !important; }',
+          'html[data-muse-dark="1"] [data-muse-dark-bg="2"] { background-color: #1f2228 !important; border-color: rgba(255,255,255,0.12) !important; }',
+          'html[data-muse-dark="1"] [data-muse-dark-fg="1"] { color: #eceef2 !important; }',
+          'html[data-muse-dark="1"] textarea, html[data-muse-dark="1"] input { background-color: #1f2228 !important; color: #eceef2 !important; border-color: rgba(255,255,255,0.14) !important; }',
+          'html[data-muse-dark="1"] textarea::placeholder, html[data-muse-dark="1"] input::placeholder { color: #8c929e !important; }',
         ].join("\n");
         (document.head || document.documentElement).appendChild(styleEl);
       }
       document.documentElement.setAttribute("data-muse-dark", "1");
+      tagDarkModeSurfaces();
     } catch (_) {}
   };
 
@@ -557,9 +588,13 @@
   let lastDarkRoute = location.href;
   setInterval(function () {
     scanPage();
-    if (window.__museDarkModeEnabled === true && location.href !== lastDarkRoute) {
-      lastDarkRoute = location.href;
-      window.__museApplyDarkTheme(true);
+    if (window.__museDarkModeEnabled === true) {
+      if (location.href !== lastDarkRoute) {
+        lastDarkRoute = location.href;
+        window.__museApplyDarkTheme(true);
+      } else if (document.documentElement.getAttribute("data-muse-dark") === "1") {
+        tagDarkModeSurfaces();
+      }
     }
   }, 1600);
   setTimeout(scanPage, 600);
