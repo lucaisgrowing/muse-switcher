@@ -34,6 +34,39 @@ export interface WhatsNewRelease {
  */
 export const WHATS_NEW_RELEASES: readonly WhatsNewRelease[] = [
   {
+    version: "1.9.11",
+    headlineZh: "v1.9.11 新功能指引",
+    headlineEn: "What's New in v1.9.11",
+    items: [
+      {
+        id: "rail-pulse-and-adaptive-dock",
+        badgeZh: "体验升级",
+        badgeEn: "POLISH",
+        titleZh: "预热呼吸灯、自适应窄轨与阅读位置锁",
+        titleEn: "Warm Pulse Dot, Adaptive Rail & Reading Lock",
+        descZh: "已预热账号绿点增加呼吸闪烁，收起与展开一眼区分；窄轨底部按账号数自适应并显示环形下载进度；上滑翻看历史不再被新回复拉回底部。",
+        descEn: "Pre-warmed accounts gently pulse green, slim-rail footer adapts to your account count with a circular download ring, and scrolling up stays locked during streaming.",
+        targetSelector: "#btn-toggle-rail",
+        fallbackSelector: '[data-nav="accounts"]',
+        actionLabelZh: "知道了",
+        actionLabelEn: "Got it",
+      },
+      {
+        id: "vietnamese-and-cross-platform-fixes",
+        badgeZh: "多语言与修复",
+        badgeEn: "I18N",
+        titleZh: "完整越南语支持 & Windows / Android 关键修复",
+        titleEn: "Vietnamese UI & Windows / Android Fixes",
+        descZh: "新增完整越南语界面（感谢社区贡献）；修复 Windows 单号独立代理生效问题、WebDAV 首次同步目录失败与 Android 深色模式头像变色。",
+        descEn: "Added full Vietnamese localization, fixed Windows per-account proxy routing, WebDAV first-sync folder creation, and Android dark-mode avatar colors.",
+        targetSelector: '[data-nav="settings"]',
+        action: "open_settings",
+        actionLabelZh: "去设置看看",
+        actionLabelEn: "Open Settings",
+      },
+    ],
+  },
+  {
     version: "1.9.10",
     headlineZh: "v1.9.10 新功能指引",
     headlineEn: "What's New in v1.9.10",

@@ -635,6 +635,7 @@
     window.__museScrollGuardInstalled = true;
     let userReadingHistory = false;
     let lockedScroller = null;
+    let prevLockedDist = null;
     let lastUserScrollInputTs = 0;
     let lastUserDownScrollTs = 0;
     let lastUserNavClickTs = 0;
@@ -653,7 +654,7 @@
     const isMainFeedScroller = (el) => {
       if (!el || el.nodeType !== 1 || !el.isConnected) return false;
       if (el === document.body || el === document.documentElement) return false;
-      if (el.closest && el.closest('nav, aside, header, footer, form, [role="dialog"], [role="menu"], [contenteditable]')) return false;
+      if (el.closest && el.closest('nav, aside, header, footer, form, pre, code, [role="dialog"], [role="menu"], [contenteditable]')) return false;
       const ch = el.clientHeight || 0;
       const sh = el.scrollHeight || 0;
       if (ch < 180 || sh <= ch + 40) return false;
@@ -673,10 +674,20 @@
     };
     const findFeedFromTarget = (node) => {
       let cur = node && node.nodeType === 1 ? node : node && node.parentElement;
-      for (let d = 0; cur && d < 20; d++, cur = cur.parentElement) {
-        if (isMainFeedScroller(cur)) return cur;
+      let best = null;
+      for (let d = 0; cur && d < 24; d++, cur = cur.parentElement) {
+        if (isMainFeedScroller(cur)) best = cur;
       }
-      return null;
+      return best;
+    };
+    const lockFeed = (sc) => {
+      userReadingHistory = true;
+      lockedScroller = sc;
+      prevLockedDist = distFromBottom(sc);
+    };
+    const unlockFeed = () => {
+      userReadingHistory = false;
+      prevLockedDist = null;
     };
     const resetIfRouteChanged = () => {
       const curPath = location.pathname + location.search;
@@ -684,40 +695,52 @@
         lastPath = curPath;
         userReadingHistory = false;
         lockedScroller = null;
+        prevLockedDist = null;
       }
     };
 
     document.addEventListener("touchstart", (ev) => {
       resetIfRouteChanged();
-      if (ev.touches && ev.touches.length === 1) lastTouchY = ev.touches[0].clientY;
+      lastTouchY = ev.touches && ev.touches.length === 1 ? ev.touches[0].clientY : null;
     }, { capture: true, passive: true });
 
     document.addEventListener("touchmove", (ev) => {
+      if (!ev.touches || ev.touches.length !== 1) {
+        lastTouchY = null;
+        return;
+      }
       const now = Date.now();
       lastUserScrollInputTs = now;
       const sc = findFeedFromTarget(ev.target);
-      if (sc && ev.touches && ev.touches.length === 1 && lastTouchY !== null) {
+      if (sc && lastTouchY !== null) {
         const dy = ev.touches[0].clientY - lastTouchY;
         lastTouchY = ev.touches[0].clientY;
         if (dy > 2) {
-          userReadingHistory = true;
-          lockedScroller = sc;
+          lockFeed(sc);
         } else if (dy < -2) {
           lastUserDownScrollTs = now;
-          if (distFromBottom(sc) <= 24) userReadingHistory = false;
+          if (distFromBottom(sc) <= 24) unlockFeed();
         }
       }
     }, { capture: true, passive: true });
+
+    const clearTouch = () => { lastTouchY = null; };
+    document.addEventListener("touchend", clearTouch, { capture: true, passive: true });
+    document.addEventListener("touchcancel", clearTouch, { capture: true, passive: true });
 
     document.addEventListener("pointerdown", (ev) => {
       const now = Date.now();
       lastUserScrollInputTs = now;
       const btn = ev.target && ev.target.closest ? ev.target.closest('button, [role="button"], a[href]') : null;
       if (btn) {
-        lastUserNavClickTs = now;
         const lbl = ((btn.getAttribute("aria-label") || "") + " " + (btn.getAttribute("title") || "") + " " + (btn.textContent || "")).toLowerCase();
-        if (/send|submit|bottom|latest|发送|提交|回到底部|最新/.test(lbl)) {
-          userReadingHistory = false;
+        const isExplicitNav = /send|submit|bottom|latest|发送|提交|回到底部|最新/.test(lbl);
+        const insideLockedFeed = Boolean(lockedScroller && lockedScroller.isConnected && lockedScroller.contains(btn));
+        if (isExplicitNav) {
+          lastUserNavClickTs = now;
+          unlockFeed();
+        } else if (!insideLockedFeed) {
+          lastUserNavClickTs = now;
         }
       }
     }, { capture: true, passive: true });
@@ -729,26 +752,30 @@
       const d = distFromBottom(sc);
       const now = Date.now();
       if (userReadingHistory && sc === lockedScroller) {
+        if (prevLockedDist !== null && d < prevLockedDist - 1 && now - lastUserDownScrollTs < 450) {
+          lastUserDownScrollTs = now;
+        }
+        prevLockedDist = d;
         if (d <= 20 && (now - lastUserDownScrollTs < 650 || now - lastUserNavClickTs < 450)) {
-          userReadingHistory = false;
+          unlockFeed();
         }
       } else if (!userReadingHistory && d > 60 && now - lastUserScrollInputTs < 600) {
-        userReadingHistory = true;
-        lockedScroller = sc;
+        lockFeed(sc);
       }
     }, { capture: true, passive: true });
 
-    const shouldBlockProgrammaticScroll = (targetEl, isDownward) => {
+    const shouldBlockProgrammaticScroll = (targetEl, isDownward, allowDescendant) => {
       resetIfRouteChanged();
       if (!userReadingHistory) return false;
       if (Date.now() - lastUserNavClickTs < 300) return false;
       if (!lockedScroller || !lockedScroller.isConnected) {
-        userReadingHistory = false;
+        unlockFeed();
         lockedScroller = null;
         return false;
       }
       if (!isDownward) return false;
-      return targetEl === lockedScroller || lockedScroller.contains(targetEl);
+      if (targetEl === lockedScroller) return true;
+      return Boolean(allowDescendant && targetEl instanceof Node && lockedScroller.contains(targetEl));
     };
 
     if (origGetScrollTop && origSetScrollTop) {
@@ -760,7 +787,7 @@
           set(val) {
             const cur = origGetScrollTop.call(this);
             const num = Number(val);
-            if (shouldBlockProgrammaticScroll(this, Number.isFinite(num) && num > cur + 8)) return;
+            if (shouldBlockProgrammaticScroll(this, Number.isFinite(num) && num > cur + 8, false)) return;
             origSetScrollTop.call(this, val);
           },
         });
@@ -769,7 +796,7 @@
     const origScrollIntoView = Element.prototype.scrollIntoView;
     if (typeof origScrollIntoView === "function") {
       Element.prototype.scrollIntoView = function (...args) {
-        if (shouldBlockProgrammaticScroll(this, true)) return;
+        if (shouldBlockProgrammaticScroll(this, true, true)) return;
         return origScrollIntoView.apply(this, args);
       };
     }
@@ -777,7 +804,7 @@
       let targetTop = null;
       if (args.length >= 2 && typeof args[1] === "number") targetTop = args[1];
       else if (args[0] && typeof args[0] === "object" && typeof args[0].top === "number") targetTop = args[0].top;
-      if (shouldBlockProgrammaticScroll(this, targetTop !== null && targetTop > getScrollTop(this) + 8)) return;
+      if (shouldBlockProgrammaticScroll(this, targetTop !== null && targetTop > getScrollTop(this) + 8, false)) return;
       return origFn.apply(this, args);
     };
     if (typeof Element.prototype.scrollTo === "function") Element.prototype.scrollTo = wrapScrollTo(Element.prototype.scrollTo);
@@ -788,7 +815,7 @@
         let dy = 0;
         if (args.length >= 2 && typeof args[1] === "number") dy = args[1];
         else if (args[0] && typeof args[0] === "object" && typeof args[0].top === "number") dy = args[0].top;
-        if (shouldBlockProgrammaticScroll(this, dy > 8)) return;
+        if (shouldBlockProgrammaticScroll(this, dy > 8, false)) return;
         return origScrollBy.apply(this, args);
       };
     }
