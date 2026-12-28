@@ -81,6 +81,7 @@ import org.museswitcher.android.ui.theme.AtelierDanger
 import org.museswitcher.android.ui.theme.AtelierOnline
 import org.museswitcher.android.ui.theme.AtelierPrimaryLight
 import org.museswitcher.android.ui.theme.AtelierWarn
+import org.museswitcher.android.webview.DownloadProgressState
 
 @Composable
 fun MainScreen(
@@ -93,6 +94,7 @@ fun MainScreen(
     systemWebViewVersion: String,
     locale: UiLocale,
     showBottomAccountBar: Boolean = false,
+    downloadProgress: DownloadProgressState? = null,
     updateInfo: ReleaseUpdateInfo?,
     webViewContainer: FrameLayout,
     onOpenDrawer: () -> Unit,
@@ -464,6 +466,59 @@ fun MainScreen(
                                 }
                             }
                         }
+                        if (downloadProgress != null) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = "↓ ${downloadProgress.fileName}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        val progressLabel = if (downloadProgress.totalBytes > 0L) {
+                                            val pct = ((downloadProgress.receivedBytes * 100L) / downloadProgress.totalBytes).coerceIn(0L, 100L)
+                                            "${pct}% · ${formatCompactSize(downloadProgress.receivedBytes)} / ${formatCompactSize(downloadProgress.totalBytes)}"
+                                        } else {
+                                            formatCompactSize(downloadProgress.receivedBytes)
+                                        }
+                                        Text(
+                                            text = progressLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                    }
+                                    if (downloadProgress.totalBytes > 0L) {
+                                        val frac = (downloadProgress.receivedBytes.toFloat() / downloadProgress.totalBytes.toFloat()).coerceIn(0f, 1f)
+                                        LinearProgressIndicator(
+                                            progress = { frac },
+                                            modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(99.dp)),
+                                        )
+                                    } else {
+                                        LinearProgressIndicator(
+                                            modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(99.dp)),
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             },
@@ -792,4 +847,13 @@ private fun buildAccountSubtitle(acc: AccountRecord, locale: UiLocale): String {
         parts.add(acc.email)
     }
     return parts.joinToString(" · ")
+}
+
+private fun formatCompactSize(bytes: Long): String {
+    if (bytes < 0L) return "0 B"
+    val kb = bytes / 1024.0
+    if (kb < 1.0) return "$bytes B"
+    val mb = kb / 1024.0
+    if (mb < 1.0) return String.format(java.util.Locale.US, "%.0f KB", kb)
+    return String.format(java.util.Locale.US, "%.1f MB", mb)
 }

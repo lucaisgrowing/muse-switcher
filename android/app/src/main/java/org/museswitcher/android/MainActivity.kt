@@ -62,6 +62,7 @@ import org.museswitcher.android.ui.QuickPromptsSheet
 import org.museswitcher.android.ui.SettingsScreen
 import org.museswitcher.android.ui.UpdateAvailableDialog
 import org.museswitcher.android.ui.theme.MuseAtelierTheme
+import org.museswitcher.android.webview.DownloadProgressState
 import org.museswitcher.android.webview.ProfileWebViewPool
 import java.io.File
 import java.util.UUID
@@ -83,6 +84,7 @@ class MainActivity : ComponentActivity() {
     private var updateInfo by mutableStateOf<ReleaseUpdateInfo?>(null)
     private var showUpdateDialog by mutableStateOf(false)
     private var updateDownloadProgress by mutableStateOf<Float?>(null)
+    private var fileDownloadProgress by mutableStateOf<DownloadProgressState?>(null)
     private var pendingInstallApk: File? = null
     private var promptedUnknownSourcesForPending = false
     private var hasNotificationPerm by mutableStateOf(true)
@@ -249,6 +251,9 @@ class MainActivity : ComponentActivity() {
                     pageProgress = progress
                 }
             },
+            onDownloadProgress = { state ->
+                fileDownloadProgress = state
+            },
             onToast = { showMessage(it) },
         )
         webViewPool.updateSettings(appState.settings)
@@ -330,6 +335,7 @@ class MainActivity : ComponentActivity() {
                         systemWebViewVersion = webViewPool.systemWebViewVersion,
                         locale = locale,
                         showBottomAccountBar = appState.settings.showBottomAccountBar,
+                        downloadProgress = fileDownloadProgress,
                         updateInfo = updateInfo,
                         webViewContainer = webViewPool.containerView(),
                         onOpenDrawer = { scope.launch { drawerState.open() } },

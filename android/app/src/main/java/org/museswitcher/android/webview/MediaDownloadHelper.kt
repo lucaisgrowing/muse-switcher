@@ -47,6 +47,13 @@ data class SavedMediaResult(
     val displayLocation: String,
 )
 
+data class DownloadProgressState(
+    val id: String,
+    val fileName: String,
+    val receivedBytes: Long,
+    val totalBytes: Long, // <= 0 means indeterminate
+)
+
 /**
  * Handles WebView downloads on Android:
  * - Supports `https://` via fail-closed proxied OkHttp with safe redirect handling (no cross-origin cookie leak, no HTTPS downgrade, no loopback/private redirect)
@@ -57,6 +64,7 @@ data class SavedMediaResult(
 class MediaDownloadHelper(
     private val context: Context,
     private val proxyManager: AccountProxyManager,
+    private val onProgressChanged: (DownloadProgressState?) -> Unit = {},
 ) {
     private data class BlobTransfer(
         val id: String,
@@ -84,6 +92,26 @@ class MediaDownloadHelper(
         Thread(r, "muse-dl-reaper").apply { isDaemon = true }
     }
     private val activeBlobTransfers = ConcurrentHashMap<String, BlobTransfer>()
+    private val activeDownloadStates = ConcurrentHashMap<String, DownloadProgressState>()
+
+    private fun publishProgress() {
+        if (destroyed.get()) return
+        val snapshot = activeDownloadStates.values.lastOrNull()
+        mainHandler.post {
+            if (!destroyed.get()) onProgressChanged(snapshot)
+        }
+    }
+
+    private fun updateDownloadProgress(id: String, fileName: String, receivedBytes: Long, totalBytes: Long) {
+        activeDownloadStates[id] = DownloadProgressState(id, fileName, receivedBytes, totalBytes)
+        publishProgress()
+    }
+
+    private fun clearDownloadProgress(id: String) {
+        if (activeDownloadStates.remove(id) != null) {
+            publishProgress()
+        }
+    }
 
     init {
         // Prune orphaned temp files older than 1 hour from prior crashes
@@ -106,6 +134,7 @@ class MediaDownloadHelper(
             blobExecutor.execute {
                 for (t in expired) {
                     if (activeBlobTransfers.remove(t.id) != null) {
+                        clearDownloadProgress(t.id)
                         closeAndDelete(t)
                         postToastSafe(
                             t.onToast,
@@ -144,7 +173,9 @@ class MediaDownloadHelper(
         onToast: (String) -> Unit,
     ) {
         if (destroyed.get()) return
+        val dlId = UUID.randomUUID().toString()
         val initialName = pickBestFileName(contentDisposition, null, url)
+        updateDownloadProgress(dlId, initialName, 0L, -1L)
         postToastSafe(
             onToast,
             AppLang.tr(
@@ -157,7 +188,10 @@ class MediaDownloadHelper(
         )
 
         httpExecutor.execute {
-            if (destroyed.get()) return@execute
+            if (destroyed.get()) {
+                clearDownloadProgress(dlId)
+                return@execute
+            }
             val tempFile = File(cacheDownloadDir(), "http_${UUID.randomUUID()}.tmp")
             try {
                 val originHost = url.toHttpUrlOrNull()?.host?.lowercase()
@@ -215,8 +249,11 @@ class MediaDownloadHelper(
                                 val serverMime = resp.header("Content-Type")?.substringBefore(';')?.trim()
                                 val bestName = pickBestFileName(serverCd, contentDisposition, currentUrl)
                                 val bestMime = serverMime?.takeIf { it.isNotBlank() } ?: declaredMime
+                                val expectedTotal = body.contentLength()
+                                updateDownloadProgress(dlId, bestName, 0L, expectedTotal)
 
                                 var total = 0L
+                                var lastEmitMs = System.currentTimeMillis()
                                 BufferedOutputStream(FileOutputStream(tempFile)).use { out ->
                                     body.byteStream().use { input ->
                                         val buf = ByteArray(32 * 1024)
@@ -229,10 +266,16 @@ class MediaDownloadHelper(
                                                 throw IllegalStateException("File exceeds 300 MB limit")
                                             }
                                             out.write(buf, 0, n)
+                                            val nowMs = System.currentTimeMillis()
+                                            if (nowMs - lastEmitMs >= 120L) {
+                                                lastEmitMs = nowMs
+                                                updateDownloadProgress(dlId, bestName, total, expectedTotal)
+                                            }
                                         }
                                     }
                                     out.flush()
                                 }
+                                updateDownloadProgress(dlId, bestName, total, expectedTotal)
 
                                 if (total <= 0L) {
                                     throw IllegalStateException("Downloaded file is empty")
@@ -261,6 +304,8 @@ class MediaDownloadHelper(
                         ),
                     )
                 }
+            } finally {
+                clearDownloadProgress(dlId)
             }
         }
     }
@@ -284,6 +329,7 @@ class MediaDownloadHelper(
             onToast = onToast,
         )
         val display = suggestedFileName?.takeIf { it.isNotBlank() } ?: "media"
+        updateDownloadProgress(transferId, display, 0L, -1L)
         postToastSafe(
             onToast,
             AppLang.tr(
@@ -317,6 +363,12 @@ class MediaDownloadHelper(
                     BufferedOutputStream(FileOutputStream(f)).also { t.output = it }
                 }
                 out.write(bytes)
+                updateDownloadProgress(
+                    transferId,
+                    t.suggestedFileName?.takeIf { it.isNotBlank() } ?: "media",
+                    t.bytesWritten,
+                    -1L,
+                )
             } catch (e: Exception) {
                 t.failureReason = e.message ?: "chunk write error"
                 closeAndDelete(t)
@@ -388,6 +440,8 @@ class MediaDownloadHelper(
                         "Ошибка сохранения: ${e.message ?: "ошибка записи"}",
                     ),
                 )
+            } finally {
+                clearDownloadProgress(transferId)
             }
         }
     }
@@ -402,6 +456,7 @@ class MediaDownloadHelper(
         blobExecutor.execute {
             // Only honor errors for valid, native-initiated transferIds (prevents toast spoofing)
             val t = activeBlobTransfers.remove(transferId) ?: return@execute
+            clearDownloadProgress(transferId)
             t.failureReason = reason ?: "failed"
             closeAndDelete(t)
             postToastSafe(
@@ -419,6 +474,7 @@ class MediaDownloadHelper(
 
     fun cancelAll() {
         destroyed.set(true)
+        activeDownloadStates.clear()
         for (call in activeHttpCalls.toList()) {
             runCatching { call.cancel() }
         }

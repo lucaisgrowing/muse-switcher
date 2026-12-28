@@ -56,6 +56,7 @@ class ProfileWebViewPool(
     private val onQuotaUpdate: (accountId: String, quota: QuotaInfo) -> Unit,
     private val onAutoApproved: (accountId: String, label: String) -> Unit,
     private val onPageProgress: (accountId: String, progress: Int) -> Unit,
+    private val onDownloadProgress: (DownloadProgressState?) -> Unit = {},
     private val onToast: (String) -> Unit,
 ) {
     companion object {
@@ -68,7 +69,7 @@ class ProfileWebViewPool(
         WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
 
     private val proxyManager = AccountProxyManager()
-    private val downloadHelper = MediaDownloadHelper(context, proxyManager)
+    private val downloadHelper = MediaDownloadHelper(context, proxyManager, onDownloadProgress)
 
     private fun uiLocale(): UiLocale = AppLang.resolve(currentSettings.language)
 
