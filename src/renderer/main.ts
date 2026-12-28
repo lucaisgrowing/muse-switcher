@@ -9040,13 +9040,13 @@ function bindEvents(): void {
         railHoverExpanded = false;
         liveSidebar.classList.remove("rail-expanded");
         reportStageLayout({ sidebarWidth: 68 });
-      }, 280);
+      }, 110);
     };
     accSidebar.addEventListener("mouseenter", () => {
       if (railLeaveTimer !== null) { window.clearTimeout(railLeaveTimer); railLeaveTimer = null; }
       if (railHoverExpanded) return;
       if (railEnterTimer !== null) window.clearTimeout(railEnterTimer);
-      // 140ms hover-intent delay prevents accidental expansion when brushing the left edge
+      // 75ms hover-intent delay: snappy response while preventing accidental brush expansion
       railEnterTimer = window.setTimeout(() => {
         railEnterTimer = null;
         if (!sidebarRailMode || sidebarCollapsed) return;
@@ -9055,7 +9055,7 @@ function bindEvents(): void {
         railHoverExpanded = true;
         liveSidebar.classList.add("rail-expanded");
         reportStageLayout({ sidebarWidth: 284 });
-      }, 140);
+      }, 75);
     });
     accSidebar.addEventListener("mouseleave", scheduleRailCollapse);
     accSidebar.addEventListener("focusout", () => {

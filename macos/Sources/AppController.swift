@@ -1437,7 +1437,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     return true
   }
 
-  func layoutWebViews() {
+  func layoutWebViews(animated: Bool = false) {
     guard containerView != nil, uiWebView != nil else { return }
     let showStage = activeSection == "accounts" && !modalOpen && activeAccountId != nil
     let baseFrame = currentStageFrame()
@@ -1457,14 +1457,39 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       rightFrame = baseFrame
     }
 
-    for (accId, entry) in warmPool {
+    let frameUpdates: [(WKWebView, NSRect, Bool)] = warmPool.compactMap { (accId, entry) in
       let isPrimary = showStage && accId == activeAccountId
       let isSecondary = splitActive && accId == splitSecondaryAccountId
       let shouldShow = isPrimary || isSecondary
       let targetFrame = isSecondary ? rightFrame : leftFrame
       if (shouldShow || !entry.hasPaintedOnce) && entry.webView.frame != targetFrame {
-        entry.webView.frame = targetFrame
+        return (entry.webView, targetFrame, shouldShow && entry.isForeground)
       }
+      return nil
+    }
+    if animated && frameUpdates.contains(where: { $0.2 }) {
+      NSAnimationContext.runAnimationGroup { ctx in
+        ctx.duration = 0.22
+        ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+        ctx.allowsImplicitAnimation = true
+        for (wv, frame, canAnimate) in frameUpdates {
+          if canAnimate {
+            wv.animator().frame = frame
+          } else {
+            wv.frame = frame
+          }
+        }
+      }
+    } else {
+      for (wv, frame, _) in frameUpdates {
+        wv.frame = frame
+      }
+    }
+
+    for (accId, entry) in warmPool {
+      let isPrimary = showStage && accId == activeAccountId
+      let isSecondary = splitActive && accId == splitSecondaryAccountId
+      let shouldShow = isPrimary || isSecondary
       let becameForeground = shouldShow && !entry.isForeground
       if shouldShow {
         if entry.webView.isHidden {
@@ -2489,7 +2514,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         }()
         if changed {
           measuredSidebarWidth = nextW
-          layoutWebViews()
+          layoutWebViews(animated: true)
         }
       }
       return true

@@ -605,9 +605,9 @@ html, body, #app {
   --ring-pct: 0;
   width: 68px;
   min-width: 68px;
-  transition: width 0.24s cubic-bezier(0.22, 1, 0.36, 1),
-              min-width 0.24s cubic-bezier(0.22, 1, 0.36, 1),
-              box-shadow 0.24s ease;
+  transition: width 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+              min-width 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+              box-shadow 0.22s ease;
 }
 .sidebar.rail-mode.rail-expanded {
   width: var(--sidebar-w);
@@ -627,6 +627,7 @@ html, body, #app {
 .sidebar.rail-mode:not(.rail-expanded) .notice-bar,
 .sidebar.rail-mode:not(.rail-expanded) .sidebar-dl-pill,
 .sidebar.rail-mode:not(.rail-expanded) .sidebar-community-banner,
+.sidebar.rail-mode:not(.rail-expanded) .gh-dock,
 .sidebar.rail-mode:not(.rail-expanded) .sidebar-foot span,
 .sidebar.rail-mode:not(.rail-expanded) .rail-hide-label {
   display: none !important;
