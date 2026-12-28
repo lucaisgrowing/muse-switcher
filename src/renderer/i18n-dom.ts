@@ -20,6 +20,7 @@ import {
   REGEX_RULES_VI,
   localizeEmbeddedUnitsVi,
 } from "./i18n-dom-vi";
+import { applyTaiwanDomPass, translateZhToTw } from "./i18n-dom-zh-tw";
 
 export const EXACT_PHRASES: Record<string, string> = {
   // Topbar & navigation tooltips
@@ -681,7 +682,10 @@ export function translateZhToVi(raw: string): string {
   return translateZhWithTables(raw, EXACT_PHRASES_VI, REGEX_RULES_VI, localizeEmbeddedUnitsVi, false);
 }
 
+export { translateZhToTw };
+
 export function translateZhForLang(raw: string, lang: ResolvedLang): string {
+  if (lang === "zh-TW") return translateZhToTw(raw);
   if (lang === "en-US") return translateZhToEn(raw);
   if (lang === "ko-KR") return translateZhToKo(raw);
   if (lang === "ru-RU") return translateZhToRu(raw);
@@ -699,6 +703,12 @@ export function pickLocalizedReleaseNotes(raw: string, lang: ResolvedLang): stri
   const koMatch = text.match(/(?:^|\n)#{1,3}\s*(?:한국어|Korean)\s*\n([\s\S]*?)(?=\n#{1,3}\s|$)/i);
   const ruMatch = text.match(/(?:^|\n)#{1,3}\s*(?:Русский|Russian)\s*\n([\s\S]*?)(?=\n#{1,3}\s|$)/i);
   const viMatch = text.match(/(?:^|\n)#{1,3}\s*(?:Tiếng Việt|Vietnamese)\s*\n([\s\S]*?)(?=\n#{1,3}\s|$)/i);
+  const twMatch = text.match(/(?:^|\n)#{1,3}\s*(?:繁體中文|正體中文|Traditional Chinese)[^\n]*\n([\s\S]*?)(?=\n#{1,3}\s|$)/i);
+  if (lang === "zh-TW") {
+    // A dedicated Traditional section wins; otherwise convert the Chinese section (or the whole text).
+    if (twMatch?.[1]?.trim()) return twMatch[1].trim();
+    return translateZhToTw(zhMatch?.[1]?.trim() || text);
+  }
   if (lang === "en-US" && enMatch?.[1]?.trim()) return enMatch[1].trim();
   if (lang === "ko-KR" && koMatch?.[1]?.trim()) return koMatch[1].trim();
   if (lang === "ko-KR" && enMatch?.[1]?.trim()) return enMatch[1].trim();
@@ -712,6 +722,10 @@ export function pickLocalizedReleaseNotes(raw: string, lang: ResolvedLang): stri
 
 export function applyLocaleDomPass(root: HTMLElement, lang: ResolvedLang): void {
   if (lang === "zh-CN") return;
+  if (lang === "zh-TW") {
+    applyTaiwanDomPass(root);
+    return;
+  }
   const translate =
     lang === "ko-KR"
       ? translateZhToKo

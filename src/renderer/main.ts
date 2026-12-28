@@ -162,7 +162,8 @@ import {
   type ShareCardRenderResult,
 } from "./group-share-card";
 import { loadLanguagePref, resolveLang, saveLanguagePref, t } from "./i18n";
-import { applyLocaleDomPass, pickLocalizedReleaseNotes, translateZhForLang, translateZhToKo, translateZhToRu, translateZhToVi } from "./i18n-dom";
+import { applyLocaleDomPass, pickLocalizedReleaseNotes, translateZhForLang, translateZhToKo, translateZhToRu, translateZhToTw, translateZhToVi } from "./i18n-dom";
+import { setTaiwanLiveConversion } from "./i18n-dom-zh-tw";
 import { BRAND_LOGO_SVG, ICO } from "./icons";
 
 const api: MuseDesktopApi = createNativeMuseApi();
@@ -372,6 +373,7 @@ function applyDynamicAvatarAccent(): void {
 function bi(zh: string, en: string): string {
   const lang = resolveLang(languagePref);
   if (lang === "en-US") return en;
+  if (lang === "zh-TW") return translateZhToTw(zh);
   if (lang === "ko-KR") {
     const ko = translateZhToKo(zh);
     return ko === zh && /[\u4e00-\u9fff]/.test(zh) ? en : ko;
@@ -391,6 +393,7 @@ function bi(zh: string, en: string): string {
 function pickLocaleField(zh: string, en: string): string {
   const lang = resolvedUiLang();
   if (lang === "zh-CN") return zh;
+  if (lang === "zh-TW") return translateZhToTw(zh);
   if (lang === "ko-KR") {
     const ko = translateZhToKo(zh);
     if (ko !== zh && !/[\u4e00-\u9fff]/.test(ko)) return ko;
@@ -408,6 +411,12 @@ function pickLocaleField(zh: string, en: string): string {
 
 function resolvedUiLang() {
   return resolveLang(languagePref);
+}
+
+/** Simplified or Traditional Chinese UI (zh-TW reuses the Chinese content, converted for display). */
+function isChineseUi(): boolean {
+  const lang = resolvedUiLang();
+  return lang === "zh-CN" || lang === "zh-TW";
 }
 
 const BUILTIN_DEFAULT_SKILL_IDS = new Set([
@@ -428,6 +437,7 @@ function localizeBuiltinSkillContentForRu(sk: { id: string; content: string }): 
   if (!BUILTIN_DEFAULT_SKILL_IDS.has(sk.id)) return sk.content;
   if (lang === "ru-RU") return translateZhToRu(sk.content);
   if (lang === "vi-VN") return translateZhToVi(sk.content);
+  if (lang === "zh-TW") return translateZhToTw(sk.content);
   return sk.content;
 }
 
@@ -436,6 +446,7 @@ function localizeBuiltinSkillNameForRu(sk: { id: string; name: string }): string
   if (!BUILTIN_DEFAULT_SKILL_IDS.has(sk.id)) return sk.name;
   if (lang === "ru-RU") return translateZhToRu(sk.name);
   if (lang === "vi-VN") return translateZhToVi(sk.name);
+  if (lang === "zh-TW") return translateZhToTw(sk.name);
   return sk.name;
 }
 
@@ -444,6 +455,7 @@ function localizeBuiltinQuickPromptContentForRu(qp: { id: string; content: strin
   if (!BUILTIN_DEFAULT_QUICK_PROMPT_IDS.has(qp.id)) return qp.content;
   if (lang === "ru-RU") return translateZhToRu(qp.content);
   if (lang === "vi-VN") return translateZhToVi(qp.content);
+  if (lang === "zh-TW") return translateZhToTw(qp.content);
   return qp.content;
 }
 
@@ -452,6 +464,7 @@ function localizeBuiltinQuickPromptLabelForRu(qp: { id: string; label: string })
   if (!BUILTIN_DEFAULT_QUICK_PROMPT_IDS.has(qp.id)) return qp.label;
   if (lang === "ru-RU") return translateZhToRu(qp.label);
   if (lang === "vi-VN") return translateZhToVi(qp.label);
+  if (lang === "zh-TW") return translateZhToTw(qp.label);
   return qp.label;
 }
 
@@ -461,6 +474,7 @@ function cycleLanguageMode(): LanguageMode {
   if (cur === "en-US") return "ko-KR";
   if (cur === "ko-KR") return "ru-RU";
   if (cur === "ru-RU") return "vi-VN";
+  if (cur === "vi-VN") return "zh-TW";
   return "zh-CN";
 }
 
@@ -470,6 +484,8 @@ function langToggleButtonLabel(): string {
   if (cur === "en-US") return "한";
   if (cur === "ko-KR") return "RU";
   if (cur === "ru-RU") return "VI";
+  if (cur === "vi-VN") return "繁";
+  if (cur === "zh-TW") return "简";
   return "中";
 }
 
@@ -479,6 +495,7 @@ function langToggleButtonTitle(): string {
   if (cur === "en-US") return "한국어로 전환";
   if (cur === "ko-KR") return "Переключить на русский";
   if (cur === "ru-RU") return "Chuyển sang Tiếng Việt";
+  if (cur === "vi-VN") return "切換為繁體中文（台灣）";
   return "切换为简体中文";
 }
 
@@ -3013,8 +3030,8 @@ const COMMUNITY_URL_ZH = "https://museswitcher.org/zh.html#community";
 const COMMUNITY_URL_EN = "https://museswitcher.org/#community";
 
 function renderSidebarCommunityBanner(): string {
-  const siteUrl = resolvedUiLang() === "zh-CN" ? WEBSITE_URL_ZH : WEBSITE_URL_EN;
-  const communityUrl = resolvedUiLang() === "zh-CN" ? COMMUNITY_URL_ZH : COMMUNITY_URL_EN;
+  const siteUrl = isChineseUi() ? WEBSITE_URL_ZH : WEBSITE_URL_EN;
+  const communityUrl = isChineseUi() ? COMMUNITY_URL_ZH : COMMUNITY_URL_EN;
   return `
     <div class="gh-dock">
       <button class="gh-dock-btn issue" data-open-url="${siteUrl}" title="${bi("访问 Muse Switcher 官网与生态推荐", "Visit Official Website")}">
@@ -6156,6 +6173,7 @@ function renderSettingsStage(): string {
               <select id="set-language" class="select" style="width:140px">
                 <option value="auto" ${languagePref === "auto" ? "selected" : ""}>${t("settingsLangAuto", languagePref)}</option>
                 <option value="zh-CN" ${languagePref === "zh-CN" ? "selected" : ""}>简体中文</option>
+                <option value="zh-TW" ${languagePref === "zh-TW" ? "selected" : ""}>繁體中文（台灣）</option>
                 <option value="en-US" ${languagePref === "en-US" ? "selected" : ""}>English</option>
                 <option value="ko-KR" ${languagePref === "ko-KR" ? "selected" : ""}>한국어</option>
                 <option value="ru-RU" ${languagePref === "ru-RU" ? "selected" : ""}>Русский</option>
@@ -6223,7 +6241,7 @@ function renderSettingsStage(): string {
               </div>
               <div class="field-row">
                 <button class="btn sm primary" data-open-url="${GITHUB_REPO_URL}">${ICO.github} Star</button>
-                <button class="btn sm" data-open-url="${resolvedUiLang() === "zh-CN" ? COMMUNITY_URL_ZH : COMMUNITY_URL_EN}">${ICO.accounts} ${bi("交流群", "Community")}</button>
+                <button class="btn sm" data-open-url="${isChineseUi() ? COMMUNITY_URL_ZH : COMMUNITY_URL_EN}">${ICO.accounts} ${bi("交流群", "Community")}</button>
                 <button class="btn sm" data-open-url="${GITHUB_ISSUE_URL}">${ICO.messageCircle} ${bi("提 Issue", "Issue")}</button>
                 <button class="btn sm" id="btn-export-diagnostics" title="${bi("导出脱敏后的版本、缩放、代理结构与近期错误，便于提 Issue 排障", "Export redacted version, scaling, proxy shapes (no credentials), and recent errors")}">${ICO.download} ${bi("导出脱敏诊断", "Export Diagnostics")}</button>
               </div>
@@ -8149,6 +8167,7 @@ function render(): void {
   `;
   const resolvedLang = resolveLang(languagePref);
   document.documentElement.lang = resolvedLang;
+  setTaiwanLiveConversion(resolvedLang === "zh-TW");
   if (nextHtml === lastRenderedShellHtml && resolvedLang === lastRenderedShellLang) {
     return;
   }
@@ -12258,7 +12277,7 @@ function bindEvents(): void {
         showToast(bi("请先在工作台选中一个 Muse 账号", "Select a Muse account first"), true);
         return;
       }
-      const promptText = buildLocalBridgeSystemPrompt(currentLb(), resolvedUiLang() !== "zh-CN");
+      const promptText = buildLocalBridgeSystemPrompt(currentLb(), !isChineseUi());
       void (async () => {
         await runAction(() => api.setSection("accounts"));
         const res = await api.injectTextToAccount(activeId, promptText, true);

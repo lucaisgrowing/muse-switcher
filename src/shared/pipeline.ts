@@ -1,5 +1,6 @@
 import type { MuseAccountRecord, ResolvedLang } from "./types.js";
 import { getAccountRemainingPercent } from "./relay-vault.js";
+import { translateZhToTw } from "./zh-tw.js";
 
 export type PipelineSplitMode = "lines" | "paragraphs" | "repeat";
 export type PipelineDispatchStrategy = "best_quota" | "round_robin";
@@ -191,6 +192,7 @@ export function formatVideoCooldownRemaining(
   locale: ResolvedLang,
   nowMs: number = Date.now()
 ): string {
+  if (locale === "zh-TW") return translateZhToTw(formatVideoCooldownRemaining(untilMs, "zh-CN", nowMs));
   const diff = Math.max(0, untilMs - nowMs);
   if (diff <= 0) {
     if (locale === "ko-KR") return "사용 가능";
