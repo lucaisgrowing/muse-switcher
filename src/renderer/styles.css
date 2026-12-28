@@ -626,10 +626,83 @@ html, body, #app {
 .sidebar.rail-mode:not(.rail-expanded) .auth-alert-banner,
 .sidebar.rail-mode:not(.rail-expanded) .notice-bar,
 .sidebar.rail-mode:not(.rail-expanded) .sidebar-dl-pill,
+.sidebar.rail-mode:not(.rail-expanded) .dl-pill.done,
 .sidebar.rail-mode:not(.rail-expanded) .sidebar-community-banner,
-.sidebar.rail-mode:not(.rail-expanded) .gh-dock,
 .sidebar.rail-mode:not(.rail-expanded) .sidebar-foot span,
 .sidebar.rail-mode:not(.rail-expanded) .rail-hide-label {
+  display: none !important;
+}
+.dl-pill-rail-ring {
+  display: none;
+}
+/* Active download circular progress ring in collapsed slim rail */
+.sidebar.rail-mode:not(.rail-expanded) .dl-pill.is-active {
+  --dl-pct: 38;
+  width: 38px;
+  height: 38px;
+  min-height: 38px;
+  margin: 6px auto 2px;
+  padding: 2.5px;
+  border-radius: 50%;
+  border: none;
+  background: conic-gradient(var(--primary) calc(var(--dl-pct, 38) * 1%), var(--border) 0);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.18);
+}
+.sidebar.rail-mode:not(.rail-expanded) .dl-pill.is-active .dl-pill-count,
+.sidebar.rail-mode:not(.rail-expanded) .dl-pill.is-active .dl-pill-meta,
+.sidebar.rail-mode:not(.rail-expanded) .dl-pill.is-active .dl-pill-chev,
+.sidebar.rail-mode:not(.rail-expanded) .dl-pill.is-active .dl-pill-track {
+  display: none !important;
+}
+.sidebar.rail-mode:not(.rail-expanded) .dl-pill.is-active .dl-pill-rail-ring {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  background: var(--card-bg);
+  color: var(--primary);
+  font-size: 9.5px;
+  font-weight: 800;
+  line-height: 1;
+}
+/* Adaptive bottom community dock in collapsed slim rail:
+   <=5 accounts: 3 stacked icons (Site / Group / Star)
+   6-8 accounts: 2 stacked icons (Site / Star)
+   >=9 accounts: 1 icon floor (Site/Community, Plan A minimum) */
+.sidebar.rail-mode:not(.rail-expanded) .gh-dock {
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  margin: 4px 8px 2px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+}
+.sidebar.rail-mode:not(.rail-expanded) .gh-dock-sep,
+.sidebar.rail-mode:not(.rail-expanded) .gh-dock-btn > span:not(.gh-dock-ico) {
+  display: none !important;
+}
+.sidebar.rail-mode:not(.rail-expanded) .gh-dock-btn {
+  width: 34px;
+  height: 30px;
+  padding: 0;
+  flex: none;
+  justify-content: center;
+  border-radius: 9px;
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+}
+.sidebar.rail-mode:not(.rail-expanded).rail-dock-2 .gh-dock-btn:nth-of-type(2) {
+  display: none !important;
+}
+.sidebar.rail-mode:not(.rail-expanded).rail-dock-1 .gh-dock-btn:nth-of-type(2),
+.sidebar.rail-mode:not(.rail-expanded).rail-dock-1 .gh-dock-btn:nth-of-type(3) {
   display: none !important;
 }
 .sidebar.rail-mode:not(.rail-expanded) .sidebar-foot {

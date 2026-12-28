@@ -2452,8 +2452,11 @@ function renderSidebarDownloadPill(): string {
   const summary = summarizeDownloads(snapshot?.downloads);
   if (summary.active.length > 0) {
     const label = `${summary.active.length} 个文件`;
+    const pctNum = summary.hasKnownTotal ? Math.max(0, Math.min(100, Math.round(summary.pct))) : 38;
+    const ringLabel = summary.hasKnownTotal ? `${pctNum}%` : "↓";
     return `
-      <button class="dl-pill" id="btn-open-downloads-modal" title="查看下载进度与文件">
+      <button class="dl-pill is-active" id="btn-open-downloads-modal" style="--dl-pct:${pctNum}" title="查看下载进度与文件">
+        <span class="dl-pill-rail-ring" data-dl-pill-ring="1">${ringLabel}</span>
         <span class="dl-pill-count">${esc(label)}</span>
         <span class="dl-pill-meta" data-dl-pill-meta="1">${esc(summary.metaText)}</span>
         <span class="dl-pill-chev" aria-hidden="true">
@@ -3137,7 +3140,15 @@ function renderSidebar(): string {
         : "";
 
     const useRailMode = sidebarRailMode && snapshot.accounts.length > 0 && !sidebarCollapsed;
-    const railCls = useRailMode ? (railHoverExpanded ? "rail-mode rail-expanded" : "rail-mode") : "";
+    const railDockTier =
+      snapshot.accounts.length <= 5
+        ? "rail-dock-3"
+        : snapshot.accounts.length <= 8
+          ? "rail-dock-2"
+          : "rail-dock-1";
+    const railCls = useRailMode
+      ? `${railHoverExpanded ? "rail-mode rail-expanded" : "rail-mode"} ${railDockTier}`
+      : "";
 
     return `
       <aside class="sidebar accounts-sidebar ${collapsedCls} ${railCls}" id="accounts-sidebar">
@@ -12641,11 +12652,16 @@ function patchDownloadProgressInPlace(next: ManagerSnapshot): boolean {
   const summary = summarizeDownloads(nextDls);
   const metaEl = document.querySelector<HTMLElement>("[data-dl-pill-meta]");
   const barEl = document.querySelector<HTMLElement>("[data-dl-pill-bar]");
+  const ringEl = document.querySelector<HTMLElement>("[data-dl-pill-ring]");
+  const pillBtn = document.getElementById("btn-open-downloads-modal");
   if (metaEl) metaEl.textContent = summary.metaText;
   if (barEl) {
     barEl.classList.toggle("indeterminate", !summary.hasKnownTotal);
     barEl.style.width = `${summary.hasKnownTotal ? summary.pct.toFixed(1) : "38"}%`;
   }
+  const pctNum = summary.hasKnownTotal ? Math.max(0, Math.min(100, Math.round(summary.pct))) : 38;
+  if (pillBtn) pillBtn.style.setProperty("--dl-pct", String(pctNum));
+  if (ringEl) ringEl.textContent = summary.hasKnownTotal ? `${pctNum}%` : "↓";
 
   for (const d of nextDls) {
     if (d.status !== "downloading") continue;
