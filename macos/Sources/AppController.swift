@@ -1290,7 +1290,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       window.orderOut(nil)
     } else {
       NSApp.activate(ignoringOtherApps: true)
-      window.makeKeyAndOrderFront(nil)
+      window.acceptsMouseMovedEvents = true
+    window.makeKeyAndOrderFront(nil)
     }
   }
 
@@ -1338,6 +1339,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       uiWebView.loadFileURL(indexUrl, allowingReadAccessTo: uiDir)
     }
 
+    window.acceptsMouseMovedEvents = true
     window.makeKeyAndOrderFront(nil)
     positionTrafficLights()
     NSApp.activate(ignoringOtherApps: true)
@@ -5823,6 +5825,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   private func triggerGlobalQuickSend() {
     NSApp.activate(ignoringOtherApps: true)
     if window.isMiniaturized { window.deminiaturize(nil) }
+    window.acceptsMouseMovedEvents = true
     window.makeKeyAndOrderFront(nil)
     uiWebView?.evaluateJavaScript("window.__museOpenQuickSend && window.__museOpenQuickSend();", completionHandler: nil)
   }
