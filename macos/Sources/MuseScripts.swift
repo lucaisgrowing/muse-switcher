@@ -1471,16 +1471,28 @@ enum MuseScripts {
           let userReadingHistory = false;
           let lockedScroller = null;
           let lastUserScrollInputTs = 0;
-          let lastUserClickTs = 0;
+          let lastUserDownScrollTs = 0;
+          let lastUserScrollbarTs = 0;
+          let lastUserNavClickTs = 0;
+          let lastTouchY = null;
           let lastPath = location.pathname + location.search;
 
+          const scrollTopDesc = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop');
+          const origGetScrollTop = scrollTopDesc && typeof scrollTopDesc.get === 'function' ? scrollTopDesc.get : null;
+          const origSetScrollTop = scrollTopDesc && typeof scrollTopDesc.set === 'function' ? scrollTopDesc.set : null;
+          const getScrollTop = (el) => {
+            try { return origGetScrollTop ? origGetScrollTop.call(el) : (el.scrollTop || 0); } catch (_) { return 0; }
+          };
+          const isColRev = (el) => {
+            try { return getComputedStyle(el).flexDirection === 'column-reverse'; } catch (_) { return false; }
+          };
           const isMainFeedScroller = (el) => {
             if (!el || el.nodeType !== 1 || !el.isConnected) return false;
             if (el === document.body || el === document.documentElement) return false;
             if (el.closest && el.closest('nav, aside, header, footer, form, [role="dialog"], [role="menu"], [contenteditable]')) return false;
             const ch = el.clientHeight || 0;
             const sh = el.scrollHeight || 0;
-            if (ch < 200 || sh <= ch + 80) return false;
+            if (ch < 200 || sh <= ch + 40) return false;
             try {
               const r = el.getBoundingClientRect();
               if (r.width < 240) return false;
@@ -1490,10 +1502,14 @@ enum MuseScripts {
               return false;
             }
           };
-          const distFromBottom = (el) => Math.max(0, (el.scrollHeight || 0) - (el.scrollTop || 0) - (el.clientHeight || 0));
+          const distFromBottom = (el) => {
+            const st = getScrollTop(el);
+            if (st < 0 || isColRev(el)) return Math.abs(st);
+            return Math.max(0, (el.scrollHeight || 0) - st - (el.clientHeight || 0));
+          };
           const findFeedFromTarget = (node) => {
             let cur = node && node.nodeType === 1 ? node : node?.parentElement;
-            for (let d = 0; cur && d < 18; d++, cur = cur.parentElement) {
+            for (let d = 0; cur && d < 20; d++, cur = cur.parentElement) {
               if (isMainFeedScroller(cur)) return cur;
             }
             return null;
@@ -1509,28 +1525,54 @@ enum MuseScripts {
 
           document.addEventListener('wheel', (ev) => {
             resetIfRouteChanged();
-            lastUserScrollInputTs = Date.now();
+            const now = Date.now();
+            lastUserScrollInputTs = now;
             const sc = findFeedFromTarget(ev.target);
             if (!sc) return;
-            if (ev.deltaY < 0) {
-              if (distFromBottom(sc) > 60) {
-                userReadingHistory = true;
-                lockedScroller = sc;
+            if (ev.deltaY < -0.5) {
+              // Lock immediately on any upward wheel intent so Muse cannot yank back before escaping bottom
+              userReadingHistory = true;
+              lockedScroller = sc;
+            } else if (ev.deltaY > 0.5) {
+              lastUserDownScrollTs = now;
+              if (distFromBottom(sc) <= 24) {
+                userReadingHistory = false;
               }
-            } else if (ev.deltaY > 0 && distFromBottom(sc) < 48) {
-              userReadingHistory = false;
             }
           }, { capture: true, passive: true });
 
-          document.addEventListener('touchmove', () => {
-            lastUserScrollInputTs = Date.now();
+          document.addEventListener('touchstart', (ev) => {
+            if (ev.touches && ev.touches.length === 1) {
+              lastTouchY = ev.touches[0].clientY;
+            }
+          }, { capture: true, passive: true });
+
+          document.addEventListener('touchmove', (ev) => {
+            const now = Date.now();
+            lastUserScrollInputTs = now;
+            const sc = findFeedFromTarget(ev.target);
+            if (sc && ev.touches && ev.touches.length === 1 && lastTouchY !== null) {
+              const dy = ev.touches[0].clientY - lastTouchY;
+              lastTouchY = ev.touches[0].clientY;
+              if (dy > 2) {
+                userReadingHistory = true;
+                lockedScroller = sc;
+              } else if (dy < -2) {
+                lastUserDownScrollTs = now;
+                if (distFromBottom(sc) <= 24) userReadingHistory = false;
+              }
+            }
           }, { capture: true, passive: true });
 
           document.addEventListener('pointerdown', (ev) => {
-            lastUserScrollInputTs = Date.now();
-            lastUserClickTs = Date.now();
-            const btn = ev.target && ev.target.closest ? ev.target.closest('button, [role="button"]') : null;
+            const now = Date.now();
+            lastUserScrollInputTs = now;
+            if (isMainFeedScroller(ev.target)) {
+              lastUserScrollbarTs = now;
+            }
+            const btn = ev.target && ev.target.closest ? ev.target.closest('button, [role="button"], a[href]') : null;
             if (btn) {
+              lastUserNavClickTs = now;
               const lbl = ((btn.getAttribute('aria-label') || '') + ' ' + (btn.getAttribute('title') || '') + ' ' + (btn.textContent || '')).toLowerCase();
               if (/send|submit|bottom|latest|发送|提交|回到底部|最新/.test(lbl)) {
                 userReadingHistory = false;
@@ -1545,8 +1587,19 @@ enum MuseScripts {
               userReadingHistory = false;
               return;
             }
-            if (!inInput && (ev.key === 'PageUp' || ev.key === 'ArrowUp' || ev.key === 'Home')) {
-              lastUserScrollInputTs = Date.now();
+            if (!inInput) {
+              const now = Date.now();
+              if (ev.key === 'PageUp' || ev.key === 'ArrowUp' || ev.key === 'Home') {
+                lastUserScrollInputTs = now;
+                const sc = lockedScroller && lockedScroller.isConnected ? lockedScroller : findFeedFromTarget(document.activeElement);
+                if (sc) {
+                  userReadingHistory = true;
+                  lockedScroller = sc;
+                }
+              } else if (ev.key === 'PageDown' || ev.key === 'ArrowDown' || ev.key === 'End') {
+                lastUserScrollInputTs = now;
+                lastUserDownScrollTs = now;
+              }
             }
           }, { capture: true, passive: true });
 
@@ -1555,30 +1608,50 @@ enum MuseScripts {
             const sc = ev.target;
             if (!isMainFeedScroller(sc)) return;
             const d = distFromBottom(sc);
-            if (d < 48) {
-              userReadingHistory = false;
-            } else if (d > 140 && Date.now() - lastUserScrollInputTs < 450) {
-              userReadingHistory = true;
-              lockedScroller = sc;
+            const now = Date.now();
+            if (userReadingHistory && sc === lockedScroller) {
+              if (d <= 20 && (now - lastUserDownScrollTs < 650 || now - lastUserScrollbarTs < 650 || now - lastUserNavClickTs < 450)) {
+                userReadingHistory = false;
+              }
+            } else if (!userReadingHistory) {
+              if (d > 60 && now - lastUserScrollInputTs < 600) {
+                userReadingHistory = true;
+                lockedScroller = sc;
+              }
             }
           }, { capture: true, passive: true });
 
           const shouldBlockProgrammaticScroll = (targetEl, isDownward) => {
             resetIfRouteChanged();
             if (!userReadingHistory) return false;
-            if (Date.now() - lastUserClickTs < 240) return false;
+            if (Date.now() - lastUserNavClickTs < 300) return false;
             if (!lockedScroller || !lockedScroller.isConnected) {
               userReadingHistory = false;
               lockedScroller = null;
               return false;
             }
-            if (distFromBottom(lockedScroller) < 60) {
-              userReadingHistory = false;
-              return false;
-            }
             if (!isDownward) return false;
             return targetEl === lockedScroller || lockedScroller.contains(targetEl);
           };
+
+          if (origGetScrollTop && origSetScrollTop) {
+            try {
+              Object.defineProperty(Element.prototype, 'scrollTop', {
+                configurable: true,
+                enumerable: scrollTopDesc.enumerable,
+                get() {
+                  return origGetScrollTop.call(this);
+                },
+                set(val) {
+                  const cur = origGetScrollTop.call(this);
+                  const num = Number(val);
+                  const isDownward = Number.isFinite(num) && num > cur + 8;
+                  if (shouldBlockProgrammaticScroll(this, isDownward)) return;
+                  origSetScrollTop.call(this, val);
+                }
+              });
+            } catch (_) {}
+          }
 
           const origScrollIntoView = Element.prototype.scrollIntoView;
           if (typeof origScrollIntoView === 'function') {
@@ -1587,15 +1660,30 @@ enum MuseScripts {
               return origScrollIntoView.apply(this, args);
             };
           }
-          const origScrollTo = Element.prototype.scrollTo;
-          if (typeof origScrollTo === 'function') {
-            Element.prototype.scrollTo = function(...args) {
-              let targetTop = null;
-              if (args.length >= 2 && typeof args[1] === 'number') targetTop = args[1];
-              else if (args[0] && typeof args[0] === 'object' && typeof args[0].top === 'number') targetTop = args[0].top;
-              const isDownward = targetTop !== null && targetTop > (this.scrollTop || 0) + 40;
-              if (shouldBlockProgrammaticScroll(this, isDownward)) return;
-              return origScrollTo.apply(this, args);
+
+          const wrapScrollTo = (origFn) => function(...args) {
+            let targetTop = null;
+            if (args.length >= 2 && typeof args[1] === 'number') targetTop = args[1];
+            else if (args[0] && typeof args[0] === 'object' && typeof args[0].top === 'number') targetTop = args[0].top;
+            const isDownward = targetTop !== null && targetTop > getScrollTop(this) + 8;
+            if (shouldBlockProgrammaticScroll(this, isDownward)) return;
+            return origFn.apply(this, args);
+          };
+          if (typeof Element.prototype.scrollTo === 'function') {
+            Element.prototype.scrollTo = wrapScrollTo(Element.prototype.scrollTo);
+          }
+          if (typeof Element.prototype.scroll === 'function') {
+            Element.prototype.scroll = wrapScrollTo(Element.prototype.scroll);
+          }
+
+          const origScrollBy = Element.prototype.scrollBy;
+          if (typeof origScrollBy === 'function') {
+            Element.prototype.scrollBy = function(...args) {
+              let dy = 0;
+              if (args.length >= 2 && typeof args[1] === 'number') dy = args[1];
+              else if (args[0] && typeof args[0] === 'object' && typeof args[0].top === 'number') dy = args[0].top;
+              if (shouldBlockProgrammaticScroll(this, dy > 8)) return;
+              return origScrollBy.apply(this, args);
             };
           }
         })();
