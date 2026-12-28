@@ -441,6 +441,15 @@ fun SettingsScreen(
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), thickness = 0.5.dp)
 
+                SettingsToggleRow(
+                    title = AppLang.tr(locale, "显示底部快捷切号栏", "Show Bottom Account Switcher Bar", "하단 계정 빠른 전환 바 표시", "Нижняя панель быстрого переключения"),
+                    subtitle = AppLang.tr(locale, "在底部保留一行单手快捷切号胶囊；关闭则通过顶栏抽屉切号", "Keep a compact one-thumb account strip at the bottom; turn off to switch via the topbar drawer", "하단에 한 손 계정 전환 바를 유지합니다. 끄면 상단 서랍에서 전환합니다", "Оставляет компактную панель аккаунтов внизу; если выключено — переключение через верхнее меню"),
+                    checked = settings.showBottomAccountBar,
+                    onCheckedChange = { onUpdateSettings(settings.copy(showBottomAccountBar = it)) },
+                )
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), thickness = 0.5.dp)
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,

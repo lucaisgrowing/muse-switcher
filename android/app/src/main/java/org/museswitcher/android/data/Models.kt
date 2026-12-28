@@ -215,6 +215,7 @@ data class AppSettings(
     val autoApproveAllTools: Boolean = false,
     val maxWarmWebViews: Int = 4,
     val desktopUserAgent: Boolean = false,
+    val showBottomAccountBar: Boolean = false,
     val darkMode: String = "system", // "system" | "light" | "dark"
     val language: String = "system", // "system" | "zh-CN" | "en-US" | "ko-KR" | "ru-RU"
     val notificationsEnabled: Boolean = true,

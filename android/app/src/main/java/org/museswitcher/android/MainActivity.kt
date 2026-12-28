@@ -329,6 +329,7 @@ class MainActivity : ComponentActivity() {
                         multiProfileSupported = webViewPool.isMultiProfileSupported,
                         systemWebViewVersion = webViewPool.systemWebViewVersion,
                         locale = locale,
+                        showBottomAccountBar = appState.settings.showBottomAccountBar,
                         updateInfo = updateInfo,
                         webViewContainer = webViewPool.containerView(),
                         onOpenDrawer = { scope.launch { drawerState.open() } },

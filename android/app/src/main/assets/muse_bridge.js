@@ -541,8 +541,8 @@
         styleEl.id = "muse-switcher-dark-css";
         styleEl.textContent = [
           'html[data-muse-dark="1"] { filter: invert(0.91) hue-rotate(180deg); background: #eae9e7 !important; }',
-          'html[data-muse-dark="1"] img, html[data-muse-dark="1"] video, html[data-muse-dark="1"] picture, html[data-muse-dark="1"] canvas, html[data-muse-dark="1"] iframe, html[data-muse-dark="1"] [data-hatch-avatar-host] { filter: invert(1) hue-rotate(180deg); }',
-          'html[data-muse-dark="1"] picture img, html[data-muse-dark="1"] [data-hatch-avatar-host] img { filter: none !important; }',
+          'html[data-muse-dark="1"] img, html[data-muse-dark="1"] video, html[data-muse-dark="1"] picture, html[data-muse-dark="1"] canvas, html[data-muse-dark="1"] iframe[src*="youtube.com"], html[data-muse-dark="1"] iframe[src*="youtu.be"], html[data-muse-dark="1"] iframe[src*="vimeo.com"], html[data-muse-dark="1"] iframe[src*="bilibili.com"], html[data-muse-dark="1"] [data-hatch-avatar-host] { filter: invert(1) hue-rotate(180deg); }',
+          'html[data-muse-dark="1"] picture img, html[data-muse-dark="1"] [data-hatch-avatar-host] img, html[data-muse-dark="1"] [data-hatch-avatar-host] video, html[data-muse-dark="1"] [data-hatch-avatar-host] canvas { filter: none !important; }',
         ].join("\n");
         (document.head || document.documentElement).appendChild(styleEl);
       }
@@ -554,6 +554,13 @@
     window.__museApplyDarkTheme(window.__museDarkModeEnabled);
   }
 
-  setInterval(scanPage, 1600);
+  let lastDarkRoute = location.href;
+  setInterval(function () {
+    scanPage();
+    if (window.__museDarkModeEnabled === true && location.href !== lastDarkRoute) {
+      lastDarkRoute = location.href;
+      window.__museApplyDarkTheme(true);
+    }
+  }, 1600);
   setTimeout(scanPage, 600);
 })();

@@ -92,6 +92,7 @@ fun MainScreen(
     multiProfileSupported: Boolean,
     systemWebViewVersion: String,
     locale: UiLocale,
+    showBottomAccountBar: Boolean = false,
     updateInfo: ReleaseUpdateInfo?,
     webViewContainer: FrameLayout,
     onOpenDrawer: () -> Unit,
@@ -467,8 +468,72 @@ fun MainScreen(
                 }
             },
             bottomBar = {
-                // Collapsible account switcher lives in the topbar pill -> Drawer so Muse's own
-                // bottom bar gets 100% of the viewport with zero crowding or overlap.
+                if (showBottomAccountBar && sortedAccounts.size >= 2) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.background,
+                        tonalElevation = 1.dp,
+                    ) {
+                        Column(modifier = Modifier.navigationBarsPadding()) {
+                            HorizontalDivider(thickness = 0.5.dp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                sortedAccounts.forEach { acc ->
+                                    val selected = acc.id == activeAccountId
+                                    val remPct = AccountRouting.remainingQuotaPercent(acc)
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(99.dp))
+                                            .background(
+                                                if (selected) MaterialTheme.colorScheme.primaryContainer
+                                                else MaterialTheme.colorScheme.surface
+                                            )
+                                            .border(
+                                                width = if (selected) 1.dp else 0.75.dp,
+                                                color = if (selected) MaterialTheme.colorScheme.primary
+                                                else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
+                                                shape = RoundedCornerShape(99.dp),
+                                            )
+                                            .clickable { onSelectAccount(acc) }
+                                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(statusDotColor(acc)),
+                                        )
+                                        Text(
+                                            text = acc.alias,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+                                            else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.widthIn(max = 104.dp),
+                                        )
+                                        if (remPct != null) {
+                                            Text(
+                                                text = "$remPct%",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (selected) MaterialTheme.colorScheme.primary
+                                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             },
         ) { innerPadding ->
             Box(
