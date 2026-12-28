@@ -15,6 +15,11 @@ import {
   REGEX_RULES_RU,
   localizeEmbeddedUnitsRu,
 } from "./i18n-dom-ru";
+import {
+  EXACT_PHRASES_VI,
+  REGEX_RULES_VI,
+  localizeEmbeddedUnitsVi,
+} from "./i18n-dom-vi";
 
 export const EXACT_PHRASES: Record<string, string> = {
   // Topbar & navigation tooltips
@@ -672,10 +677,15 @@ export function translateZhToRu(raw: string): string {
   return translateZhWithTables(raw, EXACT_PHRASES_RU, REGEX_RULES_RU, localizeEmbeddedUnitsRu, false);
 }
 
+export function translateZhToVi(raw: string): string {
+  return translateZhWithTables(raw, EXACT_PHRASES_VI, REGEX_RULES_VI, localizeEmbeddedUnitsVi, false);
+}
+
 export function translateZhForLang(raw: string, lang: ResolvedLang): string {
   if (lang === "en-US") return translateZhToEn(raw);
   if (lang === "ko-KR") return translateZhToKo(raw);
   if (lang === "ru-RU") return translateZhToRu(raw);
+  if (lang === "vi-VN") return translateZhToVi(raw);
   return raw;
 }
 
@@ -688,11 +698,14 @@ export function pickLocalizedReleaseNotes(raw: string, lang: ResolvedLang): stri
   const zhMatch = text.match(/(?:^|\n)#{1,3}\s*中文\s*\n([\s\S]*?)(?=\n#{1,3}\s|$)/);
   const koMatch = text.match(/(?:^|\n)#{1,3}\s*(?:한국어|Korean)\s*\n([\s\S]*?)(?=\n#{1,3}\s|$)/i);
   const ruMatch = text.match(/(?:^|\n)#{1,3}\s*(?:Русский|Russian)\s*\n([\s\S]*?)(?=\n#{1,3}\s|$)/i);
+  const viMatch = text.match(/(?:^|\n)#{1,3}\s*(?:Tiếng Việt|Vietnamese)\s*\n([\s\S]*?)(?=\n#{1,3}\s|$)/i);
   if (lang === "en-US" && enMatch?.[1]?.trim()) return enMatch[1].trim();
   if (lang === "ko-KR" && koMatch?.[1]?.trim()) return koMatch[1].trim();
   if (lang === "ko-KR" && enMatch?.[1]?.trim()) return enMatch[1].trim();
   if (lang === "ru-RU" && ruMatch?.[1]?.trim()) return ruMatch[1].trim();
   if (lang === "ru-RU" && enMatch?.[1]?.trim()) return enMatch[1].trim();
+  if (lang === "vi-VN" && viMatch?.[1]?.trim()) return viMatch[1].trim();
+  if (lang === "vi-VN" && enMatch?.[1]?.trim()) return enMatch[1].trim();
   if (lang === "zh-CN" && zhMatch?.[1]?.trim()) return zhMatch[1].trim();
   return text;
 }
@@ -704,7 +717,9 @@ export function applyLocaleDomPass(root: HTMLElement, lang: ResolvedLang): void 
       ? translateZhToKo
       : lang === "ru-RU"
         ? translateZhToRu
-        : translateZhToEn;
+        : lang === "vi-VN"
+          ? translateZhToVi
+          : translateZhToEn;
 
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   let node: Node | null = walker.nextNode();

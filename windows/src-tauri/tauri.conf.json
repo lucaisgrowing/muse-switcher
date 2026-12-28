@@ -24,7 +24,7 @@
         "installerIcon": "icons/icon.ico",
         "uninstallerIcon": "icons/icon.ico",
         "displayLanguageSelector": false,
-        "languages": ["SimpChinese", "English", "Russian"]
+        "languages": ["SimpChinese", "English", "Russian", "Vietnamese"]
       }
     },
     "icon": [

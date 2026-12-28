@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { EXACT_PHRASES, translateZhToEn, translateZhToKo, translateZhToRu, translateZhForLang } from "../renderer/i18n-dom";
+import { EXACT_PHRASES, translateZhToEn, translateZhToKo, translateZhToRu, translateZhToVi, translateZhForLang } from "../renderer/i18n-dom";
 
 test("translateZhToEn translates core Settings, Sidebar, and dynamic quota strings", () => {
   assert.equal(translateZhToEn("软件更新与自动升级"), "Software Updates");
@@ -323,4 +323,204 @@ test("Russian translates 100% of GROUP_SCENARIO_TEMPLATES roles and principles w
     }
   }
   assert.equal(checkedCount, 28);
+});
+
+test("Vietnamese translates core UI, dynamic labels, release notes, and resolves vi locale", async () => {
+  assert.equal(translateZhToVi("软件更新与自动升级"), "Cập nhật phần mềm & Tự nâng cấp");
+  assert.equal(translateZhToVi("检查更新"), "Kiểm tra cập nhật");
+  assert.equal(translateZhToVi("剩余 77 天"), "Còn 77 ngày");
+  assert.equal(translateZhToVi("3 账号 · 2 已预热"), "3 nick · 2 đã nóng");
+  assert.equal(translateZhToVi("已删除账号「今天$&」"), "Đã xóa tài khoản 「今天$&」");
+  assert.equal(translateZhToVi("完成 2/5 · 进行中 1"), "Xong 2/5 · Đang chạy 1");
+  assert.equal(translateZhToVi("视频额度冷却中，剩余 2天3h"), "Quota video đang nghỉ, còn 2 ngày 3 giờ");
+  assert.equal(translateZhToVi("周限额重置时间：12月16日"), "Đặt lại hạn mức tuần: 16/12");
+  assert.equal(translateZhToVi("正文不变"), "正文不变");
+  assert.equal(translateZhForLang("检查更新", "vi-VN"), "Kiểm tra cập nhật");
+
+  const { loadLanguagePref, resolveLang, saveLanguagePref, t } = await import("../renderer/i18n");
+  const { pickLocalizedReleaseNotes } = await import("../renderer/i18n-dom");
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const originalStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  let saved: string | null = null;
+  try {
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+      getItem: () => saved,
+      setItem: (_key: string, value: string) => { saved = value; },
+    } });
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: { language: "vi-VN" } });
+    assert.equal(resolveLang("auto"), "vi-VN");
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: { language: "vi" } });
+    assert.equal(resolveLang("auto"), "vi-VN");
+    saveLanguagePref("vi-VN");
+    assert.equal(loadLanguagePref(), "vi-VN");
+    assert.equal(t("addAccount"), "Thêm tài khoản");
+    assert.equal(t("settingsLangAuto"), "Theo hệ thống");
+    assert.match(t("cmdLang"), /VI/);
+  } finally {
+    if (originalNavigator) Object.defineProperty(globalThis, "navigator", originalNavigator);
+    else Reflect.deleteProperty(globalThis, "navigator");
+    if (originalStorage) Object.defineProperty(globalThis, "localStorage", originalStorage);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  }
+  assert.equal(
+    pickLocalizedReleaseNotes("## 中文\n中文版本\n## English\nEnglish version\n## Tiếng Việt\nBản tiếng Việt", "vi-VN"),
+    "Bản tiếng Việt",
+  );
+  assert.equal(
+    pickLocalizedReleaseNotes("## 中文\n中文版本\n## English\nEnglish version", "vi-VN"),
+    "English version",
+  );
+});
+
+test("Vietnamese exact phrase catalog covers 100% of EN, KO & RU keys with zero CJK, Hangul, or Cyrillic", async () => {
+  const { EXACT_PHRASES_KO } = await import("../renderer/i18n-dom-ko");
+  const { EXACT_PHRASES_RU } = await import("../renderer/i18n-dom-ru");
+  const { EXACT_PHRASES_VI } = await import("../renderer/i18n-dom-vi");
+  for (const key of Object.keys(EXACT_PHRASES)) {
+    assert.ok(Object.prototype.hasOwnProperty.call(EXACT_PHRASES_VI, key), `Missing EN key in VI: ${key}`);
+  }
+  for (const key of Object.keys(EXACT_PHRASES_KO)) {
+    assert.ok(Object.prototype.hasOwnProperty.call(EXACT_PHRASES_VI, key), `Missing KO key in VI: ${key}`);
+  }
+  for (const key of Object.keys(EXACT_PHRASES_RU)) {
+    assert.ok(Object.prototype.hasOwnProperty.call(EXACT_PHRASES_VI, key), `Missing RU key in VI: ${key}`);
+  }
+  for (const [source, translation] of Object.entries(EXACT_PHRASES_VI)) {
+    assert.ok(translation.length > 0, source);
+    assert.doesNotMatch(translation, /[\u4e00-\u9fff\uac00-\ud7af\u0400-\u04ff]/, source);
+    assert.equal(translateZhToVi(source), translation, source);
+  }
+});
+
+test("Vietnamese translates 100% of BUILTIN_SKILL_PRESETS, default skills, built-in plugins, quick prompts, and group templates", async () => {
+  const { BUILTIN_SKILL_PRESETS, createDefaultBuiltinPlugins } = await import("../shared/skills-plugins");
+  for (const preset of BUILTIN_SKILL_PRESETS) {
+    for (const field of [preset.name, preset.category, preset.description, preset.content]) {
+      const vi = translateZhToVi(field);
+      assert.notEqual(vi, field, `Untranslated VI preset field: ${field}`);
+      assert.doesNotMatch(vi, /[\u4e00-\u9fff\uac00-\ud7af\u0400-\u04ff]/, `Foreign script leaked in VI preset: ${vi}`);
+    }
+  }
+  const defaultSkills = [
+    {
+      name: "深度调研简报",
+      category: "调研分析",
+      description: "先给结论，再按事实、数据来源、竞品对比、风险与建议分节输出。",
+      content:
+        "# 深度调研简报规范\n- 开篇先给出 3 句以内的核心结论。\n- 区分【已核实事实】与【合理推断】，关键结论标注来源或依据。\n- 至少列出 2 条反面观点或潜在风险。\n- 结尾附带可执行的下一步行动清单。",
+    },
+    {
+      name: "严格代码评审",
+      category: "研发工程",
+      description: "按 P0/P1/P2 优先级定位安全漏洞、并发竞态与边界缺陷并给出最小修复补丁。",
+      content:
+        "# 严格代码评审清单\n- 按 P0（阻断/安全）、P1（逻辑缺陷/性能）、P2（可维护性）分级。\n- 重点核查空值边界、并发锁、鉴权越权、错误吞没与资源泄漏。\n- 每条问题给出具体代码位置与最小可行修复方案。",
+    },
+    {
+      name: "精炼中文表达",
+      category: "写作排版",
+      description: "去除空话与客套，直击要点，优先使用短句与结构化列表。",
+      content:
+        "# 精炼表达约束\n- 禁止开场寒暄和复述问题。\n- 优先用编号列表与 Markdown 表格表达复杂信息。\n- 若问题存在关键前提缺失，先给最优默认答案，再补充 1~2 个澄清问题。",
+    },
+  ];
+  for (const sk of defaultSkills) {
+    for (const field of [sk.name, sk.category, sk.description, sk.content]) {
+      const vi = translateZhToVi(field);
+      assert.notEqual(vi, field, `Untranslated VI default skill field: ${field}`);
+      assert.doesNotMatch(vi, /[\u4e00-\u9fff\uac00-\ud7af\u0400-\u04ff]/, `Foreign script leaked in VI default skill: ${vi}`);
+    }
+    assert.equal(translateZhToVi(sk.content.replace(/\n/g, "\r\n")), translateZhToVi(sk.content));
+    for (const line of sk.content.split("\n")) {
+      const lineVi = translateZhToVi(line);
+      assert.notEqual(lineVi, line, `Untranslated VI line: ${line}`);
+      assert.doesNotMatch(lineVi, /[\u4e00-\u9fff]/);
+    }
+  }
+  const tsPlugins = createDefaultBuiltinPlugins(0);
+  for (const p of tsPlugins) {
+    for (const field of [p.name, p.description, ...(p.customCss ? [p.customCss] : [])]) {
+      const vi = translateZhToVi(field);
+      assert.notEqual(vi, field, `Untranslated VI TS plugin field: ${field}`);
+      assert.doesNotMatch(vi, /[\u4e00-\u9fff]/, `CJK leaked in VI TS plugin: ${vi}`);
+    }
+    for (const sc of p.slashCommands || []) {
+      for (const field of [sc.title, sc.description, sc.template]) {
+        const vi = translateZhToVi(field);
+        assert.notEqual(vi, field, `Untranslated VI slash command field: ${field}`);
+        assert.doesNotMatch(vi, /[\u4e00-\u9fff]/, `CJK leaked in VI slash command: ${vi}`);
+      }
+    }
+  }
+  const rustPluginVariants = [
+    "Muse 自动授权确认守护",
+    "监听 Muse 工具/网页操作授权弹窗，自动点击「单次允许」；遇到删除、支付、登出等高危操作自动跳过。",
+    "在 Muse 对话框中输入 / 触发全局 Skill 与插件快捷指令补全，一键展开技能模板，并支持顶栏快捷注入。",
+    "一键提取当前 Muse 会话的完整消息记录，导出为结构化 Markdown 文件。",
+    "定时检测已登录 Muse 账号的会话有效性与订阅/额外额度，支持后台预热秒切与可选同代理隔离。",
+    "未命名技能",
+    "SKILL.md 内容为空",
+    "插件清单必须是 JSON 对象",
+    "插件缺少有效的 name 字段",
+    "自定义插件至少需包含 customCss、slashCommands、webhooks 或 bundledSkills 之一",
+    "已添加预设技能「Phong cách súc tích」",
+    "已将「Bản tóm tắt nghiên cứu」填入 Muse 输入框",
+    "Tóm tắt 3–5 ý chính（点击填入，Shift+点击直接发送）",
+    "技能「Demo」缺少指令正文",
+    "插件 JSON 语法无效: Unexpected token",
+    "Webhook「Notify」URL 格式无效",
+    "Webhook「Notify」仅允许 https:// 或本机 http://localhost",
+  ];
+  for (const s of rustPluginVariants) {
+    const vi = translateZhToVi(s);
+    assert.notEqual(vi, s, `Untranslated VI plugin/validation string: ${s}`);
+    assert.doesNotMatch(vi, /[\u4e00-\u9fff]/, `CJK leaked in VI plugin/validation: ${vi}`);
+  }
+  const quickPrompts = [
+    { label: "总结要点", content: "请将上述内容提炼为 3~5 条核心结论，并列出下一步行动项：" },
+    { label: "核查来源", content: "请逐条核查上述结论中的关键事实与数据来源，标出不确定项：" },
+    { label: "转成表格", content: "请把上述信息整理为结构化 Markdown 对比表格，突出差异与结论：" },
+    { label: "继续深入", content: "请顺着当前思路继续展开细节，补充可执行方案与潜在风险：" },
+  ];
+  for (const qp of quickPrompts) {
+    for (const field of [qp.label, qp.content]) {
+      const vi = translateZhToVi(field);
+      assert.notEqual(vi, field, `Untranslated VI quick prompt field: ${field}`);
+      assert.doesNotMatch(vi, /[\u4e00-\u9fff]/, `CJK leaked in VI quick prompt: ${vi}`);
+    }
+  }
+  const { GROUP_SCENARIO_TEMPLATES } = await import("../shared/group-templates");
+  for (const tpl of GROUP_SCENARIO_TEMPLATES) {
+    for (const field of [tpl.nameZh, tpl.badgeZh, tpl.descZh, tpl.sharedContext, ...tpl.roles]) {
+      const vi = translateZhToVi(field);
+      assert.notEqual(vi, field, `Untranslated VI group template field: ${field}`);
+      assert.doesNotMatch(vi, /[\u4e00-\u9fff]/, `CJK leaked in VI group template: ${vi}`);
+    }
+  }
+});
+
+test("Vietnamese translates v1.9.9 and v1.9.10 compact UI, hygiene audit, same-IP alerts, slim rail, and restriction notices", () => {
+  assert.equal(translateZhToVi("极简模式（纯切号视图）"), "Chế độ tối giản (Chỉ chuyển nick)");
+  assert.equal(translateZhToVi("同出口 IP (3)"), "Trùng IP (3)");
+  assert.equal(translateZhToVi("同代理 (2)"), "Trùng Proxy (2)");
+  assert.equal(translateZhToVi("v1.9.9 新功能指引"), "Có gì mới trong v1.9.9");
+  assert.equal(translateZhToVi("v1.9.10 新功能指引"), "Có gì mới trong v1.9.10");
+  assert.equal(translateZhToVi("固定展开宽栏"), "Ghim thanh bên rộng");
+  assert.equal(translateZhToVi("展开 / 收起侧栏 (Ctrl+\\)"), "Thu gọn / mở rộng thanh bên (Ctrl+\\)");
+  assert.equal(
+    translateZhToVi("检测到官方账号受限/停用提示 · 仅作提醒，不影响正常使用，点击可清除"),
+    "Phát hiện thông báo giới hạn/tạm ngưng tài khoản · Chỉ nhắc nhở, không ảnh hưởng sử dụng, bấm để xóa",
+  );
+  assert.equal(
+    translateZhToVi("2 个账号代理地区与时区不一致"),
+    "2 tài khoản có khu vực Proxy không khớp múi giờ",
+  );
+  assert.equal(
+    translateZhToVi("提示：账号「Muse 1」与当前代理出口 IP（1.2.3.4）相同（可在设置调整同出口 IP 告警级别）"),
+    "Lưu ý: Tài khoản 「Muse 1」 có cùng IP đầu ra (1.2.3.4) với proxy hiện tại (có thể chỉnh mức cảnh báo trùng IP trong Cài đặt)",
+  );
+  assert.equal(
+    translateZhToVi("账号「Muse 1」与当前代理出口 IP（1.2.3.4）相同；账号「Muse 2」已配置相同代理。多号同出口可能增加风控风险，确定继续保存吗？"),
+    "Tài khoản 「Muse 1」 có cùng IP đầu ra (1.2.3.4) với proxy hiện tại; tài khoản 「Muse 2」 đã cấu hình cùng Proxy. Dùng chung IP cho nhiều nick có thể tăng rủi ro kiểm duyệt, bạn vẫn muốn lưu chứ?",
+  );
 });

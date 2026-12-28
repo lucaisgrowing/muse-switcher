@@ -162,7 +162,7 @@ import {
   type ShareCardRenderResult,
 } from "./group-share-card";
 import { loadLanguagePref, resolveLang, saveLanguagePref, t } from "./i18n";
-import { applyLocaleDomPass, pickLocalizedReleaseNotes, translateZhForLang, translateZhToKo, translateZhToRu } from "./i18n-dom";
+import { applyLocaleDomPass, pickLocalizedReleaseNotes, translateZhForLang, translateZhToKo, translateZhToRu, translateZhToVi } from "./i18n-dom";
 import { BRAND_LOGO_SVG, ICO } from "./icons";
 
 const api: MuseDesktopApi = createNativeMuseApi();
@@ -380,6 +380,10 @@ function bi(zh: string, en: string): string {
     const ru = translateZhToRu(zh);
     return ru === zh && /[\u4e00-\u9fff]/.test(zh) ? en : ru;
   }
+  if (lang === "vi-VN") {
+    const vi = translateZhToVi(zh);
+    return vi === zh && /[\u4e00-\u9fff]/.test(zh) ? en : vi;
+  }
   return zh;
 }
 
@@ -394,6 +398,10 @@ function pickLocaleField(zh: string, en: string): string {
   if (lang === "ru-RU") {
     const ru = translateZhToRu(zh);
     if (ru !== zh && !/[\u4e00-\u9fff]/.test(ru)) return ru;
+  }
+  if (lang === "vi-VN") {
+    const vi = translateZhToVi(zh);
+    if (vi !== zh && !/[\u4e00-\u9fff]/.test(vi)) return vi;
   }
   return en;
 }
@@ -416,27 +424,35 @@ const BUILTIN_DEFAULT_QUICK_PROMPT_IDS = new Set([
 ]);
 
 function localizeBuiltinSkillContentForRu(sk: { id: string; content: string }): string {
-  return resolvedUiLang() === "ru-RU" && BUILTIN_DEFAULT_SKILL_IDS.has(sk.id)
-    ? translateZhToRu(sk.content)
-    : sk.content;
+  const lang = resolvedUiLang();
+  if (!BUILTIN_DEFAULT_SKILL_IDS.has(sk.id)) return sk.content;
+  if (lang === "ru-RU") return translateZhToRu(sk.content);
+  if (lang === "vi-VN") return translateZhToVi(sk.content);
+  return sk.content;
 }
 
 function localizeBuiltinSkillNameForRu(sk: { id: string; name: string }): string {
-  return resolvedUiLang() === "ru-RU" && BUILTIN_DEFAULT_SKILL_IDS.has(sk.id)
-    ? translateZhToRu(sk.name)
-    : sk.name;
+  const lang = resolvedUiLang();
+  if (!BUILTIN_DEFAULT_SKILL_IDS.has(sk.id)) return sk.name;
+  if (lang === "ru-RU") return translateZhToRu(sk.name);
+  if (lang === "vi-VN") return translateZhToVi(sk.name);
+  return sk.name;
 }
 
 function localizeBuiltinQuickPromptContentForRu(qp: { id: string; content: string }): string {
-  return resolvedUiLang() === "ru-RU" && BUILTIN_DEFAULT_QUICK_PROMPT_IDS.has(qp.id)
-    ? translateZhToRu(qp.content)
-    : qp.content;
+  const lang = resolvedUiLang();
+  if (!BUILTIN_DEFAULT_QUICK_PROMPT_IDS.has(qp.id)) return qp.content;
+  if (lang === "ru-RU") return translateZhToRu(qp.content);
+  if (lang === "vi-VN") return translateZhToVi(qp.content);
+  return qp.content;
 }
 
 function localizeBuiltinQuickPromptLabelForRu(qp: { id: string; label: string }): string {
-  return resolvedUiLang() === "ru-RU" && BUILTIN_DEFAULT_QUICK_PROMPT_IDS.has(qp.id)
-    ? translateZhToRu(qp.label)
-    : qp.label;
+  const lang = resolvedUiLang();
+  if (!BUILTIN_DEFAULT_QUICK_PROMPT_IDS.has(qp.id)) return qp.label;
+  if (lang === "ru-RU") return translateZhToRu(qp.label);
+  if (lang === "vi-VN") return translateZhToVi(qp.label);
+  return qp.label;
 }
 
 function cycleLanguageMode(): LanguageMode {
@@ -444,6 +460,7 @@ function cycleLanguageMode(): LanguageMode {
   if (cur === "zh-CN") return "en-US";
   if (cur === "en-US") return "ko-KR";
   if (cur === "ko-KR") return "ru-RU";
+  if (cur === "ru-RU") return "vi-VN";
   return "zh-CN";
 }
 
@@ -452,6 +469,7 @@ function langToggleButtonLabel(): string {
   if (cur === "zh-CN") return "EN";
   if (cur === "en-US") return "한";
   if (cur === "ko-KR") return "RU";
+  if (cur === "ru-RU") return "VI";
   return "中";
 }
 
@@ -460,6 +478,7 @@ function langToggleButtonTitle(): string {
   if (cur === "zh-CN") return "Switch to English";
   if (cur === "en-US") return "한국어로 전환";
   if (cur === "ko-KR") return "Переключить на русский";
+  if (cur === "ru-RU") return "Chuyển sang Tiếng Việt";
   return "切换为简体中文";
 }
 
@@ -1426,6 +1445,7 @@ function refreshGroupTelemetryTimers(): void {
   const isEn = uiLocale === "en-US";
   const isKo = uiLocale === "ko-KR";
   const isRu = uiLocale === "ru-RU";
+  const isVi = uiLocale === "vi-VN";
   pills.forEach((pill) => {
     const since = Number(pill.dataset.activeSince || 0);
     if (!since) return;
@@ -1443,9 +1463,11 @@ function refreshGroupTelemetryTimers(): void {
           ? `응답 지연 ${elapsedSec}초`
           : isRu
             ? `Зависание ${elapsedSec}с`
-            : isEn
-              ? `Stalled ${elapsedSec}s`
-              : `疑似假死 ${elapsedSec}s`;
+            : isVi
+              ? `Chậm phản hồi ${elapsedSec}g`
+              : isEn
+                ? `Stalled ${elapsedSec}s`
+                : `疑似假死 ${elapsedSec}s`;
       }
     } else {
       pill.classList.remove("stalled");
@@ -1457,15 +1479,19 @@ function refreshGroupTelemetryTimers(): void {
               ? `전송 중 ${elapsedSec}초`
               : isRu
                 ? `Отправка ${elapsedSec}с`
-                : isEn
-                  ? `Sending ${elapsedSec}s`
-                  : `派发中 ${elapsedSec}s`
+                : isVi
+                  ? `Đang gửi ${elapsedSec}g`
+                  : isEn
+                    ? `Sending ${elapsedSec}s`
+                    : `派发中 ${elapsedSec}s`
             : isKo
               ? `작업 중 ${elapsedSec}초`
               : isRu
                 ? `В работе ${elapsedSec}с`
-                : isEn
-                  ? `Working ${elapsedSec}s`
+                : isVi
+                  ? `Đang chạy ${elapsedSec}g`
+                  : isEn
+                    ? `Working ${elapsedSec}s`
                   : `干活中 ${elapsedSec}s`;
       }
     }
@@ -4819,6 +4845,9 @@ function formatHourAxisLabel(ms: number): string {
   if (axisLang === "ru-RU") {
     return `${String(h).padStart(2, "0")}:00`;
   }
+  if (axisLang === "vi-VN") {
+    return `${h}g`;
+  }
   if (h === 0) return "凌晨0时";
   if (h < 6) return `凌晨${h}时`;
   if (h < 12) return `上午${h}时`;
@@ -6118,6 +6147,7 @@ function renderSettingsStage(): string {
                 <option value="en-US" ${languagePref === "en-US" ? "selected" : ""}>English</option>
                 <option value="ko-KR" ${languagePref === "ko-KR" ? "selected" : ""}>한국어</option>
                 <option value="ru-RU" ${languagePref === "ru-RU" ? "selected" : ""}>Русский</option>
+                <option value="vi-VN" ${languagePref === "vi-VN" ? "selected" : ""}>Tiếng Việt</option>
               </select>
             </div>
             <div class="toggle-row">

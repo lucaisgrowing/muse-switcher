@@ -20,6 +20,7 @@
     "src/renderer/i18n-dom.ts",
     "src/renderer/i18n-dom-ko.ts",
     "src/renderer/i18n-dom-ru.ts",
+    "src/renderer/i18n-dom-vi.ts",
     "src/tests/**/*.ts"
   ]
 }
