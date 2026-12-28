@@ -693,6 +693,8 @@ pub struct WindowBounds {
 pub struct AppSettings {
   #[serde(default = "default_system")]
   pub theme: String,
+  #[serde(default = "default_gpu_mode")]
+  pub windows_gpu_mode: String,
   #[serde(default = "default_true")]
   pub minimize_to_tray: bool,
   #[serde(default = "default_shortcut")]
@@ -736,6 +738,9 @@ pub struct AppSettings {
 fn default_system() -> String {
   "system".to_string()
 }
+fn default_gpu_mode() -> String {
+  "auto".to_string()
+}
 fn default_shortcut() -> String {
   "CommandOrControl+Shift+M".to_string()
 }
@@ -756,6 +761,7 @@ impl Default for AppSettings {
   fn default() -> Self {
     Self {
       theme: default_system(),
+      windows_gpu_mode: default_gpu_mode(),
       minimize_to_tray: true,
       global_shortcut: default_shortcut(),
       quick_send_hotkey: default_quick_send_hotkey(),

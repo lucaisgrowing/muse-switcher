@@ -953,16 +953,70 @@ impl AppManager {
     Some(format!("--proxy-server={scheme}://{host}:{port}"))
   }
 
-  /// 组合账号 WebView2 的启动参数，确保代理参数与默认禁用项同时生效
-  fn build_account_browser_args(proxy: Option<&Url>) -> String {
+  /// 解析当前生效的 Windows WebView2 GPU 渲染模式（命令行/环境变量优先，其次读取设置）
+  pub fn resolve_effective_gpu_mode(saved_mode: &str) -> &'static str {
+    let cli_disable_gpu = std::env::args().any(|a| a == "--disable-gpu" || a == "--software-gpu");
+    if cli_disable_gpu
+      || matches!(
+        std::env::var("MUSE_DISABLE_GPU").ok().as_deref(),
+        Some("1" | "true" | "TRUE" | "yes")
+      )
+    {
+      return "software";
+    }
+    if let Ok(env_mode) = std::env::var("MUSE_GPU_MODE") {
+      match env_mode.trim().to_ascii_lowercase().as_str() {
+        "software" | "disable" | "cpu" => return "software",
+        "hardware" | "d3d11" | "force" => return "hardware",
+        "auto" => return "auto",
+        _ => {}
+      }
+    }
+    match saved_mode.trim() {
+      "software" => "software",
+      "hardware" => "hardware",
+      _ => "auto",
+    }
+  }
+
+  /// 返回对应 GPU 渲染模式的 WebView2 启动参数（供 manager 与所有账号 WebView2 共用）
+  pub fn gpu_browser_args_for_mode(mode: &str) -> &'static str {
+    match mode {
+      "software" => "--disable-gpu --disable-gpu-compositing",
+      "hardware" => "--ignore-gpu-blocklist --use-angle=d3d11",
+      _ => "",
+    }
+  }
+
+  pub fn effective_gpu_mode_sync(&self) -> &'static str {
+    let saved = self
+      .inner
+      .try_lock()
+      .map(|st| st.store.settings.windows_gpu_mode.clone())
+      .unwrap_or_else(|_| "auto".to_string());
+    Self::resolve_effective_gpu_mode(&saved)
+  }
+
+  /// 组合账号 WebView2 的启动参数，确保代理参数、GPU 渲染模式与默认禁用项同时生效
+  fn build_account_browser_args_with_gpu(proxy: Option<&Url>, gpu_mode: &str) -> String {
     let mut args = String::from(
       "--disable-popup-blocking --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection",
     );
+    let gpu_args = Self::gpu_browser_args_for_mode(gpu_mode);
+    if !gpu_args.is_empty() {
+      args.push(' ');
+      args.push_str(gpu_args);
+    }
     if let Some(proxy_arg) = proxy.and_then(Self::format_webview2_proxy_server_arg) {
       args.push(' ');
       args.push_str(&proxy_arg);
     }
     args
+  }
+
+  #[cfg_attr(not(test), allow(dead_code))]
+  fn build_account_browser_args(proxy: Option<&Url>) -> String {
+    Self::build_account_browser_args_with_gpu(proxy, "auto")
   }
 
   async fn ensure_account_view(
@@ -971,7 +1025,7 @@ impl AppManager {
     account_id: &str,
     foreground: bool,
   ) -> Result<String, String> {
-    let (existing_label, acc, profile_dir, sidebar_collapsed, mini_mode, measured_layout) = {
+    let (existing_label, acc, profile_dir, sidebar_collapsed, mini_mode, measured_layout, saved_gpu_mode) = {
       let mut st = self.inner.lock().await;
       let acc = st
         .store
@@ -1010,7 +1064,15 @@ impl AppManager {
       }
       let prof = safe_profile_dir(&st.user_data_dir, &acc.id)?;
       let _ = fs::create_dir_all(&prof);
-      (None::<String>, acc, prof, st.sidebar_collapsed, st.mini_mode, st.measured_layout)
+      (
+        None::<String>,
+        acc,
+        prof,
+        st.sidebar_collapsed,
+        st.mini_mode,
+        st.measured_layout,
+        st.store.settings.windows_gpu_mode.clone(),
+      )
     };
     let _ = existing_label;
 
@@ -1067,7 +1129,8 @@ impl AppManager {
       None
     };
 
-    let browser_args = Self::build_account_browser_args(resolved_proxy.as_ref());
+    let gpu_mode = Self::resolve_effective_gpu_mode(&saved_gpu_mode);
+    let browser_args = Self::build_account_browser_args_with_gpu(resolved_proxy.as_ref(), gpu_mode);
 
     let url = Url::parse("https://muse.ai/").unwrap();
     let mut builder = tauri::webview::WebviewBuilder::new(
@@ -4623,6 +4686,11 @@ impl AppManager {
           let mut st = self.inner.lock().await;
           if let Some(t) = arg0.get("theme").and_then(|v| v.as_str()) {
             st.store.settings.theme = t.into();
+          }
+          if let Some(gm) = arg0.get("windowsGpuMode").and_then(|v| v.as_str()) {
+            if matches!(gm, "auto" | "software" | "hardware") {
+              st.store.settings.windows_gpu_mode = gm.to_string();
+            }
           }
           if let Some(m) = arg0.get("minimizeToTray").and_then(|v| v.as_bool()) {
             st.store.settings.minimize_to_tray = m;

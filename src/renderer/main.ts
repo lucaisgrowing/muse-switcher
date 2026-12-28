@@ -6191,6 +6191,21 @@ function renderSettingsStage(): string {
                 <option value="dark" ${st.theme === "dark" ? "selected" : ""}>${t("settingsThemeDark", languagePref)}</option>
               </select>
             </div>
+            ${
+              typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent)
+                ? `<div class="toggle-row">
+                    <div>
+                      <strong>${bi("Windows 渲染 / GPU 兼容模式（防黑屏）", "Windows GPU / Rendering Mode (Anti-Black-Screen)")}</strong>
+                      <small>${bi("双显卡笔记本或切屏/切号出现黑屏时，请切换为「兼容模式（禁用 GPU）」并重启应用生效。", "If switching windows or accounts causes a black screen on dual-GPU PCs, switch to Compatibility Mode (Software) and restart.")}</small>
+                    </div>
+                    <select id="set-win-gpu-mode" class="select" style="width:210px">
+                      <option value="auto" ${(st.windowsGpuMode || "auto") === "auto" ? "selected" : ""}>${bi("自动（默认）", "Auto (Default)")}</option>
+                      <option value="software" ${st.windowsGpuMode === "software" ? "selected" : ""}>${bi("兼容模式（禁用 GPU · 防黑屏）", "Compatibility (Disable GPU)")}</option>
+                      <option value="hardware" ${st.windowsGpuMode === "hardware" ? "selected" : ""}>${bi("强制硬件加速（D3D11）", "Force Hardware (D3D11)")}</option>
+                    </select>
+                  </div>`
+                : ""
+            }
             <div class="toggle-row">
               <div>
                 <strong>${bi("随头像动态强调色（可选）", "Dynamic Avatar Accent (Optional)")}</strong>
@@ -10788,6 +10803,13 @@ function bindEvents(): void {
   document.getElementById("set-theme")?.addEventListener("change", (e) => {
     void runAction(() =>
       api.updateSettings({ theme: (e.target as HTMLSelectElement).value as "system" | "light" | "dark" })
+    );
+  });
+  document.getElementById("set-win-gpu-mode")?.addEventListener("change", (e) => {
+    const mode = (e.target as HTMLSelectElement).value as "auto" | "software" | "hardware";
+    void runAction(
+      () => api.updateSettings({ windowsGpuMode: mode }),
+      bi("已保存 Windows 渲染模式，请重启应用生效", "Windows rendering mode saved — restart app to apply")
     );
   });
   document.getElementById("btn-pick-download-dir")?.addEventListener("click", () => {

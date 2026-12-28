@@ -154,7 +154,9 @@ pub fn run() {
       let init_w = (init_phys.width as f64 / init_scale).max(980.0);
       let init_h = (init_phys.height as f64 / init_scale).max(640.0);
 
-      let manager_builder =
+      let gpu_mode = mgr.effective_gpu_mode_sync();
+      let gpu_args = AppManager::gpu_browser_args_for_mode(gpu_mode);
+      let mut manager_builder =
         tauri::webview::WebviewBuilder::new("manager", tauri::WebviewUrl::App("index.html".into()))
           .disable_drag_drop_handler()
           .on_navigation(|url| {
@@ -162,6 +164,9 @@ pub fn run() {
               || url.domain() == Some("tauri.localhost")
               || (cfg!(dev) && url.host_str() == Some("localhost"))
           });
+      if !gpu_args.is_empty() {
+        manager_builder = manager_builder.additional_browser_args(gpu_args);
+      }
 
       let _manager_wv = main_window.add_child(
         manager_builder,
@@ -183,6 +188,13 @@ pub fn run() {
           tauri::async_runtime::spawn(async move {
             m.recompute_bounds(&a).await;
             m.save_window_bounds_from_window(&a, false).await;
+          });
+        }
+        tauri::WindowEvent::Focused(true) => {
+          let a = app_for_ev.clone();
+          let m = Arc::clone(&mgr_for_ev);
+          tauri::async_runtime::spawn(async move {
+            m.recompute_bounds(&a).await;
           });
         }
         tauri::WindowEvent::CloseRequested { api, .. } => {
