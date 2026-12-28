@@ -949,7 +949,7 @@ impl AppManager {
     {
       return None;
     }
-    let port = proxy.port().unwrap_or(default_port);
+    let port = proxy.port_or_known_default().unwrap_or(default_port);
     Some(format!("--proxy-server={scheme}://{host}:{port}"))
   }
 
@@ -1093,12 +1093,6 @@ impl AppManager {
 
     if let Some(tz) = acc.timezone.as_deref().filter(|s| !s.trim().is_empty()) {
       builder = builder.initialization_script(&muse_scripts::timezone_override_js(tz));
-    }
-    if let Some(parsed_px) = resolved_proxy {
-      // 仅对 wry 支持的协议保留 proxy_url 元数据，避免 https/socks5h 触发异常
-      if matches!(parsed_px.scheme(), "http" | "socks5") {
-        builder = builder.proxy_url(parsed_px);
-      }
     }
 
     let mgr_dl = Arc::clone(self);
@@ -10273,6 +10267,12 @@ mod tests {
     assert_eq!(
       AppManager::build_account_browser_args(Some(&http)),
       format!("{base} --proxy-server=http://127.0.0.1:7890")
+    );
+
+    let http_default = Url::parse("http://proxy.example.com:80").unwrap();
+    assert_eq!(
+      AppManager::build_account_browser_args(Some(&http_default)),
+      format!("{base} --proxy-server=http://proxy.example.com:80")
     );
 
     let https = Url::parse("https://proxy.example.com:8443").unwrap();

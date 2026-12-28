@@ -1152,6 +1152,28 @@ function clearRailHoverTimers(): void {
   }
 }
 
+function collapseRailIfHoverExpanded(force = false): void {
+  if (!sidebarRailMode || sidebarCollapsed || !railHoverExpanded) return;
+  const liveSidebar = document.getElementById("accounts-sidebar");
+  if (!liveSidebar) {
+    clearRailHoverTimers();
+    railHoverExpanded = false;
+    return;
+  }
+  if (!force) {
+    const curActive = document.activeElement as HTMLElement | null;
+    if (curActive && liveSidebar.contains(curActive) && curActive.tagName === "INPUT") return;
+  }
+  clearRailHoverTimers();
+  railHoverExpanded = false;
+  liveSidebar.classList.remove("rail-expanded");
+  reportStageLayout({ sidebarWidth: 68 });
+}
+
+(window as unknown as Record<string, unknown>).__museCollapseRailIfHoverExpanded = () => {
+  collapseRailIfHoverExpanded(false);
+};
+
 const PROXY_CHECKS_STORAGE_KEY = "muse_proxy_checks_v1";
 const VIDEO_COOLDOWNS_STORAGE_KEY = "muse_video_cooldowns_v1";
 const recentRuntimeErrors: DiagnosticsErrorEntry[] = [];
@@ -9009,7 +9031,6 @@ function bindEvents(): void {
 
   document.getElementById("btn-toggle-rail-mode")?.addEventListener("click", (e) => {
     e.stopPropagation();
-    if (railEnterTimer !== null) { window.clearTimeout(railEnterTimer); railEnterTimer = null; }
     clearRailHoverTimers();
     sidebarRailMode = !sidebarRailMode;
     railHoverExpanded = false;
@@ -9020,7 +9041,7 @@ function bindEvents(): void {
 
   const accSidebar = document.getElementById("accounts-sidebar");
   if (accSidebar && accSidebar.classList.contains("rail-mode")) {
-    const scheduleRailCollapse = () => {
+    const scheduleRailCollapse = (ignoreHoverCheck = false) => {
       if (railEnterTimer !== null) { window.clearTimeout(railEnterTimer); railEnterTimer = null; }
       if (!railHoverExpanded) return;
       const curSidebar = document.getElementById("accounts-sidebar");
@@ -9037,7 +9058,9 @@ function bindEvents(): void {
         }
         const curActive = document.activeElement as HTMLElement | null;
         if (curActive && liveSidebar.contains(curActive) && curActive.tagName === "INPUT") return;
-        if (liveSidebar.matches(":hover")) return;
+        // Note: on macOS/Windows dual-WebView, crossing directly into the sibling Muse WebView
+        // can leave WebKit's :hover stuck true — skip :hover check when triggered by leave/blur.
+        if (!ignoreHoverCheck && liveSidebar.matches(":hover")) return;
         railHoverExpanded = false;
         liveSidebar.classList.remove("rail-expanded");
         reportStageLayout({ sidebarWidth: 68 });
@@ -9058,12 +9081,12 @@ function bindEvents(): void {
         reportStageLayout({ sidebarWidth: 284 });
       }, 75);
     });
-    accSidebar.addEventListener("mouseleave", scheduleRailCollapse);
+    accSidebar.addEventListener("mouseleave", () => scheduleRailCollapse(true));
     accSidebar.addEventListener("focusout", () => {
       window.setTimeout(() => {
         const liveSidebar = document.getElementById("accounts-sidebar");
         if (!liveSidebar || !liveSidebar.matches(":hover")) {
-          scheduleRailCollapse();
+          scheduleRailCollapse(false);
         }
       }, 0);
     });
@@ -12651,6 +12674,13 @@ function playPendingAuthChime(): void {
 async function init(): Promise<void> {
   setupNativeWindowInteractions();
   window.addEventListener("resize", () => requestAnimationFrame(() => reportStageLayout()));
+  document.addEventListener("mouseleave", () => collapseRailIfHoverExpanded(false));
+  window.addEventListener("blur", () => collapseRailIfHoverExpanded(false));
+  document.addEventListener("mousemove", (ev) => {
+    if (railHoverExpanded && ev.clientX > 292) {
+      collapseRailIfHoverExpanded(false);
+    }
+  });
   api.onSnapshot((next) => {
     const nextPendingIds = new Set(
       (next.accountBotStates || []).filter((b) => b.status === "needs_auth").map((b) => b.accountId)

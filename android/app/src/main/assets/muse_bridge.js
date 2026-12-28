@@ -519,6 +519,21 @@
     return { r, g, b, lum, chroma };
   }
 
+  function hasLightChromaticSurface(el) {
+    let cur = el;
+    let depth = 0;
+    while (cur && cur.nodeType === 1 && depth < 5) {
+      if (cur.hasAttribute("data-muse-dark-bg")) return false;
+      const bg = parseRgbColor(getComputedStyle(cur).backgroundColor);
+      if (bg) {
+        return bg.lum > 0.65 && bg.chroma >= 42;
+      }
+      cur = cur.parentElement;
+      depth += 1;
+    }
+    return false;
+  }
+
   function tagDarkModeSurfaces() {
     try {
       if (document.documentElement.getAttribute("data-muse-dark") !== "1") return;
@@ -526,19 +541,34 @@
         "body, main, header, nav, aside, footer, section, article, div, form, textarea, input, button, ul, li, p, span, h1, h2, h3, h4, a, table, tr, td, th"
       );
       const limit = Math.min(nodes.length, 1500);
+      // Batch reads first, then writes, to avoid forced synchronous style recalculation thrashing
+      const toBg1 = [];
+      const toBg2 = [];
+      const toFg = [];
       for (let i = 0; i < limit; i++) {
         const el = nodes[i];
         if (!el || el.nodeType !== 1) continue;
+        const hasBgTag = el.hasAttribute("data-muse-dark-bg");
+        const hasFgTag = el.hasAttribute("data-muse-dark-fg");
+        if (hasBgTag && hasFgTag) continue;
         const cs = getComputedStyle(el);
-        const bg = parseRgbColor(cs.backgroundColor);
-        if (bg && bg.lum > 0.72 && bg.chroma < 42) {
-          el.setAttribute("data-muse-dark-bg", bg.lum > 0.92 ? "1" : "2");
+        if (!hasBgTag) {
+          const bg = parseRgbColor(cs.backgroundColor);
+          if (bg && bg.lum > 0.72 && bg.chroma < 42) {
+            if (bg.lum > 0.92) toBg1.push(el);
+            else toBg2.push(el);
+          }
         }
-        const fg = parseRgbColor(cs.color);
-        if (fg && fg.lum < 0.42 && fg.chroma < 45) {
-          el.setAttribute("data-muse-dark-fg", "1");
+        if (!hasFgTag) {
+          const fg = parseRgbColor(cs.color);
+          if (fg && fg.lum < 0.42 && fg.chroma < 45 && !hasLightChromaticSurface(el)) {
+            toFg.push(el);
+          }
         }
       }
+      for (let i = 0; i < toBg1.length; i++) toBg1[i].setAttribute("data-muse-dark-bg", "1");
+      for (let i = 0; i < toBg2.length; i++) toBg2[i].setAttribute("data-muse-dark-bg", "2");
+      for (let i = 0; i < toFg.length; i++) toFg[i].setAttribute("data-muse-dark-fg", "1");
     } catch (_) {}
   }
 
@@ -550,6 +580,10 @@
       if (!dark) {
         document.documentElement.removeAttribute("data-muse-dark");
         if (styleEl) styleEl.remove();
+        document.querySelectorAll("[data-muse-dark-bg], [data-muse-dark-fg]").forEach((el) => {
+          el.removeAttribute("data-muse-dark-bg");
+          el.removeAttribute("data-muse-dark-fg");
+        });
         return;
       }
       // Check if Muse natively switched to dark mode; only apply non-destructive dark CSS if page is still light

@@ -92,23 +92,33 @@ class MediaDownloadHelper(
         Thread(r, "muse-dl-reaper").apply { isDaemon = true }
     }
     private val activeBlobTransfers = ConcurrentHashMap<String, BlobTransfer>()
-    private val activeDownloadStates = ConcurrentHashMap<String, DownloadProgressState>()
+    private val activeDownloadStates = LinkedHashMap<String, DownloadProgressState>()
 
     private fun publishProgress() {
         if (destroyed.get()) return
-        val snapshot = activeDownloadStates.values.lastOrNull()
+        // Read current map state inside mainHandler.post so out-of-order background threads
+        // can never deliver a stale non-null snapshot after completion clears it.
         mainHandler.post {
-            if (!destroyed.get()) onProgressChanged(snapshot)
+            if (destroyed.get()) return@post
+            val snapshot = synchronized(activeDownloadStates) {
+                activeDownloadStates.values.lastOrNull()
+            }
+            onProgressChanged(snapshot)
         }
     }
 
     private fun updateDownloadProgress(id: String, fileName: String, receivedBytes: Long, totalBytes: Long) {
-        activeDownloadStates[id] = DownloadProgressState(id, fileName, receivedBytes, totalBytes)
+        synchronized(activeDownloadStates) {
+            activeDownloadStates[id] = DownloadProgressState(id, fileName, receivedBytes, totalBytes)
+        }
         publishProgress()
     }
 
     private fun clearDownloadProgress(id: String) {
-        if (activeDownloadStates.remove(id) != null) {
+        val removed = synchronized(activeDownloadStates) {
+            activeDownloadStates.remove(id) != null
+        }
+        if (removed) {
             publishProgress()
         }
     }
@@ -320,6 +330,7 @@ class MediaDownloadHelper(
         locale: UiLocale,
         onToast: (String) -> Unit,
     ): String {
+        if (destroyed.get()) return ""
         val transferId = UUID.randomUUID().toString()
         activeBlobTransfers[transferId] = BlobTransfer(
             id = transferId,
@@ -474,7 +485,9 @@ class MediaDownloadHelper(
 
     fun cancelAll() {
         destroyed.set(true)
-        activeDownloadStates.clear()
+        synchronized(activeDownloadStates) {
+            activeDownloadStates.clear()
+        }
         for (call in activeHttpCalls.toList()) {
             runCatching { call.cancel() }
         }

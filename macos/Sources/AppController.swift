@@ -564,6 +564,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   private var modalOpen: Bool = false
   private var sidebarCollapsed: Bool = false
   private var measuredSidebarWidth: CGFloat? = nil
+  private var lastRailCollapsePingAt: TimeInterval = 0
   private var relayMediaDataUrlCache: [String: String] = [:]
   private var miniMode: Bool = false
   private var preMiniFrame: NSRect?
@@ -1341,9 +1342,23 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     positionTrafficLights()
     NSApp.activate(ignoringOtherApps: true)
 
-    mouseDownMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
-      if event.window == self?.window {
-        self?.lastWindowMouseDown = event
+    mouseDownMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .mouseMoved]) { [weak self] event in
+      guard let self, event.window == self.window else { return event }
+      if event.type == .leftMouseDown {
+        self.lastWindowMouseDown = event
+      }
+      if let w = self.measuredSidebarWidth, w > 120.0 {
+        let loc = event.locationInWindow
+        if loc.x > w + 4.0 {
+          let now = ProcessInfo.processInfo.systemUptime
+          if now - self.lastRailCollapsePingAt > 0.12 {
+            self.lastRailCollapsePingAt = now
+            self.uiWebView?.evaluateJavaScript(
+              "window.__museCollapseRailIfHoverExpanded && window.__museCollapseRailIfHoverExpanded()",
+              completionHandler: nil
+            )
+          }
+        }
       }
       return event
     }
@@ -1467,22 +1482,27 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       }
       return nil
     }
-    if animated && frameUpdates.contains(where: { $0.2 }) {
+    let animatedUpdates = frameUpdates.filter { $0.2 }
+    let immediateUpdates = frameUpdates.filter { !$0.2 }
+    for (wv, frame, _) in immediateUpdates {
+      wv.frame = frame
+    }
+    if animated && !animatedUpdates.isEmpty {
       NSAnimationContext.runAnimationGroup { ctx in
         ctx.duration = 0.22
         ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
         ctx.allowsImplicitAnimation = true
-        for (wv, frame, canAnimate) in frameUpdates {
-          if canAnimate {
-            wv.animator().frame = frame
-          } else {
-            wv.frame = frame
-          }
+        for (wv, frame, _) in animatedUpdates {
+          wv.animator().frame = frame
         }
       }
-    } else {
-      for (wv, frame, _) in frameUpdates {
-        wv.frame = frame
+    } else if !animatedUpdates.isEmpty {
+      NSAnimationContext.runAnimationGroup { ctx in
+        ctx.duration = 0
+        ctx.allowsImplicitAnimation = false
+        for (wv, frame, _) in animatedUpdates {
+          wv.animator().frame = frame
+        }
       }
     }
 
