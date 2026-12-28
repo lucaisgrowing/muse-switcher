@@ -2709,7 +2709,9 @@ function renderAccountCard(
         : botState === "working"
           ? "working pulse"
           : acc.authState === "authenticated"
-            ? "ok"
+            ? isWarm
+              ? "ok warm-pulse"
+              : "ok"
             : "warn";
   const expiry = formatRemainingExpiry(acc.cookieExpiresAtMs, acc.cookieSessionOnly);
   const uiLocaleForAcc = resolvedUiLang();
@@ -2966,7 +2968,7 @@ function renderAccountCard(
           }
           return html;
         })()}
-        ${botState === "working" ? `<span class="badge">工作中</span>` : botState === "needs_auth" ? `<span class="badge warn">待授权</span>` : isWarm ? `<span class="badge ok">在线</span>` : ""}
+        ${botState === "working" ? `<span class="badge">工作中</span>` : botState === "needs_auth" ? `<span class="badge warn">待授权</span>` : isWarm ? `<span class="badge ok" title="已后台预热，点击即可秒切">秒切</span>` : ""}
         ${isSyncing ? `<span class="badge muted">同步中</span>` : ""}
         ${(() => {
           const restricted = restrictedMap[acc.id];

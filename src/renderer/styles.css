@@ -1461,12 +1461,21 @@ html, body, #app {
   50% { box-shadow: 0 0 0 5px rgba(217, 119, 6, 0); }
 }
 
+@keyframes warmPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.68); }
+  60% { box-shadow: 0 0 0 4.5px rgba(16, 185, 129, 0); }
+}
+
 .acc-status-ring.pulse {
   animation: statusPulse 1.5s ease-in-out infinite;
 }
 
 .acc-status-ring.warn.pulse {
   animation: warnPulse 1.4s ease-in-out infinite;
+}
+
+.acc-status-ring.ok.warm-pulse {
+  animation: warmPulse 2s ease-in-out infinite;
 }
 
 .acc-card.needs-auth {
