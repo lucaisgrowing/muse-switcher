@@ -1,6 +1,7 @@
 import type {
   AppSection,
   AppSettings,
+  ResolvedLang,
   ExternalAgentKind,
   GroupChatAttachment,
   GroupMemberRole,
@@ -49,6 +50,8 @@ export interface MuseDesktopApi {
   setActiveMuseZoom: (deltaOrZero: number) => Promise<{ zoomPercent: number }>;
   freeBackgroundMemory: () => Promise<{ freed: number; warmCount: number }>;
   sendTestNotification: () => Promise<{ ok: boolean; error?: string }>;
+  /** Windows only: language for the tray menu, toast notifications and native dialogs. */
+  setNativeLanguage: (lang: ResolvedLang) => Promise<{ ok: boolean; changed?: boolean }>;
   scanScheduledTasks: () => Promise<ScheduledTaskItem[]>;
   readActiveMuseLatestReply: () => Promise<{ ok: boolean; text: string; accountId?: string }>;
 
@@ -420,6 +423,7 @@ export function createNativeMuseApi(): MuseDesktopApi {
     setActiveMuseZoom: (deltaOrZero) => invoke("setActiveMuseZoom", Number(deltaOrZero)),
     freeBackgroundMemory: () => invoke("freeBackgroundMemory"),
     sendTestNotification: () => invoke("sendTestNotification"),
+    setNativeLanguage: (lang) => invoke("setNativeLanguage", lang),
     scanScheduledTasks: () => invoke("scanScheduledTasks"),
     readActiveMuseLatestReply: () => invoke("readActiveMuseLatestReply"),
 

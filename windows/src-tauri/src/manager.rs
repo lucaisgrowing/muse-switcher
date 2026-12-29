@@ -299,6 +299,24 @@ impl AppManager {
     self.minimize_to_tray_flag.load(Ordering::Relaxed)
   }
 
+  /// UI language for native text at startup (before the renderer reports one); empty = zh-CN.
+  pub fn native_language_sync(&self) -> String {
+    self
+      .inner
+      .try_lock()
+      .map(|st| st.store.settings.native_language.clone())
+      .unwrap_or_default()
+  }
+
+  fn native_lang_locked(st: &InnerState) -> crate::native_i18n::NativeLang {
+    crate::native_i18n::NativeLang::from_pref(&st.store.settings.native_language)
+  }
+
+  async fn native_lang(&self) -> crate::native_i18n::NativeLang {
+    let st = self.inner.lock().await;
+    Self::native_lang_locked(&st)
+  }
+
   pub fn saved_window_bounds_sync(&self) -> Option<WindowBounds> {
     self
       .inner
@@ -1824,17 +1842,8 @@ impl AppManager {
       }
     }
     st.last_notified_at_ms.insert(throttle_key, now);
-    let (title, body) = if is_auth {
-      (
-        "Muse 等待授权确认".to_string(),
-        format!("{alias} 需要你前往页面点击确认"),
-      )
-    } else {
-      (
-        "Muse 任务已完成".to_string(),
-        format!("{alias} 已完成当前回复"),
-      )
-    };
+    let lang = Self::native_lang_locked(st);
+    let (title, body) = if is_auth { lang.notify_needs_auth(alias) } else { lang.notify_completed(alias) };
     Some((title, body))
   }
 
@@ -2232,12 +2241,34 @@ impl AppManager {
         Ok(json!({ "freed": freed, "warmCount": warm_count }))
       }
 
+      "setNativeLanguage" => {
+        let raw = arg0.as_str().unwrap_or("").trim().to_string();
+        if !crate::native_i18n::NativeLang::is_valid_pref(&raw) {
+          return Err(format!("unsupported native language: {raw}"));
+        }
+        let changed = {
+          let mut st = self.inner.lock().await;
+          if st.store.settings.native_language == raw {
+            false
+          } else {
+            st.store.settings.native_language = raw.clone();
+            save_store_atomic(&st.store, &st.store_path);
+            true
+          }
+        };
+        if changed {
+          crate::refresh_tray_menu(app, crate::native_i18n::NativeLang::from_pref(&raw));
+        }
+        Ok(json!({ "ok": true, "changed": changed }))
+      }
+
       "sendTestNotification" => {
+        let (test_title, test_body) = self.native_lang().await.test_notification();
         match app
           .notification()
           .builder()
-          .title("Muse Switcher 测试通知")
-          .body("Windows 系统桌面通知已正常工作，后台任务完成或等待授权时会在这里提醒你。")
+          .title(test_title)
+          .body(test_body)
           .show()
         {
           Ok(_) => Ok(json!({ "ok": true })),
@@ -3108,9 +3139,10 @@ impl AppManager {
       }
 
       "pickRelayVaultFolder" => {
-        let picked = tokio::task::spawn_blocking(|| {
+        let dialog_title = self.native_lang().await.pick_shared_memory_dir();
+        let picked = tokio::task::spawn_blocking(move || {
           rfd::FileDialog::new()
-            .set_title("选择共享记忆库同步目录")
+            .set_title(dialog_title)
             .pick_folder()
             .map(|p| p.to_string_lossy().to_string())
         })
@@ -3721,9 +3753,10 @@ impl AppManager {
       }
 
       "pickLocalBridgeDir" => {
-        let picked = tokio::task::spawn_blocking(|| {
+        let dialog_title = self.native_lang().await.pick_bridge_allowed_dir();
+        let picked = tokio::task::spawn_blocking(move || {
           rfd::FileDialog::new()
-            .set_title("选择允许 Muse 本机电脑桥接访问的白名单目录")
+            .set_title(dialog_title)
             .pick_folder()
             .map(|p| p.to_string_lossy().to_string())
         })
