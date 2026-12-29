@@ -1,0 +1,13 @@
+# Default owner
+* @lucaisgrowing
+
+# Traditional Chinese (zh-TW) localization maintainer
+/scripts/gen-zh-tw.py @ccwu0918 @lucaisgrowing
+/src/shared/zh-tw.ts @ccwu0918 @lucaisgrowing
+/src/shared/zh-tw-data.ts @ccwu0918 @lucaisgrowing
+/src/renderer/i18n-dom-zh-tw.ts @ccwu0918 @lucaisgrowing
+/src/tests/i18n-zh-tw.test.ts @ccwu0918 @lucaisgrowing
+/src/mobile/lang.ts @ccwu0918 @lucaisgrowing
+/android/app/src/main/java/org/museswitcher/android/ui/ZhTw.kt @ccwu0918 @lucaisgrowing
+/android/app/src/main/resources/zh_tw_table.json @ccwu0918 @lucaisgrowing
+/android/app/src/test/java/org/museswitcher/android/ZhTwTest.kt @ccwu0918 @lucaisgrowing
