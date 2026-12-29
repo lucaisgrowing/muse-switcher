@@ -10,6 +10,7 @@ import {
   type ConnectionConfig,
   type TransportStatus,
 } from "./transport";
+import { initials } from "./initials";
 import { setTaiwanLiveConversion } from "../renderer/i18n-dom-zh-tw";
 import { loadMobileLangPref, resolveMobileLang, saveMobileLangPref, type MobileLangPref } from "./lang";
 
@@ -464,11 +465,6 @@ function renderToast(): void {
     document.body.appendChild(el);
   }
   el.textContent = toastMsg;
-}
-
-function initials(name: string): string {
-  const s = (name || "M").trim();
-  return s.slice(0, 1).toUpperCase();
 }
 
 function saveLastAccountId(id: string): void {
