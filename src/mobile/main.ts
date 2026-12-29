@@ -676,7 +676,7 @@ function buildAccountMessagesHtml(acc: MobileAccount): { html: string; fp: strin
             return `
             <div class="msg-row ${roleCls}">
               ${senderHtml}
-              <div class="bubble">${textHtml}${imgsHtml}${videosHtml}${audiosHtml}${cardsHtml}${linksHtml}${optionsHtml}</div>
+              <div class="bubble" data-no-i18n="1">${textHtml}${imgsHtml}${videosHtml}${audiosHtml}${cardsHtml}${linksHtml}${optionsHtml}</div>
             </div>
           `;
           })
@@ -714,7 +714,7 @@ function buildGroupMessagesHtml(grp: MobileGroup | undefined): { html: string; f
       return `
         <div class="msg-row ${isUser ? "user" : "assistant"}">
           ${!isUser ? `<div class="msg-sender">${esc(m.senderName)} ${statusTag}</div>` : ""}
-          <div class="bubble">${renderMarkdownLite(m.content || m.error || (m.status === "pending" ? "等待响应…" : ""))}</div>
+          <div class="bubble" data-no-i18n="1">${renderMarkdownLite(m.content || m.error || (m.status === "pending" ? "等待响应…" : ""))}</div>
         </div>
       `;
     })
@@ -3292,7 +3292,12 @@ if ("serviceWorker" in navigator && window.location.protocol !== "file:") {
 
 applyMobileLanguage();
 window.addEventListener("languagechange", () => {
-  if (mobileLangPref === "auto") applyMobileLanguage();
+  if (mobileLangPref === "auto") {
+    applyMobileLanguage();
+    lastRenderedMobileHtml = "";
+    lastRenderedChatFp = "";
+    render(false);
+  }
 });
 
 const fromHash = consumeUrlPairing();

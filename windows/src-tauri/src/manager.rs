@@ -775,9 +775,6 @@ impl AppManager {
       const STEPS: u32 = 12;
       const FRAME_MS: u64 = 16;
       for step in 1..=STEPS {
-        if anim_gen.load(std::sync::atomic::Ordering::SeqCst) != my_gen {
-          break;
-        }
         let t = (step as f64) / (STEPS as f64);
         let ease = 1.0 - (1.0 - t).powi(3);
         let cur_left = if step == STEPS {
@@ -785,35 +782,42 @@ impl AppManager {
         } else {
           start_left + (target_left - start_left) * ease
         };
-        left_x10.store(
-          (cur_left * 10.0).round().max(0.0) as u64,
-          std::sync::atomic::Ordering::Relaxed,
-        );
-        let cur_stage_w = (win_w - cur_left).max(200.0);
-        if split_active {
-          let usable_w = (cur_stage_w - SPLIT_DIVIDER_WIDTH).max(240.0);
-          let lw = (usable_w * split_ratio).round();
-          let rw = (usable_w - lw).max(120.0);
-          let rx = cur_left + lw + SPLIT_DIVIDER_WIDTH;
-          if let Some(pwv) = app_handle.get_webview(&primary_label) {
-            let _ = pwv.set_bounds(tauri::Rect {
-              position: LogicalPosition::new(cur_left, pane_top).into(),
-              size: LogicalSize::new(lw, pane_h).into(),
-            });
+        {
+          let mgr = app_handle.state::<Arc<AppManager>>();
+          let _guard = mgr.inner.lock().await;
+          if anim_gen.load(std::sync::atomic::Ordering::SeqCst) != my_gen {
+            break;
           }
-          if let Some(ref sl) = secondary_label {
-            if let Some(swv) = app_handle.get_webview(sl) {
-              let _ = swv.set_bounds(tauri::Rect {
-                position: LogicalPosition::new(rx, pane_top).into(),
-                size: LogicalSize::new(rw, pane_h).into(),
+          left_x10.store(
+            (cur_left * 10.0).round().max(0.0) as u64,
+            std::sync::atomic::Ordering::Relaxed,
+          );
+          let cur_stage_w = (win_w - cur_left).max(200.0);
+          if split_active {
+            let usable_w = (cur_stage_w - SPLIT_DIVIDER_WIDTH).max(240.0);
+            let lw = (usable_w * split_ratio).round();
+            let rw = (usable_w - lw).max(120.0);
+            let rx = cur_left + lw + SPLIT_DIVIDER_WIDTH;
+            if let Some(pwv) = app_handle.get_webview(&primary_label) {
+              let _ = pwv.set_bounds(tauri::Rect {
+                position: LogicalPosition::new(cur_left, pane_top).into(),
+                size: LogicalSize::new(lw, pane_h).into(),
               });
             }
+            if let Some(ref sl) = secondary_label {
+              if let Some(swv) = app_handle.get_webview(sl) {
+                let _ = swv.set_bounds(tauri::Rect {
+                  position: LogicalPosition::new(rx, pane_top).into(),
+                  size: LogicalSize::new(rw, pane_h).into(),
+                });
+              }
+            }
+          } else if let Some(pwv) = app_handle.get_webview(&primary_label) {
+            let _ = pwv.set_bounds(tauri::Rect {
+              position: LogicalPosition::new(cur_left, pane_top).into(),
+              size: LogicalSize::new(cur_stage_w, pane_h).into(),
+            });
           }
-        } else if let Some(pwv) = app_handle.get_webview(&primary_label) {
-          let _ = pwv.set_bounds(tauri::Rect {
-            position: LogicalPosition::new(cur_left, pane_top).into(),
-            size: LogicalSize::new(cur_stage_w, pane_h).into(),
-          });
         }
         if step < STEPS {
           tokio::time::sleep(Duration::from_millis(FRAME_MS)).await;
@@ -1168,12 +1172,13 @@ impl AppManager {
     }
     let full = url.as_str().to_ascii_lowercase();
     let path = url.path().to_ascii_lowercase();
-    path.contains("/oauth")
-      || path.contains("/authorize")
-      || path.contains("/auth/")
-      || path.contains("/login")
-      || path.contains("/signin")
-      || path.contains("/connect")
+    path.starts_with("/oauth")
+      || path.contains("/oauth/")
+      || path.starts_with("/authorize")
+      || path.starts_with("/auth/")
+      || path.starts_with("/login")
+      || path.starts_with("/signin")
+      || path.starts_with("/connect")
       || full.contains("client_id=")
       || full.contains("redirect_uri=")
       || full.contains("response_type=")
@@ -2291,6 +2296,10 @@ impl AppManager {
           // measure (collapsed sidebar, mini mode, non-account section).
           let prev_sw = prev.and_then(|p| p.sidebar_width);
           let next_sw = num("sidebarWidth").or(prev_sw);
+          let prev_st = prev.and_then(|p| p.stage_top);
+          let next_st = num("stageTop").or(prev_st);
+          let prev_tb = prev.and_then(|p| p.top_bar_height);
+          let next_tb = num("topBarHeight").or(prev_tb);
           let prev_vw = prev.map(|p| p.viewport_width);
           let prev_vh = prev.map(|p| p.viewport_height);
           let viewport_changed = prev_vw.map(|v| (v - vw).abs() > 1.0).unwrap_or(true)
@@ -2299,16 +2308,26 @@ impl AppManager {
             (Some(a), Some(b)) => (a - b).abs() > 1.5,
             _ => false,
           };
+          let stage_top_changed = match (prev_st, next_st) {
+            (Some(a), Some(b)) => (a - b).abs() > 1.0,
+            (None, Some(_)) => true,
+            _ => false,
+          };
+          let top_bar_changed = match (prev_tb, next_tb) {
+            (Some(a), Some(b)) => (a - b).abs() > 1.0,
+            (None, Some(_)) => true,
+            _ => false,
+          };
           st.measured_layout = Some(MeasuredStageLayout {
             sidebar_width: next_sw,
-            stage_top: num("stageTop").or(prev.and_then(|p| p.stage_top)),
-            top_bar_height: num("topBarHeight").or(prev.and_then(|p| p.top_bar_height)),
+            stage_top: next_st,
+            top_bar_height: next_tb,
             viewport_width: vw,
             viewport_height: vh,
           });
-          if sidebar_changed && !viewport_changed {
+          if sidebar_changed && !viewport_changed && !stage_top_changed && !top_bar_changed {
             Self::apply_sidebar_layout_smooth(app, &mut st);
-          } else {
+          } else if viewport_changed || stage_top_changed || top_bar_changed {
             Self::apply_layout_locked(app, &mut st);
           }
         }

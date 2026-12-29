@@ -268,6 +268,7 @@ async function openSplitView(preferredSecondaryId?: string): Promise<void> {
   }
   const res = await api.setSplitView(targetId, splitRatio);
   splitSecondaryAccountId = res.secondaryAccountId || targetId;
+  unreadAccountIds.delete(splitSecondaryAccountId);
   if (typeof res.ratio === "number" && res.ratio > 0) splitRatio = res.ratio;
   render();
 }
@@ -2821,7 +2822,15 @@ function renderAccountCard(
 
     const needsAuth = botState === "needs_auth";
     const isUnread = !isActive && unreadAccountIds.has(acc.id);
-    const compactTitle = `${acc.email || acc.alias}${needsAuth ? " · 等待确认 / 批准，点击前往" : isUnread ? " · 有未读新回复，点击查看" : isWarm ? " · 已后台预热，点击秒切" : ""}`;
+    const compactTitle = `${acc.email || acc.alias}${
+      needsAuth
+        ? bi(" · 等待确认 / 批准，点击前往", " · Awaiting approval, click to open")
+        : isUnread
+          ? bi(" · 有未读新回复，点击查看", " · Unread reply, click to view")
+          : isWarm
+            ? bi(" · 已后台预热，点击秒切", " · Pre-warmed, click for instant switch")
+            : ""
+    }`;
     const warmPill =
       needsAuth
         ? `<span class="compact-warm-pill warn pulse-badge">待确认</span>`

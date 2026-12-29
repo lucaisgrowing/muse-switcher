@@ -238,6 +238,7 @@ html, body, #app {
   padding: 0;
   margin: 0;
   opacity: 0;
+  visibility: hidden;
   transform: scale(0.92);
   pointer-events: none;
   transition:
@@ -245,6 +246,7 @@ html, body, #app {
     padding 280ms cubic-bezier(0.22, 1, 0.36, 1),
     margin 280ms cubic-bezier(0.22, 1, 0.36, 1),
     opacity 190ms ease,
+    visibility 0s linear 200ms,
     transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
     background-color 160ms var(--ease-out),
     border-color 160ms var(--ease-out),
@@ -258,8 +260,20 @@ html, body, #app {
   max-width: 196px;
   padding: 0 11px;
   opacity: 1;
+  visibility: visible;
   transform: scale(1);
   pointer-events: auto;
+  transition:
+    max-width 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    padding 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    margin 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 190ms ease,
+    visibility 0s linear 0s,
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 160ms var(--ease-out),
+    border-color 160ms var(--ease-out),
+    color 160ms var(--ease-out),
+    box-shadow 160ms var(--ease-out);
 }
 
 .topbar-nav.expanded .nav-pill + .nav-pill {
@@ -286,7 +300,7 @@ html, body, #app {
 }
 
 .nav-pill.active,
-.nav-pill.drawer-fallback {
+.topbar-nav:not(.expanded) .nav-pill.drawer-fallback {
   background: var(--panel-bg);
   border-color: var(--border);
   color: var(--primary);
@@ -294,12 +308,12 @@ html, body, #app {
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
 }
 
-.nav-pill.drawer-fallback {
+.topbar-nav:not(.expanded) .nav-pill.drawer-fallback {
   color: var(--text-main);
 }
 
 .nav-pill.active svg,
-.nav-pill.drawer-fallback svg {
+.topbar-nav:not(.expanded) .nav-pill.drawer-fallback svg {
   opacity: 1;
 }
 
@@ -341,12 +355,14 @@ html, body, #app {
   padding: 0;
   margin: 0;
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
   transition:
     max-width 240ms cubic-bezier(0.22, 1, 0.36, 1),
     padding 240ms cubic-bezier(0.22, 1, 0.36, 1),
     margin 240ms cubic-bezier(0.22, 1, 0.36, 1),
     opacity 180ms ease,
+    visibility 0s linear 180ms,
     background-color 150ms ease,
     color 150ms ease;
 }
@@ -356,7 +372,16 @@ html, body, #app {
   padding: 0 6px;
   margin-left: 2px;
   opacity: 0.85;
+  visibility: visible;
   pointer-events: auto;
+  transition:
+    max-width 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    padding 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    margin 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease,
+    visibility 0s linear 0s,
+    background-color 150ms ease,
+    color 150ms ease;
 }
 
 .topbar-nav.expanded .nav-drawer-collapse-btn:hover {
