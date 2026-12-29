@@ -25,7 +25,7 @@
         "uninstallerIcon": "icons/icon.ico",
         "installerHooks": "nsis/hooks.nsh",
         "displayLanguageSelector": false,
-        "languages": ["SimpChinese", "TradChinese", "English", "Russian", "Vietnamese"]
+        "languages": ["SimpChinese", "TradChinese", "English", "Russian", "Vietnamese", "Indonesian"]
       }
     },
     "icon": [

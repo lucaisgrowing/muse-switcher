@@ -147,6 +147,23 @@ test("buildQuotaHoverTooltip includes used/remaining percent and reset countdown
   assert.ok(tipVi.includes("Quota bổ sung: đã dùng 10% (còn 90%)"));
   assert.ok(tipVi.includes("Cập nhật: 10 phút trước"));
   assert.doesNotMatch(tipVi, /[\u4e00-\u9fff]/);
+
+  const tipId = buildQuotaHoverTooltip({
+    ...acc,
+    quotaDetail: {
+      ...acc.quotaDetail!,
+      planLabel: "周限额",
+      planValue: "已使用 40%",
+      planSubtext: "3小时20分后重置",
+      extraLabel: "Top-up",
+      extraValue: "10% used",
+    },
+  }, "id-ID", now);
+  assert.ok(tipId.includes("Batas Mingguan: 40% digunakan (60% tersisa)"));
+  assert.ok(tipId.includes("Diatur ulang: 3 j 20 mnt lagi"));
+  assert.ok(tipId.includes("Kuota Tambahan: 10% digunakan (90% tersisa)"));
+  assert.ok(tipId.includes("Diperbarui: 10 menit lalu"));
+  assert.doesNotMatch(tipId, /[\u4e00-\u9fff]/);
 });
 
 test("formatProxyCheckBadge marks stale after 4 hours", () => {
@@ -200,4 +217,21 @@ test("formatProxyCheckBadge marks stale after 4 hours", () => {
   );
   assert.equal(staleVi.stale, true);
   assert.ok(staleVi.title.includes(">4 giờ trước"));
+
+  const freshId = formatProxyCheckBadge(
+    { proxyKey: "http://a:1", ok: true, exitIp: "1.2.3.4", exitCountry: "US", latencyMs: 120, checkedAtMs: now - 15 * 60_000 },
+    "id-ID",
+    now
+  );
+  assert.equal(freshId.stale, false);
+  assert.ok(freshId.label.includes("15 menit lalu"));
+  assert.ok(freshId.title.includes("Tes proxy terakhir"));
+
+  const staleId = formatProxyCheckBadge(
+    { proxyKey: "http://a:1", ok: true, exitIp: "1.2.3.4", exitCountry: "US", latencyMs: 120, checkedAtMs: now - PROXY_CHECK_STALE_MS - 60_000 },
+    "id-ID",
+    now
+  );
+  assert.equal(staleId.stale, true);
+  assert.ok(staleId.title.includes(">4 jam lalu"));
 });

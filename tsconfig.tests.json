@@ -22,6 +22,7 @@
     "src/renderer/i18n-dom-ko.ts",
     "src/renderer/i18n-dom-ru.ts",
     "src/renderer/i18n-dom-vi.ts",
+    "src/renderer/i18n-dom-id.ts",
     "src/renderer/i18n-dom-zh-tw.ts",
     "src/renderer/capability-sync.ts",
     "src/tests/**/*.ts"
