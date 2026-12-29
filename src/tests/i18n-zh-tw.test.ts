@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { translateZhToTw } from "../shared/zh-tw";
+import { translateZhPromptToTw, translateZhToTw } from "../shared/zh-tw";
+import { loadMobileLangPref, MOBILE_LANG_KEY, resolveMobileLang, saveMobileLangPref } from "../mobile/lang";
 import { ZH_TW_CHARS } from "../shared/zh-tw-data";
 import { pickLocalizedReleaseNotes, translateZhForLang } from "../renderer/i18n-dom";
 import { buildAuditCapabilitiesPrompt, buildBatchImportCapabilitiesPrompt, wrapGroupMemoryIsolationPrompt } from "../renderer/capability-sync";
@@ -135,4 +136,44 @@ test("zh-TW prompts sent to Muse are Traditional but never rewrite user-provided
   );
   assert.ok(batch.startsWith("請在目前帳號環境中"));
   assert.ok(batch.includes("简报助手") && batch.includes("按步骤输出报告"));
+});
+
+test("zh-TW prompt text asks Muse for Traditional Chinese; UI labels keep 簡體中文", () => {
+  assert.equal(translateZhPromptToTw("统一使用简体中文回复；直接给结论。"), "統一使用繁體中文回覆；直接給結論。");
+  assert.equal(
+    translateZhPromptToTw("请将以下内容自然地道地翻译成英文（若为英文则译为简体中文）："),
+    "請將以下內容自然地道地翻譯成英文（若為英文則譯為繁體中文）：",
+  );
+  assert.equal(translateZhToTw("简体中文"), "簡體中文");
+});
+
+test("mobile PWA language follows the phone and remembers a manual choice", () => {
+  assert.equal(resolveMobileLang("auto", ["zh-TW", "en-US"]), "zh-TW");
+  assert.equal(resolveMobileLang("auto", ["zh-Hant-TW"]), "zh-TW");
+  assert.equal(resolveMobileLang("auto", ["en-US", "zh-HK"]), "zh-TW");
+  assert.equal(resolveMobileLang("auto", ["zh-MO"]), "zh-TW");
+  assert.equal(resolveMobileLang("auto", ["zh-CN", "zh-TW"]), "zh-CN");
+  assert.equal(resolveMobileLang("auto", ["zh-Hans-HK"]), "zh-CN");
+  assert.equal(resolveMobileLang("auto", ["zh"]), "zh-CN");
+  assert.equal(resolveMobileLang("auto", ["en-US"]), "zh-CN");
+  assert.equal(resolveMobileLang("auto", []), "zh-CN");
+  assert.equal(resolveMobileLang("zh-TW", ["zh-CN"]), "zh-TW");
+  assert.equal(resolveMobileLang("zh-CN", ["zh-TW"]), "zh-CN");
+
+  const store = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, v),
+    removeItem: (k: string) => void store.delete(k),
+  };
+  assert.equal(loadMobileLangPref(storage), "auto");
+  saveMobileLangPref(storage, "zh-TW");
+  assert.equal(store.get(MOBILE_LANG_KEY), "zh-TW");
+  assert.equal(loadMobileLangPref(storage), "zh-TW");
+  saveMobileLangPref(storage, "auto");
+  assert.equal(store.has(MOBILE_LANG_KEY), false);
+  store.set(MOBILE_LANG_KEY, "fr-FR");
+  assert.equal(loadMobileLangPref(storage), "auto");
+  assert.equal(loadMobileLangPref({ getItem: () => { throw new Error("blocked"); } }), "auto");
+  assert.equal(loadMobileLangPref(null), "auto");
 });

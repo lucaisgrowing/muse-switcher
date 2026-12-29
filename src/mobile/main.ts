@@ -10,6 +10,8 @@ import {
   type ConnectionConfig,
   type TransportStatus,
 } from "./transport";
+import { setTaiwanLiveConversion } from "../renderer/i18n-dom-zh-tw";
+import { loadMobileLangPref, resolveMobileLang, saveMobileLangPref, type MobileLangPref } from "./lang";
 
 interface QuotaDetail {
   planLabel: string;
@@ -1757,6 +1759,14 @@ function renderRelaySettingsScreen(): string {
         </div>
       </div>
       <div class="card">
+        <h2>界面语言</h2>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn${mobileLangPref === "auto" ? " primary" : ""}" data-mobile-lang="auto" style="flex:1">跟随系统</button>
+          <button class="btn${mobileLangPref === "zh-CN" ? " primary" : ""}" data-mobile-lang="zh-CN" style="flex:1">简体中文</button>
+          <button class="btn${mobileLangPref === "zh-TW" ? " primary" : ""}" data-mobile-lang="zh-TW" style="flex:1">繁體中文</button>
+        </div>
+      </div>
+      <div class="card">
         <h2>关于 Muse Switcher</h2>
         <p style="margin-bottom:0">• <strong>iPhone Safari</strong>：点底部「分享」→「添加到主屏幕」，即可全屏秒开并记住配对。<br/>• <strong>开源项目</strong>：<a href="${GITHUB_REPO_URL}" target="_blank" rel="noopener noreferrer" style="color:var(--primary);font-weight:600">github.com/lucaisgrowing/muse-switcher</a></p>
       </div>
@@ -1820,6 +1830,27 @@ function patchGroupChatInPlace(groupId: string): boolean {
 }
 
 let lastRenderedMobileHtml = "";
+
+let mobileLangPref: MobileLangPref = loadMobileLangPref(typeof localStorage !== "undefined" ? localStorage : null);
+
+/** Applies the UI language: zh-TW converts every rendered string for display (Simplified source kept). */
+function applyMobileLanguage(): void {
+  const langs = navigator.languages?.length ? navigator.languages : [navigator.language || ""];
+  const lang = resolveMobileLang(mobileLangPref, langs);
+  document.documentElement.lang = lang;
+  setTaiwanLiveConversion(lang === "zh-TW");
+}
+
+function setMobileLanguage(pref: MobileLangPref): void {
+  if (pref === mobileLangPref) return;
+  mobileLangPref = pref;
+  saveMobileLangPref(typeof localStorage !== "undefined" ? localStorage : null, pref);
+  applyMobileLanguage();
+  // Re-render from the Simplified source so switching back to zh-CN restores it.
+  lastRenderedMobileHtml = "";
+  lastRenderedChatFp = "";
+  render(false);
+}
 
 function render(scrollToBottom = false): void {
   const root = document.getElementById("app");
@@ -3185,6 +3216,10 @@ function bindEvents(): void {
     }
   });
 
+  document.querySelectorAll<HTMLButtonElement>("[data-mobile-lang]").forEach((btn) => {
+    btn.addEventListener("click", () => setMobileLanguage((btn.dataset.mobileLang as MobileLangPref) || "auto"));
+  });
+
   document.getElementById("btn-copy-pair-url")?.addEventListener("click", async () => {
     if (!transport) return;
     const url = buildPairingShareUrl(transport.config);
@@ -3258,6 +3293,11 @@ if ("serviceWorker" in navigator && window.location.protocol !== "file:") {
       .catch(() => {});
   });
 }
+
+applyMobileLanguage();
+window.addEventListener("languagechange", () => {
+  if (mobileLangPref === "auto") applyMobileLanguage();
+});
 
 const fromHash = consumeUrlPairing();
 const saved = fromHash || loadSavedConnection();

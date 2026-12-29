@@ -396,6 +396,7 @@ fun SettingsScreen(
                     options = listOf(
                         "system" to AppLang.tr(locale, "跟随系统", "System", "시스템", "Авто"),
                         "zh-CN" to "简体中文",
+                        "zh-TW" to "繁體中文",
                         "en-US" to "English",
                         "ko-KR" to "한국어",
                         "ru-RU" to "Русский",
@@ -537,7 +538,7 @@ fun SettingsScreen(
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
                             )
-                            val notes = updateInfo.notesFor(locale != UiLocale.CHINESE)
+                            val notes = updateInfo.notesFor(locale)
                             if (notes.isNotBlank()) {
                                 Spacer(Modifier.height(4.dp))
                                 Text(notes, style = MaterialTheme.typography.bodySmall)
