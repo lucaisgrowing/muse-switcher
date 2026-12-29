@@ -46,9 +46,13 @@ jobs:
               headers: headers(process.env.GH_TOKEN),
             });
             let stars = prev.stars;
+            let repoCreatedDate = "2026-10-09";
             if (repoRes.ok) {
               const repo = await repoRes.json();
               if (typeof repo.stargazers_count === "number") stars = repo.stargazers_count;
+              if (typeof repo.created_at === "string" && repo.created_at.length >= 10) {
+                repoCreatedDate = repo.created_at.slice(0, 10);
+              }
             }
 
             const relRes = await fetch("https://api.github.com/repos/lucaisgrowing/muse-switcher/releases?per_page=100", {
@@ -105,11 +109,15 @@ jobs:
               if (starDates.length > 0) {
                 const counts = new Map();
                 for (const d of starDates) counts.set(d, (counts.get(d) || 0) + 1);
+                const sortedDates = [...counts.keys()].sort();
                 let cum = 0;
                 const built = [];
-                for (const d of [...counts.keys()].sort()) {
+                if (sortedDates[0] > repoCreatedDate) {
+                  built.push({ date: repoCreatedDate, stars: 0 });
+                }
+                for (const d of sortedDates) {
                   cum += counts.get(d);
-                  if (d >= "2026-12-01") built.push({ date: d, stars: cum });
+                  built.push({ date: d, stars: cum });
                 }
                 if (built.length >= 2) starHistory = built;
               }

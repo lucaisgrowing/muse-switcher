@@ -117,6 +117,8 @@ struct InnerState {
   proxy_relays: HashMap<String, ProxyRelay>,
   window_bounds_save_seq: u64,
   window_bounds_dirty: bool,
+  sidebar_anim_gen: Arc<std::sync::atomic::AtomicU64>,
+  sidebar_left_x10: Arc<std::sync::atomic::AtomicU64>,
 }
 
 struct PendingDownloadEntry {
@@ -291,6 +293,8 @@ impl AppManager {
         proxy_relays: HashMap::new(),
         window_bounds_save_seq: 0,
         window_bounds_dirty: false,
+        sidebar_anim_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        sidebar_left_x10: Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX)),
       }),
     }
   }
@@ -627,6 +631,11 @@ impl AppManager {
       st.active_section == "accounts" && !st.modal_open && st.active_account_id.is_some();
     let (left_w, top_inset, stage_w, stage_h) =
       Self::stage_bounds_for_window(app, st.sidebar_collapsed, st.mini_mode, st.measured_layout);
+    st.sidebar_anim_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    st.sidebar_left_x10.store(
+      (left_w * 10.0).round().max(0.0) as u64,
+      std::sync::atomic::Ordering::Relaxed,
+    );
     let split_active = show_stage
       && !st.mini_mode
       && st.split_secondary_account_id.as_deref().is_some_and(|sid| {
@@ -697,6 +706,120 @@ impl AppManager {
         }
       }
     }
+  }
+
+  fn apply_sidebar_layout_smooth(app: &AppHandle, st: &mut InnerState) {
+    let Some(main_win) = app.get_window("main") else {
+      return;
+    };
+    if main_win.is_minimized().unwrap_or(false) {
+      return;
+    }
+    let show_stage =
+      st.active_section == "accounts" && !st.modal_open && st.active_account_id.is_some();
+    let prev_x10 = st.sidebar_left_x10.load(std::sync::atomic::Ordering::Relaxed);
+    let (target_left, top_inset, stage_w, stage_h) =
+      Self::stage_bounds_for_window(app, st.sidebar_collapsed, st.mini_mode, st.measured_layout);
+    if !show_stage || st.mini_mode || prev_x10 == u64::MAX {
+      Self::apply_layout_locked(app, st);
+      return;
+    }
+    let start_left = (prev_x10 as f64) / 10.0;
+    if (start_left - target_left).abs() < 2.0 {
+      Self::apply_layout_locked(app, st);
+      return;
+    }
+    let split_active = st.split_secondary_account_id.as_deref().is_some_and(|sid| {
+      st.active_account_id.as_deref() != Some(sid)
+        && st.store.accounts.iter().any(|a| a.id == sid)
+    });
+    let primary_label = st
+      .active_account_id
+      .as_deref()
+      .and_then(|id| st.warm_pool.get(id))
+      .filter(|e| e.is_foreground)
+      .map(|e| e.webview_label.clone());
+    let secondary_label = if split_active {
+      st.split_secondary_account_id
+        .as_deref()
+        .and_then(|id| st.warm_pool.get(id))
+        .filter(|e| e.is_foreground)
+        .map(|e| e.webview_label.clone())
+    } else {
+      None
+    };
+    let Some(primary_label) = primary_label else {
+      Self::apply_layout_locked(app, st);
+      return;
+    };
+    let win_w = target_left + stage_w;
+    let split_ratio = st.split_ratio.clamp(0.28, 0.72);
+    let (pane_top, pane_h) = if split_active {
+      let split_header_h =
+        SPLIT_HEADER_HEIGHT * (top_inset / (TOP_BAR_HEIGHT + ACCOUNT_SUBBAR_HEIGHT)).clamp(0.5, 2.5);
+      (top_inset + split_header_h, (stage_h - split_header_h).max(160.0))
+    } else {
+      (top_inset, stage_h)
+    };
+    let my_gen = st
+      .sidebar_anim_gen
+      .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+      + 1;
+    let anim_gen = Arc::clone(&st.sidebar_anim_gen);
+    let left_x10 = Arc::clone(&st.sidebar_left_x10);
+    let app_handle = app.clone();
+
+    // 60fps cubic ease-out interpolation (~192ms, matching CSS 0.2s cubic-bezier(0.22, 1, 0.36, 1))
+    // so WebView2 glides in lockstep with the sidebar without blank gaps or clipping.
+    tokio::spawn(async move {
+      const STEPS: u32 = 12;
+      const FRAME_MS: u64 = 16;
+      for step in 1..=STEPS {
+        if anim_gen.load(std::sync::atomic::Ordering::SeqCst) != my_gen {
+          break;
+        }
+        let t = (step as f64) / (STEPS as f64);
+        let ease = 1.0 - (1.0 - t).powi(3);
+        let cur_left = if step == STEPS {
+          target_left
+        } else {
+          start_left + (target_left - start_left) * ease
+        };
+        left_x10.store(
+          (cur_left * 10.0).round().max(0.0) as u64,
+          std::sync::atomic::Ordering::Relaxed,
+        );
+        let cur_stage_w = (win_w - cur_left).max(200.0);
+        if split_active {
+          let usable_w = (cur_stage_w - SPLIT_DIVIDER_WIDTH).max(240.0);
+          let lw = (usable_w * split_ratio).round();
+          let rw = (usable_w - lw).max(120.0);
+          let rx = cur_left + lw + SPLIT_DIVIDER_WIDTH;
+          if let Some(pwv) = app_handle.get_webview(&primary_label) {
+            let _ = pwv.set_bounds(tauri::Rect {
+              position: LogicalPosition::new(cur_left, pane_top).into(),
+              size: LogicalSize::new(lw, pane_h).into(),
+            });
+          }
+          if let Some(ref sl) = secondary_label {
+            if let Some(swv) = app_handle.get_webview(sl) {
+              let _ = swv.set_bounds(tauri::Rect {
+                position: LogicalPosition::new(rx, pane_top).into(),
+                size: LogicalSize::new(rw, pane_h).into(),
+              });
+            }
+          }
+        } else if let Some(pwv) = app_handle.get_webview(&primary_label) {
+          let _ = pwv.set_bounds(tauri::Rect {
+            position: LogicalPosition::new(cur_left, pane_top).into(),
+            size: LogicalSize::new(cur_stage_w, pane_h).into(),
+          });
+        }
+        if step < STEPS {
+          tokio::time::sleep(Duration::from_millis(FRAME_MS)).await;
+        }
+      }
+    });
   }
 
   pub async fn recompute_bounds(&self, app: &AppHandle) {
@@ -2149,7 +2272,7 @@ impl AppManager {
         {
           let mut st = self.inner.lock().await;
           st.sidebar_collapsed = collapsed;
-          Self::apply_layout_locked(app, &mut st);
+          Self::apply_sidebar_layout_smooth(app, &mut st);
         }
         Ok(Value::Bool(true))
       }
@@ -2166,14 +2289,28 @@ impl AppManager {
           let prev = st.measured_layout;
           // Keep the last good value for anything the current view can't
           // measure (collapsed sidebar, mini mode, non-account section).
+          let prev_sw = prev.and_then(|p| p.sidebar_width);
+          let next_sw = num("sidebarWidth").or(prev_sw);
+          let prev_vw = prev.map(|p| p.viewport_width);
+          let prev_vh = prev.map(|p| p.viewport_height);
+          let viewport_changed = prev_vw.map(|v| (v - vw).abs() > 1.0).unwrap_or(true)
+            || prev_vh.map(|v| (v - vh).abs() > 1.0).unwrap_or(true);
+          let sidebar_changed = match (prev_sw, next_sw) {
+            (Some(a), Some(b)) => (a - b).abs() > 1.5,
+            _ => false,
+          };
           st.measured_layout = Some(MeasuredStageLayout {
-            sidebar_width: num("sidebarWidth").or(prev.and_then(|p| p.sidebar_width)),
+            sidebar_width: next_sw,
             stage_top: num("stageTop").or(prev.and_then(|p| p.stage_top)),
             top_bar_height: num("topBarHeight").or(prev.and_then(|p| p.top_bar_height)),
             viewport_width: vw,
             viewport_height: vh,
           });
-          Self::apply_layout_locked(app, &mut st);
+          if sidebar_changed && !viewport_changed {
+            Self::apply_sidebar_layout_smooth(app, &mut st);
+          } else {
+            Self::apply_layout_locked(app, &mut st);
+          }
         }
         Ok(Value::Bool(true))
       }

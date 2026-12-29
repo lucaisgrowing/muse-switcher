@@ -1512,29 +1512,34 @@ function refreshGroupTelemetryTimers(): void {
   });
 }
 window.setInterval(refreshGroupTelemetryTimers, 1000);
-let navDrawerExpanded = false;
+const NAV_DRAWER_COLLAPSED_KEY = "muse_nav_drawer_collapsed_v1";
+let navDrawerExpanded = (() => {
+  try {
+    return localStorage.getItem(NAV_DRAWER_COLLAPSED_KEY) !== "1";
+  } catch {
+    return true;
+  }
+})();
 function setNavDrawerExpanded(open: boolean): void {
   navDrawerExpanded = open;
+  try {
+    localStorage.setItem(NAV_DRAWER_COLLAPSED_KEY, open ? "0" : "1");
+  } catch {
+    // ignore storage errors
+  }
   const drawer = document.getElementById("topbar-nav-drawer");
   if (drawer) drawer.classList.toggle("expanded", open);
 }
 document.addEventListener("click", (ev) => {
   const target = ev.target as HTMLElement | null;
-  if (navDrawerExpanded && !target?.closest?.("#topbar-nav-drawer")) {
-    setNavDrawerExpanded(false);
-  }
   if (!topbarToolsMenuOpen) return;
   if (target?.closest?.(".topbar-tools-wrap")) return;
   setTopbarToolsMenuOpen(false);
 });
 document.addEventListener("keydown", (ev) => {
   if (ev.key === "Escape") {
-    if (navDrawerExpanded) setNavDrawerExpanded(false);
     if (topbarToolsMenuOpen) setTopbarToolsMenuOpen(false);
   }
-});
-window.addEventListener("blur", () => {
-  if (navDrawerExpanded) setNavDrawerExpanded(false);
 });
 const LOCAL_BRIDGE_HANDLED_KEY = "muse_local_bridge_handled_v1";
 const handledLocalToolCallIds: Set<string> = (() => {
@@ -2575,7 +2580,7 @@ function renderTopBar(): string {
           const chevSvg = `<span class="nav-drawer-chev" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="7 8 3 12 7 16"/><polyline points="17 8 21 12 17 16"/></svg></span>`;
           const collapseSvg = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 8 8 12 4 16"/><polyline points="20 8 16 12 20 16"/></svg>`;
           return `
-        <button class="nav-pill ${sec === "accounts" ? "active" : !isMainSec ? "drawer-fallback" : ""}" data-nav="accounts" title="${bi("点击展开切换模块（展开后再次点击或点外部收起）", "Click to expand module switcher (click again or outside to collapse)")}">
+        <button class="nav-pill ${sec === "accounts" ? "active" : !isMainSec ? "drawer-fallback" : ""}" data-nav="accounts" title="${bi("多账号工作台（右侧 >< 按钮可收起模块栏）", "Accounts workspace (use >< on the right to collapse)")}">
           ${ICO.layers}
           <span>${t("navAccounts", languagePref)}</span>
           ${
@@ -2587,18 +2592,18 @@ function renderTopBar(): string {
           }
           ${chevSvg}
         </button>
-        <button class="nav-pill ${sec === "groups" ? "active" : ""}" data-nav="groups" title="${bi("AI 群聊室 · 点击切换或收起", "AI Group Chat · click to switch or collapse")}">
+        <button class="nav-pill ${sec === "groups" ? "active" : ""}" data-nav="groups" title="${bi("AI 群聊室 · 点击切换（收起态点击展开）", "AI Group Chat · click to switch (or expand when collapsed)")}">
           ${ICO.groups}
           <span>${t("navGroups", languagePref)}</span>
           ${snapshot.groupChats.length > 0 ? `<span class="nav-count">${snapshot.groupChats.length}</span>` : ""}
           ${chevSvg}
         </button>
-        <button class="nav-pill ${sec === "skills_plugins" ? "active" : ""}" data-nav="skills_plugins" title="${bi("技能与插件 · 点击切换或收起", "Skills & Plugins · click to switch or collapse")}">
+        <button class="nav-pill ${sec === "skills_plugins" ? "active" : ""}" data-nav="skills_plugins" title="${bi("技能与插件 · 点击切换（收起态点击展开）", "Skills & Plugins · click to switch (or expand when collapsed)")}">
           ${ICO.puzzle}
           <span>${t("navSkills", languagePref)}</span>
           ${chevSvg}
         </button>
-        <button class="nav-pill ${sec === "muse_code" ? "active" : ""}" data-nav="muse_code" title="${bi("Muse Code · 点击切换或收起", "Muse Code · click to switch or collapse")}">
+        <button class="nav-pill ${sec === "muse_code" ? "active" : ""}" data-nav="muse_code" title="${bi("Muse Code · 点击切换（收起态点击展开）", "Muse Code · click to switch (or expand when collapsed)")}">
           ${ICO.terminal}
           <span>Muse Code</span>
           ${(snapshot.museCodeProviders?.length ?? 0) > 0 ? `<span class="nav-count">${snapshot.museCodeProviders!.length}</span>` : ""}
@@ -8675,12 +8680,9 @@ function bindEvents(): void {
           setNavDrawerExpanded(true);
           return;
         }
-        setNavDrawerExpanded(false);
         if (snapshot?.activeSection === sec) {
           return;
         }
-      } else {
-        setNavDrawerExpanded(false);
       }
       const wasToolsOpen = topbarToolsMenuOpen;
       setTopbarToolsMenuOpen(false, true);
