@@ -1478,6 +1478,24 @@ html, body, #app {
   animation: warmPulse 2s ease-in-out infinite;
 }
 
+.acc-unread-dot {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #ef4444;
+  border: 2px solid var(--card-bg);
+  box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.28);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.acc-card.has-unread {
+  border-color: rgba(239, 68, 68, 0.35);
+}
+
 .acc-card.needs-auth {
   border-color: rgba(217, 119, 6, 0.55);
   background: color-mix(in srgb, var(--warn-soft) 42%, var(--card-bg));
@@ -1652,6 +1670,11 @@ html, body, #app {
 .compact-warm-pill.warn {
   background: var(--warn-soft);
   color: var(--warn);
+}
+
+.compact-warm-pill.unread {
+  background: var(--danger-soft);
+  color: var(--danger);
 }
 
 /* ==================== Muse Power Features (v1.3.0) ==================== */

@@ -2840,15 +2840,18 @@ function renderAccountCard(
         : "未登录";
 
     const needsAuth = botState === "needs_auth";
-    const compactTitle = `${acc.email || acc.alias}${needsAuth ? " · 等待确认 / 批准，点击前往" : isWarm ? " · 已后台预热，点击秒切" : ""}`;
+    const isUnread = !isActive && unreadAccountIds.has(acc.id);
+    const compactTitle = `${acc.email || acc.alias}${needsAuth ? " · 等待确认 / 批准，点击前往" : isUnread ? " · 有未读新回复，点击查看" : isWarm ? " · 已后台预热，点击秒切" : ""}`;
     const warmPill =
       needsAuth
         ? `<span class="compact-warm-pill warn pulse-badge">待确认</span>`
         : botState === "working"
           ? `<span class="compact-warm-pill working">工作中</span>`
-          : isWarm
-            ? `<span class="compact-warm-pill" title="已后台预热，点击即可秒切">秒切</span>`
-            : "";
+          : isUnread
+            ? `<span class="compact-warm-pill unread" title="后台有未读新回复，点击查看">未读</span>`
+            : isWarm
+              ? `<span class="compact-warm-pill" title="已后台预热，点击即可秒切">秒切</span>`
+              : "";
     const pinBadge = acc.pinned ? `<span class="acc-pin-badge" title="已置顶">${ICO.pin}</span>` : "";
     const vidCd = videoCooldowns[acc.id];
     const vidCdPill =
@@ -2861,13 +2864,14 @@ function renderAccountCard(
         : "";
 
     return `
-      <div class="acc-card compact ${isWarm ? "warm-ready" : ""} ${acc.pinned ? "pinned" : ""} ${needsAuth ? "needs-auth" : ""}" data-select-account="${esc(acc.id)}" draggable="true" title="${esc(compactTitle)}">
+      <div class="acc-card compact ${isWarm ? "warm-ready" : ""} ${acc.pinned ? "pinned" : ""} ${needsAuth ? "needs-auth" : ""} ${isUnread ? "has-unread" : ""}" data-select-account="${esc(acc.id)}" draggable="true" title="${esc(compactTitle)}">
         <div class="acc-head">
           <div class="acc-avatar-wrap" style="${railRingStyle}">
             <div class="acc-avatar compact ${acc.avatarUrl ? "has-photo" : ""}" style="${acc.avatarUrl ? "" : `background:${grad}`}">
               ${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" draggable="false" />` : esc(initial)}
             </div>
             <span class="acc-status-ring ${statusCls}"></span>
+            ${isUnread && !needsAuth ? `<span class="acc-unread-dot" title="有未读新回复"></span>` : ""}
             ${railShortcutNum ? `<span class="rail-kbd-mini">${railShortcutNum}</span>` : ""}
           </div>
           <div class="acc-main">
@@ -12742,6 +12746,8 @@ function patchDownloadProgressInPlace(next: ManagerSnapshot): boolean {
 }
 
 let lastPendingAuthIds = new Set<string>();
+const unreadAccountIds = new Set<string>();
+const lastBotStatusByAccount = new Map<string, string>();
 let lastPendingChimeAt = 0;
 
 function playPendingAuthChime(): void {
@@ -12799,6 +12805,32 @@ async function init(): Promise<void> {
     lastPendingAuthIds = nextPendingIds;
     if (hasNewlyPending) {
       playPendingAuthChime();
+    }
+
+    // Track per-account unread replies when a background account finishes working
+    const nextBotStatusMap = new Map<string, string>();
+    for (const b of next.accountBotStates || []) {
+      nextBotStatusMap.set(b.accountId, b.status);
+    }
+    const validAccIds = new Set(next.accounts.map((a) => a.id));
+    for (const id of Array.from(unreadAccountIds)) {
+      if (!validAccIds.has(id)) unreadAccountIds.delete(id);
+    }
+    for (const id of Array.from(lastBotStatusByAccount.keys())) {
+      if (!validAccIds.has(id)) lastBotStatusByAccount.delete(id);
+    }
+    for (const acc of next.accounts) {
+      const prevStatus = lastBotStatusByAccount.get(acc.id) || "idle";
+      const curStatus = nextBotStatusMap.get(acc.id) || "idle";
+      const isVisible =
+        next.activeSection === "accounts" &&
+        (next.activeAccountId === acc.id || splitSecondaryAccountId === acc.id);
+      if (isVisible) {
+        unreadAccountIds.delete(acc.id);
+      } else if (prevStatus === "working" && curStatus === "idle") {
+        unreadAccountIds.add(acc.id);
+      }
+      lastBotStatusByAccount.set(acc.id, curStatus);
     }
 
     const prevActiveId = snapshot?.activeAccountId ?? null;
