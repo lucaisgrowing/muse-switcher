@@ -6947,7 +6947,17 @@ function renderModal(): string {
               <input id="m-grp-name" class="input" placeholder="${bi("例如：代码评审团 / Muse 讨论群", "e.g. Code Review Squad / Muse Room")}" value="${esc(modal.name)}" />
             </div>
             <div class="field">
-              <label>${bi("选择群成员（按勾选先后排序，#1 成员在指挥官模式下担任总指挥）", "Select Members (ordered by check sequence; #1 acts as Commander)")}</label>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px">
+                <label style="margin:0">${bi("选择群成员（按勾选先后排序，#1 成员在指挥官模式下担任总指挥）", "Select Members (ordered by check sequence; #1 acts as Commander)")}</label>
+                ${
+                  allCandidates.length > 0
+                    ? `<div style="display:flex;gap:6px;flex-shrink:0">
+                         <button type="button" class="btn xs ghost" id="btn-grp-select-all">${bi("全选", "Select All")}</button>
+                         <button type="button" class="btn xs ghost" id="btn-grp-clear-all">${bi("清空", "Clear")}</button>
+                       </div>`
+                    : ""
+                }
+              </div>
               <div class="member-check-list">
                 ${
                   allCandidates.length === 0
@@ -8154,6 +8164,7 @@ function render(): void {
   const prevSidebarScroll = document.querySelector(".sidebar-body")?.scrollTop ?? 0;
   const prevStageScroll = document.querySelector(".stage-body")?.scrollTop ?? 0;
   const prevModalScroll = document.querySelector(".modal-body")?.scrollTop ?? 0;
+  const prevMemberCheckScroll = document.querySelector(".member-check-list")?.scrollTop ?? 0;
 
   let stageHtml = "";
   if (miniMode) stageHtml = `<main class="stage"></main>`;
@@ -8286,6 +8297,8 @@ function render(): void {
   if (nextStage && prevStageScroll > 0) nextStage.scrollTop = prevStageScroll;
   const nextModal = document.querySelector(".modal-body");
   if (nextModal && prevModalScroll > 0) nextModal.scrollTop = prevModalScroll;
+  const nextMemberCheck = document.querySelector(".member-check-list");
+  if (nextMemberCheck && prevMemberCheckScroll > 0) nextMemberCheck.scrollTop = prevMemberCheckScroll;
   const feed = document.getElementById("chat-feed");
   if (feed) {
     if (prevFeedGroupId && feed.dataset.groupId === prevFeedGroupId && !prevFeedWasNearBottom) {
@@ -11784,6 +11797,23 @@ function bindEvents(): void {
       const curNameInput = (document.getElementById("m-grp-name") as HTMLInputElement | null)?.value;
       if (typeof curNameInput === "string") m.name = curNameInput;
     };
+    document.getElementById("btn-grp-select-all")?.addEventListener("click", () => {
+      syncNameDraft();
+      let next = m.members.slice();
+      document.querySelectorAll<HTMLInputElement>("[data-grp-member]").forEach((cb) => {
+        const raw = cb.dataset.grpMember;
+        if (!raw) return;
+        const [kind, id] = raw.split(":") as [MemberKind, string];
+        next = toggleOrderedMember(next, { kind, id }, true);
+      });
+      m.members = next;
+      render();
+    });
+    document.getElementById("btn-grp-clear-all")?.addEventListener("click", () => {
+      syncNameDraft();
+      m.members = [];
+      render();
+    });
     document.querySelectorAll<HTMLInputElement>("[data-grp-member]").forEach((cb) => {
       cb.addEventListener("change", () => {
         syncNameDraft();
