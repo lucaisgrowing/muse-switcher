@@ -734,7 +734,7 @@ pub struct AppSettings {
   #[serde(default)]
   pub window_bounds: Option<WindowBounds>,
   /// Resolved UI language reported by the renderer ("zh-CN", "zh-TW", "en-US", "ko-KR", "ru-RU",
-  /// "vi-VN"), used for the tray menu, toast notifications and native dialogs. Empty = zh-CN.
+  /// "vi-VN", "id-ID"), used for the tray menu, toast notifications and native dialogs. Empty = zh-CN.
   #[serde(default)]
   pub native_language: String,
 }

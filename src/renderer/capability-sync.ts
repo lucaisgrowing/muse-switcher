@@ -7,7 +7,7 @@ function zhFor(lang: ResolvedLang, text: string): string {
 }
 
 export function buildAuditCapabilitiesPrompt(lang: ResolvedLang): string {
-  if (lang === "en-US" || lang === "ko-KR" || lang === "ru-RU" || lang === "vi-VN") {
+  if (lang === "en-US" || lang === "ko-KR" || lang === "ru-RU" || lang === "vi-VN" || lang === "id-ID") {
     return [
       "Please list all custom Skills (SKILL.md workflows) and custom MCP servers / Connectors currently configured in your account environment.",
       "Exclude built-in platform defaults, and NEVER output any API keys, tokens, cookies, passwords, or secrets.",
@@ -137,7 +137,7 @@ export function buildBatchImportCapabilitiesPrompt(
       .join("\n");
   });
 
-  if (lang === "en-US" || lang === "ko-KR" || lang === "ru-RU" || lang === "vi-VN") {
+  if (lang === "en-US" || lang === "ko-KR" || lang === "ru-RU" || lang === "vi-VN" || lang === "id-ID") {
     return [
       "Please install or register the following custom Skills and MCP/Connector tools in your environment so this account has the same capabilities. Confirm once each item is set up (skip any already installed):",
       "",
@@ -154,7 +154,7 @@ export function buildBatchImportCapabilitiesPrompt(
 export function wrapGroupMemoryIsolationPrompt(content: string, lang: ResolvedLang): string {
   const clean = content.trim();
   if (!clean) return clean;
-  if (lang === "en-US" || lang === "ko-KR" || lang === "ru-RU" || lang === "vi-VN") {
+  if (lang === "en-US" || lang === "ko-KR" || lang === "ru-RU" || lang === "vi-VN" || lang === "id-ID") {
     return `[Memory Isolation Notice: This is an independent multi-account collaboration session. Do NOT write facts, tasks, or preferences from this discussion into your long-term main chat memory.]\n\n${clean}`;
   }
   return `${zhFor(lang, "【记忆隔离声明：本次为独立多账号群聊协作讨论，请勿将本轮讨论中的设定、任务或偏好写入你的长期主聊天记忆。】")}\n\n${clean}`;
