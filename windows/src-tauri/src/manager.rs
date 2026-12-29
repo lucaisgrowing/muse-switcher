@@ -997,6 +997,48 @@ impl AppManager {
     Self::resolve_effective_gpu_mode(&saved)
   }
 
+  /// 判断 `window.open` / `target="_blank"` 是否应保留在 WebView2 应用内弹窗（仅 Muse 域与 OAuth 授权流），
+  /// 其余外部链接（如 GitHub 仓库、文档、网盘/文件直链）直接交由系统默认浏览器打开。
+  fn is_in_app_popup_url(url: &Url) -> bool {
+    let scheme = url.scheme();
+    if scheme == "about" {
+      return true;
+    }
+    if scheme != "https" && scheme != "http" {
+      return false;
+    }
+    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+    if host == "muse.ai" || host.ends_with(".muse.ai") {
+      return true;
+    }
+    let sso_hosts = [
+      "accounts.google.com",
+      "login.microsoftonline.com",
+      "login.live.com",
+      "appleid.apple.com",
+      "idmsa.apple.com",
+      "meta.com",
+      "www.meta.com",
+      "facebook.com",
+      "www.facebook.com",
+    ];
+    if sso_hosts.iter().any(|h| host == *h || host.ends_with(&format!(".{h}"))) {
+      return true;
+    }
+    let full = url.as_str().to_ascii_lowercase();
+    let path = url.path().to_ascii_lowercase();
+    path.contains("/oauth")
+      || path.contains("/authorize")
+      || path.contains("/auth/")
+      || path.contains("/login")
+      || path.contains("/signin")
+      || path.contains("/connect")
+      || full.contains("client_id=")
+      || full.contains("redirect_uri=")
+      || full.contains("response_type=")
+      || full.contains("oauth_token=")
+  }
+
   /// 组合账号 WebView2 的启动参数，确保代理参数、GPU 渲染模式与默认禁用项同时生效
   fn build_account_browser_args_with_gpu(proxy: Option<&Url>, gpu_mode: &str) -> String {
     let mut args = String::from(
@@ -1142,10 +1184,12 @@ impl AppManager {
     .focused(foreground)
     .additional_browser_args(&browser_args)
     .on_new_window(|url, _features| {
-      let scheme = url.scheme();
-      if scheme == "https" || scheme == "http" || scheme == "about" {
+      if Self::is_in_app_popup_url(&url) {
         tauri::webview::NewWindowResponse::Allow
       } else {
+        if is_safe_external_http_url(url.as_str()) {
+          let _ = open::that(url.as_str());
+        }
         tauri::webview::NewWindowResponse::Deny
       }
     })

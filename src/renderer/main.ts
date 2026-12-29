@@ -9134,6 +9134,12 @@ function bindEvents(): void {
     saveSidebarRailMode(sidebarRailMode);
     render();
     reportStageLayout({ sidebarWidth: sidebarRailMode ? 68 : 284 });
+    requestAnimationFrame(() => {
+      document.querySelector(".sidebar-body .acc-card.active")?.scrollIntoView({
+        block: "center",
+        behavior: "instant" as ScrollBehavior,
+      });
+    });
   });
 
   const accSidebar = document.getElementById("accounts-sidebar");
