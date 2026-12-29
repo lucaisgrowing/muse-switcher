@@ -2503,8 +2503,9 @@ enum MuseScripts {
 """#.replacingOccurrences(of: "__PAYLOAD__", with: payloadJson)
   }
 
-  static func buildGroupSendJs(adapter: SiteAdapterConfig, jobId: String, promptText: String, attachments: [GroupChatAttachment] = [], recoverOnly: Bool = false, recoverLastText: String = "") -> String {
-    let payloadJson = "{\"adapter\":\(jsonString(adapter)),\"jobId\":\(jsonString(jobId)),\"promptText\":\(jsonString(promptText)),\"attachments\":\(jsonString(attachments)),\"recoverOnly\":\(recoverOnly ? "true" : "false"),\"recoverLastText\":\(jsonString(recoverLastText))}"
+  static func buildGroupSendJs(adapter: SiteAdapterConfig, jobId: String, promptText: String, attachments: [GroupChatAttachment] = [], recoverOnly: Bool = false, recoverLastText: String = "", requiredThreadId: String? = nil) -> String {
+    // requiredThreadId: nil = no check (relay sends to the visible chat), "" = only an unsaved new thread, otherwise that exact thread.
+    let payloadJson = "{\"requiredThreadId\":\(requiredThreadId.map { jsonString($0) } ?? "null"),\"adapter\":\(jsonString(adapter)),\"jobId\":\(jsonString(jobId)),\"promptText\":\(jsonString(promptText)),\"attachments\":\(jsonString(attachments)),\"recoverOnly\":\(recoverOnly ? "true" : "false"),\"recoverLastText\":\(jsonString(recoverLastText))}"
     return #"""
     (() => {
       try {
@@ -2515,6 +2516,18 @@ enum MuseScripts {
         const attachments = __args.attachments || [];
         const recoverOnly = __args.recoverOnly === true;
         const recoverLastText = __args.recoverLastText || '';
+        const requiredThreadId = __args.requiredThreadId;
+        const onRequiredThread = () => {
+          if (typeof requiredThreadId !== 'string') return true;
+          const m = (location.pathname || '').match(/^\/(?:c|chat|thread|s)\/([^/]+)/);
+          if (!m) return false;
+          let id = m[1];
+          try { id = decodeURIComponent(m[1]); } catch (_) {}
+          return requiredThreadId ? id === requiredThreadId : /^(?:new|new-chat|new_chat|create|draft)$/i.test(id);
+        };
+        if (!onRequiredThread()) {
+          return JSON.stringify({ ok: false, status: 'wrong_thread', error: '当前页面不是本群聊的专属副聊天室，已阻止发送以免污染主聊天' });
+        }
         const host = (location.hostname || '').toLowerCase();
         const path = (location.pathname || '').toLowerCase();
         const isVis = (el, minW = 16, minH = 12) => {
@@ -2993,11 +3006,13 @@ enum MuseScripts {
         const trySubmit = (attempt) => {
           try {
             if (submitClicked) return;
+            if (!onRequiredThread()) { submitClicked = true; return; }
             if (adapter.preferEnterSubmit && attempt === 0) {
               submitClicked = true;
               dispatchEnter();
               setTimeout(() => {
                 try {
+                  if (!onRequiredThread()) return;
                   const curBlocks = collectBaseline().texts;
                   const rem = (composer.value || composer.innerText || '').trim();
                   if (curBlocks.length <= baselineBlocks.length && rem.length >= Math.min(20, promptText.trim().length)) {
@@ -3015,6 +3030,7 @@ enum MuseScripts {
               clickSendButton(sendBtn);
               setTimeout(() => {
                 try {
+                  if (!onRequiredThread()) return;
                   const curBlocks = collectBaseline().texts;
                   const rem = (composer.value || composer.innerText || '').trim();
                   if (curBlocks.length <= baselineBlocks.length && rem.length >= Math.min(20, promptText.trim().length)) {

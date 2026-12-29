@@ -2497,13 +2497,15 @@ pub fn build_group_send_js(
   prompt_text: &str,
   attachments: &[crate::models::GroupChatAttachment],
 ) -> String {
-  build_group_send_js_with_recovery(adapter, job_id, prompt_text, attachments, false, "")
+  build_group_send_js_with_recovery(adapter, job_id, prompt_text, attachments, false, "", None)
 }
 
 // v6.4: recovery variant used only after a background navigate fallback
 // reloads the bound thread and destroys the in-page poll job. It
 // recreates the job without injecting or clicking send again, and only
 // when this turn's prompt anchor is already present in the DOM.
+// required_thread_id: None = no check (relay sends to visible chat),
+// Some("") = only an unsaved new thread, Some(id) = only that exact thread.
 pub fn build_group_send_js_with_recovery(
   adapter: &SiteAdapterConfig,
   job_id: &str,
@@ -2511,8 +2513,10 @@ pub fn build_group_send_js_with_recovery(
   attachments: &[crate::models::GroupChatAttachment],
   recover_only: bool,
   recover_last_text: &str,
+  required_thread_id: Option<&str>,
 ) -> String {
   let payload_json = serde_json::json!({
+    "requiredThreadId": required_thread_id,
     "adapter": adapter,
     "jobId": job_id,
     "promptText": prompt_text,
@@ -2530,6 +2534,18 @@ pub fn build_group_send_js_with_recovery(
         const attachments = __args.attachments || [];
         const recoverOnly = __args.recoverOnly === true;
         const recoverLastText = __args.recoverLastText || '';
+        const requiredThreadId = __args.requiredThreadId;
+        const onRequiredThread = () => {
+          if (typeof requiredThreadId !== 'string') return true;
+          const m = (location.pathname || '').match(/^\/(?:c|chat|thread|s)\/([^/]+)/);
+          if (!m) return false;
+          let id = m[1];
+          try { id = decodeURIComponent(m[1]); } catch (_) {}
+          return requiredThreadId ? id === requiredThreadId : /^(?:new|new-chat|new_chat|create|draft)$/i.test(id);
+        };
+        if (!onRequiredThread()) {
+          return JSON.stringify({ ok: false, status: 'wrong_thread', error: '当前页面不是本群聊的专属副聊天室，已阻止发送以免污染主聊天' });
+        }
         const host = (location.hostname || '').toLowerCase();
         const path = (location.pathname || '').toLowerCase();
         const isVis = (el, minW = 16, minH = 12) => {
@@ -3008,11 +3024,13 @@ pub fn build_group_send_js_with_recovery(
         const trySubmit = (attempt) => {
           try {
             if (submitClicked) return;
+            if (!onRequiredThread()) { submitClicked = true; return; }
             if (adapter.preferEnterSubmit && attempt === 0) {
               submitClicked = true;
               dispatchEnter();
               setTimeout(() => {
                 try {
+                  if (!onRequiredThread()) return;
                   const curBlocks = collectBaseline().texts;
                   const rem = (composer.value || composer.innerText || '').trim();
                   if (curBlocks.length <= baselineBlocks.length && rem.length >= Math.min(20, promptText.trim().length)) {
@@ -3030,6 +3048,7 @@ pub fn build_group_send_js_with_recovery(
               clickSendButton(sendBtn);
               setTimeout(() => {
                 try {
+                  if (!onRequiredThread()) return;
                   const curBlocks = collectBaseline().texts;
                   const rem = (composer.value || composer.innerText || '').trim();
                   if (curBlocks.length <= baselineBlocks.length && rem.length >= Math.min(20, promptText.trim().length)) {

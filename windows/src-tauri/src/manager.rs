@@ -7318,14 +7318,35 @@ impl AppManager {
     }
 
     let job_id = format!("job_{}", &uuid::Uuid::new_v4().to_string()[..8]);
-    let send_js = muse_scripts::build_group_send_js(&adapter, &job_id, &prompts.combined_web_prompt, attachments);
+    // Rebuilt per attempt: the binding is captured while polling, so a retry must use the current thread.
+    let build_group_send_js = |recover_only: bool, recover_last_text: &str, bound_url: Option<&str>| -> String {
+      let req_tid = if is_muse_target {
+        Some(
+          bound_url
+            .and_then(crate::group_thread::group_thread_id_from_url)
+            .unwrap_or_default(),
+        )
+      } else {
+        None
+      };
+      muse_scripts::build_group_send_js_with_recovery(
+        &adapter,
+        &job_id,
+        &prompts.combined_web_prompt,
+        attachments,
+        recover_only,
+        recover_last_text,
+        req_tid.as_deref(),
+      )
+    };
 
     let mut send_obj = Value::Null;
     for attempt in 0..20 {
       if self.is_message_turn_cancelled(group_id, msg_id, run_gen, expected_msg_gen, cancel).await {
         return None;
       }
-      if let Some(v) = Self::eval_json(&wv, &send_js).await {
+      let attempt_send_js = build_group_send_js(false, "", bound_thread_url.as_deref());
+      if let Some(v) = Self::eval_json(&wv, &attempt_send_js).await {
         let ok = v.get("ok").and_then(|b| b.as_bool()).unwrap_or(false);
         let st = v.get("status").and_then(|s| s.as_str()).unwrap_or("error").to_string();
         send_obj = v;
@@ -7510,14 +7531,7 @@ impl AppManager {
                   }
                   tokio::time::sleep(Duration::from_millis(350)).await;
                 }
-                let rec_js = muse_scripts::build_group_send_js_with_recovery(
-                  &adapter,
-                  &job_id,
-                  &prompts.combined_web_prompt,
-                  attachments,
-                  true,
-                  &last_real,
-                );
+                let rec_js = build_group_send_js(true, &last_real, bound_thread_url.as_deref());
                 let _ = Self::eval_json(&wv, &rec_js).await;
               }
             }
@@ -7582,17 +7596,11 @@ impl AppManager {
               tokio::time::sleep(Duration::from_millis(350)).await;
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
-            let rec_js = muse_scripts::build_group_send_js_with_recovery(
-              &adapter,
-              &job_id,
-              &prompts.combined_web_prompt,
-              attachments,
-              true,
-              &last_real,
-            );
+            let rec_js = build_group_send_js(true, &last_real, bound_thread_url.as_deref());
             let rec_res = Self::eval_json(&wv, &rec_js).await.unwrap_or(Value::Null);
             if rec_res.get("status").and_then(|s| s.as_str()) == Some("recover_anchor_not_found") {
-              let _ = Self::eval_json(&wv, &send_js).await;
+              let retry_js = build_group_send_js(false, "", bound_thread_url.as_deref());
+              let _ = Self::eval_json(&wv, &retry_js).await;
             }
           }
           continue;
@@ -7629,7 +7637,8 @@ impl AppManager {
         );
         if retry_act == "retry_send" {
           send_retries += 1;
-          let _ = Self::eval_json(&wv, &send_js).await;
+          let retry_js = build_group_send_js(false, "", bound_thread_url.as_deref());
+          let _ = Self::eval_json(&wv, &retry_js).await;
           continue;
         } else if retry_act == "error_still_unsent" {
           self.update_msg_checked(
