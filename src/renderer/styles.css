@@ -202,31 +202,68 @@ html, body, #app {
   }
 }
 
-/* Centered macOS Segmented Workspace Switcher */
+/* Centered macOS Expandable Horizontal Drawer Switcher */
 .topbar-nav {
   display: inline-flex;
   align-items: center;
   background: var(--seg-track);
   border: 1px solid var(--border);
-  border-radius: 11px;
+  border-radius: 999px;
   padding: 3px;
-  gap: 2px;
+  gap: 0;
   flex-shrink: 0;
+  transition: box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease;
+}
+
+.topbar-nav.expanded {
+  border-color: color-mix(in srgb, var(--primary) 26%, var(--border));
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.12);
 }
 
 .nav-pill {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
-  padding: 5px 11px;
-  border-radius: 8px;
+  height: 30px;
+  border-radius: 999px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-sub);
   font-size: 12.5px;
   font-weight: 550;
   white-space: nowrap;
-  transition: background-color 160ms var(--ease-out), border-color 160ms var(--ease-out), color 160ms var(--ease-out), box-shadow 160ms var(--ease-out), transform 140ms var(--ease-out);
+  overflow: hidden;
+  max-width: 0;
+  padding: 0;
+  margin: 0;
+  opacity: 0;
+  transform: scale(0.92);
+  pointer-events: none;
+  transition:
+    max-width 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    padding 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    margin 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 190ms ease,
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 160ms var(--ease-out),
+    border-color 160ms var(--ease-out),
+    color 160ms var(--ease-out),
+    box-shadow 160ms var(--ease-out);
+}
+
+.nav-pill.active,
+.nav-pill.drawer-fallback,
+.topbar-nav.expanded .nav-pill {
+  max-width: 196px;
+  padding: 0 11px;
+  opacity: 1;
+  transform: scale(1);
+  pointer-events: auto;
+}
+
+.topbar-nav.expanded .nav-pill + .nav-pill {
+  margin-left: 2px;
 }
 
 .nav-pill:active {
@@ -236,6 +273,7 @@ html, body, #app {
 .nav-pill svg {
   width: 15px;
   height: 15px;
+  flex-shrink: 0;
   opacity: 0.78;
 }
 
@@ -243,7 +281,12 @@ html, body, #app {
   color: var(--text-main);
 }
 
-.nav-pill.active {
+.topbar-nav.expanded .nav-pill:not(.active):hover {
+  background: color-mix(in srgb, var(--panel-bg) 55%, transparent);
+}
+
+.nav-pill.active,
+.nav-pill.drawer-fallback {
   background: var(--panel-bg);
   border-color: var(--border);
   color: var(--primary);
@@ -251,8 +294,81 @@ html, body, #app {
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
 }
 
-.nav-pill.active svg {
+.nav-pill.drawer-fallback {
+  color: var(--text-main);
+}
+
+.nav-pill.active svg,
+.nav-pill.drawer-fallback svg {
   opacity: 1;
+}
+
+.nav-drawer-chev {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: 1px;
+  color: var(--text-muted);
+  max-width: 16px;
+  overflow: hidden;
+  opacity: 0.85;
+  transition: max-width 200ms ease, opacity 160ms ease, margin 200ms ease;
+}
+
+.nav-drawer-chev svg {
+  width: 13px;
+  height: 13px;
+}
+
+.topbar-nav.expanded .nav-drawer-chev {
+  max-width: 0;
+  opacity: 0;
+  margin-left: 0;
+}
+
+.nav-drawer-collapse-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  overflow: hidden;
+  max-width: 0;
+  padding: 0;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    max-width 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    padding 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    margin 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease,
+    background-color 150ms ease,
+    color 150ms ease;
+}
+
+.topbar-nav.expanded .nav-drawer-collapse-btn {
+  max-width: 28px;
+  padding: 0 6px;
+  margin-left: 2px;
+  opacity: 0.85;
+  pointer-events: auto;
+}
+
+.topbar-nav.expanded .nav-drawer-collapse-btn:hover {
+  background: color-mix(in srgb, var(--panel-bg) 70%, transparent);
+  color: var(--text-main);
+  opacity: 1;
+}
+
+.nav-drawer-collapse-btn svg {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
 }
 
 .nav-count {

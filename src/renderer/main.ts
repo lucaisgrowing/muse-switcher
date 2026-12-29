@@ -94,15 +94,11 @@ import {
 } from "../shared/relay-vault";
 import { renderReleaseNotesMarkdown } from "../shared/markdown";
 import {
-  DEFAULT_COMPACT_NAV_PREFS,
   SAFE_LOW_FREQ_PRESET_PATCH,
   detectAccountRestrictionText,
   getFreshVerifiedExitInfo,
-  isNavTabVisible,
   isSafeLowFreqPresetActive,
-  normalizeCompactNavPrefs,
   runAccountHygieneAudit,
-  type CompactNavPrefs,
   type RestrictedAccountMap,
 } from "../shared/safety-hygiene";
 import { BUILTIN_SKILL_PRESETS, SAMPLE_CUSTOM_PLUGIN_MANIFEST } from "../shared/skills-plugins";
@@ -1515,16 +1511,29 @@ function refreshGroupTelemetryTimers(): void {
   });
 }
 window.setInterval(refreshGroupTelemetryTimers, 1000);
+let navDrawerExpanded = false;
+function setNavDrawerExpanded(open: boolean): void {
+  navDrawerExpanded = open;
+  const drawer = document.getElementById("topbar-nav-drawer");
+  if (drawer) drawer.classList.toggle("expanded", open);
+}
 document.addEventListener("click", (ev) => {
-  if (!topbarToolsMenuOpen) return;
   const target = ev.target as HTMLElement | null;
+  if (navDrawerExpanded && !target?.closest?.("#topbar-nav-drawer")) {
+    setNavDrawerExpanded(false);
+  }
+  if (!topbarToolsMenuOpen) return;
   if (target?.closest?.(".topbar-tools-wrap")) return;
   setTopbarToolsMenuOpen(false);
 });
 document.addEventListener("keydown", (ev) => {
-  if (ev.key === "Escape" && topbarToolsMenuOpen) {
-    setTopbarToolsMenuOpen(false);
+  if (ev.key === "Escape") {
+    if (navDrawerExpanded) setNavDrawerExpanded(false);
+    if (topbarToolsMenuOpen) setTopbarToolsMenuOpen(false);
   }
+});
+window.addEventListener("blur", () => {
+  if (navDrawerExpanded) setNavDrawerExpanded(false);
 });
 const LOCAL_BRIDGE_HANDLED_KEY = "muse_local_bridge_handled_v1";
 const handledLocalToolCallIds: Set<string> = (() => {
@@ -2268,28 +2277,7 @@ window.addEventListener("unhandledrejection", (ev) => {
   recordRuntimeError("unhandledrejection", msg);
 });
 
-const COMPACT_NAV_STORAGE_KEY = "muse.compactNavPrefs.v1";
 const RESTRICTED_ACCOUNTS_STORAGE_KEY = "muse.restrictedAccounts.v1";
-
-function loadCompactNavPrefs(): CompactNavPrefs {
-  try {
-    const raw = localStorage.getItem(COMPACT_NAV_STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_COMPACT_NAV_PREFS };
-    return normalizeCompactNavPrefs(JSON.parse(raw));
-  } catch {
-    return { ...DEFAULT_COMPACT_NAV_PREFS };
-  }
-}
-
-function saveCompactNavPrefs(patch: Partial<CompactNavPrefs>): CompactNavPrefs {
-  const next = normalizeCompactNavPrefs({ ...loadCompactNavPrefs(), ...patch });
-  try {
-    localStorage.setItem(COMPACT_NAV_STORAGE_KEY, JSON.stringify(next));
-  } catch {
-    // ignore storage errors
-  }
-  return next;
-}
 
 function loadRestrictedAccounts(): RestrictedAccountMap {
   try {
@@ -2341,16 +2329,6 @@ function clearAccountRestricted(accountId: string): void {
   if (!cur[accountId]) return;
   delete cur[accountId];
   saveRestrictedAccounts(cur);
-}
-
-function ensureVisibleSection(snap: ManagerSnapshot | null = snapshot): void {
-  if (!snap) return;
-  const sec = snap.activeSection;
-  if (sec === "groups" || sec === "skills_plugins" || sec === "muse_code") {
-    if (!isNavTabVisible(sec, loadCompactNavPrefs())) {
-      void runAction(() => api.setSection("accounts"));
-    }
-  }
 }
 
 function scanSnapshotForRestrictions(next: ManagerSnapshot): void {
@@ -2590,11 +2568,13 @@ function renderTopBar(): string {
         ${updateBtnHtml}
       </div>
 
-      <nav class="topbar-nav" data-no-drag="1">
+      <nav class="topbar-nav ${navDrawerExpanded ? "expanded" : ""}" id="topbar-nav-drawer" data-no-drag="1">
         ${(() => {
-          const navPrefs = loadCompactNavPrefs();
+          const isMainSec = sec === "accounts" || sec === "groups" || sec === "skills_plugins" || sec === "muse_code";
+          const chevSvg = `<span class="nav-drawer-chev" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="7 8 3 12 7 16"/><polyline points="17 8 21 12 17 16"/></svg></span>`;
+          const collapseSvg = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 8 8 12 4 16"/><polyline points="20 8 16 12 20 16"/></svg>`;
           return `
-        <button class="nav-pill ${sec === "accounts" ? "active" : ""}" data-nav="accounts">
+        <button class="nav-pill ${sec === "accounts" ? "active" : !isMainSec ? "drawer-fallback" : ""}" data-nav="accounts" title="${bi("点击展开切换模块（展开后再次点击或点外部收起）", "Click to expand module switcher (click again or outside to collapse)")}">
           ${ICO.layers}
           <span>${t("navAccounts", languagePref)}</span>
           ${
@@ -2604,33 +2584,26 @@ function renderTopBar(): string {
                 ? `<span class="nav-count">${snapshot.accounts.length}</span>`
                 : ""
           }
+          ${chevSvg}
         </button>
-        ${
-          isNavTabVisible("groups", navPrefs)
-            ? `<button class="nav-pill ${sec === "groups" ? "active" : ""}" data-nav="groups">
-                ${ICO.groups}
-                <span>${t("navGroups", languagePref)}</span>
-                ${snapshot.groupChats.length > 0 ? `<span class="nav-count">${snapshot.groupChats.length}</span>` : ""}
-              </button>`
-            : ""
-        }
-        ${
-          isNavTabVisible("skills_plugins", navPrefs)
-            ? `<button class="nav-pill ${sec === "skills_plugins" ? "active" : ""}" data-nav="skills_plugins">
-                ${ICO.puzzle}
-                <span>${t("navSkills", languagePref)}</span>
-              </button>`
-            : ""
-        }
-        ${
-          isNavTabVisible("muse_code", navPrefs)
-            ? `<button class="nav-pill ${sec === "muse_code" ? "active" : ""}" data-nav="muse_code">
-                ${ICO.terminal}
-                <span>Muse Code</span>
-                ${(snapshot.museCodeProviders?.length ?? 0) > 0 ? `<span class="nav-count">${snapshot.museCodeProviders!.length}</span>` : ""}
-              </button>`
-            : ""
-        }
+        <button class="nav-pill ${sec === "groups" ? "active" : ""}" data-nav="groups" title="${bi("AI 群聊室 · 点击切换或收起", "AI Group Chat · click to switch or collapse")}">
+          ${ICO.groups}
+          <span>${t("navGroups", languagePref)}</span>
+          ${snapshot.groupChats.length > 0 ? `<span class="nav-count">${snapshot.groupChats.length}</span>` : ""}
+          ${chevSvg}
+        </button>
+        <button class="nav-pill ${sec === "skills_plugins" ? "active" : ""}" data-nav="skills_plugins" title="${bi("技能与插件 · 点击切换或收起", "Skills & Plugins · click to switch or collapse")}">
+          ${ICO.puzzle}
+          <span>${t("navSkills", languagePref)}</span>
+          ${chevSvg}
+        </button>
+        <button class="nav-pill ${sec === "muse_code" ? "active" : ""}" data-nav="muse_code" title="${bi("Muse Code · 点击切换或收起", "Muse Code · click to switch or collapse")}">
+          ${ICO.terminal}
+          <span>Muse Code</span>
+          ${(snapshot.museCodeProviders?.length ?? 0) > 0 ? `<span class="nav-count">${snapshot.museCodeProviders!.length}</span>` : ""}
+          ${chevSvg}
+        </button>
+        <button type="button" class="nav-drawer-collapse-btn" id="btn-nav-drawer-collapse" title="${bi("收起模块栏", "Collapse module bar")}" aria-label="${bi("收起模块栏", "Collapse module bar")}">${collapseSvg}</button>
           `;
         })()}
       </nav>
@@ -5986,7 +5959,6 @@ function renderSettingsStage(): string {
           ${noticeHtml}
 
           ${(() => {
-            const navPrefs = loadCompactNavPrefs();
             const safeActive = isSafeLowFreqPresetActive(st);
             const findings = runAccountHygieneAudit({
               accounts: snapshot.accounts,
@@ -6010,27 +5982,6 @@ function renderSettingsStage(): string {
                       .join("")}
                   </div>`;
             return `
-              <div class="panel-card">
-                <div class="panel-card-title">${bi("界面精简（极简视图）", "Compact UI & Navigation")}</div>
-                <div class="toggle-row">
-                  <div>
-                    <strong>${bi("极简模式（纯切号视图）", "Minimal Mode (Pure Switcher)")}</strong>
-                    <small>${bi("一键隐藏顶栏的「AI 群聊」「Skill 与插件」「Muse Code」，只保留干净的工作台与设置入口，随时可恢复。", "Hide Groups, Skills/Plugins, and Muse Code from the top bar for a distraction-free switcher.")}</small>
-                  </div>
-                  <input type="checkbox" class="switch" id="set-minimal-mode" ${navPrefs.minimalMode ? "checked" : ""} />
-                </div>
-                ${
-                  !navPrefs.minimalMode
-                    ? `<div class="compact-nav-checks">
-                        <span class="compact-nav-label">${bi("按需显示顶栏模块：", "Visible topbar modules:")}</span>
-                        <label class="compact-nav-check"><input type="checkbox" id="set-show-groups" ${!navPrefs.hideGroups ? "checked" : ""} /> ${bi("AI 群聊", "Groups")}</label>
-                        <label class="compact-nav-check"><input type="checkbox" id="set-show-skills" ${!navPrefs.hideSkillsPlugins ? "checked" : ""} /> ${bi("Skill 与插件", "Skills & Plugins")}</label>
-                        <label class="compact-nav-check"><input type="checkbox" id="set-show-muse-code" ${!navPrefs.hideMuseCode ? "checked" : ""} /> Muse Code</label>
-                      </div>`
-                    : ""
-                }
-              </div>
-
               <div class="panel-card">
                 <div class="panel-card-title">${bi("账号安全卫生与防误伤（纯本地只读体检）", "Account Safety & Hygiene (Local Read-Only)")}</div>
                 <div class="toggle-row">
@@ -8696,9 +8647,28 @@ function bindGroupFeedEvents(): void {
 }
 
 function bindEvents(): void {
+  document.getElementById("btn-nav-drawer-collapse")?.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    setNavDrawerExpanded(false);
+  });
+
   document.querySelectorAll<HTMLElement>("[data-nav]").forEach((el) => {
-    el.onclick = () => {
+    el.onclick = (ev) => {
       const sec = el.dataset.nav as AppSection;
+      const inDrawer = Boolean(el.closest("#topbar-nav-drawer"));
+      if (inDrawer) {
+        ev.stopPropagation();
+        if (!navDrawerExpanded) {
+          setNavDrawerExpanded(true);
+          return;
+        }
+        setNavDrawerExpanded(false);
+        if (snapshot?.activeSection === sec) {
+          return;
+        }
+      } else {
+        setNavDrawerExpanded(false);
+      }
       const wasToolsOpen = topbarToolsMenuOpen;
       setTopbarToolsMenuOpen(false, true);
       if (sec !== "sync") {
@@ -9383,21 +9353,11 @@ function bindEvents(): void {
         if (act === "open_pipeline") {
           void openModal({ kind: "pipeline" });
         } else if (act === "open_groups") {
-          const prefs = loadCompactNavPrefs();
-          if (isNavTabVisible("groups", prefs)) {
-            void openModal(null).then(() => runAction(() => api.setSection("groups")));
-          } else {
-            void openModal(null).then(() => runAction(() => api.setSection("accounts")));
-          }
+          void openModal(null).then(() => runAction(() => api.setSection("groups")));
         } else if (act === "open_relay") {
           void openModal(null).then(() => document.getElementById("btn-open-relay-modal")?.click());
         } else if (act === "open_muse_code") {
-          const prefs = loadCompactNavPrefs();
-          if (isNavTabVisible("muse_code", prefs)) {
-            void openModal(null).then(() => runAction(() => api.setSection("muse_code")));
-          } else {
-            void openModal(null).then(() => runAction(() => api.setSection("accounts")));
-          }
+          void openModal(null).then(() => runAction(() => api.setSection("muse_code")));
         } else if (act === "open_quick_send") {
           void openModal({
             kind: "quick_send",
@@ -10706,24 +10666,6 @@ function bindEvents(): void {
     });
   });
 
-  document.getElementById("set-minimal-mode")?.addEventListener("change", (e) => {
-    const minimalMode = (e.target as HTMLInputElement).checked;
-    saveCompactNavPrefs({ minimalMode });
-    showToast(minimalMode ? bi("已切换为极简模式", "Minimal mode enabled") : bi("已恢复完整顶栏", "Full navigation restored"));
-    render();
-  });
-  document.getElementById("set-show-groups")?.addEventListener("change", (e) => {
-    saveCompactNavPrefs({ hideGroups: !(e.target as HTMLInputElement).checked });
-    render();
-  });
-  document.getElementById("set-show-skills")?.addEventListener("change", (e) => {
-    saveCompactNavPrefs({ hideSkillsPlugins: !(e.target as HTMLInputElement).checked });
-    render();
-  });
-  document.getElementById("set-show-muse-code")?.addEventListener("change", (e) => {
-    saveCompactNavPrefs({ hideMuseCode: !(e.target as HTMLInputElement).checked });
-    render();
-  });
   document.getElementById("btn-apply-safe-preset")?.addEventListener("click", () => {
     void runAction(async () => {
       await api.updateSettings(SAFE_LOW_FREQ_PRESET_PATCH);
@@ -12887,7 +12829,6 @@ async function init(): Promise<void> {
     const prevSnap = snapshot;
     snapshot = next;
     scanSnapshotForRestrictions(next);
-    ensureVisibleSection(next);
     // Never interrupt an active modal with unrelated background account/quota snapshots
     if (modal && modal.kind !== "update" && modal.kind !== "downloads") {
       if (modal.kind === "relay") {
@@ -12904,7 +12845,6 @@ async function init(): Promise<void> {
   });
   snapshot = await api.getSnapshot();
   scanSnapshotForRestrictions(snapshot);
-  ensureVisibleSection(snapshot);
   document.documentElement.dataset.platform = snapshot.platform || "darwin";
   render();
   maybeAutoPromptUpdate(snapshot);
