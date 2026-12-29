@@ -209,8 +209,14 @@ enum MuseScripts {
         window.__museQuota = obj;
         try { localStorage.setItem('__muse_cached_quota__', JSON.stringify(obj)); } catch (_) {}
       };
-      const saveDetail = (detail) => {
+      const saveDetail = (detail, isAuthoritative) => {
         if (!detail || !detail.planLabel) return;
+        if (!isAuthoritative && window.__museQuotaDetail && window.__museQuotaAuthAt && (Date.now() - window.__museQuotaAuthAt) < 600000) {
+          const curPct = window.__museQuotaDetail.planUsedPercent;
+          const nextPct = detail.planUsedPercent;
+          if (typeof curPct === 'number' && (typeof nextPct !== 'number' || nextPct < curPct)) return;
+        }
+        if (isAuthoritative) window.__museQuotaAuthAt = Date.now();
         window.__museQuotaDetail = detail;
         try { localStorage.setItem('__muse_cached_quota_detail_v2__', JSON.stringify(detail)); } catch (_) {}
         const rem = typeof detail.planUsedPercent === 'number' ? Math.max(0, Math.min(100, 100 - detail.planUsedPercent)) : null;
@@ -458,12 +464,24 @@ enum MuseScripts {
         }
       } catch (_) {}
 
-      const mapMuseSub = (node) => {
+      const mapMuseSub = (node, strict) => {
         if (!node || typeof node !== 'object') return null;
         const s = (node.subscription && typeof node.subscription === 'object' && node.subscription.usage) ? node.subscription : node;
         const u = s.usage;
         if (!u || typeof u !== 'object') return null;
         if (!('state' in u) && !('percentUsed' in u) && !('percent_used' in u) && !('quotaStatus' in u) && !('quota_status' in u)) return null;
+        if (strict) {
+          const hasSubMarker = Boolean(
+            s.subscriptionType || s.subscription_type ||
+            s.usageRowLabel || s.usage_row_label ||
+            s.usageRowValueLabel || s.usage_row_value_label ||
+            s.statusSubtitle || s.topupRowLabel || s.topupRowValueLabel ||
+            (s.tier && typeof s.tier === 'object') ||
+            u.quotaStatus || u.quota_status ||
+            u.resetsAt || u.resets_at
+          );
+          if (!hasSubMarker) return null;
+        }
         const subType = s.subscriptionType || s.subscription_type || '';
         const tierName = (s.tier && typeof s.tier.name === 'string' && s.tier.name.trim()) || '';
         const planLabel = (typeof s.usageRowLabel === 'string' && s.usageRowLabel.trim()) || (typeof s.usage_row_label === 'string' && s.usage_row_label.trim()) || tierName || (subType === 'PAID' ? '订阅版' : subType === 'FREE' ? '免费版' : '基础额度');
@@ -552,7 +570,7 @@ enum MuseScripts {
           if (typeof node.picture === 'string' && node.picture.startsWith('http')) window.__museApiAvatar = node.picture;
         }
         let nextSkip = Boolean(skipSub);
-        if (!nextSkip) { const mapped = mapMuseSub(node); if (mapped) { saveDetail(mapped); nextSkip = true; } }
+        if (!nextSkip) { const mapped = mapMuseSub(node, true); if (mapped) { saveDetail(mapped, false); nextSkip = true; } }
         const remCredits = node.remaining_credits ?? node.credits_remaining ?? node.credit_balance ?? node.quota_remaining;
         if (typeof remCredits === 'number' && Number.isFinite(remCredits)) {
           const total = node.total_credits ?? node.monthly_limit ?? node.quota_limit;
@@ -738,8 +756,8 @@ enum MuseScripts {
               if (typeof fn === 'function') {
                 const res = await fn({ includeAgreement: true });
                 inspectNode(res, 0, true);
-                const mapped = mapMuseSub(res);
-                if (mapped) { markAuthOk(); window.__museQuotaFetchedAt = Date.now(); saveDetail(mapped); return; }
+                const mapped = mapMuseSub(res, false);
+                if (mapped) { markAuthOk(); window.__museQuotaFetchedAt = Date.now(); saveDetail(mapped, true); return; }
               }
             }
             let callServerFn = null;
@@ -750,8 +768,8 @@ enum MuseScripts {
             if (callServerFn && aid) {
               const res = await callServerFn(aid, [{ includeAgreement: true }]);
               inspectNode(res, 0, true);
-              const mapped = mapMuseSub(res);
-              if (mapped) { markAuthOk(); window.__museQuotaFetchedAt = Date.now(); saveDetail(mapped); }
+              const mapped = mapMuseSub(res, false);
+              if (mapped) { markAuthOk(); window.__museQuotaFetchedAt = Date.now(); saveDetail(mapped, true); }
             }
           } catch (_) {
             // Do not invalidate login status when a Turbopack subscription action fails (e.g. rotated action hash or transient network/403 error).
