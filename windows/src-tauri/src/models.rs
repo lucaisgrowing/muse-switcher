@@ -733,6 +733,10 @@ pub struct AppSettings {
   pub local_bridge: LocalBridgeConfig,
   #[serde(default)]
   pub window_bounds: Option<WindowBounds>,
+  /// Resolved UI language reported by the renderer ("zh-CN", "zh-TW", "en-US", "ko-KR", "ru-RU",
+  /// "vi-VN"), used for the tray menu, toast notifications and native dialogs. Empty = zh-CN.
+  #[serde(default)]
+  pub native_language: String,
 }
 
 fn default_system() -> String {
@@ -781,6 +785,7 @@ impl Default for AppSettings {
       relay_vault: RelayVaultConfig::default(),
       local_bridge: LocalBridgeConfig::default(),
       window_bounds: None,
+      native_language: String::new(),
     }
   }
 }

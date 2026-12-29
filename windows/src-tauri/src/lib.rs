@@ -8,6 +8,7 @@ mod models;
 mod muse_code;
 mod muse_code_proxy;
 mod muse_scripts;
+mod native_i18n;
 mod proxy_relay;
 mod relay;
 mod relay_vault;
@@ -23,6 +24,27 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, State};
 
 static QUIT_REQUESTED: AtomicBool = AtomicBool::new(false);
+const TRAY_ID: &str = "muse-switcher-tray";
+
+fn build_tray_menu(app: &AppHandle, lang: native_i18n::NativeLang) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+  let show_item = MenuItemBuilder::with_id("tray_toggle", lang.tray_toggle()).build(app)?;
+  let upd_item = MenuItemBuilder::with_id("tray_update", lang.tray_check_update()).build(app)?;
+  let quit_item = MenuItemBuilder::with_id("tray_quit", lang.tray_quit()).build(app)?;
+  MenuBuilder::new(app)
+    .item(&show_item)
+    .item(&upd_item)
+    .separator()
+    .item(&quit_item)
+    .build()
+}
+
+/// Rebuilds the tray menu after the renderer reports a different UI language.
+pub(crate) fn refresh_tray_menu(app: &AppHandle, lang: native_i18n::NativeLang) {
+  let Some(tray) = app.tray_by_id(TRAY_ID) else { return };
+  if let Ok(menu) = build_tray_menu(app, lang) {
+    let _ = tray.set_menu(Some(menu));
+  }
+}
 
 #[tauri::command]
 async fn muse_dispatch(
@@ -61,18 +83,11 @@ pub fn run() {
     .plugin(tauri_plugin_notification::init())
     .manage(Arc::clone(&mgr))
     .setup(move |app| {
-      let show_item = MenuItemBuilder::with_id("tray_toggle", "显示 / 隐藏 Muse Switcher").build(app)?;
-      let upd_item = MenuItemBuilder::with_id("tray_update", "检查更新…").build(app)?;
-      let quit_item = MenuItemBuilder::with_id("tray_quit", "退出 Muse Switcher").build(app)?;
-      let tray_menu = MenuBuilder::new(app)
-        .item(&show_item)
-        .item(&upd_item)
-        .separator()
-        .item(&quit_item)
-        .build()?;
+      let tray_lang = native_i18n::NativeLang::from_pref(&mgr.native_language_sync());
+      let tray_menu = build_tray_menu(app.handle(), tray_lang)?;
 
       let mgr_tray = Arc::clone(&mgr);
-      let mut tray_builder = TrayIconBuilder::with_id("muse-switcher-tray")
+      let mut tray_builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("Muse Switcher")
         .menu(&tray_menu)
         .on_menu_event(move |app_handle, ev| match ev.id().as_ref() {
@@ -86,7 +101,7 @@ pub fn run() {
           }
           "tray_quit" => {
             QUIT_REQUESTED.store(true, Ordering::SeqCst);
-            if let Some(tray) = app_handle.remove_tray_by_id("muse-switcher-tray") {
+            if let Some(tray) = app_handle.remove_tray_by_id(TRAY_ID) {
               let _ = tray.set_visible(false);
             }
             app_handle.exit(0);

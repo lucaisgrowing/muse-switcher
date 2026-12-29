@@ -137,6 +137,7 @@ import type {
   MuseCodeProviderRecord,
   MuseCodeTestResult,
   RelayVaultConfig,
+  ResolvedLang,
   RelayVaultPeerRule,
   RelayVaultStorageMode,
   ScheduledTaskItem,
@@ -3032,6 +3033,17 @@ function renderSidebarCommunityBanner(): string {
 
 function isWinPlatform(): boolean {
   return snapshot?.platform === "win32";
+}
+
+let lastNativeLanguage: ResolvedLang | null = null;
+
+/** Tells the Windows shell the UI language so the tray menu, toasts and folder pickers match. */
+function syncNativeLanguage(lang: ResolvedLang): void {
+  if (!isWinPlatform() || lastNativeLanguage === lang) return;
+  lastNativeLanguage = lang;
+  void api.setNativeLanguage(lang).catch(() => {
+    lastNativeLanguage = null;
+  });
 }
 
 function modKeyLabel(): string {
@@ -8150,6 +8162,7 @@ function render(): void {
   const resolvedLang = resolveLang(languagePref);
   document.documentElement.lang = resolvedLang;
   setTaiwanLiveConversion(resolvedLang === "zh-TW");
+  syncNativeLanguage(resolvedLang);
   if (nextHtml === lastRenderedShellHtml && resolvedLang === lastRenderedShellLang) {
     return;
   }
