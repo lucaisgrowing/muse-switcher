@@ -34,6 +34,39 @@ export interface WhatsNewRelease {
  */
 export const WHATS_NEW_RELEASES: readonly WhatsNewRelease[] = [
   {
+    version: "1.9.12",
+    headlineZh: "v1.9.12 新功能指引",
+    headlineEn: "What's New in v1.9.12",
+    items: [
+      {
+        id: "unread-dot-and-topbar-drawer",
+        badgeZh: "体验升级",
+        badgeEn: "NEW",
+        titleZh: "未读回复红点、可收起顶栏与丝滑侧栏",
+        titleEn: "Unread Reply Dots, Collapsible Topbar & Smooth Sidebar",
+        descZh: "后台账号回完后侧栏自动显示未读红点与角标；顶栏模块栏支持右侧 >< 一键收起；Windows 侧栏升级 60fps 丝滑展开折叠，群聊提交前二次防串号校验。",
+        descEn: "Background replies now show an unread dot in the sidebar; collapse the topbar switcher anytime with ><; Windows sidebar slides smoothly at 60fps with submit-time group thread isolation.",
+        targetSelector: "#topbar-nav-drawer",
+        fallbackSelector: '[data-nav="accounts"]',
+        actionLabelZh: "知道了",
+        actionLabelEn: "Got it",
+      },
+      {
+        id: "zh-tw-and-windows-stability",
+        badgeZh: "多语言与修复",
+        badgeEn: "I18N",
+        titleZh: "全平台繁体中文（台灣）& Windows 关键修复",
+        titleEn: "Traditional Chinese (zh-TW) & Windows Fixes",
+        descZh: "桌面端、Windows 托盘/安装向导、Android 与手机互联全面支持繁体中文；新增 Windows 防黑屏 GPU 兼容模式、覆盖升级自动清托盘与外链默认浏览器打开。",
+        descEn: "Full Traditional Chinese (zh-TW) across Desktop, Android, and Mobile Relay, plus Windows GPU anti-black-screen mode, automatic tray cleanup during upgrades, and external browser links.",
+        targetSelector: '[data-nav="settings"]',
+        action: "open_settings",
+        actionLabelZh: "去设置看看",
+        actionLabelEn: "Open Settings",
+      },
+    ],
+  },
+  {
     version: "1.9.11",
     headlineZh: "v1.9.11 新功能指引",
     headlineEn: "What's New in v1.9.11",
