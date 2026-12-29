@@ -6,6 +6,11 @@
   <script>
     (function () {
       try {
+        if (location.hostname === "lucaisgrowing.github.io") {
+          var rest = location.pathname.replace(/^\/muse-switcher\/?/, "/");
+          location.replace("https://museswitcher.org" + rest + location.search + location.hash);
+          return;
+        }
         var params = new URLSearchParams(location.search);
         var v = params.get("v");
         if (v === "1") { sessionStorage.setItem("ms_site_v", "1"); return; }
