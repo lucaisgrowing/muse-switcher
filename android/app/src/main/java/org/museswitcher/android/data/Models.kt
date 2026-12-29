@@ -1,6 +1,7 @@
 package org.museswitcher.android.data
 
 import org.museswitcher.android.ui.UiLocale
+import org.museswitcher.android.ui.ZhTw
 
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
@@ -81,7 +82,7 @@ val DEFAULT_QUICK_PROMPTS = listOf(
     ),
 )
 
-// Translate only the unchanged built-in prompts for Korean and Russian UI. User-created or
+// Translate only the unchanged built-in prompts for Korean, Russian and Traditional Chinese UI. User-created or
 // imported customized prompts remain exactly as stored, and backups stay portable.
 fun QuickPromptRecord.localizedFor(locale: UiLocale): QuickPromptRecord {
     if (this !in DEFAULT_QUICK_PROMPTS) return this
@@ -124,6 +125,7 @@ fun QuickPromptRecord.localizedFor(locale: UiLocale): QuickPromptRecord {
             )
             else -> this
         }
+        UiLocale.TRADITIONAL_CHINESE -> copy(label = ZhTw.convert(label), content = ZhTw.convertPrompt(content))
         else -> this
     }
 }
@@ -217,7 +219,7 @@ data class AppSettings(
     val desktopUserAgent: Boolean = false,
     val showBottomAccountBar: Boolean = false,
     val darkMode: String = "system", // "system" | "light" | "dark"
-    val language: String = "system", // "system" | "zh-CN" | "en-US" | "ko-KR" | "ru-RU"
+    val language: String = "system", // "system" | "zh-CN" | "zh-TW" | "en-US" | "ko-KR" | "ru-RU"
     val notificationsEnabled: Boolean = true,
     val autoCheckUpdates: Boolean = true,
     val quickPrompts: List<QuickPromptRecord> = DEFAULT_QUICK_PROMPTS,
@@ -256,6 +258,13 @@ data class ReleaseUpdateInfo(
 ) {
     fun notesFor(isEn: Boolean): String =
         if (isEn) releaseNotesEn.ifBlank { releaseNotesZh } else releaseNotesZh.ifBlank { releaseNotesEn }
+
+    /** Chinese notes for Chinese UIs (converted for zh-TW), English notes otherwise. */
+    fun notesFor(locale: UiLocale): String = when (locale) {
+        UiLocale.CHINESE -> notesFor(isEn = false)
+        UiLocale.TRADITIONAL_CHINESE -> ZhTw.convert(notesFor(isEn = false))
+        else -> notesFor(isEn = true)
+    }
 }
 
 @Serializable

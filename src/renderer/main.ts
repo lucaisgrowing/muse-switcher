@@ -164,6 +164,7 @@ import {
 import { loadLanguagePref, resolveLang, saveLanguagePref, t } from "./i18n";
 import { applyLocaleDomPass, pickLocalizedReleaseNotes, translateZhForLang, translateZhToKo, translateZhToRu, translateZhToTw, translateZhToVi } from "./i18n-dom";
 import { setTaiwanLiveConversion } from "./i18n-dom-zh-tw";
+import { translateZhPromptToTw } from "../shared/zh-tw";
 import { BRAND_LOGO_SVG, ICO } from "./icons";
 
 const api: MuseDesktopApi = createNativeMuseApi();
@@ -437,7 +438,7 @@ function localizeBuiltinSkillContentForRu(sk: { id: string; content: string }): 
   if (!BUILTIN_DEFAULT_SKILL_IDS.has(sk.id)) return sk.content;
   if (lang === "ru-RU") return translateZhToRu(sk.content);
   if (lang === "vi-VN") return translateZhToVi(sk.content);
-  if (lang === "zh-TW") return translateZhToTw(sk.content);
+  if (lang === "zh-TW") return translateZhPromptToTw(sk.content);
   return sk.content;
 }
 
@@ -455,7 +456,7 @@ function localizeBuiltinQuickPromptContentForRu(qp: { id: string; content: strin
   if (!BUILTIN_DEFAULT_QUICK_PROMPT_IDS.has(qp.id)) return qp.content;
   if (lang === "ru-RU") return translateZhToRu(qp.content);
   if (lang === "vi-VN") return translateZhToVi(qp.content);
-  if (lang === "zh-TW") return translateZhToTw(qp.content);
+  if (lang === "zh-TW") return translateZhPromptToTw(qp.content);
   return qp.content;
 }
 

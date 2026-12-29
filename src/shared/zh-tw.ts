@@ -63,3 +63,12 @@ export function translateZhToTw(raw: string): string {
   cache.set(raw, out);
   return out;
 }
+
+/**
+ * For text sent to Muse as an instruction (built-in skills, quick prompts): converts like
+ * translateZhToTw and also asks for Traditional instead of Simplified Chinese
+ * ("统一使用简体中文回复" → "統一使用繁體中文回覆"). Never use it for UI labels.
+ */
+export function translateZhPromptToTw(raw: string): string {
+  return translateZhToTw(raw).split("簡體中文").join("繁體中文");
+}

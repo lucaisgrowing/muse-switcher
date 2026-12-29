@@ -1,4 +1,6 @@
-"""Generate src/shared/zh-tw-data.ts: Simplified -> Taiwan Traditional (zh-TW, Taiwan IT terms).
+"""Generate the Simplified -> Taiwan Traditional (zh-TW, Taiwan IT terms) tables:
+src/shared/zh-tw-data.ts (desktop renderer, mobile PWA) and
+android/app/src/main/resources/zh_tw_table.json (Android app).
 
 Usage:  pip install opencc  &&  python3 scripts/gen-zh-tw.py .
 Re-run after adding new Chinese UI strings so their multi-character terms are covered.
@@ -11,7 +13,7 @@ At runtime the converter looks up each maximal CJK run exactly, then tries the
 longest phrase keys inside it, then falls back to CHARS, then applies OVERRIDES
 to the result.
 """
-import glob, json, re, sys
+import glob, json, os, re, sys
 import opencc
 
 ROOT = sys.argv[1]
@@ -40,9 +42,9 @@ OVERRIDES = {
     "交流群": "交流社群", "退出 Muse Switcher": "結束 Muse Switcher", "實現": "實作",
     "最充裕號": "額度最多的帳號", "充裕號": "充裕帳號", "多號": "多帳號", "切號": "切換帳號",
     "選號": "選擇帳號", "上下號": "切換上下帳號", "跨號": "跨帳號", "主號": "主帳號", "該號": "該帳號",
-    "此號": "此帳號", "工作臺": "工作台", "平臺": "平台", "網頁後臺": "網頁管理介面", "網頁後台": "網頁管理介面", "轉接覆寫": "轉接器覆寫", "登入態": "登入狀態", "子域名": "子網域", "域名": "網域", "後臺": "背景", "後台": "背景", "前臺": "前景", "前台": "前景", "控制臺": "控制台", "許可權": "權限", "核準": "核准", "互聯": "連線", "粘貼": "貼上", "流式": "串流", "臺": "台", "併發送": "並傳送", "回復": "回覆", "併入庫": "並存入庫", "當前號": "目前帳號", "目前號": "目前帳號", "檢測": "偵測", "匹配": "符合", "重置": "重設", "接力續聊": "接續對話", "小窗": "小視窗", "已響應": "已回應", "響應": "回應", "會話": "對話", "複製地址": "複製網址", "地址": "位址", "派活": "派工", "影片號": "影片帳號", "純算力": "純運算", "算力": "運算資源", "命令": "指令", "接入": "串接", "釘到": "釘選到", "解除安裝所有": "卸載所有", "WebView 程序": "WebView 處理程序", "選單欄": "選單列", "靜默保活": "靜默保持運作", "保活": "保持運作", "應用隱私": "應用程式隱私", "鎖屏": "鎖定螢幕", "站點選擇器": "網站選擇器", "站點": "網站", "介面卡": "轉接器", "適配": "轉接", "覆蓋": "覆寫", "高階": "進階", "倉庫": "儲存庫", "脫敏": "去識別化", "輸入框": "輸入欄位", "移動端": "行動裝置", "端到端": "端對端", "頂欄": "頂端列", "錄屏": "螢幕錄影", "通過一個": "透過一個", "換號": "換帳號", "帳號號": "帳號", "目錄": "資料夾", "文件夾": "資料夾",
+    "此號": "此帳號", "工作臺": "工作台", "平臺": "平台", "網頁後臺": "網頁管理介面", "網頁後台": "網頁管理介面", "轉接覆寫": "轉接器覆寫", "登入態": "登入狀態", "子域名": "子網域", "域名": "網域", "後臺": "背景", "後台": "背景", "前臺": "前景", "前台": "前景", "控制臺": "控制台", "許可權": "權限", "核準": "核准", "互聯": "連線", "粘貼": "貼上", "流式": "串流", "臺": "台", "併發送": "並傳送", "全屏": "全螢幕", "回復": "回覆", "併入庫": "並存入庫", "當前號": "目前帳號", "目前號": "目前帳號", "檢測": "偵測", "匹配": "符合", "重置": "重設", "接力續聊": "接續對話", "小窗": "小視窗", "已響應": "已回應", "響應": "回應", "會話": "對話", "複製地址": "複製網址", "地址": "位址", "派活": "派工", "影片號": "影片帳號", "純算力": "純運算", "算力": "運算資源", "命令": "指令", "接入": "串接", "釘到": "釘選到", "解除安裝所有": "卸載所有", "WebView 程序": "WebView 處理程序", "選單欄": "選單列", "靜默保活": "靜默保持運作", "保活": "保持運作", "應用隱私": "應用程式隱私", "鎖屏": "鎖定螢幕", "站點選擇器": "網站選擇器", "站點": "網站", "介面卡": "轉接器", "適配": "轉接", "覆蓋": "覆寫", "高階": "進階", "倉庫": "儲存庫", "脫敏": "去識別化", "輸入框": "輸入欄位", "移動端": "行動裝置", "端到端": "端對端", "頂欄": "頂端列", "錄屏": "螢幕錄影", "通過一個": "透過一個", "換號": "換帳號", "帳號號": "帳號", "目錄": "資料夾", "文件夾": "資料夾",
 }
-REGEX_OVERRIDES = [(r"時間戳(?!記)", "時間戳記"), (r"(?<=\d)\s?天后", "天後"), (r"工作流(?!程)", "工作流程"), (r"主聊(?!天)", "主聊天室"), (r"Star 支援", "Star 支持"), (r"區域網(?!路)", "區域網路")]
+REGEX_OVERRIDES = [(r"時間戳(?!記)", "時間戳記"), (r"連線連線", "連線"), (r"(?<=\d)\s?天后", "天後"), (r"工作流(?!程)", "工作流程"), (r"主聊(?!天)", "主聊天室"), (r"Star 支援", "Star 支持"), (r"區域網(?!路)", "區域網路")]
 # Standalone 埠 (from 端口) -> 連接埠, but not when already 連接埠.
 PORT_RE = re.compile(r"(?<!連接)埠")
 CHAR_OVERRIDES = {"账": "帳", "帐": "帳"}
@@ -96,6 +98,18 @@ out = [
     "",
 ]
 open(f"{ROOT}/src/shared/zh-tw-data.ts", "w", encoding="utf-8").write("\n".join(out))
+
+# The Android app reads the same tables as a classpath resource (ui/ZhTw.kt).
+android_table = {
+    "chars": chars,
+    "phrases": dict(sorted(phrases.items())),
+    "overrides": [list(p) for p in ov_sorted],
+    "regex": [list(p) for p in REGEX_OVERRIDES + [(PORT_RE.pattern, "連接埠")]],
+}
+android_res = f"{ROOT}/android/app/src/main/resources"
+os.makedirs(android_res, exist_ok=True)
+with open(f"{android_res}/zh_tw_table.json", "w", encoding="utf-8") as f:
+    json.dump(android_table, f, ensure_ascii=False, separators=(",", ":"))
 print(f"files={len(files)} runs={len(runs)} chars={len(chars)} phrases={len(phrases)}")
 
 # Self-check samples

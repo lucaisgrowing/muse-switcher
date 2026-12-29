@@ -14,6 +14,7 @@
   "include": [
     "src/shared/**/*.ts",
     "src/mobile/transport.ts",
+    "src/mobile/lang.ts",
     "src/renderer/mermaid-lite.ts",
     "src/renderer/group-markdown.ts",
     "src/renderer/group-share-card.ts",

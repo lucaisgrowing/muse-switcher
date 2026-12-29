@@ -146,6 +146,7 @@ fun AccountEditorSheet(
 
     val tzList = when (locale) {
         UiLocale.CHINESE -> COMMON_TIMEZONES_ZH
+        UiLocale.TRADITIONAL_CHINESE -> COMMON_TIMEZONES_ZH.map { (id, label) -> id to ZhTw.convert(label) }
         UiLocale.ENGLISH -> COMMON_TIMEZONES_EN
         UiLocale.KOREAN -> COMMON_TIMEZONES_KO
         UiLocale.RUSSIAN -> COMMON_TIMEZONES_RU
@@ -496,7 +497,7 @@ fun UpdateAvailableDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                val notes = info.notesFor(locale != UiLocale.CHINESE)
+                val notes = info.notesFor(locale)
                 if (notes.isNotBlank()) {
                     ReleaseNotesCard(notes = notes)
                 }
@@ -559,7 +560,7 @@ private sealed class ReleaseNoteRow {
 }
 
 private val ANDROID_TAGGED_BULLET_RE = Regex(
-    """^(?:\[\s*|\*\*\s*)?(新增|新功能|改进|优化|修复|New|Added|Feat|Improved|Perf|Fixed|Fix|신규|개선|수정|Новое|Улучшено|Исправлено)(?:\s*]|\s*\*\*)?(?:\s*[:：\-—]\s*|\s+)(.+)$""",
+    """^(?:\[\s*|\*\*\s*)?(新增|新功能|改进|优化|修复|改進|最佳化|優化|修復|New|Added|Feat|Improved|Perf|Fixed|Fix|신규|개선|수정|Новое|Улучшено|Исправлено)(?:\s*]|\s*\*\*)?(?:\s*[:：\-—]\s*|\s+)(.+)$""",
     RegexOption.IGNORE_CASE,
 )
 
@@ -590,7 +591,7 @@ private fun parseReleaseNotesForAndroid(raw: String): List<ReleaseNoteRow> {
                 val lower = label.lowercase()
                 val kind = when {
                     lower in setOf("新增", "新功能", "new", "added", "feat", "신규", "новое") -> ReleaseNoteTagKind.NEW
-                    lower in setOf("修复", "fixed", "fix", "수정", "исправлено") -> ReleaseNoteTagKind.FIX
+                    lower in setOf("修复", "修復", "fixed", "fix", "수정", "исправлено") -> ReleaseNoteTagKind.FIX
                     else -> ReleaseNoteTagKind.IMPROVE
                 }
                 rows.add(ReleaseNoteRow.Tagged(kind, label, text))
