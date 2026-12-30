@@ -12,6 +12,7 @@ import {
 } from "./transport";
 import { initials } from "./initials";
 import { setTaiwanLiveConversion } from "../renderer/i18n-dom-zh-tw";
+import { setMobileIndonesianLiveConversion } from "./i18n-dom-id-mobile";
 import { loadMobileLangPref, resolveMobileLang, saveMobileLangPref, type MobileLangPref } from "./lang";
 
 interface QuotaDetail {
@@ -1760,6 +1761,7 @@ function renderRelaySettingsScreen(): string {
           <button class="btn${mobileLangPref === "auto" ? " primary" : ""}" data-mobile-lang="auto" style="flex:1">跟随系统</button>
           <button class="btn${mobileLangPref === "zh-CN" ? " primary" : ""}" data-mobile-lang="zh-CN" style="flex:1">简体中文</button>
           <button class="btn${mobileLangPref === "zh-TW" ? " primary" : ""}" data-mobile-lang="zh-TW" style="flex:1">繁體中文</button>
+          <button class="btn${mobileLangPref === "id-ID" ? " primary" : ""}" data-mobile-lang="id-ID" style="flex:1">Bahasa Indonesia</button>
         </div>
       </div>
       <div class="card">
@@ -1829,12 +1831,15 @@ let lastRenderedMobileHtml = "";
 
 let mobileLangPref: MobileLangPref = loadMobileLangPref(typeof localStorage !== "undefined" ? localStorage : null);
 
-/** Applies the UI language: zh-TW converts every rendered string for display (Simplified source kept). */
+/** Applies the UI language: zh-TW and id-ID convert rendered strings for display (Simplified source kept). */
 function applyMobileLanguage(): void {
   const langs = navigator.languages?.length ? navigator.languages : [navigator.language || ""];
   const lang = resolveMobileLang(mobileLangPref, langs);
   document.documentElement.lang = lang;
-  setTaiwanLiveConversion(lang === "zh-TW");
+  if (lang !== "zh-TW") setTaiwanLiveConversion(false);
+  if (lang !== "id-ID") setMobileIndonesianLiveConversion(false);
+  if (lang === "zh-TW") setTaiwanLiveConversion(true);
+  else if (lang === "id-ID") setMobileIndonesianLiveConversion(true);
 }
 
 function setMobileLanguage(pref: MobileLangPref): void {
@@ -2408,7 +2413,9 @@ function toggleVoiceDictation(inputId: string, btn: HTMLButtonElement): void {
   const baseText = inputEl.value;
   try {
     const rec = new SR();
-    rec.lang = navigator.language || "zh-CN";
+    const langs = navigator.languages?.length ? navigator.languages : [navigator.language || ""];
+    const resolvedLang = resolveMobileLang(mobileLangPref, langs);
+    rec.lang = mobileLangPref !== "auto" ? resolvedLang : (navigator.language || resolvedLang);
     rec.interimResults = true;
     rec.continuous = false;
     voiceRecognition = rec;

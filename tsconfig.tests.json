@@ -15,6 +15,7 @@
     "src/shared/**/*.ts",
     "src/mobile/transport.ts",
     "src/mobile/lang.ts",
+    "src/mobile/i18n-dom-id-mobile.ts",
     "src/renderer/mermaid-lite.ts",
     "src/renderer/group-markdown.ts",
     "src/renderer/group-share-card.ts",
