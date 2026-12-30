@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { translateZhPromptToTw, translateZhToTw } from "../shared/zh-tw";
 import { loadMobileLangPref, MOBILE_LANG_KEY, resolveMobileLang, saveMobileLangPref } from "../mobile/lang";
+import { GROUP_PENDING_PLACEHOLDER, groupBubbleBody } from "../mobile/group-bubble";
 import { ZH_TW_CHARS } from "../shared/zh-tw-data";
 import { pickLocalizedReleaseNotes, translateZhForLang } from "../renderer/i18n-dom";
 import { buildAuditCapabilitiesPrompt, buildBatchImportCapabilitiesPrompt, wrapGroupMemoryIsolationPrompt } from "../renderer/capability-sync";
@@ -176,4 +177,18 @@ test("mobile PWA language follows the phone and remembers a manual choice", () =
   assert.equal(loadMobileLangPref(storage), "auto");
   assert.equal(loadMobileLangPref({ getItem: () => { throw new Error("blocked"); } }), "auto");
   assert.equal(loadMobileLangPref(null), "auto");
+});
+
+test("mobile group bubbles keep member replies original but translate Muse Switcher's own text", () => {
+  // A member reply is content: kept as written (rendered inside data-no-i18n).
+  assert.deepEqual(groupBubbleBody({ content: "这是成员的回复", status: "done" }), { text: "这是成员的回复", isSystemText: false });
+  assert.deepEqual(groupBubbleBody({ content: "部分回复", status: "error", error: "等待回复超时" }), { text: "部分回复", isSystemText: false });
+  // No reply yet: the error or the pending placeholder is UI text and follows the UI language.
+  const timeout = groupBubbleBody({ content: "", status: "error", error: "等待回复超时" });
+  assert.deepEqual(timeout, { text: "等待回复超时", isSystemText: true });
+  assert.equal(translateZhToTw(timeout.text), "等待回覆逾時");
+  const pending = groupBubbleBody({ content: "", status: "pending" });
+  assert.deepEqual(pending, { text: GROUP_PENDING_PLACEHOLDER, isSystemText: true });
+  assert.equal(translateZhToTw(pending.text), "等待回應…");
+  assert.deepEqual(groupBubbleBody({ content: "", status: "streaming" }), { text: "", isSystemText: false });
 });
