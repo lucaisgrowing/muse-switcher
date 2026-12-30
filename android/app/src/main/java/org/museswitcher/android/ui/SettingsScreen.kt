@@ -400,6 +400,7 @@ fun SettingsScreen(
                         "en-US" to "English",
                         "ko-KR" to "한국어",
                         "ru-RU" to "Русский",
+                        "id-ID" to "Bahasa Indonesia",
                     ),
                     selectedKey = settings.language,
                     onSelect = { onUpdateSettings(settings.copy(language = it)) },

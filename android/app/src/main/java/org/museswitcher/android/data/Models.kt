@@ -126,6 +126,25 @@ fun QuickPromptRecord.localizedFor(locale: UiLocale): QuickPromptRecord {
             else -> this
         }
         UiLocale.TRADITIONAL_CHINESE -> copy(label = ZhTw.convert(label), content = ZhTw.convertPrompt(content))
+        UiLocale.INDONESIAN -> when (id) {
+            "qp-summary" -> copy(
+                label = "Ringkasan Poin",
+                content = "Ringkas isi di atas menjadi 3-5 kesimpulan utama dan langkah tindak lanjut.",
+            )
+            "qp-polish" -> copy(
+                label = "Rapikan Kalimat",
+                content = "Tulis ulang teks di bawah ini agar lebih jelas, natural, dan ringkas:",
+            )
+            "qp-translate" -> copy(
+                label = "Terjemahan ID/EN",
+                content = "Terjemahkan teks berikut ke bahasa Inggris yang natural (jika sudah bahasa Inggris, terjemahkan ke Bahasa Indonesia):",
+            )
+            "qp-review" -> copy(
+                label = "Tinjau Kode",
+                content = "Tinjau rancangan atau kode berikut dari sudut pandang engineer senior, cantumkan hanya risiko prioritas tinggi dan saran perubahan minimal:",
+            )
+            else -> this
+        }
         else -> this
     }
 }
@@ -219,7 +238,7 @@ data class AppSettings(
     val desktopUserAgent: Boolean = false,
     val showBottomAccountBar: Boolean = false,
     val darkMode: String = "system", // "system" | "light" | "dark"
-    val language: String = "system", // "system" | "zh-CN" | "zh-TW" | "en-US" | "ko-KR" | "ru-RU"
+    val language: String = "system", // "system" | "zh-CN" | "zh-TW" | "en-US" | "ko-KR" | "ru-RU" | "id-ID"
     val notificationsEnabled: Boolean = true,
     val autoCheckUpdates: Boolean = true,
     val quickPrompts: List<QuickPromptRecord> = DEFAULT_QUICK_PROMPTS,
@@ -255,14 +274,16 @@ data class ReleaseUpdateInfo(
     val apkSha256Url: String?,
     val apkSizeBytes: Long = 0L,
     val hasUpdate: Boolean,
+    val releaseNotesId: String = "",
 ) {
     fun notesFor(isEn: Boolean): String =
         if (isEn) releaseNotesEn.ifBlank { releaseNotesZh } else releaseNotesZh.ifBlank { releaseNotesEn }
 
-    /** Chinese notes for Chinese UIs (converted for zh-TW), English notes otherwise. */
+    /** Chinese notes for Chinese UIs (converted for zh-TW), Indonesian notes when present for id-ID, English otherwise. */
     fun notesFor(locale: UiLocale): String = when (locale) {
         UiLocale.CHINESE -> notesFor(isEn = false)
         UiLocale.TRADITIONAL_CHINESE -> ZhTw.convert(notesFor(isEn = false))
+        UiLocale.INDONESIAN -> releaseNotesId.ifBlank { notesFor(isEn = true) }
         else -> notesFor(isEn = true)
     }
 }

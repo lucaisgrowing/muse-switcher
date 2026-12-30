@@ -80,6 +80,22 @@ private val COMMON_TIMEZONES_ZH = listOf(
     "UTC" to "UTC",
 )
 
+private val COMMON_TIMEZONES_ID = listOf(
+    "" to "Ikuti Zona Waktu Sistem (Bawaan)",
+    "America/Los_Angeles" to "AS Barat · Los Angeles",
+    "America/New_York" to "AS Timur · New York",
+    "Europe/London" to "Inggris · London",
+    "Europe/Berlin" to "Jerman · Berlin",
+    "Asia/Singapore" to "Singapura",
+    "Asia/Seoul" to "Korea Selatan · Seoul",
+    "Asia/Tokyo" to "Jepang · Tokyo",
+    "Asia/Hong_Kong" to "Hong Kong",
+    "Asia/Taipei" to "Taipei",
+    "Asia/Shanghai" to "Shanghai",
+    "Asia/Ho_Chi_Minh" to "Vietnam · Kota Ho Chi Minh",
+    "UTC" to "UTC",
+)
+
 private val COMMON_TIMEZONES_EN = listOf(
     "" to "Follow System Timezone (Default)",
     "America/Los_Angeles" to "US West · Los Angeles",
@@ -150,6 +166,7 @@ fun AccountEditorSheet(
         UiLocale.ENGLISH -> COMMON_TIMEZONES_EN
         UiLocale.KOREAN -> COMMON_TIMEZONES_KO
         UiLocale.RUSSIAN -> COMMON_TIMEZONES_RU
+        UiLocale.INDONESIAN -> COMMON_TIMEZONES_ID
     }
     val selectedTzLabel = tzList.firstOrNull { it.first == timezone }?.second
         ?: timezone.ifBlank { tzList.first().second }
@@ -590,8 +607,8 @@ private fun parseReleaseNotesForAndroid(raw: String): List<ReleaseNoteRow> {
                 val text = cleanInlineMarkdownForAndroid(tagged.groupValues[2])
                 val lower = label.lowercase()
                 val kind = when {
-                    lower in setOf("新增", "新功能", "new", "added", "feat", "신규", "новое") -> ReleaseNoteTagKind.NEW
-                    lower in setOf("修复", "修復", "fixed", "fix", "수정", "исправлено") -> ReleaseNoteTagKind.FIX
+                    lower in setOf("新增", "新功能", "new", "added", "feat", "신규", "новое", "baru", "ditambahkan", "fitur baru") -> ReleaseNoteTagKind.NEW
+                    lower in setOf("修复", "修復", "fixed", "fix", "수정", "исправлено", "perbaikan", "diperbaiki") -> ReleaseNoteTagKind.FIX
                     else -> ReleaseNoteTagKind.IMPROVE
                 }
                 rows.add(ReleaseNoteRow.Tagged(kind, label, text))

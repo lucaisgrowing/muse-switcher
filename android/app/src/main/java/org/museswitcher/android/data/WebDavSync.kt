@@ -226,6 +226,8 @@ object WebDavSync {
                 version = remoteVer,
                 releaseNotesZh = extractSectionNotes(dto.body, "中文"),
                 releaseNotesEn = extractSectionNotes(dto.body, "English"),
+                releaseNotesId = extractOptionalSectionNotes(dto.body, "Bahasa Indonesia")
+                    .ifBlank { extractOptionalSectionNotes(dto.body, "Indonesian") },
                 htmlUrl = safeHtmlUrl,
                 apkDownloadUrl = apkAsset?.browserDownloadUrl,
                 apkSha256 = parseGithubSha256Digest(apkAsset?.digest),
@@ -277,10 +279,13 @@ object WebDavSync {
         return 0
     }
 
-    private fun extractSectionNotes(body: String, heading: String): String {
+    private fun extractOptionalSectionNotes(body: String, heading: String): String {
         val escaped = Regex.escape(heading)
-        val regex = Regex("""(?:^|\n)#{1,3}\s*$escaped\s*\n([\s\S]*?)(?=\n#{1,3}\s|$)""")
-        return regex.find(body)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
-            ?: body.trim()
+        val regex = Regex("""(?:^|\n)#{1,3}\s*$escaped\s*\n([\s\S]*?)(?=\n#{1,3}\s|$)""", RegexOption.IGNORE_CASE)
+        return regex.find(body)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+    }
+
+    private fun extractSectionNotes(body: String, heading: String): String {
+        return extractOptionalSectionNotes(body, heading).ifEmpty { body.trim() }
     }
 }
