@@ -79,7 +79,31 @@ pub fn run() {
   let app_version = env!("CARGO_PKG_VERSION").to_string();
   let mgr = Arc::new(AppManager::new(&app_version));
 
-  tauri::Builder::default()
+  #[cfg(target_os = "linux")]
+  apply_linux_render_mode(mgr.effective_gpu_mode_sync());
+
+  let builder = tauri::Builder::default();
+  // Linux: a second launch focuses the running window instead of adding a second tray icon
+  // (Windows does the same with a named mutex in acquire_single_instance_or_wake_existing).
+  #[cfg(target_os = "linux")]
+  let builder = {
+    let mgr_wake = Arc::clone(&mgr);
+    builder.plugin(tauri_plugin_single_instance::init(move |app, _argv, _cwd| {
+      if let Some(win) = app.get_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+      }
+      let m = Arc::clone(&mgr_wake);
+      let a = app.clone();
+      tauri::async_runtime::spawn(async move {
+        m.recompute_bounds(&a).await;
+        m.schedule_layout_watchdog(&a);
+      });
+    }))
+  };
+
+  builder
     .plugin(tauri_plugin_notification::init())
     .manage(Arc::clone(&mgr))
     .setup(move |app| {
@@ -245,6 +269,27 @@ pub fn run() {
         }
       }
     });
+}
+
+/// Linux: "software" rendering mode turns off WebKitGTK's DMA-BUF renderer and compositing,
+/// the usual fix for blank or black webviews on some GPU / Wayland driver combinations.
+/// The AppImage bundles its own WebKitGTK and graphics libraries, which do not match the host's
+/// GPU stack, so it turns off the DMA-BUF renderer by default (the .deb uses the system WebKitGTK).
+/// Must run before the first webview is created; variables the user already set win.
+#[cfg(target_os = "linux")]
+fn apply_linux_render_mode(mode: &str) {
+  let keys: &[&str] = if mode == "software" {
+    &["WEBKIT_DISABLE_DMABUF_RENDERER", "WEBKIT_DISABLE_COMPOSITING_MODE"]
+  } else if std::env::var_os("APPIMAGE").is_some() {
+    &["WEBKIT_DISABLE_DMABUF_RENDERER"]
+  } else {
+    &[]
+  };
+  for key in keys {
+    if std::env::var_os(key).is_none() {
+      std::env::set_var(key, "1");
+    }
+  }
 }
 
 #[cfg(target_os = "windows")]

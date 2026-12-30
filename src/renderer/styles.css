@@ -157,7 +157,8 @@ html, body, #app {
   flex-shrink: 0;
 }
 
-:root[data-platform="win32"] .topbar {
+:root[data-platform="win32"] .topbar,
+:root[data-platform="linux"] .topbar {
   padding-left: 14px;
 }
 

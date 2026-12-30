@@ -334,6 +334,12 @@ pub fn open_settings_file() -> Result<String, String> {
   {
     let _ = std::process::Command::new("open").arg("-R").arg(&target).spawn();
   }
+  #[cfg(target_os = "linux")]
+  {
+    // No portable "select this file" on Linux file managers: open the containing folder.
+    let dir = if target.is_file() { target.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| target.clone()) } else { target.clone() };
+    let _ = open::that(dir);
+  }
 
   Ok(target.to_string_lossy().to_string())
 }

@@ -1,0 +1,100 @@
+name: Build Linux Client
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional existing GitHub Release tag (e.g. v1.9.14) to attach the Linux packages to"
+        required: false
+        default: ""
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    # Built on 24.04 so the packages also run on newer releases (Ubuntu 26.04 LTS / 26.10).
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install WebKitGTK / GTK build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev file
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust build cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: windows/src-tauri
+
+      - name: Install dependencies, run audit gate/tests, and build shared UI
+        run: |
+          npm ci
+          npm run audit:gate
+          npm run typecheck
+          npm test
+          npm run build:ui
+          npm run build:mobile
+
+      - name: Run Rust unit tests
+        working-directory: windows/src-tauri
+        run: cargo test --all-targets
+
+      - name: Build .deb and AppImage
+        working-directory: windows
+        run: |
+          npx --yes @tauri-apps/cli@2 build --bundles deb,appimage
+          ls src-tauri/target/release/bundle/deb/*.deb src-tauri/target/release/bundle/appimage/*.AppImage
+
+      - name: Package standardized files & checksums
+        run: |
+          ver=$(node -p "require('./package.json').version")
+          mkdir -p dist-linux
+          cp windows/src-tauri/target/release/bundle/deb/*.deb "dist-linux/Muse-Switcher-${ver}-Linux-amd64.deb"
+          cp windows/src-tauri/target/release/bundle/appimage/*.AppImage "dist-linux/Muse-Switcher-${ver}-Linux-x86_64.AppImage"
+          dpkg-deb -c "dist-linux/Muse-Switcher-${ver}-Linux-amd64.deb" | grep -q "mobile/index.html" \
+            || { echo "mobile/ resources missing from .deb (check tauri.conf.json resources mapping)"; exit 1; }
+          cd dist-linux
+          for f in *; do sha256sum "$f" > "$f.sha256"; done
+          cat *.sha256
+
+      - name: Upload Linux packages artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: muse-switcher-linux-x64
+          path: dist-linux/*
+          if-no-files-found: error
+
+      - name: Upload to GitHub Release (if release exists, including draft)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=""
+          if [ "${{ github.ref_type }}" = "tag" ]; then tag="${{ github.ref_name }}"; fi
+          if [ -z "$tag" ] && [ -n "${{ inputs.release_tag }}" ]; then tag="${{ inputs.release_tag }}"; fi
+          if [ -z "$tag" ]; then echo "No release tag specified; skipping release upload."; exit 0; fi
+          rel_id=$(gh api "repos/${{ github.repository }}/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\") | .id" | head -1)
+          if [ -z "$rel_id" ]; then echo "Release $tag does not exist yet (not even as draft); skipping release upload."; exit 0; fi
+          for f in dist-linux/*.deb dist-linux/*.AppImage; do
+            name=$(basename "$f")
+            old_id=$(gh api "repos/${{ github.repository }}/releases/$rel_id/assets" --jq ".[] | select(.name == \"$name\") | .id" | head -1)
+            if [ -n "$old_id" ]; then gh api -X DELETE "repos/${{ github.repository }}/releases/assets/$old_id" > /dev/null; fi
+            gh api -X POST -H "Content-Type: application/octet-stream" \
+              "https://uploads.github.com/repos/${{ github.repository }}/releases/$rel_id/assets?name=$(node -p "encodeURIComponent('$name')")" \
+              --input "$f" > /dev/null
+            echo "Uploaded $name to GitHub Release $tag (id=$rel_id)"
+          done
