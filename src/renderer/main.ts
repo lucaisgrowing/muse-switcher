@@ -2496,7 +2496,8 @@ function renderSidebarDownloadPill(): string {
   if (summary.done.length > 0) {
     const latest = summary.done[0];
     return `
-      <button class="dl-pill done" id="btn-open-downloads-modal" title="查看最近下载的文件">
+      <button class="dl-pill done" id="btn-open-downloads-modal" title="${esc(bi(`已保存 ${summary.done.length} 个文件：${latest.filename}（点击查看）`, `Saved ${summary.done.length} file(s): ${latest.filename}`))}">
+        <span class="dl-pill-rail-ring" aria-hidden="true">✓</span>
         <span class="dl-pill-dot"></span>
         <span class="dl-pill-count">已保存 ${summary.done.length} 个</span>
         <span class="dl-pill-meta">${esc(latest.filename)}</span>
@@ -12821,6 +12822,8 @@ let lastPendingAuthIds = new Set<string>();
 const unreadAccountIds = new Set<string>();
 const lastBotStatusByAccount = new Map<string, string>();
 const lastVideoLimitHitIds = new Set<string>();
+const seenDownloadStates = new Map<string, string>();
+let downloadsInitialized = false;
 let lastPendingChimeAt = 0;
 
 function playPendingAuthChime(): void {
@@ -12879,6 +12882,22 @@ async function init(): Promise<void> {
     if (hasNewlyPending) {
       playPendingAuthChime();
     }
+
+    // Surface clear toast feedback when downloads finish or fail (so tiny instant downloads never feel silent).
+    const nextDownloads = next.downloads || [];
+    if (downloadsInitialized) {
+      for (const d of nextDownloads) {
+        const prevSt = seenDownloadStates.get(d.id);
+        if (d.status === "done" && prevSt !== "done") {
+          showToast(bi(`下载完成：${d.filename}`, `Downloaded: ${d.filename}`), false);
+        } else if (d.status === "error" && prevSt !== "error") {
+          showToast(bi(`下载失败：${d.filename}`, `Download failed: ${d.filename}`), true);
+        }
+      }
+    }
+    seenDownloadStates.clear();
+    for (const d of nextDownloads) seenDownloadStates.set(d.id, d.status);
+    downloadsInitialized = true;
 
     // Track per-account unread replies when a background account finishes working
     // and auto-mark single-account video quota cooldown on false -> true edge transitions.
@@ -12953,6 +12972,8 @@ async function init(): Promise<void> {
     maybeAutoPromptUpdate(next);
   });
   snapshot = await api.getSnapshot();
+  for (const d of snapshot.downloads || []) seenDownloadStates.set(d.id, d.status);
+  downloadsInitialized = true;
   scanSnapshotForRestrictions(snapshot);
   document.documentElement.dataset.platform = snapshot.platform || "darwin";
   render();

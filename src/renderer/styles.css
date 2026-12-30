@@ -773,7 +773,6 @@ html, body, #app {
 .sidebar.rail-mode:not(.rail-expanded) .auth-alert-banner,
 .sidebar.rail-mode:not(.rail-expanded) .notice-bar,
 .sidebar.rail-mode:not(.rail-expanded) .sidebar-dl-pill,
-.sidebar.rail-mode:not(.rail-expanded) .dl-pill.done,
 .sidebar.rail-mode:not(.rail-expanded) .sidebar-community-banner,
 .sidebar.rail-mode:not(.rail-expanded) .sidebar-foot span,
 .sidebar.rail-mode:not(.rail-expanded) .rail-hide-label {
@@ -814,6 +813,40 @@ html, body, #app {
   background: var(--card-bg);
   color: var(--primary);
   font-size: 9.5px;
+  font-weight: 800;
+  line-height: 1;
+}
+/* Finished download badge in collapsed slim rail so tiny downloads don't flash and vanish */
+.sidebar.rail-mode:not(.rail-expanded) .dl-pill.done {
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
+  margin: 6px auto 2px;
+  padding: 2px;
+  border-radius: 50%;
+  border: 1.5px solid #16a34a;
+  background: var(--card-bg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 6px rgba(22, 163, 74, 0.16);
+}
+.sidebar.rail-mode:not(.rail-expanded) .dl-pill.done .dl-pill-dot,
+.sidebar.rail-mode:not(.rail-expanded) .dl-pill.done .dl-pill-count,
+.sidebar.rail-mode:not(.rail-expanded) .dl-pill.done .dl-pill-meta,
+.sidebar.rail-mode:not(.rail-expanded) .dl-pill.done .dl-pill-chev,
+.sidebar.rail-mode:not(.rail-expanded) .dl-pill.done .dl-pill-track {
+  display: none !important;
+}
+.sidebar.rail-mode:not(.rail-expanded) .dl-pill.done .dl-pill-rail-ring {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  color: #16a34a;
+  font-size: 13px;
   font-weight: 800;
   line-height: 1;
 }

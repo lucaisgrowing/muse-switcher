@@ -3173,8 +3173,18 @@ impl AppManager {
         if !p.is_empty() && PathBuf::from(p).exists() {
           #[cfg(windows)]
           {
+            use std::os::windows::process::CommandExt;
+            let norm = PathBuf::from(p)
+              .canonicalize()
+              .ok()
+              .map(|cp| {
+                let s = cp.to_string_lossy().into_owned();
+                s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+              })
+              .unwrap_or_else(|| p.replace('/', "\\"));
+            let safe = norm.replace('"', "");
             let _ = std::process::Command::new("explorer")
-              .arg(format!("/select,{p}"))
+              .raw_arg(format!("/select,\"{safe}\""))
               .spawn();
           }
           #[cfg(not(windows))]
