@@ -460,7 +460,14 @@ impl AppManager {
       serde_json::to_string_pretty(&st.store.site_adapter_overrides).unwrap_or_default()
     };
     ManagerSnapshot {
-      platform: if cfg!(windows) { "win32" } else { "darwin" }.into(),
+      platform: if cfg!(windows) {
+        "win32"
+      } else if cfg!(target_os = "linux") {
+        "linux"
+      } else {
+        "darwin"
+      }
+      .into(),
       app_version: st.update_state.current_version.clone(),
       active_section: st.active_section.clone(),
       accounts: st.store.accounts.clone(),

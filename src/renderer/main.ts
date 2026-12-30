@@ -2666,7 +2666,7 @@ function renderTopBar(): string {
             </button>
             <button type="button" class="tools-menu-item" id="btn-toggle-mini-mode">
               <span class="tools-menu-ico">${ICO.miniWin}</span>
-              <span class="tools-menu-label">${t("miniModeTitle", languagePref)}</span>
+              <span class="tools-menu-label">${usesCtrlShortcuts() ? t("miniModeTitle", languagePref).replace("⌘", "Ctrl+") : t("miniModeTitle", languagePref)}</span>
             </button>
             <button type="button" class="tools-menu-item ${snapshot.relayState?.running ? "active" : ""}" id="btn-open-relay-modal">
               <span class="tools-menu-ico">${ICO.phone}</span>
@@ -2704,8 +2704,8 @@ let draggedAccountId: string | null = null;
 function formatAccountShortcutBadge(idx: number): string {
   if (idx < 9) return `${modKeyLabel()}${idx + 1}`;
   if (idx === 9) return `${modKeyLabel()}0`;
-  if (idx < 19) return `${isWinPlatform() ? "Ctrl+Alt+" : "⌥⌘"}${idx - 9}`;
-  if (idx === 19) return `${isWinPlatform() ? "Ctrl+Alt+" : "⌥⌘"}0`;
+  if (idx < 19) return `${usesCtrlShortcuts() ? "Ctrl+Alt+" : "⌥⌘"}${idx - 9}`;
+  if (idx === 19) return `${usesCtrlShortcuts() ? "Ctrl+Alt+" : "⌥⌘"}0`;
   return `#${idx + 1}`;
 }
 
@@ -3073,11 +3073,20 @@ function isWinPlatform(): boolean {
   return snapshot?.platform === "win32";
 }
 
+function isLinuxPlatform(): boolean {
+  return snapshot?.platform === "linux";
+}
+
+/** Windows and Linux use Ctrl-based shortcuts; macOS uses ⌘. */
+function usesCtrlShortcuts(): boolean {
+  return isWinPlatform() || isLinuxPlatform();
+}
+
 let lastNativeLanguage: ResolvedLang | null = null;
 
-/** Tells the Windows shell the UI language so the tray menu, toasts and folder pickers match. */
+/** Tells the Windows / Linux shell the UI language so the tray menu, toasts and folder pickers match. */
 function syncNativeLanguage(lang: ResolvedLang): void {
-  if (!isWinPlatform() || lastNativeLanguage === lang) return;
+  if (!usesCtrlShortcuts() || lastNativeLanguage === lang) return;
   lastNativeLanguage = lang;
   void api.setNativeLanguage(lang).catch(() => {
     lastNativeLanguage = null;
@@ -3085,10 +3094,11 @@ function syncNativeLanguage(lang: ResolvedLang): void {
 }
 
 function modKeyLabel(): string {
-  return isWinPlatform() ? "Ctrl+" : "⌘";
+  return usesCtrlShortcuts() ? "Ctrl+" : "⌘";
 }
 
 function revealInFolderLabel(): string {
+  if (isLinuxPlatform()) return "在文件管理器中显示";
   return isWinPlatform() ? "在资源管理器中显示" : "在访达中显示";
 }
 
@@ -3325,7 +3335,7 @@ function renderAccountsStage(): string {
           <div class="atelier-card">
             <div class="atelier-left">
               <div class="atelier-emblem">${BRAND_LOGO_SVG}</div>
-              <div class="atelier-kicker">${resolvedUiLang() === "ru-RU" ? (isWinPlatform() ? "MUSE SWITCHER · WINDOWS" : "MUSE SWITCHER · MACOS") : (isWinPlatform() ? "MUSE SWITCHER · WINDOWS NATIVE" : "MUSE SWITCHER · MACOS NATIVE")}</div>
+              <div class="atelier-kicker">${resolvedUiLang() === "ru-RU" ? (isWinPlatform() ? "MUSE SWITCHER · WINDOWS" : isLinuxPlatform() ? "MUSE SWITCHER · LINUX" : "MUSE SWITCHER · MACOS") : (isWinPlatform() ? "MUSE SWITCHER · WINDOWS NATIVE" : isLinuxPlatform() ? "MUSE SWITCHER · LINUX NATIVE" : "MUSE SWITCHER · MACOS NATIVE")}</div>
               <h2>在一个桌面里，<br/>并行驾驭多个 Muse</h2>
               <p>告别浏览器反复扫码与 Cookie 串号。为每个 Meta Muse 账号分配独立 WebKit 容器、独立代理与额度探测，同时支持多号群聊与 SKILL.md 扩展。</p>
               <div class="atelier-actions">
@@ -6015,7 +6025,7 @@ function renderSettingsStage(): string {
           <div class="canvas-header">
             <div>
               <h1>${t("settingsTitle", languagePref)}</h1>
-              <p>Muse Switcher v${esc(snapshot.appVersion)} · ${isWinPlatform() ? "Native Windows Tauri + WebView2" : "Native macOS AppKit + WKWebView"}</p>
+              <p>Muse Switcher v${esc(snapshot.appVersion)} · ${isWinPlatform() ? "Native Windows Tauri + WebView2" : isLinuxPlatform() ? "Native Linux Tauri + WebKitGTK" : "Native macOS AppKit + WKWebView"}</p>
             </div>
             <div class="field-row">
               <button class="btn sm ${upd?.hasUpdate || isUpdating ? "primary" : ""}" id="btn-open-update-modal-settings">
@@ -6163,7 +6173,10 @@ function renderSettingsStage(): string {
               </div>
               <input type="checkbox" class="switch" id="set-tray" ${st.minimizeToTray ? "checked" : ""} />
             </div>
-            <div class="toggle-row">
+            ${
+              isLinuxPlatform()
+                ? "" /* Linux: no system-wide hotkey (GNOME on Wayland does not let apps register one). */
+                : `            <div class="toggle-row">
               <div>
                 <strong>${bi("全局快发快捷键（系统级）", "Global Quick-Send Hotkey")}</strong>
                 <small>${bi("点击右侧输入框后按下组合键即可自定义（需含 Ctrl/Alt/⌘ + 按键，避开系统保留键）。", "Click input and press a modifier+key combo to customize.")}</small>
@@ -6179,7 +6192,8 @@ function renderSettingsStage(): string {
                 />
                 <button class="btn xs ghost" id="btn-reset-quick-send-hotkey" type="button">${bi("默认", "Reset")}</button>
               </div>
-            </div>
+            </div>`
+            }
             <div class="toggle-row">
               <div>
                 <strong>后台静默保活 / 额度巡检间隔</strong>
@@ -6234,7 +6248,18 @@ function renderSettingsStage(): string {
                       <option value="hardware" ${st.windowsGpuMode === "hardware" ? "selected" : ""}>${bi("强制硬件加速（D3D11）", "Force Hardware (D3D11)")}</option>
                     </select>
                   </div>`
-                : ""
+                : isLinuxPlatform()
+                  ? `<div class="toggle-row">
+                    <div>
+                      <strong>${bi("Linux 渲染兼容模式（WebKitGTK 白屏 / 黑屏）", "Linux Rendering Compatibility (WebKitGTK blank pages)")}</strong>
+                      <small>${bi("部分显卡驱动或 Wayland 环境下网页显示空白时，请切换为「兼容模式」并重启应用生效（关闭 DMA-BUF 渲染与合成加速）。", "If pages stay blank on some GPU drivers or Wayland sessions, switch to Compatibility Mode and restart (disables DMA-BUF rendering and compositing).")}</small>
+                    </div>
+                    <select id="set-win-gpu-mode" class="select" style="width:210px">
+                      <option value="auto" ${st.windowsGpuMode !== "software" ? "selected" : ""}>${bi("自动（默认）", "Auto (Default)")}</option>
+                      <option value="software" ${st.windowsGpuMode === "software" ? "selected" : ""}>${bi("兼容模式（防白屏）", "Compatibility Mode")}</option>
+                    </select>
+                  </div>`
+                  : ""
             }
             <div class="toggle-row">
               <div>
@@ -10869,7 +10894,9 @@ function bindEvents(): void {
     const mode = (e.target as HTMLSelectElement).value as "auto" | "software" | "hardware";
     void runAction(
       () => api.updateSettings({ windowsGpuMode: mode }),
-      bi("已保存 Windows 渲染模式，请重启应用生效", "Windows rendering mode saved — restart app to apply")
+      isLinuxPlatform()
+        ? bi("已保存 Linux 渲染模式，请重启应用生效", "Linux rendering mode saved — restart app to apply")
+        : bi("已保存 Windows 渲染模式，请重启应用生效", "Windows rendering mode saved — restart app to apply")
     );
   });
   document.getElementById("btn-pick-download-dir")?.addEventListener("click", () => {
@@ -12719,7 +12746,7 @@ function setupNativeWindowInteractions(): void {
       }
       return;
     }
-    if (isWinPlatform() && snapshot && snapshot.accounts.length > 0 && !modal) {
+    if (usesCtrlShortcuts() && snapshot && snapshot.accounts.length > 0 && !modal) {
       const digitMatch = /^Digit([0-9])$/.exec(e.code || "");
       const digitChar = digitMatch ? digitMatch[1] : e.key >= "0" && e.key <= "9" ? e.key : null;
       if (digitChar !== null && !e.shiftKey) {

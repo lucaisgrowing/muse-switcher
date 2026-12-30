@@ -193,7 +193,10 @@ pub async fn fetch_latest_github_release(current_version: &str) -> UpdateState {
   let mut asset_name: Option<String> = None;
   let mut asset_size: Option<i64> = None;
   let mut asset_sha256: Option<String> = None;
-  if let Some(assets) = val.get("assets").and_then(|a| a.as_array()) {
+  // The in-app installer flow only handles the Windows NSIS setup. On Linux the release page
+  // is offered instead (download_url stays None), so a .exe is never fetched there.
+  let assets_for_installer = if cfg!(windows) { val.get("assets").and_then(|a| a.as_array()) } else { None };
+  if let Some(assets) = assets_for_installer {
     let pick = assets
       .iter()
       .find(|a| {
