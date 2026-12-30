@@ -1389,6 +1389,36 @@ impl AppManager {
       )
       .map_err(|e| format!("创建账号视图失败：{e}"))?;
 
+    // Windows WebView2: Chromium's DownloadRequestLimiter silently blocks the 2nd+
+    // programmatic download in the same session when the MultipleAutomaticDownloads
+    // permission prompt is suppressed. Explicitly allow only that permission kind.
+    #[cfg(windows)]
+    {
+      let _ = wv.with_webview(|platform_wv| unsafe {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+          COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS,
+          COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION,
+          COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+        };
+        use webview2_com::PermissionRequestedEventHandler;
+        if let Ok(core) = platform_wv.controller().CoreWebView2() {
+          let handler = PermissionRequestedEventHandler::create(Box::new(|_, args| {
+            if let Some(args) = args {
+              let mut kind = COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION;
+              if args.PermissionKind(&mut kind).is_ok()
+                && kind == COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS
+              {
+                let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
+              }
+            }
+            Ok(())
+          }));
+          let mut token: i64 = 0;
+          let _ = core.add_PermissionRequested(&handler, &mut token);
+        }
+      });
+    }
+
     if !foreground {
       let _ = wv.hide();
     }

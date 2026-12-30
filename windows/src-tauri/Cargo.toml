@@ -35,3 +35,6 @@ arboard = "3"
 open = "5"
 rfd = "0.15"
 dirs = "5"
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
