@@ -940,7 +940,8 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
         const DESTRUCTIVE_CMD_RE = /\brm\s+-[a-z]*r[a-z]*f|\bdrop\s+(?:table|database)\b|\btruncate\s+table\b|\bmkfs\b|\bformat\s+[a-z]:|清空全部|永久删除|永久刪除|删除所有|刪除所有|重置密码|重設密碼|修改密码|修改密碼/i;
         const PROMPT_RE = /授权|授權|审批|審批|审核|審核|需要审核|需要審核|待审核|待審核|核可|权限|權限|批准|请求允许|請求允許|請求核可|请求执行|請求執行|需要你的允许|需要您的允许|需要你的允許|需要您的允許|需要你的核可|需要您的核可|需要确认|需要確認|等待确认|等待確認|等待核可|待确认|待確認|待批准|待核可|是否(?:允许|允許|批准|核可|授权|授權|同意|运行|運行|执行|執行|使用)|要允许|要允許|要核可|允许\s*muse|允許\s*muse|核可\s*muse|(?:允许|允許|核可).{0,24}(?:打开|開啟|连接|連線|連結|访问|存取|造訪|执行|執行|运行|運行|读取|讀取|写入|寫入|调用|呼叫|发送|發送|傳送|创建|建立|修改|使用)|直接连接|直接連線|始终允许|始終允許|总是允许|總是允許|一律允許|全部允许|全部允許|运行命令|運行指令|执行命令|執行命令|執行指令|调用工具|呼叫工具|你的助手想要|你的助理想要|助手想要|助理想要|访问网站|存取網站|造訪網站|打开网站|開啟網站|访问该网站|允許存取|允许访问|浏览网页|瀏覽網頁|使用浏览器|使用瀏覽器|approve|approval|authorize|permission|(?:muse|assistant|agent)\s+(?:wants|would like)\s+to|needs (?:approval|review)|requires review|review required|waiting for (?:your )?(?:approval|confirmation|review)|confirm\s+(?:tool|command|action|execution|permission|access)|allow\s+muse|allow\s+.{0,32}\bto\b|direct\s+connection|always\s+allow|access\s+(?:this\s+)?(?:website|site|url|page)|visit\s+(?:this\s+)?(?:website|site|url)|run\s+(?:command|tool|script)|execute\s+(?:command|tool)|tool\s+(?:call|permission|approval)|use\s+(?:the\s+)?browser|grant\s+access/i;
         const SINGLE_APPROVE_BTN_RE = /^(?:(?:允许|允許)(?!.*(?:始终|始終|总是|總是|全部|一律))[^，。！？]{0,14}|本次(?:允许|允許|核可)|仅允许一次|僅允許一次|(?:允许|允許)一次|(?:允许|允許)(?:访问|存取|造訪)|允许本次访问|允許本次存取|(?:允许|允許)此网站|(?:允许|允許)此網站|(?:允许|允許)(?:运行|運行|执行|執行)|(?:批准|核可)(?!.*(?:始终|始終|总是|總是|全部|一律))[^，。！？]{0,12}|同意(?:并继续|並繼續)?|(?:确认|確認)(?:授权|授權|允许|允許|核可)|(?:继续|繼續)(?:执行|執行)|使用(?:浏览器|瀏覽器|工具)|运行|運行|执行|執行|接受|allow(?!\s+always)(?:\s+(?:once|this\s+time|access|this\s+site|command|tool))?|approve(?:\s+once)?|authorize|grant|accept(?:\s+once)?|use\s+(?:browser|tool)|run(?:\s+(?:once|command|tool))?)$/i;
-        const ALWAYS_APPROVE_BTN_RE = /^(?:(?:总是|總是|始终|始終|永久|永遠|一直|全部|一律)(?:允许|允許|批准|核可|同意|接受)[^，。！？]{0,14}|(?:允许|允許|批准|核可)[^，。！？]{0,8}(?:始终|始終|总是|總是|全部)[^，。！？]{0,10}|always\s+(?:allow|approve|permit|trust|run|accept)(?:\s+[\w\s'-]{1,24})?|(?:allow|approve)\s+(?:always|all)(?:\s+[\w\s'-]{1,24})?)$/i;
+        const ALWAYS_APPROVE_BTN_RE = /^(?:(?:总是|總是|始终|始終|永久|永遠|一直|全部|一律)(?:允许|允許|批准|核可|同意|接受|使用|运行|運行|执行|執行)[^，。！？]{0,36}|(?:允许|允許|批准|核可)[^，。！？]{0,12}(?:始终|始終|总是|總是|全部|一律|并记住|並記住|不再询问|不再詢問)[^，。！？]{0,24}|always(?:\s+(?:allow|approve|permit|trust|run|accept|use)(?:\s+[^，。！？!?\n]{0,48})?)?|(?:yes,\s*)?always(?:\s+allow)?|(?:allow|approve)\s+(?:always|all|for\s+this\s+(?:site|session|chat|conversation|thread|tool|domain)|every\s+time)(?:\s+[^，。！？!?\n]{0,36})?)$/i;
+        const ALWAYS_CHECKBOX_RE = /(?:always\s*(?:allow|approve|permit)|don'?t\s+ask\s+again|remember(?:\s+(?:this|my\s+choice))?|始终允许|始終允許|总是允许|總是允許|不再询问|不再詢問|记住此选择|記住此選擇)/i;
         const APPROVE_BTN_RE = /^(?:(?:允许|允許|本次允许|本次允許|本次核可|仅允许一次|僅允許一次|允许一次|允許一次|允许访问|允許存取|允许此网站|允許此網站|允许运行|允許運行|允许执行|允許執行|始终允许|始終允許|总是允许|總是允許|全部允许|全部允許|永久允许|永久允許|永遠允許|一直允许|一直允許|一律允许|一律允許|批准|核可|始终批准|始終核可|總是核可|确认|確認|接受|使用浏览器|使用瀏覽器|使用工具|运行|運行|执行|執行)[^，。！？]{0,18}|同意(?:并继续|並繼續)?|(?:确认|確認)(?:授权|授權|允许|允許|核可)|(?:继续|繼續)(?:执行|執行)|(?:allow|always\s+allow|allow\s+all|approve|always\s+approve|always\s+permit|always\s+trust|always\s+run|always\s+accept|authorize|grant|accept|confirm|use\s+browser|use\s+tool|run)(?:\s+[\w\s'-]{1,28})?)$/i;
         const WEAK_APPROVE_BTN_RE = /^(?:确认|確認|运行|運行|执行|執行|接受|confirm|run|accept)$/i;
         const STRONG_REJECT_BTN_RE = /^(?:(?:拒绝|拒絕|不允许|不允許|不批准|不核可|不同意|不使用)[^，。！？]{0,12}|(?:deny|decline|reject|don't allow|do not allow|don't use|do not use))$/i;
@@ -1041,7 +1042,7 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
             if (isBtnDisabled(ab) || !isNotHidden(ab)) continue;
             if (ab.closest('header, nav, footer, pre, code, [contenteditable], form')) continue;
             const lbl = getLbl(ab);
-            if (!lbl || lbl.length > 36 || !isApproveLbl(lbl)) continue;
+            if (!lbl || lbl.length > 64 || !isApproveLbl(lbl)) continue;
             if (isDanger(lbl, true, false)) continue;
             let parent = ab.parentElement;
             for (let depth = 0; depth < 8 && parent && parent !== document.body; depth++) {
@@ -1105,6 +1106,26 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
           }
           return false;
         };
+        const findAlwaysCheckbox = (btn) => {
+          let p = btn && btn.parentElement;
+          for (let d = 0; d < 6 && p && p !== document.body; d++, p = p.parentElement) {
+            const cbs = Array.from(p.querySelectorAll('input[type="checkbox"], [role="checkbox"]'));
+            if (cbs.length === 0 || cbs.length > 4) continue;
+            for (const cb of cbs) {
+              if (isBtnDisabled(cb) || !isNotHidden(cb)) continue;
+              const isChecked = cb.tagName === 'INPUT' ? Boolean(cb.checked) : cb.getAttribute('aria-checked') === 'true';
+              if (isChecked) continue;
+              let labelEl = cb.closest('label');
+              if (!labelEl && cb.id) { try { labelEl = document.querySelector(`label[for="${(typeof CSS !== 'undefined' && CSS.escape) ? CSS.escape(cb.id) : cb.id.replace(/["\\]/g, '\\$&')}"]`); } catch (_) {} }
+              labelEl = labelEl || cb.parentElement;
+              const cbTxt = ((labelEl && labelEl.textContent) || cb.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+              if (cbTxt && cbTxt.length <= 80 && ALWAYS_CHECKBOX_RE.test(cbTxt) && !isDanger(cbTxt, true, false)) {
+                return cb;
+              }
+            }
+          }
+          return null;
+        };
         window.__museFindAuthPrompt = findApprovalTarget;
         window.__museHasPendingApproval = hasPendingApproval;
         window.__museAutoApproveCount = Number(window.__museAutoApproveCount || 0);
@@ -1116,6 +1137,10 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
           const prev = clickedAt.get(btn) || 0;
           if (Date.now() - prev < cd) return false;
           clickedAt.set(btn, Date.now());
+          if (window.__museAutoApprovePreferAlways === true && !ALWAYS_APPROVE_BTN_RE.test(getLbl(btn))) {
+            const alwaysCb = findAlwaysCheckbox(btn);
+            if (alwaysCb) triggerRealClick(alwaysCb);
+          }
           triggerRealClick(btn);
           window.__museAutoApproveCount = (window.__museAutoApproveCount || 0) + 1;
           return true;
