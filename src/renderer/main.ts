@@ -3414,7 +3414,7 @@ function renderAccountsStage(): string {
           });
           if (stage === "ready") return "";
           const s1 = stage === "proxy_error" ? `<b class="err">${bi("①代理异常", "①Proxy err")}</b>` : `<b class="ok">${bi("①网络✓", "①Net✓")}</b>`;
-          const s2 = stage === "page_error" ? `<b class="err">${bi("②页面报错", "②Page err")}</b>` : stage === "loading" ? `<b class="warn">${bi("②加载中", "②Loading")}</b>` : `<b class="ok">${bi("②页面✓", "②Page✓")}</b>`;
+          const s2 = stage === "proxy_error" ? `<span>${bi("②页面", "②Page")}</span>` : stage === "page_error" ? `<b class="err">${bi("②页面报错", "②Page err")}</b>` : stage === "loading" ? `<b class="warn">${bi("②加载中", "②Loading")}</b>` : `<b class="ok">${bi("②页面✓", "②Page✓")}</b>`;
           const s3 = stage === "awaiting_login" ? `<b class="warn">${bi("③待登录", "③Sign in")}</b>` : `<span>${bi("③会话", "③Session")}</span>`;
           const actionHint = stage === "proxy_error"
             ? bi("点击检查或修改该账号代理配置", "Click to check or edit this account's proxy")
@@ -12820,6 +12820,7 @@ function patchDownloadProgressInPlace(next: ManagerSnapshot): boolean {
 let lastPendingAuthIds = new Set<string>();
 const unreadAccountIds = new Set<string>();
 const lastBotStatusByAccount = new Map<string, string>();
+const lastVideoLimitHitIds = new Set<string>();
 let lastPendingChimeAt = 0;
 
 function playPendingAuthChime(): void {
@@ -12880,19 +12881,25 @@ async function init(): Promise<void> {
     }
 
     // Track per-account unread replies when a background account finishes working
-    // and auto-mark single-account video quota cooldown when live video limit text is detected.
+    // and auto-mark single-account video quota cooldown on false -> true edge transitions.
     const nextBotStatusMap = new Map<string, string>();
+    const nextVideoLimitHitIds = new Set<string>();
     let liveVcMap: VideoCooldownMap | null = null;
     for (const b of next.accountBotStates || []) {
       nextBotStatusMap.set(b.accountId, b.status);
       if (b.videoLimitHit) {
-        if (!liveVcMap) liveVcMap = loadVideoCooldowns();
-        if (!isVideoCooldownActive(b.accountId, liveVcMap)) {
-          markAccountVideoCooldown(b.accountId, "auto_quota_limit");
-          liveVcMap = loadVideoCooldowns();
+        nextVideoLimitHitIds.add(b.accountId);
+        if (!lastVideoLimitHitIds.has(b.accountId)) {
+          if (!liveVcMap) liveVcMap = loadVideoCooldowns();
+          if (!isVideoCooldownActive(b.accountId, liveVcMap)) {
+            markAccountVideoCooldown(b.accountId, "auto_quota_limit");
+            liveVcMap = loadVideoCooldowns();
+          }
         }
       }
     }
+    lastVideoLimitHitIds.clear();
+    for (const id of nextVideoLimitHitIds) lastVideoLimitHitIds.add(id);
     const validAccIds = new Set(next.accounts.map((a) => a.id));
     for (const id of Array.from(unreadAccountIds)) {
       if (!validAccIds.has(id)) unreadAccountIds.delete(id);

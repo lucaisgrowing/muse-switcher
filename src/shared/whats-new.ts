@@ -34,6 +34,38 @@ export interface WhatsNewRelease {
  */
 export const WHATS_NEW_RELEASES: readonly WhatsNewRelease[] = [
   {
+    version: "1.9.13",
+    headlineZh: "v1.9.13 新功能指引",
+    headlineEn: "What's New in v1.9.13",
+    items: [
+      {
+        id: "login-diag-and-video-switch",
+        badgeZh: "体验升级",
+        badgeEn: "NEW",
+        titleZh: "登录 3 阶段诊断 & 单号视频限额一键切号",
+        titleEn: "3-Stage Login Diagnostics & One-Click Video Switch",
+        descZh: "登录卡住时顶栏直接标出卡在「网络/代理、页面加载或待登录」哪一步，点击一键处理；单号页触发视频上限自动亮起「切可用视频号」，秒切空闲号。",
+        descEn: "Sign-in issues now pinpoint Network/Proxy, Page Load, or Session directly in the top bar; hitting a video limit in single-account chat lights up one-click switching to a video-ready account.",
+        targetSelector: '[data-nav="accounts"]',
+        actionLabelZh: "知道了",
+        actionLabelEn: "Got it",
+      },
+      {
+        id: "indonesian-and-critical-fixes",
+        badgeZh: "多语言与修复",
+        badgeEn: "FIXES",
+        titleZh: "全平台印尼语 & 自动更新/额度/审批修复",
+        titleEn: "Bahasa Indonesia & Auto-Update / Quota / Approval Fixes",
+        descZh: "新增全平台印尼语支持（感谢 @Thelazy25）；紧急修复 Windows 应用内一键升级静默失效、额度同步后回退以及自动审批「始终允许」未点中。",
+        descEn: "Full Bahasa Indonesia across Desktop, Android & Mobile Relay (thanks @Thelazy25), plus fixes for Windows in-app auto-update, quota sync reversion, and Always Allow auto-approval.",
+        targetSelector: '[data-nav="settings"]',
+        action: "open_settings",
+        actionLabelZh: "去设置看看",
+        actionLabelEn: "Open Settings",
+      },
+    ],
+  },
+  {
     version: "1.9.12",
     headlineZh: "v1.9.12 新功能指引",
     headlineEn: "What's New in v1.9.12",

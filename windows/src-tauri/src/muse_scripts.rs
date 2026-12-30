@@ -2065,7 +2065,7 @@ pub const IDENTITY_PROBE_JS: &str = r####"  (() => {
       const quotaPct = detail && typeof detail.planUsedPercent === 'number' ? Math.max(0, Math.min(100, 100 - detail.planUsedPercent)) : (window.__museQuota ? window.__museQuota.pct : null);
       const autoApproveCount = Math.max(0, Math.floor(Number(window.__museAutoApproveCount) || 0));
       const tailText = getBodyText().slice(-500);
-      const videoLimitHit = /(?:视频.{0,12}(?:上限|限额|已满|用完|明天再试|7\s*天|达到限制)|video\s+(?:generation\s+)?(?:limit|quota)\s+(?:reached|exceeded|exhausted)|reached\s+(?:your\s+)?(?:daily|weekly)?\s*video\s+limit)/i.test(tailText);
+      const videoLimitHit = /(?:视频(?:生成)?(?:额度|次数|配额).{0,10}(?:上限|已满|用完|不足|达到限制|明天再试|7\s*天)|(?:达到|超出|已达).{0,8}视频(?:生成)?(?:上限|限额|限制)|video\s+(?:generation\s+)?(?:limit|quota)\s+(?:reached|exceeded|exhausted)|reached\s+(?:your\s+)?(?:daily|weekly)?\s*video\s+limit)/i.test(tailText);
       return mk({ auth: true, email: foundEmail, displayName: window.__museApiName || '', avatar, botStatus, autoApproveCount, videoLimitHit, quotaText, quotaPct, quotaDetail: detail });
     } catch (_) {
       return JSON.stringify({ auth: false, loggedOut: false, staleSession: false, pageError: '', email: '', emailAuthoritative: false, typed: '', displayName: '', avatar: '', botStatus: 'idle', autoApproveCount: 0, quotaText: '', quotaPct: null, quotaDetail: null });

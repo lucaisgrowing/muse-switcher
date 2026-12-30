@@ -127,10 +127,11 @@ export function inferAccountLoginStage(params: {
   isWarm?: boolean;
 }): AccountLoginStage {
   const err = (params.errorMessage || "").trim();
-  const isProxyErr =
-    (params.hasProxy && params.proxyCheckOk === false) ||
+  const isProxyErrMsg =
     /(?:proxy|socks|tunnel|timed?\s*out|econnrefused|enotfound|err_proxy|err_tunnel|err_connection|err_name_not_resolved|tls|ssl|cert|代理|超时|无法连接)/i.test(err);
-  if (isProxyErr) return "proxy_error";
+  if (isProxyErrMsg || (params.authState !== "authenticated" && params.hasProxy && params.proxyCheckOk === false)) {
+    return "proxy_error";
+  }
   if (err) return "page_error";
   if (params.authState === "authenticated") return "ready";
   if (params.isWarm === false) return "loading";
