@@ -14,6 +14,7 @@ import { initials } from "./initials";
 import { setTaiwanLiveConversion } from "../renderer/i18n-dom-zh-tw";
 import { setMobileIndonesianLiveConversion } from "./i18n-dom-id-mobile";
 import { loadMobileLangPref, resolveMobileLang, saveMobileLangPref, type MobileLangPref } from "./lang";
+import { groupBubbleBody } from "./group-bubble";
 
 interface QuotaDetail {
   planLabel: string;
@@ -712,10 +713,13 @@ function buildGroupMessagesHtml(grp: MobileGroup | undefined): { html: string; f
           : m.status === "error" || m.status === "needs_auth"
             ? `<span class="badge err">${m.status === "needs_auth" ? "待授权" : "失败"}</span>`
             : "";
+      // Member replies keep their original text; Muse Switcher's own placeholder / error text
+      // follows the UI language (zh-TW converts it).
+      const body = groupBubbleBody(m);
       return `
         <div class="msg-row ${isUser ? "user" : "assistant"}">
           ${!isUser ? `<div class="msg-sender">${esc(m.senderName)} ${statusTag}</div>` : ""}
-          <div class="bubble" data-no-i18n="1">${renderMarkdownLite(m.content || m.error || (m.status === "pending" ? "等待响应…" : ""))}</div>
+          <div class="bubble"${body.isSystemText ? "" : ' data-no-i18n="1"'}>${renderMarkdownLite(body.text)}</div>
         </div>
       `;
     })
