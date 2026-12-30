@@ -590,6 +590,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   private var videoCooldownUntilMs: [String: Int64] = [:]
   private var messageTurnGen: [String: Int] = [:]
   private var accountAutoApproveCounts: [String: Int] = [:]
+  private var accountVideoLimitHits: Set<String> = []
   private var lastAssignedMs: [String: Int64] = [:]
   private var stickyChannelAccount: [String: MemberKey] = [:]
   private var groupContextSynced: [String: String] = [:]
@@ -1565,9 +1566,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
   func makeSnapshot() -> ManagerSnapshot {
     let errs = accountErrors.map { AccountPageError(accountId: $0.key, message: $0.value) }
-    let allBotAccIds = Set(accountBotStates.keys).union(accountAutoApproveCounts.keys)
+    let allBotAccIds = Set(accountBotStates.keys).union(accountAutoApproveCounts.keys).union(accountVideoLimitHits)
     let botStates = allBotAccIds.map { id in
-      AccountBotState(accountId: id, status: accountBotStates[id] ?? "idle", autoApproveCount: accountAutoApproveCounts[id])
+      AccountBotState(
+        accountId: id,
+        status: accountBotStates[id] ?? "idle",
+        autoApproveCount: accountAutoApproveCounts[id],
+        videoLimitHit: accountVideoLimitHits.contains(id) ? true : nil
+      )
     }
     let adapters = mergeSiteAdapters(store.siteAdapterOverrides)
     let ovJson: String
@@ -1953,6 +1959,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         accountAutoApproveCounts[accountId] = cnt
         transientChanged = true
       }
+    }
+    if let vHit = obj["videoLimitHit"] as? Bool {
+      let had = accountVideoLimitHits.contains(accountId)
+      if vHit && !had { accountVideoLimitHits.insert(accountId); transientChanged = true }
+      else if !vHit && had { accountVideoLimitHits.remove(accountId); transientChanged = true }
     }
 
     if (obj["loggedOut"] as? Bool) == true {

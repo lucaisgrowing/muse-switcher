@@ -26,6 +26,7 @@ import { formatRemainingExpiry } from "../shared/quota";
 import {
   buildQuotaHoverTooltip,
   buildRedactedDiagnostics,
+  inferAccountLoginStage,
   formatProxyCheckBadge,
   type DiagnosticsErrorEntry,
   type ProxyCheckCacheEntry,
@@ -3400,6 +3401,26 @@ function renderAccountsStage(): string {
         </div>
         <span class="subbar-title">${esc(acc.alias)}</span>
         ${acc.proxyUrl ? `<span class="badge muted">${esc(maskProxyUrl(acc.proxyUrl))}</span>` : ""}
+        ${(() => {
+          const accErr = (snapshot.accountErrors || []).find((e) => e.accountId === acc.id);
+          const isWarmCur = snapshot.warmAccountIds.includes(acc.id);
+          const pCheck = loadProxyChecks()[acc.id];
+          const stage = inferAccountLoginStage({
+            authState: acc.authState,
+            errorMessage: accErr?.message,
+            proxyCheckOk: pCheck?.ok ?? null,
+            hasProxy: Boolean(acc.proxyUrl && acc.proxyUrl.trim()),
+            isWarm: isWarmCur,
+          });
+          if (stage === "ready") return "";
+          const s1 = stage === "proxy_error" ? `<b class="err">${bi("①代理异常", "①Proxy err")}</b>` : `<b class="ok">${bi("①网络✓", "①Net✓")}</b>`;
+          const s2 = stage === "page_error" ? `<b class="err">${bi("②页面报错", "②Page err")}</b>` : stage === "loading" ? `<b class="warn">${bi("②加载中", "②Loading")}</b>` : `<b class="ok">${bi("②页面✓", "②Page✓")}</b>`;
+          const s3 = stage === "awaiting_login" ? `<b class="warn">${bi("③待登录", "③Sign in")}</b>` : `<span>${bi("③会话", "③Session")}</span>`;
+          const actionHint = stage === "proxy_error"
+            ? bi("点击检查或修改该账号代理配置", "Click to check or edit this account's proxy")
+            : bi("点击刷新页面并重新检测登录状态", "Click to reload page and re-check login state");
+          return `<button class="login-diag-pill ${stage === "proxy_error" || stage === "page_error" ? "has-err" : ""}" id="btn-login-stage-diag" data-diag-stage="${stage}" title="${esc(accErr?.message ? `${accErr.message} · ${actionHint}` : actionHint)}">${s1}<span class="sep">›</span>${s2}<span class="sep">›</span>${s3}</button>`;
+        })()}
         ${
           (snapshot.accountErrors || []).some((e) => e.accountId === acc.id)
             ? `<button class="btn xs danger" id="btn-recover-active-container" title="${esc((snapshot.accountErrors || []).find((e) => e.accountId === acc.id)?.message || "")}">${ICO.refresh} ${bi("容器异常 · 一键自愈", "Recover Container")}</button>`
@@ -9303,6 +9324,28 @@ function bindEvents(): void {
   document.getElementById("btn-recover-active-container")?.addEventListener("click", () => {
     void runAction(() => api.reloadActiveMuse(), bi("正在自愈重载当前账号容器…", "Recovering active container…"));
   });
+  document.getElementById("btn-login-stage-diag")?.addEventListener("click", () => {
+    const acc = getActiveAccount();
+    if (!acc) return;
+    const stg = (document.getElementById("btn-login-stage-diag") as HTMLElement | null)?.dataset.diagStage;
+    if (stg === "proxy_error") {
+      void openModal({
+        kind: "account",
+        editingId: acc.id,
+        alias: acc.alias,
+        email: acc.email || "",
+        note: acc.note,
+        tags: (acc.tags || []).join(", "),
+        proxyUrl: acc.proxyUrl || "",
+        timezone: acc.timezone || "",
+        cookieText: "",
+        proxyTestMsg: "",
+      });
+    } else {
+      void runAction(() => api.reloadActiveMuse(), bi("正在刷新页面并重新检测登录状态…", "Reloading page & re-checking session…"));
+    }
+  });
+
   document.getElementById("btn-open-quick-send-subbar")?.addEventListener("click", () => {
     void openModal({
       kind: "quick_send",
@@ -12837,9 +12880,18 @@ async function init(): Promise<void> {
     }
 
     // Track per-account unread replies when a background account finishes working
+    // and auto-mark single-account video quota cooldown when live video limit text is detected.
     const nextBotStatusMap = new Map<string, string>();
+    let liveVcMap: VideoCooldownMap | null = null;
     for (const b of next.accountBotStates || []) {
       nextBotStatusMap.set(b.accountId, b.status);
+      if (b.videoLimitHit) {
+        if (!liveVcMap) liveVcMap = loadVideoCooldowns();
+        if (!isVideoCooldownActive(b.accountId, liveVcMap)) {
+          markAccountVideoCooldown(b.accountId, "auto_quota_limit");
+          liveVcMap = loadVideoCooldowns();
+        }
+      }
     }
     const validAccIds = new Set(next.accounts.map((a) => a.id));
     for (const id of Array.from(unreadAccountIds)) {

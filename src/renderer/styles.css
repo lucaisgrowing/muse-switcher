@@ -1330,6 +1330,36 @@ html, body, #app {
   gap: 7px;
 }
 
+.login-diag-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--warn) 38%, var(--border));
+  background: color-mix(in srgb, var(--warn) 10%, var(--panel-bg));
+  color: var(--text-sub);
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.login-diag-pill:hover {
+  background: color-mix(in srgb, var(--warn) 18%, var(--panel-bg));
+}
+.login-diag-pill.has-err {
+  border-color: color-mix(in srgb, var(--danger) 42%, var(--border));
+  background: color-mix(in srgb, var(--danger) 10%, var(--panel-bg));
+}
+.login-diag-pill b { font-weight: 650; }
+.login-diag-pill b.ok { color: #16a34a; }
+.login-diag-pill b.warn { color: var(--warn); }
+.login-diag-pill b.err { color: var(--danger); }
+.login-diag-pill .sep { opacity: 0.45; }
+
 .stage-body {
   flex: 1;
   min-height: 0;

@@ -117,6 +117,26 @@ export function describeProxyShape(rawProxy: string | null | undefined): Redacte
   };
 }
 
+export type AccountLoginStage = "ready" | "proxy_error" | "page_error" | "loading" | "awaiting_login";
+
+export function inferAccountLoginStage(params: {
+  authState: string;
+  errorMessage?: string | null;
+  proxyCheckOk?: boolean | null;
+  hasProxy?: boolean;
+  isWarm?: boolean;
+}): AccountLoginStage {
+  const err = (params.errorMessage || "").trim();
+  const isProxyErr =
+    (params.hasProxy && params.proxyCheckOk === false) ||
+    /(?:proxy|socks|tunnel|timed?\s*out|econnrefused|enotfound|err_proxy|err_tunnel|err_connection|err_name_not_resolved|tls|ssl|cert|代理|超时|无法连接)/i.test(err);
+  if (isProxyErr) return "proxy_error";
+  if (err) return "page_error";
+  if (params.authState === "authenticated") return "ready";
+  if (params.isWarm === false) return "loading";
+  return "awaiting_login";
+}
+
 export function buildRedactedDiagnostics(params: {
   snapshot: ManagerSnapshot | null;
   display: DisplayMetricsInput;
@@ -129,9 +149,17 @@ export function buildRedactedDiagnostics(params: {
   const rootPx = params.display.rootFontSizePx && params.display.rootFontSizePx > 0 ? params.display.rootFontSizePx : 16;
   const textScalePercent = Math.round((rootPx / 16) * 100);
 
+  const errByAcc = new Map((snap?.accountErrors || []).map((e: AccountPageError) => [e.accountId, e.message]));
+  const warmSet = new Set(snap?.warmAccountIds || []);
   const accounts = (snap?.accounts || []).map((acc, idx) => ({
     index: idx + 1,
     authState: acc.authState,
+    loginStage: inferAccountLoginStage({
+      authState: acc.authState,
+      errorMessage: errByAcc.get(acc.id),
+      hasProxy: Boolean(acc.proxyUrl && acc.proxyUrl.trim()),
+      isWarm: warmSet.has(acc.id),
+    }),
     pinned: Boolean(acc.pinned),
     timezone: acc.timezone || "system",
     quotaUsedPercent: acc.quotaDetail?.planUsedPercent ?? acc.quotaPercent ?? null,

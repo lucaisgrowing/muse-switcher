@@ -250,6 +250,12 @@ assert(
   const docsZh = read("docs/zh.html");
   const docsV2En = read("docs/v2/index.html");
   const docsV2Zh = read("docs/v2/zh.html");
+  const nsisHooksRaw = read("windows/src-tauri/nsis/hooks.nsh");
+  assert(
+    !/taskkill[^\n]*\/T\b/i.test(nsisHooksRaw),
+    "windows/src-tauri/nsis/hooks.nsh must NOT pass /T to taskkill (would kill child NSIS installer during in-app auto-update)"
+  );
+
   assert(
     tauriConfRaw.includes(`"version": "${pkgVersion}"`) &&
       cargoTomlRaw.includes(`version = "${pkgVersion}"`) &&

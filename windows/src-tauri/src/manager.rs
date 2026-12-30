@@ -93,6 +93,7 @@ struct InnerState {
   account_errors: HashMap<String, String>,
   account_bot_states: HashMap<String, String>,
   account_auto_approve_counts: HashMap<String, u32>,
+  account_video_limit_hits: HashSet<String>,
   last_notified_at_ms: HashMap<String, i64>,
   syncing_account_ids: HashSet<String>,
   typed_email_hints: HashMap<String, String>,
@@ -269,6 +270,7 @@ impl AppManager {
         account_errors: HashMap::new(),
         account_bot_states: HashMap::new(),
         account_auto_approve_counts: HashMap::new(),
+        account_video_limit_hits: HashSet::new(),
         last_notified_at_ms: HashMap::new(),
         syncing_account_ids: HashSet::new(),
         typed_email_hints: HashMap::new(),
@@ -482,11 +484,15 @@ impl AppManager {
         for k in st.account_auto_approve_counts.keys() {
           all_ids.insert(k.clone());
         }
+        for k in &st.account_video_limit_hits {
+          all_ids.insert(k.clone());
+        }
         all_ids
           .into_iter()
           .map(|k| AccountBotState {
             status: st.account_bot_states.get(&k).cloned().unwrap_or_else(|| "idle".into()),
             auto_approve_count: st.account_auto_approve_counts.get(&k).copied(),
+            video_limit_hit: if st.account_video_limit_hits.contains(&k) { Some(true) } else { None },
             account_id: k,
           })
           .collect()
@@ -1808,6 +1814,16 @@ impl AppManager {
       if let Some(cnt) = obj.get("autoApproveCount").and_then(|v| v.as_u64()).map(|n| n as u32) {
         if st.account_auto_approve_counts.get(account_id).copied() != Some(cnt) {
           st.account_auto_approve_counts.insert(account_id.into(), cnt);
+          changed = true;
+        }
+      }
+      if let Some(v_hit) = obj.get("videoLimitHit").and_then(|v| v.as_bool()) {
+        let had = st.account_video_limit_hits.contains(account_id);
+        if v_hit && !had {
+          st.account_video_limit_hits.insert(account_id.into());
+          changed = true;
+        } else if !v_hit && had {
+          st.account_video_limit_hits.remove(account_id);
           changed = true;
         }
       }

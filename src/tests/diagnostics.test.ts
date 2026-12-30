@@ -4,6 +4,7 @@ import {
   describeProxyShape,
   redactSensitiveText,
   buildRedactedDiagnostics,
+  inferAccountLoginStage,
   buildQuotaHoverTooltip,
   formatProxyCheckBadge,
   PROXY_CHECK_STALE_MS,
@@ -234,4 +235,13 @@ test("formatProxyCheckBadge marks stale after 4 hours", () => {
   );
   assert.equal(staleId.stale, true);
   assert.ok(staleId.title.includes(">4 jam lalu"));
+});
+
+test("inferAccountLoginStage pinpoints proxy, page, loading, awaiting_login, and ready states", () => {
+  assert.equal(inferAccountLoginStage({ authState: "authenticated", isWarm: true }), "ready");
+  assert.equal(inferAccountLoginStage({ authState: "unknown", hasProxy: true, proxyCheckOk: false }), "proxy_error");
+  assert.equal(inferAccountLoginStage({ authState: "logged_out", errorMessage: "ERR_TUNNEL_CONNECTION_FAILED" }), "proxy_error");
+  assert.equal(inferAccountLoginStage({ authState: "logged_out", errorMessage: "HTTP 502 Bad Gateway" }), "page_error");
+  assert.equal(inferAccountLoginStage({ authState: "unknown", isWarm: false }), "loading");
+  assert.equal(inferAccountLoginStage({ authState: "logged_out", isWarm: true }), "awaiting_login");
 });
