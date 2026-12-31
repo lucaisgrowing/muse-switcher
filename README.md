@@ -128,6 +128,29 @@ npm test
 
 ---
 
+## Contributors & Acknowledgements
+
+Muse Switcher grows through the time, care, and creativity of our open-source community. Sincere thanks to every contributor who has submitted PRs, reported detailed bugs, tested builds across platforms, or helped localize the app:
+
+<a href="https://github.com/lucaisgrowing/muse-switcher/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=lucaisgrowing/muse-switcher" alt="Muse Switcher Contributors" />
+</a>
+
+- [@ccwu0918](https://github.com/ccwu0918) — Linux desktop support (`.deb` + `AppImage`), full Traditional Chinese (`zh-TW`) localization, and Windows native tray/notification i18n
+- [@jlzhan43-code](https://github.com/jlzhan43-code) — Windows authenticated SOCKS5/HTTP proxy relay & `?front=` chain, exit IP check, and layout/sidebar fixes
+- [@Thelazy25](https://github.com/Thelazy25) — Full Bahasa Indonesia (`id-ID`) localization across Desktop, Android, and Mobile Relay
+- [@grrostislav-a11y](https://github.com/grrostislav-a11y) — Full Russian (`ru-RU`) localization and localized built-in skill presets
+- [@mixqz](https://github.com/mixqz) — Korean (`ko-KR`) UI localization
+- [@Hungbidvhv](https://github.com/Hungbidvhv) — Vietnamese (`vi-VN`) Desktop & NSIS localization
+- [@csszyft](https://github.com/csszyft) — Windows WebView2 `--proxy-server` routing fix
+- [@monlex13](https://github.com/monlex13) — Unicode/Emoji avatar initial fix for Mobile Relay
+
+And thank you to everyone who has filed thoughtful Issues, shared reproduction steps, or recommended Muse Switcher to friends.
+
+**Want to build together?** Whether you are interested in macOS (Swift), Windows/Linux (Rust + Tauri), Android (Kotlin), frontend UI/UX, or adding/refining a language, you are very welcome to open an [Issue](https://github.com/lucaisgrowing/muse-switcher/issues) or submit a [Pull Request](https://github.com/lucaisgrowing/muse-switcher/pulls) — every contribution, big or small, is genuinely appreciated.
+
+---
+
 ## License & Star History
 
 MIT License.
