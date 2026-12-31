@@ -128,10 +128,10 @@ npm test
 - **问题反馈与功能建议**：[GitHub Issues](https://github.com/lucaisgrowing/muse-switcher/issues)
 
 <p align="left">
-  <img src="./docs/assets/wechat-group-qr.png" alt="MuseSwitcher 微信交流群二维码" width="196" />
+  <img src="./docs/assets/wechat-group-qr.png" alt="Muse Switcher 微信交流2群二维码" width="196" />
 </p>
 
-<sub>微信扫码加入「MuseSwitcher交流群」（如二维码过期，可先加 Telegram 群或提 Issue）</sub>
+<sub>微信扫码加入「Muse Switcher交流2群」（1群已满；如二维码过期，可先加 Telegram 群或提 Issue）</sub>
 
 ---
 
