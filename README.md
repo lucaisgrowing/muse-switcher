@@ -121,6 +121,7 @@ npm test
 ## Community & Sponsorship
 
 - **Documentation**: [museswitcher.org/guide.html](https://museswitcher.org/guide.html)
+- **Privacy & Network Transparency**: [PRIVACY.md](./PRIVACY.md) (100% local-first, zero telemetry)
 - **Telegram Group**: [Join Muse Switcher Official Group](https://t.me/museswitcherorg) (`@MuseSwitcherBot` release alerts)
 - **X (Twitter) Updates &amp; Demos**: [@0xm0reyu](https://x.com/0xm0reyu)
 - **Sponsor, Ecosystem & Media Kit**: [Live Metrics & Partnership Options](https://museswitcher.org/sponsor.html)
