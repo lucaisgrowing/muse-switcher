@@ -3231,7 +3231,11 @@ impl AppManager {
               .ok()
               .map(|cp| {
                 let s = cp.to_string_lossy().into_owned();
-                s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+                if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+                  format!(r"\\{rest}")
+                } else {
+                  s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+                }
               })
               .unwrap_or_else(|| p.replace('/', "\\"));
             let safe = norm.replace('"', "");

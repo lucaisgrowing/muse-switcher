@@ -10,13 +10,23 @@ pub fn normalize_base_url(raw: &str) -> String {
   raw.trim().trim_end_matches('/').to_string()
 }
 
+fn is_private_lan_or_loopback_host(host: &str) -> bool {
+  let lower = host.to_ascii_lowercase();
+  if matches!(lower.as_str(), "localhost" | "127.0.0.1" | "[::1]" | "::1") || lower.ends_with(".local") {
+    return true;
+  }
+  if let Ok(ip) = lower.parse::<std::net::Ipv4Addr>() {
+    return ip.is_loopback() || ip.is_private();
+  }
+  false
+}
+
 pub(crate) fn valid_provider_base_url(raw: &str) -> bool {
   let Ok(url) = url::Url::parse(raw) else { return false; };
   if !url.username().is_empty() || url.password().is_some() ||
     url.query().is_some() || url.fragment().is_some() { return false; }
   let Some(host) = url.host_str() else { return false; };
-  url.scheme() == "https" || (url.scheme() == "http" &&
-    matches!(host, "localhost" | "127.0.0.1" | "[::1]" | "::1"))
+  url.scheme() == "https" || (url.scheme() == "http" && is_private_lan_or_loopback_host(host))
 }
 
 // Retain exact streaming usage for the canonical OpenAI endpoint only.
@@ -351,7 +361,11 @@ pub fn open_settings_file() -> Result<String, String> {
         .ok()
         .map(|cp| {
           let s = cp.to_string_lossy().into_owned();
-          s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+          if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{rest}")
+          } else {
+            s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+          }
         })
         .unwrap_or_else(|| target.to_string_lossy().replace('/', "\\"));
       let safe = norm.replace('"', "");
@@ -384,7 +398,7 @@ pub async fn test_provider(base_url: &str, api_key: &str, auth_mode: &str) -> Mu
       latency_ms: 0,
       status_code: None,
       models: Vec::new(),
-      message: "Base URL 须使用 HTTPS 或本机 HTTP，不得含凭据".to_string(),
+      message: "Base URL 须使用 HTTPS 或本机/局域网 HTTP，不得含凭据".to_string(),
     };
   }
   let target = format!("{}/models", clean_base);
@@ -476,7 +490,14 @@ mod tests {
 
   #[test]
   fn compatible_provider_base_url_policy() {
-    for valid in ["https://example.invalid/v1", "http://127.0.0.1:3000/v1", "http://localhost/v1", "http://[::1]:8000/v1"] {
+    for valid in [
+      "https://example.invalid/v1",
+      "http://127.0.0.1:3000/v1",
+      "http://localhost/v1",
+      "http://[::1]:8000/v1",
+      "http://192.168.1.20:11434/v1",
+      "http://10.0.0.5:8000/v1",
+    ] {
       assert!(valid_provider_base_url(valid), "{}", valid);
     }
     for invalid in ["http://example.invalid/v1", "https://fixture:placeholder@example.invalid/v1", "https://example.invalid/v1?k=placeholder", "https://example.invalid/v1#fragment", "file:///tmp/fixture"] {

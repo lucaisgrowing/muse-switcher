@@ -8227,7 +8227,9 @@ function render(): void {
   else if (snapshot.activeSection === "sync") stageHtml = renderSyncStage();
   else stageHtml = renderSettingsStage();
 
-  const showFloatingNotice = sectionHasSidebar(snapshot.activeSection) && (sidebarCollapsed || miniMode);
+  const showFloatingNotice =
+    sectionHasSidebar(snapshot.activeSection) &&
+    (sidebarCollapsed || miniMode || (sidebarRailMode && !railHoverExpanded));
   const floatingNoticeHtml = showFloatingNotice
     ? (() => {
         const inner = renderSubViewNotice();
@@ -12912,13 +12914,20 @@ async function init(): Promise<void> {
 
     // Surface clear toast feedback when downloads finish or fail (so tiny instant downloads never feel silent).
     const nextDownloads = next.downloads || [];
+    let pendingDownloadToast: { text: string; isError: boolean } | null = null;
     if (downloadsInitialized) {
       for (const d of nextDownloads) {
         const prevSt = seenDownloadStates.get(d.id);
         if (d.status === "done" && prevSt !== "done") {
-          showToast(bi(`下载完成：${d.filename}`, `Downloaded: ${d.filename}`), false);
+          pendingDownloadToast = {
+            text: bi(`下载完成：${d.filename}`, `Downloaded: ${d.filename}`),
+            isError: false,
+          };
         } else if (d.status === "error" && prevSt !== "error") {
-          showToast(bi(`下载失败：${d.filename}`, `Download failed: ${d.filename}`), true);
+          pendingDownloadToast = {
+            text: bi(`下载失败：${d.filename}`, `Download failed: ${d.filename}`),
+            isError: true,
+          };
         }
       }
     }
@@ -12979,10 +12988,12 @@ async function init(): Promise<void> {
     document.documentElement.dataset.platform = next.platform || "darwin";
     if (patchUpdateProgressInPlace(next) || patchDownloadProgressInPlace(next)) {
       snapshot = next;
+      if (pendingDownloadToast) showToast(pendingDownloadToast.text, pendingDownloadToast.isError);
       return;
     }
     const prevSnap = snapshot;
     snapshot = next;
+    if (pendingDownloadToast) showToast(pendingDownloadToast.text, pendingDownloadToast.isError);
     scanSnapshotForRestrictions(next);
     // Never interrupt an active modal with unrelated background account/quota snapshots
     if (modal && modal.kind !== "update" && modal.kind !== "downloads") {

@@ -226,7 +226,7 @@ enum MuseCodeManager {
     let cleanBase = normalizeBaseUrl(baseUrl)
     guard isCompatibleProviderBaseURL(cleanBase),
           let url = URL(string: "\(cleanBase)/models") else {
-      return MuseCodeTestResult(ok: false, latencyMs: 0, statusCode: nil, models: [], message: "Base URL 须使用 HTTPS 或本机 HTTP，不得含凭据")
+      return MuseCodeTestResult(ok: false, latencyMs: 0, statusCode: nil, models: [], message: "Base URL 须使用 HTTPS 或本机/局域网 HTTP，不得含凭据")
     }
     var req = URLRequest(url: url)
     req.httpMethod = "GET"

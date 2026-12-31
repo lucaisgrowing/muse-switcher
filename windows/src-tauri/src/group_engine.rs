@@ -387,7 +387,7 @@ where
     .trim()
     .trim_end_matches('/');
   if !crate::muse_code::valid_provider_base_url(base) {
-    return Err("API Base URL 须使用 HTTPS 或本机 HTTP，且不得含凭据、查询或片段".into());
+    return Err("API Base URL 须使用 HTTPS 或本机/局域网 HTTP，且不得含凭据、查询或片段".into());
   }
   let endpoint = if base.ends_with("/chat/completions") {
     base.to_string()
@@ -455,6 +455,7 @@ where
   let mut buf: Vec<u8> = Vec::new();
   let mut received = 0usize;
   let mut completed = false;
+  let mut saw_done = false;
   let mut reported_usage = None;
   let mut stream = resp.bytes_stream();
   'reading: loop {
@@ -476,7 +477,7 @@ where
       let line = std::str::from_utf8(&line_bytes).map_err(|_| "API SSE UTF-8 无效".to_string())?.trim();
       let Some(data) = line.strip_prefix("data:") else { continue; };
       let d = data.trim();
-      if d == "[DONE]" { completed = true; break 'reading; }
+      if d == "[DONE]" { completed = true; saw_done = true; break 'reading; }
       if d.is_empty() { continue; }
       let val = serde_json::from_str::<Value>(d).map_err(|_| "API SSE JSON 无效".to_string())?;
       if has_provider_value(val.get("error")) { return Err("API 流报告错误".into()); }
@@ -496,6 +497,30 @@ where
   }
   if cancel.load(Ordering::SeqCst) { return Err("__CANCELLED__".into()); }
   if is_sse {
+    if !buf.is_empty() && !saw_done {
+      if buf.len() > 256 * 1024 { return Err("API SSE 事件过大".into()); }
+      let line = std::str::from_utf8(&buf).map_err(|_| "API SSE UTF-8 无效".to_string())?.trim();
+      if let Some(data) = line.strip_prefix("data:") {
+        let d = data.trim();
+        if d == "[DONE]" {
+          completed = true;
+        } else if !d.is_empty() {
+          let val = serde_json::from_str::<Value>(d).map_err(|_| "API SSE JSON 无效".to_string())?;
+          if has_provider_value(val.get("error")) { return Err("API 流报告错误".into()); }
+          if has_provider_value(val.pointer("/choices/0/delta/tool_calls")) {
+            return Err("群聊文字 API 不支持自动执行工具".into());
+          }
+          if val.pointer("/choices/0/finish_reason").and_then(Value::as_str).map(|v| !v.is_empty()).unwrap_or(false) {
+            completed = true;
+          }
+          if let Some(u) = compatible_usage(&val, estimated) { reported_usage = Some(u); }
+          if let Some(delta) = val.pointer("/choices/0/delta/content").and_then(Value::as_str) {
+            full.push_str(delta);
+            on_partial(full.clone());
+          }
+        }
+      }
+    }
     if !completed { return Err("API 流未收到完成标记".into()); }
   } else {
     let val = serde_json::from_slice::<Value>(&buf).map_err(|_| "API JSON 无效".to_string())?;

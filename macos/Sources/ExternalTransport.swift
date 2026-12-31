@@ -190,14 +190,29 @@ func isValidGroupImageDataUrl(_ raw: String) -> Bool {
 }
 
 // Shared policy for explicitly configured API providers. Never reuse website cookies.
+// Public endpoints require HTTPS; loopback and private RFC1918 LAN hosts may use HTTP (e.g. Ollama/vLLM).
+private func isPrivateLanOrLoopbackHost(_ host: String) -> Bool {
+  if ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host) || host.hasSuffix(".local") {
+    return true
+  }
+  let parts = host.split(separator: ".")
+  if parts.count == 4, let a = Int(parts[0]), let b = Int(parts[1]),
+     let c = Int(parts[2]), let d = Int(parts[3]),
+     (0...255).contains(a), (0...255).contains(b), (0...255).contains(c), (0...255).contains(d) {
+    if a == 127 || a == 10 { return true }
+    if a == 192 && b == 168 { return true }
+    if a == 172 && (16...31).contains(b) { return true }
+  }
+  return false
+}
+
 func isCompatibleProviderBaseURL(_ raw: String) -> Bool {
   guard let url = URLComponents(string: raw),
         let scheme = url.scheme?.lowercased(),
         let host = url.host?.lowercased(), !host.isEmpty,
         url.user == nil, url.password == nil,
         url.query == nil, url.fragment == nil else { return false }
-  return scheme == "https" || (scheme == "http" &&
-    ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host))
+  return scheme == "https" || (scheme == "http" && isPrivateLanOrLoopbackHost(host))
 }
 
 func makeCompatibleProviderSession() -> URLSession {
@@ -227,14 +242,19 @@ func isEstimatedProviderUsage(_ response: HTTPURLResponse?) -> Bool {
   return marker.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "estimated"
 }
 
-// Reject malformed or negative token values and guard against signed overflow.
+// Reject malformed, boolean, or negative token values and guard against signed overflow.
+private func nonBoolInt64(_ val: Any?) -> Int64? {
+  guard let num = val as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else { return nil }
+  return num.int64Value
+}
+
 func compatibleProviderReportedUsage(_ json: [String: Any], estimated: Bool) -> ExternalApiUsage? {
   guard let u = json["usage"] as? [String: Any] else { return nil }
-  let p = (u["prompt_tokens"] as? NSNumber)?.int64Value ?? (u["input_tokens"] as? NSNumber)?.int64Value ?? 0
-  let c = (u["completion_tokens"] as? NSNumber)?.int64Value ?? (u["output_tokens"] as? NSNumber)?.int64Value ?? 0
+  let p = nonBoolInt64(u["prompt_tokens"]) ?? nonBoolInt64(u["input_tokens"]) ?? 0
+  let c = nonBoolInt64(u["completion_tokens"]) ?? nonBoolInt64(u["output_tokens"]) ?? 0
   let (sum, overflow) = p.addingReportingOverflow(c)
   guard !overflow, p >= 0, c >= 0 else { return nil }
-  let total = (u["total_tokens"] as? NSNumber)?.int64Value ?? sum
+  let total = nonBoolInt64(u["total_tokens"]) ?? sum
   guard total >= 0, p > 0 || c > 0 || total > 0 else { return nil }
   return ExternalApiUsage(inputTokens: p, outputTokens: c, totalTokens: max(sum, total), exact: !estimated)
 }
@@ -253,10 +273,10 @@ func executeOpenAiApiTurn(
   onProgress: @escaping @Sendable (String) -> Void,
   onUsage: (@Sendable (ExternalApiUsage) -> Void)? = nil
 ) async throws -> String {
-  let cleanBase = agent.baseUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+  let cleanBase = MuseCodeManager.normalizeBaseUrl(agent.baseUrl)
   let endpointStr = cleanBase.hasSuffix("/chat/completions") ? cleanBase : "\(cleanBase)/chat/completions"
   guard isCompatibleProviderBaseURL(cleanBase), let endpoint = URL(string: endpointStr) else {
-    throw AppError("API Base URL 须使用 HTTPS 或本机 HTTP，且不得含凭据、查询或片段")
+    throw AppError("API Base URL 须使用 HTTPS 或本机/局域网 HTTP，且不得含凭据、查询或片段")
   }
 
   var messages: [[String: Any]] = []
@@ -329,27 +349,19 @@ func executeOpenAiApiTurn(
 
   guard ct.contains("event-stream") else { throw AppError("API 未返回兼容的 JSON 或 SSE") }
   var completed = false
+  var sawDone = false
   var receivedBytes = 0
   var acc = ""
   var lastEmit = Date.distantPast
   var reportedUsage: ExternalApiUsage?
   var pending = Data()
-  for try await byte in bytes {
-    try Task.checkCancellation()
-    receivedBytes += 1
-    guard receivedBytes <= 2 * 1024 * 1024 else { throw AppError("API 流超过 2 MiB") }
-    if byte != 10 {
-      guard pending.count < 256 * 1024 else { throw AppError("API SSE 事件过大") }
-      pending.append(byte)
-      continue
-    }
-    guard let rawLine = String(data: pending, encoding: .utf8) else { throw AppError("API SSE UTF-8 无效") }
-    pending.removeAll(keepingCapacity: true)
+  func handleSseLine(_ rawBytes: Data) throws -> Bool {
+    guard let rawLine = String(data: rawBytes, encoding: .utf8) else { throw AppError("API SSE UTF-8 无效") }
     let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard line.hasPrefix("data:") else { continue }
+    guard line.hasPrefix("data:") else { return false }
     let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-    if payload == "[DONE]" { completed = true; break }
-    if payload.isEmpty { continue }
+    if payload == "[DONE]" { completed = true; sawDone = true; return true }
+    if payload.isEmpty { return false }
     guard payload.utf8.count <= 256 * 1024 else { throw AppError("API SSE 事件过大") }
     if let data = payload.data(using: .utf8),
        let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
@@ -377,6 +389,23 @@ func executeOpenAiApiTurn(
     } else {
       throw AppError("API SSE JSON 无效")
     }
+    return false
+  }
+  for try await byte in bytes {
+    try Task.checkCancellation()
+    receivedBytes += 1
+    guard receivedBytes <= 2 * 1024 * 1024 else { throw AppError("API 流超过 2 MiB") }
+    if byte != 10 {
+      guard pending.count < 256 * 1024 else { throw AppError("API SSE 事件过大") }
+      pending.append(byte)
+      continue
+    }
+    let lineBytes = pending
+    pending.removeAll(keepingCapacity: true)
+    if try handleSseLine(lineBytes) { break }
+  }
+  if !pending.isEmpty && !sawDone {
+    _ = try handleSseLine(pending)
   }
   guard completed else { throw AppError("API 流未收到完成标记") }
   let finalOut = acc.trimmingCharacters(in: .whitespacesAndNewlines)

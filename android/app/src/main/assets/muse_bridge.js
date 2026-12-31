@@ -618,7 +618,7 @@
           'html[data-muse-dark="1"] [data-muse-dark-bg="1"] { background-color: #141518 !important; border-color: rgba(255,255,255,0.10) !important; }',
           'html[data-muse-dark="1"] [data-muse-dark-bg="2"] { background-color: #1f2228 !important; border-color: rgba(255,255,255,0.12) !important; }',
           'html[data-muse-dark="1"] [data-muse-dark-fg="1"] { color: #eceef2 !important; }',
-          'html[data-muse-dark="1"] [data-muse-dark-fg="1"] strong, html[data-muse-dark="1"] [data-muse-dark-fg="1"] b { color: #f8fafc !important; }',
+          'html[data-muse-dark="1"] strong[data-muse-dark-fg="1"], html[data-muse-dark="1"] b[data-muse-dark-fg="1"] { color: #f8fafc !important; }',
           'html[data-muse-dark="1"] textarea, html[data-muse-dark="1"] input { background-color: #1f2228 !important; color: #eceef2 !important; border-color: rgba(255,255,255,0.14) !important; }',
           'html[data-muse-dark="1"] textarea::placeholder, html[data-muse-dark="1"] input::placeholder { color: #8c929e !important; }',
         ].join("\n");

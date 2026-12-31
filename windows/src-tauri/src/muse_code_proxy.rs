@@ -580,6 +580,30 @@ async fn handle_connection(
         if line_buf.len() > MAX_SSE_ESTIMATE_BYTES { metrics_valid = false; line_buf.clear(); }
       }
     }
+    // Flush trailing SSE line if upstream closed without a final newline
+    if upstream_stream_err.is_none() && metrics_valid && !line_buf.is_empty() && line_buf.len() <= MAX_SSE_ESTIMATE_BYTES {
+      if let Ok(line) = std::str::from_utf8(&line_buf) {
+        if let Some(data) = line.trim().strip_prefix("data:") {
+          let payload = data.trim();
+          if !payload.is_empty() && payload != "[DONE]" {
+            if let Ok(val) = serde_json::from_str::<Value>(payload) {
+              if let Some(u) = val.get("usage").and_then(Value::as_object) {
+                let p = u.get("prompt_tokens").or_else(|| u.get("input_tokens")).and_then(Value::as_u64).unwrap_or(0);
+                let c = u.get("completion_tokens").or_else(|| u.get("output_tokens")).and_then(Value::as_u64).unwrap_or(0);
+                let tot = u.get("total_tokens").and_then(Value::as_u64).unwrap_or_else(|| p.saturating_add(c));
+                if p > 0 || c > 0 || tot > 0 {
+                  exact_in = p; exact_out = c; exact_tot = tot.max(p.saturating_add(c));
+                  saw_exact = true;
+                }
+              }
+              if let Some(piece) = val.pointer("/choices/0/delta/content").and_then(Value::as_str) {
+                if out_text.len() < MAX_SSE_ESTIMATE_BYTES { out_text.push_str(piece); }
+              }
+            }
+          }
+        }
+      }
+    }
     // Only emit clean chunked EOF (0\r\n\r\n) if upstream completed cleanly; otherwise close socket to signal truncation
     if let Some(ref err_msg) = upstream_stream_err {
       if let Ok(mut g) = state.lock() {
