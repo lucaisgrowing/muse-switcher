@@ -1092,6 +1092,7 @@ impl AppManager {
   }
 
   /// 构造 WebView2 `--proxy-server` 参数，避免 `additional_browser_args` 覆盖 `wry` 的 `proxy_url`
+  /// 注意：`socks5h` 会归一化为 `socks5`，如需确认是否走远端 DNS 解析请实测验证。
   fn format_webview2_proxy_server_arg(proxy: &Url) -> Option<String> {
     let (scheme, default_port) = match proxy.scheme() {
       "socks5" | "socks5h" => ("socks5", 1080u16),
@@ -1211,6 +1212,7 @@ impl AppManager {
     if let Some(proxy_arg) = proxy.and_then(Self::format_webview2_proxy_server_arg) {
       args.push(' ');
       args.push_str(&proxy_arg);
+      args.push_str(" --force-webrtc-ip-handling-policy=disable_non_proxied_udp");
     }
     args
   }
@@ -1309,7 +1311,7 @@ impl AppManager {
             }
           };
           match existing {
-            Some(port) => Some(format!("socks5://127.0.0.1:{port}")),
+            Some(port) => format!("socks5://127.0.0.1:{port}"),
             None => match ProxyRelay::start(upstream, key).await {
               Ok(relay) => {
                 let port = relay.port;
@@ -1317,15 +1319,28 @@ impl AppManager {
                 if let Some(old) = st.proxy_relays.insert(acc.id.clone(), relay) {
                   old.stop();
                 }
-                Some(format!("socks5://127.0.0.1:{port}"))
+                format!("socks5://127.0.0.1:{port}")
               }
-              Err(_) => None,
+              Err(err) => {
+                return Err(format!(
+                  "代理中继启动失败（已阻止直连）：{:?}",
+                  err.kind()
+                ));
+              }
             },
           }
         }
-        None => Some(px.trim().to_string()),
+        None => px.trim().to_string(),
       };
-      effective.and_then(|eff| Url::parse(&eff).ok())
+      let parsed = Url::parse(&effective).map_err(|_| {
+        "账号代理配置无效（已阻止直连）：无法解析代理地址".to_string()
+      })?;
+      if Self::format_webview2_proxy_server_arg(&parsed).is_none() {
+        return Err(
+          "账号代理协议不受 WebView2 支持（已阻止直连）".to_string(),
+        );
+      }
+      Some(parsed)
     } else {
       None
     };
@@ -10624,40 +10639,41 @@ mod tests {
     let base = "--disable-popup-blocking --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
     assert_eq!(AppManager::build_account_browser_args(None), base);
 
+    let webrtc_flag = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp";
     let socks = Url::parse("socks5://127.0.0.1:12321").unwrap();
     assert_eq!(
       AppManager::build_account_browser_args(Some(&socks)),
-      format!("{base} --proxy-server=socks5://127.0.0.1:12321")
+      format!("{base} --proxy-server=socks5://127.0.0.1:12321 {webrtc_flag}")
     );
 
     let socks5h = Url::parse("socks5h://127.0.0.1:10808").unwrap();
     assert_eq!(
       AppManager::build_account_browser_args(Some(&socks5h)),
-      format!("{base} --proxy-server=socks5://127.0.0.1:10808")
+      format!("{base} --proxy-server=socks5://127.0.0.1:10808 {webrtc_flag}")
     );
 
     let http = Url::parse("http://127.0.0.1:7890").unwrap();
     assert_eq!(
       AppManager::build_account_browser_args(Some(&http)),
-      format!("{base} --proxy-server=http://127.0.0.1:7890")
+      format!("{base} --proxy-server=http://127.0.0.1:7890 {webrtc_flag}")
     );
 
     let http_default = Url::parse("http://proxy.example.com:80").unwrap();
     assert_eq!(
       AppManager::build_account_browser_args(Some(&http_default)),
-      format!("{base} --proxy-server=http://proxy.example.com:80")
+      format!("{base} --proxy-server=http://proxy.example.com:80 {webrtc_flag}")
     );
 
     let https = Url::parse("https://proxy.example.com:8443").unwrap();
     assert_eq!(
       AppManager::build_account_browser_args(Some(&https)),
-      format!("{base} --proxy-server=https://proxy.example.com:8443")
+      format!("{base} --proxy-server=https://proxy.example.com:8443 {webrtc_flag}")
     );
 
     let ipv6 = Url::parse("socks5://[::1]:1080").unwrap();
     assert_eq!(
       AppManager::build_account_browser_args(Some(&ipv6)),
-      format!("{base} --proxy-server=socks5://[::1]:1080")
+      format!("{base} --proxy-server=socks5://[::1]:1080 {webrtc_flag}")
     );
 
     let ftp = Url::parse("ftp://127.0.0.1:21").unwrap();

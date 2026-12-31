@@ -1,5 +1,5 @@
 use crate::models::{MuseCodeProviderRecord, MuseCodeProxyStatus};
-use crate::muse_code::{normalize_base_url, valid_provider_base_url, is_estimated_provider_usage};
+use crate::muse_code::{normalize_base_url, valid_provider_base_url, is_estimated_provider_usage, add_known_streaming_usage};
 use crate::usage::{estimate_tokens, ExternalApiUsage, UsageTracker};
 use futures_util::StreamExt;
 use serde_json::Value;
@@ -391,11 +391,9 @@ async fn handle_connection(
 
   if is_chat_or_comp {
     if let Ok(mut json) = serde_json::from_slice::<Value>(&req.body) {
-      if let Some(m) = json.get("model").and_then(|v| v.as_str()) {
-        if !m.trim().is_empty() {
-          requested_model = m.trim().to_string();
-        }
-      } else if !provider.model.trim().is_empty() {
+      if let Some(m) = json.get("model").and_then(|v| v.as_str()).filter(|m| !m.trim().is_empty()) {
+        requested_model = m.trim().to_string();
+      } else if json.is_object() && !provider.model.trim().is_empty() {
         json["model"] = Value::String(provider.model.trim().to_string());
         body_changed = true;
       }
@@ -410,7 +408,8 @@ async fn handle_connection(
       } else if let Some(inp) = json.get("input").and_then(|v| v.as_str()) {
         est_input_text.push_str(inp);
       }
-      // Preserve explicitly supplied stream_options but do not inject or replay.
+      // Preserve caller options; only the known OpenAI endpoint gets a default.
+      if add_known_streaming_usage(&mut json, &target_url) { body_changed = true; }
       if body_changed {
         if let Ok(enc) = serde_json::to_vec(&json) { body_to_send = enc; }
       }

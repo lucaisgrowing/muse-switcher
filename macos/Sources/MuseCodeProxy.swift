@@ -394,7 +394,8 @@ final class MuseCodeProxyServer: @unchecked Sendable {
       } else if let pr = json["prompt"] as? String {
         estimatedInputChars = pr
       }
-      // Preserve caller-supplied stream_options without injecting them or replaying POST.
+      // Preserve caller options; only the known OpenAI endpoint gets a default.
+      if addKnownStreamingUsage(&json, endpoint: targetURL) { bodyChanged = true }
       if bodyChanged, let encoded = try? JSONSerialization.data(withJSONObject: json) {
         bodyToSend = encoded
       }

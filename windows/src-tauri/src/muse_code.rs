@@ -19,6 +19,23 @@ pub(crate) fn valid_provider_base_url(raw: &str) -> bool {
     matches!(host, "localhost" | "127.0.0.1" | "[::1]" | "::1"))
 }
 
+// Retain exact streaming usage for the canonical OpenAI endpoint only.
+// Never infer support from a custom provider name or replay a generation POST.
+pub(crate) fn add_known_streaming_usage(body: &mut Value, endpoint: &str) -> bool {
+  if !valid_provider_base_url(endpoint) { return false; }
+  let Ok(url) = url::Url::parse(endpoint) else { return false; };
+  if url.scheme() != "https" || url.host_str() != Some("api.openai.com")
+    || url.port_or_known_default() != Some(443) || url.path() != "/v1/chat/completions" {
+    return false;
+  }
+  let Some(obj) = body.as_object_mut() else { return false; };
+  if obj.get("stream").and_then(Value::as_bool) != Some(true) || obj.contains_key("stream_options") {
+    return false;
+  }
+  obj.insert("stream_options".into(), serde_json::json!({"include_usage": true}));
+  true
+}
+
 pub(crate) fn is_estimated_provider_usage(headers: &reqwest::header::HeaderMap) -> bool {
   headers.get("x-muse2api-usage").and_then(|v| v.to_str().ok())
     .map(|v| v.trim().eq_ignore_ascii_case("estimated")).unwrap_or(false)
@@ -462,8 +479,38 @@ mod tests {
     for valid in ["https://example.invalid/v1", "http://127.0.0.1:3000/v1", "http://localhost/v1", "http://[::1]:8000/v1"] {
       assert!(valid_provider_base_url(valid), "{}", valid);
     }
-    for invalid in ["http://example.invalid/v1", "https://user:secret@example.invalid/v1", "https://example.invalid/v1?k=secret", "https://example.invalid/v1#fragment", "file:///tmp/secret"] {
+    for invalid in ["http://example.invalid/v1", "https://fixture:placeholder@example.invalid/v1", "https://example.invalid/v1?k=placeholder", "https://example.invalid/v1#fragment", "file:///tmp/fixture"] {
       assert!(!valid_provider_base_url(invalid), "{}", invalid);
+    }
+  }
+
+  #[test]
+  fn known_streaming_usage_is_endpoint_scoped_and_preserves_options() {
+    let endpoint = "https://api.openai.com/v1/chat/completions";
+    let mut body = serde_json::json!({"stream": true});
+    assert!(add_known_streaming_usage(&mut body, endpoint));
+    assert_eq!(body["stream_options"]["include_usage"], true);
+    for other in [
+      "http://127.0.0.1:8080/v1/chat/completions",
+      "https://example.invalid/v1/chat/completions",
+      "https://api.openai.com.example.invalid/v1/chat/completions",
+      "https://api.openai.com:8443/v1/chat/completions",
+      "https://api.openai.com/v1/responses",
+      "https://api.openai.com/v1/chat/completions?x=1",
+    ] {
+      let mut body = serde_json::json!({"stream": true});
+      assert!(!add_known_streaming_usage(&mut body, other), "{other}");
+      assert!(body.get("stream_options").is_none());
+    }
+    for mut body in [
+      serde_json::json!({"stream": false}),
+      serde_json::json!({"stream": true, "stream_options": {"include_usage": false}}),
+      serde_json::json!({"stream": true, "stream_options": null}),
+      serde_json::json!([]),
+    ] {
+      let before = body.clone();
+      assert!(!add_known_streaming_usage(&mut body, endpoint));
+      assert_eq!(body, before);
     }
   }
 
@@ -488,7 +535,7 @@ mod tests {
       name: "OpenRouter".into(),
       preset: "openrouter".into(),
       base_url: "https://openrouter.ai/api/v1/".into(),
-      api_key: "sk-or-secret-123456".into(),
+      api_key: "fixture-not-a-credential-3456".into(),
       model: "google/gemini-2.5-pro".into(),
       auth_mode: "bearer".into(),
       last_latency_ms: None,
@@ -511,7 +558,7 @@ mod tests {
     );
     assert_eq!(
       written["endpoint_transport"]["auth"],
-      "Bearer sk-or-secret-123456"
+      "Bearer fixture-not-a-credential-3456"
     );
     assert_eq!(written["model"], "google/gemini-2.5-pro");
 

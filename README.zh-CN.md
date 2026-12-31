@@ -122,16 +122,40 @@ npm test
 ## 官方交流群与生态合作
 
 - **使用文档与排障手册**：[museswitcher.org/guide-zh.html](https://museswitcher.org/guide-zh.html)
+- **隐私与网络请求清单**：[PRIVACY.md](./PRIVACY.md)（100% 本地优先、零遥测、全部外联域名公开可查）
 - **Telegram 官方群（永久入口）**：[点击加入交流群](https://t.me/museswitcherorg)（`@MuseSwitcherBot` 自动播报新版本）
 - **X (Twitter) 开发者动态**：[@0xm0reyu](https://x.com/0xm0reyu)（版本更新、AI 工作流与生态联合内容）
 - **赞助、推荐生态与商务合作**：[查看实时 Media Kit 与合作方案](https://museswitcher.org/sponsor-zh.html)
 - **问题反馈与功能建议**：[GitHub Issues](https://github.com/lucaisgrowing/muse-switcher/issues)
 
 <p align="left">
-  <img src="./docs/assets/wechat-group-qr.png" alt="MuseSwitcher 微信交流群二维码" width="196" />
+  <img src="./docs/assets/wechat-group-qr.png" alt="Muse Switcher 微信交流2群二维码" width="196" />
 </p>
 
-<sub>微信扫码加入「MuseSwitcher交流群」（如二维码过期，可先加 Telegram 群或提 Issue）</sub>
+<sub>微信扫码加入「Muse Switcher交流2群」（1群已满；如二维码过期，可先加 Telegram 群或提 Issue）</sub>
+
+---
+
+## 致谢与社区共建
+
+Muse Switcher 能从最初的一个小工具成长到现在覆盖全平台与多语言的客户端，离不开每一位社区朋友的投入与支持。衷心感谢所有提交过 PR、耐心反馈问题、协助跨端测试与多语言校对的开发者和用户：
+
+<a href="https://github.com/lucaisgrowing/muse-switcher/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=lucaisgrowing/muse-switcher" alt="Muse Switcher Contributors" />
+</a>
+
+- [@ccwu0918](https://github.com/ccwu0918) — Linux 桌面端支持（`.deb` + `AppImage`）、全平台繁体中文（台灣）本地化与 Windows 原生托盘/通知多语言适配
+- [@jlzhan43-code](https://github.com/jlzhan43-code) — Windows 账号鉴权代理中继与 `?front=` 前置链、出口 IP 检测及布局/侧边栏修复
+- [@Thelazy25](https://github.com/Thelazy25) — 全平台印尼语（Bahasa Indonesia）本地化（桌面端 / 安卓端 / 手机互联）
+- [@grrostislav-a11y](https://github.com/grrostislav-a11y) — 全平台俄语（Русский）本地化与内置 Skill 预设翻译
+- [@mixqz](https://github.com/mixqz) — 韩语（한국어）界面本地化
+- [@Hungbidvhv](https://github.com/Hungbidvhv) — 越南语（Tiếng Việt）桌面端与 Windows 安装包本地化
+- [@csszyft](https://github.com/csszyft) — Windows WebView2 `--proxy-server` 代理参数传递修复
+- [@monlex13](https://github.com/monlex13) — 手机端头像 Emoji / Unicode 首字切分修复
+
+同样感谢每一位认真提 Issue、帮忙复现排障、以及把项目推荐给身边朋友的用户。
+
+**欢迎更多对项目感兴趣的开发者一起加入！** 无论你擅长 macOS（Swift）、Windows / Linux（Rust + Tauri）、Android（Kotlin）、前端界面与交互打磨，还是愿意补充或完善一门语言翻译、文档与使用案例，都非常欢迎通过 [Issues](https://github.com/lucaisgrowing/muse-switcher/issues) 交流想法或直接提交 [Pull Request](https://github.com/lucaisgrowing/muse-switcher/pulls)。不论改动大小，我们都会认真阅读与回应，期待一起把 Muse Switcher 做得更好用。
 
 ---
 

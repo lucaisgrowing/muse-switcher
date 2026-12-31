@@ -208,6 +208,20 @@ func makeCompatibleProviderSession() -> URLSession {
   return URLSession(configuration: config, delegate: NoRedirectDelegate(), delegateQueue: nil)
 }
 
+// Retain exact streaming usage for the canonical OpenAI endpoint only.
+// Other compatible providers may reject this extension; do not guess or retry.
+@discardableResult
+func addKnownStreamingUsage(_ body: inout [String: Any], endpoint: URL) -> Bool {
+  guard let url = URLComponents(url: endpoint, resolvingAgainstBaseURL: false),
+        url.scheme?.lowercased() == "https", url.host?.lowercased() == "api.openai.com",
+        url.port == nil || url.port == 443,
+        url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+        url.path == "/v1/chat/completions", body["stream"] as? Bool == true,
+        body["stream_options"] == nil else { return false }
+  body["stream_options"] = ["include_usage": true]
+  return true
+}
+
 func isEstimatedProviderUsage(_ response: HTTPURLResponse?) -> Bool {
   let marker = response?.value(forHTTPHeaderField: "X-Muse2api-Usage") ?? ""
   return marker.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "estimated"
@@ -260,7 +274,7 @@ func executeOpenAiApiTurn(
     messages.append(["role": "user", "content": parts])
   }
 
-  let bodyObj: [String: Any] = [
+  var bodyObj: [String: Any] = [
     "model": agent.model,
     "stream": true,
     "messages": messages,
@@ -272,10 +286,10 @@ func executeOpenAiApiTurn(
   if !agent.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
     req.setValue("Bearer \(agent.apiKey.trimmingCharacters(in: .whitespacesAndNewlines))", forHTTPHeaderField: "Authorization")
   }
+  addKnownStreamingUsage(&bodyObj, endpoint: endpoint)
   req.httpBody = try JSONSerialization.data(withJSONObject: bodyObj)
 
-  // Optional stream_options are not injected: a POST must not be replayed
-  // automatically merely because a compatible server rejects an extension.
+  // Never replay a generation POST in response to compatibility errors.
   let session = makeCompatibleProviderSession()
   defer { session.invalidateAndCancel() }
   let (bytes, response) = try await session.bytes(for: req)
