@@ -3102,10 +3102,21 @@ function revealInFolderLabel(): string {
   return isWinPlatform() ? "在资源管理器中显示" : "在访达中显示";
 }
 
+function isSlimRailCollapsed(): boolean {
+  return Boolean(
+    snapshot &&
+      snapshot.activeSection === "accounts" &&
+      snapshot.accounts.length > 0 &&
+      sidebarRailMode &&
+      !sidebarCollapsed &&
+      !railHoverExpanded
+  );
+}
+
 function renderSidebar(): string {
   if (!snapshot || !sectionHasSidebar(snapshot.activeSection)) return "";
 
-  const hideSidebarNotice = sidebarCollapsed || miniMode;
+  const hideSidebarNotice = sidebarCollapsed || miniMode || isSlimRailCollapsed();
   const showSnapshotNotice = snapshot.notice && snapshot.notice !== dismissedSnapshotNotice;
   const noticeHtml = hideSidebarNotice
     ? ""
@@ -8228,8 +8239,7 @@ function render(): void {
   else stageHtml = renderSettingsStage();
 
   const showFloatingNotice =
-    sectionHasSidebar(snapshot.activeSection) &&
-    (sidebarCollapsed || miniMode || (sidebarRailMode && !railHoverExpanded));
+    sectionHasSidebar(snapshot.activeSection) && (sidebarCollapsed || miniMode || isSlimRailCollapsed());
   const floatingNoticeHtml = showFloatingNotice
     ? (() => {
         const inner = renderSubViewNotice();
@@ -12993,7 +13003,6 @@ async function init(): Promise<void> {
     }
     const prevSnap = snapshot;
     snapshot = next;
-    if (pendingDownloadToast) showToast(pendingDownloadToast.text, pendingDownloadToast.isError);
     scanSnapshotForRestrictions(next);
     // Never interrupt an active modal with unrelated background account/quota snapshots
     if (modal && modal.kind !== "update" && modal.kind !== "downloads") {
@@ -13006,6 +13015,7 @@ async function init(): Promise<void> {
         return;
       }
     }
+    if (pendingDownloadToast) showToast(pendingDownloadToast.text, pendingDownloadToast.isError);
     render();
     maybeAutoPromptUpdate(next);
   });
