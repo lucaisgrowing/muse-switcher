@@ -1092,8 +1092,7 @@ impl AppManager {
   }
 
   /// 构造 WebView2 `--proxy-server` 参数，避免 `additional_browser_args` 覆盖 `wry` 的 `proxy_url`
-  /// Catatan: `socks5h` dinormalisasi ke `socks5`; wajib verifikasi empiris DNS leak
-  /// (jangan mengasumsikan resolusi DNS remote aktif tanpa pengujian).
+  /// 注意：`socks5h` 会归一化为 `socks5`，如需确认是否走远端 DNS 解析请实测验证。
   fn format_webview2_proxy_server_arg(proxy: &Url) -> Option<String> {
     let (scheme, default_port) = match proxy.scheme() {
       "socks5" | "socks5h" => ("socks5", 1080u16),
@@ -1324,7 +1323,7 @@ impl AppManager {
               }
               Err(err) => {
                 return Err(format!(
-                  "Proxy relay gagal dimulai (fail-closed): {:?}",
+                  "代理中继启动失败（已阻止直连）：{:?}",
                   err.kind()
                 ));
               }
@@ -1334,11 +1333,11 @@ impl AppManager {
         None => px.trim().to_string(),
       };
       let parsed = Url::parse(&effective).map_err(|_| {
-        "Konfigurasi proxy akun tidak valid (fail-closed): alamat proxy gagal diurai".to_string()
+        "账号代理配置无效（已阻止直连）：无法解析代理地址".to_string()
       })?;
       if Self::format_webview2_proxy_server_arg(&parsed).is_none() {
         return Err(
-          "Konfigurasi proxy akun tidak didukung untuk WebView2 (fail-closed)".to_string(),
+          "账号代理协议不受 WebView2 支持（已阻止直连）".to_string(),
         );
       }
       Some(parsed)
