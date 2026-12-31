@@ -548,17 +548,21 @@
     try {
       if (document.documentElement.getAttribute("data-muse-dark") !== "1") return;
       const nodes = document.querySelectorAll(
-        "body, main, header, nav, aside, footer, section, article, div, form, textarea, input, button, ul, li, p, span, h1, h2, h3, h4, a, table, tr, td, th"
+        "body, main, header, nav, aside, footer, section, article, div, form, textarea, input, button, ul, ol, li, p, span, strong, b, em, i, code, pre, blockquote, h1, h2, h3, h4, h5, h6, a, label, small, dd, dt, figcaption, summary, table, tr, td, th"
       );
-      const limit = Math.min(nodes.length, 1500);
+      // Scan from newest/bottom nodes upward with a per-pass budget of newly inspected nodes,
+      // so long chat threads never leave newly streamed messages untagged.
+      const MAX_NEW_INSPECTED = 1200;
+      let inspected = 0;
       // Batch reads first, then writes, to avoid forced synchronous style recalculation thrashing
       const toBg1 = [];
       const toBg2 = [];
       const toFg = [];
-      for (let i = 0; i < limit; i++) {
+      for (let i = nodes.length - 1; i >= 0 && inspected < MAX_NEW_INSPECTED; i--) {
         const el = nodes[i];
         if (!el || el.nodeType !== 1 || darkCheckedNodes.has(el)) continue;
         darkCheckedNodes.add(el);
+        inspected += 1;
         const hasBgTag = el.hasAttribute("data-muse-dark-bg");
         const hasFgTag = el.hasAttribute("data-muse-dark-fg");
         if (hasBgTag && hasFgTag) continue;
@@ -614,6 +618,7 @@
           'html[data-muse-dark="1"] [data-muse-dark-bg="1"] { background-color: #141518 !important; border-color: rgba(255,255,255,0.10) !important; }',
           'html[data-muse-dark="1"] [data-muse-dark-bg="2"] { background-color: #1f2228 !important; border-color: rgba(255,255,255,0.12) !important; }',
           'html[data-muse-dark="1"] [data-muse-dark-fg="1"] { color: #eceef2 !important; }',
+          'html[data-muse-dark="1"] [data-muse-dark-fg="1"] strong, html[data-muse-dark="1"] [data-muse-dark-fg="1"] b { color: #f8fafc !important; }',
           'html[data-muse-dark="1"] textarea, html[data-muse-dark="1"] input { background-color: #1f2228 !important; color: #eceef2 !important; border-color: rgba(255,255,255,0.14) !important; }',
           'html[data-muse-dark="1"] textarea::placeholder, html[data-muse-dark="1"] input::placeholder { color: #8c929e !important; }',
         ].join("\n");
