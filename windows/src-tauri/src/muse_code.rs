@@ -10,6 +10,37 @@ pub fn normalize_base_url(raw: &str) -> String {
   raw.trim().trim_end_matches('/').to_string()
 }
 
+pub(crate) fn valid_provider_base_url(raw: &str) -> bool {
+  let Ok(url) = url::Url::parse(raw) else { return false; };
+  if !url.username().is_empty() || url.password().is_some() ||
+    url.query().is_some() || url.fragment().is_some() { return false; }
+  let Some(host) = url.host_str() else { return false; };
+  url.scheme() == "https" || (url.scheme() == "http" &&
+    matches!(host, "localhost" | "127.0.0.1" | "[::1]" | "::1"))
+}
+
+// Retain exact streaming usage for the canonical OpenAI endpoint only.
+// Never infer support from a custom provider name or replay a generation POST.
+pub(crate) fn add_known_streaming_usage(body: &mut Value, endpoint: &str) -> bool {
+  if !valid_provider_base_url(endpoint) { return false; }
+  let Ok(url) = url::Url::parse(endpoint) else { return false; };
+  if url.scheme() != "https" || url.host_str() != Some("api.openai.com")
+    || url.port_or_known_default() != Some(443) || url.path() != "/v1/chat/completions" {
+    return false;
+  }
+  let Some(obj) = body.as_object_mut() else { return false; };
+  if obj.get("stream").and_then(Value::as_bool) != Some(true) || obj.contains_key("stream_options") {
+    return false;
+  }
+  obj.insert("stream_options".into(), serde_json::json!({"include_usage": true}));
+  true
+}
+
+pub(crate) fn is_estimated_provider_usage(headers: &reqwest::header::HeaderMap) -> bool {
+  headers.get("x-muse2api-usage").and_then(|v| v.to_str().ok())
+    .map(|v| v.trim().eq_ignore_ascii_case("estimated")).unwrap_or(false)
+}
+
 pub fn settings_file_path() -> PathBuf {
   if let Ok(xdg) = env::var("XDG_CONFIG_HOME") {
     let trimmed = xdg.trim();
@@ -346,22 +377,20 @@ pub fn open_settings_file() -> Result<String, String> {
 
 pub async fn test_provider(base_url: &str, api_key: &str, auth_mode: &str) -> MuseCodeTestResult {
   let clean_base = normalize_base_url(base_url);
-  let valid_http = url::Url::parse(&clean_base)
-    .ok()
-    .map(|u| matches!(u.scheme(), "http" | "https") && u.host_str().map(|h| !h.is_empty()).unwrap_or(false))
-    .unwrap_or(false);
+  let valid_http = valid_provider_base_url(&clean_base);
   if clean_base.is_empty() || !valid_http {
     return MuseCodeTestResult {
       ok: false,
       latency_ms: 0,
       status_code: None,
       models: Vec::new(),
-      message: "Base URL 仅支持有效的 http/https 地址".to_string(),
+      message: "Base URL 须使用 HTTPS 或本机 HTTP，不得含凭据".to_string(),
     };
   }
   let target = format!("{}/models", clean_base);
   let client = match reqwest::Client::builder()
     .timeout(Duration::from_secs(12))
+    .redirect(reqwest::redirect::Policy::none())
     .build()
   {
     Ok(c) => c,
@@ -387,32 +416,31 @@ pub async fn test_provider(base_url: &str, api_key: &str, auth_mode: &str) -> Mu
     Ok(resp) => {
       let elapsed = start.elapsed().as_millis().max(1) as i64;
       let status = resp.status().as_u16() as i32;
-      let body = resp.text().await.unwrap_or_default();
       if !(200..300).contains(&status) {
-        let snippet: String = body.trim().chars().take(180).collect();
         return MuseCodeTestResult {
-          ok: false,
-          latency_ms: elapsed,
-          status_code: Some(status),
-          models: Vec::new(),
-          message: if snippet.is_empty() {
-            format!("HTTP {}", status)
-          } else {
-            format!("HTTP {}: {}", status, snippet)
-          },
+          ok: false, latency_ms: elapsed, status_code: Some(status), models: Vec::new(),
+          message: format!("HTTP {}", status),
         };
       }
+      let failure = || MuseCodeTestResult {
+        ok: false, latency_ms: elapsed, status_code: Some(status), models: Vec::new(),
+        message: "API 未返回有效模型列表或响应过大".to_string(),
+      };
+      use futures_util::StreamExt;
+      let mut stream = resp.bytes_stream();
+      let mut body = Vec::new();
+      while let Some(part) = stream.next().await {
+        let Ok(part) = part else { return failure(); };
+        if body.len().saturating_add(part.len()) > 2 * 1024 * 1024 { return failure(); }
+        body.extend_from_slice(&part);
+      }
+      let Ok(val) = serde_json::from_slice::<Value>(&body) else { return failure(); };
+      let Some(arr) = val.get("data").and_then(|v| v.as_array()) else { return failure(); };
       let mut model_set = BTreeSet::new();
-      if let Ok(val) = serde_json::from_str::<Value>(&body) {
-        if let Some(arr) = val.get("data").and_then(|v| v.as_array()) {
-          for item in arr {
-            if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
-              let t = id.trim();
-              if !t.is_empty() {
-                model_set.insert(t.to_string());
-              }
-            }
-          }
+      for item in arr {
+        if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+          let t = id.trim();
+          if !t.is_empty() && t.len() <= 256 { model_set.insert(t.to_string()); }
         }
       }
       let models: Vec<String> = model_set.into_iter().take(200).collect();
@@ -429,14 +457,14 @@ pub async fn test_provider(base_url: &str, api_key: &str, auth_mode: &str) -> Mu
         message: msg,
       }
     }
-    Err(e) => {
+    Err(_) => {
       let elapsed = start.elapsed().as_millis().max(1) as i64;
       MuseCodeTestResult {
         ok: false,
         latency_ms: elapsed,
         status_code: None,
         models: Vec::new(),
-        message: format!("连接失败：{}", e),
+        message: "API 连接或响应验证失败".to_string(),
       }
     }
   }
@@ -445,6 +473,54 @@ pub async fn test_provider(base_url: &str, api_key: &str, auth_mode: &str) -> Mu
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn compatible_provider_base_url_policy() {
+    for valid in ["https://example.invalid/v1", "http://127.0.0.1:3000/v1", "http://localhost/v1", "http://[::1]:8000/v1"] {
+      assert!(valid_provider_base_url(valid), "{}", valid);
+    }
+    for invalid in ["http://example.invalid/v1", "https://fixture:placeholder@example.invalid/v1", "https://example.invalid/v1?k=placeholder", "https://example.invalid/v1#fragment", "file:///tmp/fixture"] {
+      assert!(!valid_provider_base_url(invalid), "{}", invalid);
+    }
+  }
+
+  #[test]
+  fn known_streaming_usage_is_endpoint_scoped_and_preserves_options() {
+    let endpoint = "https://api.openai.com/v1/chat/completions";
+    let mut body = serde_json::json!({"stream": true});
+    assert!(add_known_streaming_usage(&mut body, endpoint));
+    assert_eq!(body["stream_options"]["include_usage"], true);
+    for other in [
+      "http://127.0.0.1:8080/v1/chat/completions",
+      "https://example.invalid/v1/chat/completions",
+      "https://api.openai.com.example.invalid/v1/chat/completions",
+      "https://api.openai.com:8443/v1/chat/completions",
+      "https://api.openai.com/v1/responses",
+      "https://api.openai.com/v1/chat/completions?x=1",
+    ] {
+      let mut body = serde_json::json!({"stream": true});
+      assert!(!add_known_streaming_usage(&mut body, other), "{other}");
+      assert!(body.get("stream_options").is_none());
+    }
+    for mut body in [
+      serde_json::json!({"stream": false}),
+      serde_json::json!({"stream": true, "stream_options": {"include_usage": false}}),
+      serde_json::json!({"stream": true, "stream_options": null}),
+      serde_json::json!([]),
+    ] {
+      let before = body.clone();
+      assert!(!add_known_streaming_usage(&mut body, endpoint));
+      assert_eq!(body, before);
+    }
+  }
+
+  #[test]
+  fn provider_estimated_usage_header() {
+    let mut headers = reqwest::header::HeaderMap::new();
+    assert!(!is_estimated_provider_usage(&headers));
+    headers.insert("x-muse2api-usage", reqwest::header::HeaderValue::from_static("Estimated"));
+    assert!(is_estimated_provider_usage(&headers));
+  }
 
   #[test]
   fn apply_preserves_unknown_fields_creates_backup_and_restores_official() {
@@ -459,7 +535,7 @@ mod tests {
       name: "OpenRouter".into(),
       preset: "openrouter".into(),
       base_url: "https://openrouter.ai/api/v1/".into(),
-      api_key: "sk-or-secret-123456".into(),
+      api_key: "fixture-not-a-credential-3456".into(),
       model: "google/gemini-2.5-pro".into(),
       auth_mode: "bearer".into(),
       last_latency_ms: None,
@@ -482,7 +558,7 @@ mod tests {
     );
     assert_eq!(
       written["endpoint_transport"]["auth"],
-      "Bearer sk-or-secret-123456"
+      "Bearer fixture-not-a-credential-3456"
     );
     assert_eq!(written["model"], "google/gemini-2.5-pro");
 

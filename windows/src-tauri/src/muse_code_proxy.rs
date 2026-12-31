@@ -1,5 +1,5 @@
 use crate::models::{MuseCodeProviderRecord, MuseCodeProxyStatus};
-use crate::muse_code::normalize_base_url;
+use crate::muse_code::{normalize_base_url, valid_provider_base_url, is_estimated_provider_usage, add_known_streaming_usage};
 use crate::usage::{estimate_tokens, ExternalApiUsage, UsageTracker};
 use futures_util::StreamExt;
 use serde_json::Value;
@@ -300,7 +300,7 @@ async fn send_json_error(stream: &mut TcpStream, status: u16, msg: &str) {
 
 fn resolve_upstream_url(base_url: &str, req_path: &str) -> Option<String> {
   let clean_base = normalize_base_url(base_url);
-  if clean_base.is_empty() {
+  if !valid_provider_base_url(&clean_base) {
     return None;
   }
   let sub = if let Some(rest) = req_path.strip_prefix("/v1/") {
@@ -385,18 +385,17 @@ async fn handle_connection(
 
   let mut requested_model = provider.model.trim().to_string();
   let mut is_stream = false;
-  let mut injected_stream_options = false;
+  let mut body_changed = false;
   let mut body_to_send = req.body.clone();
   let mut est_input_text = String::new();
 
   if is_chat_or_comp {
     if let Ok(mut json) = serde_json::from_slice::<Value>(&req.body) {
-      if let Some(m) = json.get("model").and_then(|v| v.as_str()) {
-        if !m.trim().is_empty() {
-          requested_model = m.trim().to_string();
-        }
-      } else if !provider.model.trim().is_empty() {
+      if let Some(m) = json.get("model").and_then(|v| v.as_str()).filter(|m| !m.trim().is_empty()) {
+        requested_model = m.trim().to_string();
+      } else if json.is_object() && !provider.model.trim().is_empty() {
         json["model"] = Value::String(provider.model.trim().to_string());
+        body_changed = true;
       }
       is_stream = json.get("stream").and_then(|v| v.as_bool()).unwrap_or(false);
       if let Some(msgs) = json.get("messages").and_then(|v| v.as_array()) {
@@ -409,21 +408,17 @@ async fn handle_connection(
       } else if let Some(inp) = json.get("input").and_then(|v| v.as_str()) {
         est_input_text.push_str(inp);
       }
-      if is_stream
-        && req.path.contains("/chat/completions")
-        && json.get("stream_options").is_none()
-      {
-        json["stream_options"] = serde_json::json!({ "include_usage": true });
-        if let Ok(enc) = serde_json::to_vec(&json) {
-          body_to_send = enc;
-          injected_stream_options = true;
-        }
+      // Preserve caller options; only the known OpenAI endpoint gets a default.
+      if add_known_streaming_usage(&mut json, &target_url) { body_changed = true; }
+      if body_changed {
+        if let Ok(enc) = serde_json::to_vec(&json) { body_to_send = enc; }
       }
     }
   }
 
   let client = match reqwest::Client::builder()
     .timeout(Duration::from_secs(300))
+    .redirect(reqwest::redirect::Policy::none())
     .build()
   {
     Ok(c) => c,
@@ -439,7 +434,7 @@ async fn handle_connection(
     for (k, v) in &req.headers {
       if matches!(
         k.as_str(),
-        "host" | "authorization" | "content-length" | "connection" | "transfer-encoding" | "accept-encoding"
+        "host" | "authorization" | "content-length" | "connection" | "transfer-encoding" | "accept-encoding" | "cookie" | "proxy-authorization"
       ) {
         continue;
       }
@@ -460,37 +455,17 @@ async fn handle_connection(
     rb
   };
 
-  let mut resp = match build_req(body_to_send).send().await {
+  let resp = match build_req(body_to_send).send().await {
     Ok(r) => r,
-    Err(e) => {
-      if let Ok(mut g) = state.lock() {
-        g.last_error = Some(e.to_string());
-      }
-      send_json_error(&mut stream, 502, &format!("上游请求失败: {}", e)).await;
+    Err(_) => {
+      if let Ok(mut g) = state.lock() { g.last_error = Some("上游请求失败".to_string()); }
+      send_json_error(&mut stream, 502, "上游请求失败").await;
       return;
     }
   };
 
-  if resp.status().as_u16() == 400 && injected_stream_options {
-    let err_txt = resp.text().await.unwrap_or_default();
-    if err_txt.to_ascii_lowercase().contains("stream_options") {
-      match build_req(req.body.clone()).send().await {
-        Ok(r2) => resp = r2,
-        Err(e) => {
-          send_json_error(&mut stream, 502, &format!("上游重试失败: {}", e)).await;
-          return;
-        }
-      }
-    } else {
-      let out = format!(
-        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        err_txt.len(),
-        err_txt
-      );
-      let _ = stream.write_all(out.as_bytes()).await;
-      return;
-    }
-  }
+  let estimated_by_provider = is_estimated_provider_usage(resp.headers());
+  let usage_header = if estimated_by_provider { "X-Muse2api-Usage: estimated\r\n" } else { "" };
 
   let status_code = resp.status().as_u16();
   let ct = resp
@@ -507,8 +482,8 @@ async fn handle_connection(
 
   if is_sse {
     let head = format!(
-      "HTTP/1.1 {} OK\r\nContent-Type: {}\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
-      status_code, ct
+      "HTTP/1.1 {} OK\r\nContent-Type: {}\r\n{}Cache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+      status_code, ct, usage_header
     );
     if stream.write_all(head.as_bytes()).await.is_err() {
       return;
@@ -520,7 +495,8 @@ async fn handle_connection(
     let mut saw_exact = false;
     let mut out_text = String::new();
     let mut resolved_model = requested_model.clone();
-    let mut line_buf = String::new();
+    let mut line_buf: Vec<u8> = Vec::new();
+    let mut metrics_valid = true;
 
     let mut body_stream = resp.bytes_stream();
     let mut upstream_stream_err: Option<String> = None;
@@ -548,22 +524,16 @@ async fn handle_connection(
           break;
         }
 
-        if line_buf.len() < MAX_SSE_ESTIMATE_BYTES {
-          let s = String::from_utf8_lossy(&bytes);
-          let take_bytes = MAX_SSE_ESTIMATE_BYTES - line_buf.len();
-          if s.len() <= take_bytes {
-            line_buf.push_str(&s);
-          } else {
-            let mut cut = take_bytes.min(s.len());
-            while cut > 0 && !s.is_char_boundary(cut) {
-              cut -= 1;
-            }
-            line_buf.push_str(&s[..cut]);
-          }
+        if !metrics_valid { continue; }
+        if line_buf.len().saturating_add(bytes.len()) > MAX_SSE_ESTIMATE_BYTES * 2 {
+          metrics_valid = false; line_buf.clear(); continue;
         }
-        while let Some(pos) = line_buf.find('\n') {
-          let line = line_buf[..pos].trim().to_string();
-          line_buf = line_buf[pos + 1..].to_string();
+        line_buf.extend_from_slice(&bytes);
+        while let Some(pos) = line_buf.iter().position(|&b| b == b'\n') {
+          if pos > MAX_SSE_ESTIMATE_BYTES { metrics_valid = false; line_buf.clear(); break; }
+          let raw: Vec<u8> = line_buf.drain(..=pos).collect();
+          let Ok(line) = std::str::from_utf8(&raw) else { metrics_valid = false; line_buf.clear(); break; };
+          let line = line.trim();
           if let Some(payload) = line.strip_prefix("data:") {
             let d = payload.trim();
             if !d.is_empty() && d != "[DONE]" {
@@ -587,11 +557,11 @@ async fn handle_connection(
                   let t = u
                     .get("total_tokens")
                     .and_then(|v| v.as_u64())
-                    .unwrap_or(p + c);
+                    .unwrap_or(p.saturating_add(c));
                   if t > 0 || p > 0 || c > 0 {
                     exact_in = p;
                     exact_out = c;
-                    exact_tot = t.max(p + c);
+                    exact_tot = t.max(p.saturating_add(c));
                     saw_exact = true;
                   }
                 }
@@ -607,6 +577,7 @@ async fn handle_connection(
             }
           }
         }
+        if line_buf.len() > MAX_SSE_ESTIMATE_BYTES { metrics_valid = false; line_buf.clear(); }
       }
     }
     // Only emit clean chunked EOF (0\r\n\r\n) if upstream completed cleanly; otherwise close socket to signal truncation
@@ -620,13 +591,13 @@ async fn handle_connection(
       let _ = stream.write_all(b"0\r\n\r\n").await;
     }
 
-    if (200..=299).contains(&status_code) && is_chat_or_comp {
+    if !client_write_err && metrics_valid && (200..=299).contains(&status_code) && is_chat_or_comp {
       let rec_usage = if saw_exact {
         ExternalApiUsage {
           input_tokens: exact_in,
           output_tokens: exact_out,
           total_tokens: exact_tot,
-          exact: true,
+          exact: !estimated_by_provider,
         }
       } else {
         let ei = estimate_tokens(&est_input_text);
@@ -674,9 +645,10 @@ async fn handle_connection(
       bytes.extend_from_slice(&chunk);
     }
     let head = format!(
-      "HTTP/1.1 {} OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+      "HTTP/1.1 {} OK\r\nContent-Type: {}\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n",
       status_code,
       ct,
+      usage_header,
       bytes.len()
     );
     let _ = stream.write_all(head.as_bytes()).await;
@@ -704,13 +676,13 @@ async fn handle_connection(
           let t = u
             .get("total_tokens")
             .and_then(|v| v.as_u64())
-            .unwrap_or(p + c);
+            .unwrap_or(p.saturating_add(c));
           if t > 0 || p > 0 || c > 0 {
             ExternalApiUsage {
               input_tokens: p,
               output_tokens: c,
-              total_tokens: t.max(p + c),
-              exact: true,
+              total_tokens: t.max(p.saturating_add(c)),
+              exact: !estimated_by_provider,
             }
           } else {
             let out_s = val

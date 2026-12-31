@@ -349,6 +349,22 @@ pub fn summarize_latest_round(group: &GroupChatRecord) -> Option<String> {
   Some(format!("### 话题：{q}\n{}", replies.join("\n")))
 }
 
+// Extract tokens returned by a provider, preserving its estimate marker.
+fn has_provider_value(value: Option<&Value>) -> bool {
+  value.map(|v| !v.is_null() && v.as_array().map(|a| !a.is_empty()).unwrap_or(true)).unwrap_or(false)
+}
+
+fn compatible_usage(val: &Value, estimated: bool) -> Option<crate::usage::ExternalApiUsage> {
+  let u = val.get("usage")?;
+  let p = u.get("prompt_tokens").or_else(|| u.get("input_tokens")).and_then(Value::as_u64).unwrap_or(0);
+  let c = u.get("completion_tokens").or_else(|| u.get("output_tokens")).and_then(Value::as_u64).unwrap_or(0);
+  let t = u.get("total_tokens").and_then(Value::as_u64).unwrap_or(p.saturating_add(c));
+  if p == 0 && c == 0 && t == 0 { return None; }
+  Some(crate::usage::ExternalApiUsage {
+    input_tokens: p, output_tokens: c, total_tokens: t.max(p.saturating_add(c)), exact: !estimated,
+  })
+}
+
 pub async fn execute_openai_api_turn<F>(
   agent: &ExternalAgentRecord,
   system_prompt: &str,
@@ -370,6 +386,9 @@ where
     .unwrap_or("https://api.openai.com/v1")
     .trim()
     .trim_end_matches('/');
+  if !crate::muse_code::valid_provider_base_url(base) {
+    return Err("API Base URL 须使用 HTTPS 或本机 HTTP，且不得含凭据、查询或片段".into());
+  }
   let endpoint = if base.ends_with("/chat/completions") {
     base.to_string()
   } else {
@@ -401,140 +420,101 @@ where
     }
     messages.push(serde_json::json!({ "role": "user", "content": parts }));
   }
-  let body = serde_json::json!({
+  let mut body = serde_json::json!({
     "model": model,
     "messages": messages,
-    "stream": true,
-    "stream_options": { "include_usage": true }
+    "stream": true
   });
+  crate::muse_code::add_known_streaming_usage(&mut body, &endpoint);
   let client = reqwest::Client::builder()
     .timeout(Duration::from_secs(120))
+    .redirect(reqwest::redirect::Policy::none())
     .build()
-    .map_err(|e| e.to_string())?;
-  let build_req = |payload: &Value| {
-    let mut r = client.post(&endpoint).json(payload);
-    if let Some(key) = &agent.api_key {
-      if !key.trim().is_empty() {
-        r = r.bearer_auth(key.trim());
-      }
-    }
-    r
-  };
-  let mut resp = tokio::select! {
+    .map_err(|_| "API HTTP 客户端初始化失败".to_string())?;
+  let mut request = client.post(&endpoint).json(&body);
+  if let Some(key) = &agent.api_key {
+    if !key.trim().is_empty() { request = request.bearer_auth(key.trim()); }
+  }
+  // Exactly one submission; do not replay on a compatibility or policy error.
+  let resp = tokio::select! {
     _ = cancel_notify.notified() => return Err("__CANCELLED__".into()),
-    r = build_req(&body).send() => r.map_err(|e| format!("API 请求失败：{e}"))?,
+    r = request.send() => r.map_err(|_| "API 请求失败".to_string())?,
   };
-  if cancel.load(Ordering::SeqCst) {
-    return Err("__CANCELLED__".into());
-  }
-  if resp.status().as_u16() == 400 {
-    let txt = resp.text().await.unwrap_or_default();
-    if txt.to_ascii_lowercase().contains("stream_options") {
-      let fallback = serde_json::json!({
-        "model": model,
-        "messages": messages,
-        "stream": true
-      });
-      resp = tokio::select! {
-        _ = cancel_notify.notified() => return Err("__CANCELLED__".into()),
-        r = build_req(&fallback).send() => r.map_err(|e| format!("API 重试失败：{e}"))?,
-      };
-    } else {
-      return Err(format!(
-        "API 返回 HTTP 400：{}",
-        txt.chars().take(180).collect::<String>()
-      ));
-    }
-  }
+  if cancel.load(Ordering::SeqCst) { return Err("__CANCELLED__".into()); }
   if !resp.status().is_success() {
-    let code = resp.status().as_u16();
-    let txt = resp.text().await.unwrap_or_default();
-    return Err(format!(
-      "API 返回 HTTP {code}：{}",
-      txt.chars().take(180).collect::<String>()
-    ));
+    return Err(format!("API 返回 HTTP {}", resp.status().as_u16()));
   }
-
+  let estimated = crate::muse_code::is_estimated_provider_usage(resp.headers());
+  let ct = resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok())
+    .unwrap_or("").to_ascii_lowercase();
+  let is_sse = ct.contains("event-stream");
+  if !is_sse && !ct.contains("json") {
+    return Err("API 未返回兼容的 JSON 或 SSE".into());
+  }
   let mut full = String::new();
-  let mut buf = String::new();
-  let mut exact_in: u64 = 0;
-  let mut exact_out: u64 = 0;
-  let mut exact_tot: u64 = 0;
-  let mut saw_exact = false;
+  let mut buf: Vec<u8> = Vec::new();
+  let mut received = 0usize;
+  let mut completed = false;
+  let mut reported_usage = None;
   let mut stream = resp.bytes_stream();
-  loop {
-    if cancel.load(Ordering::SeqCst) {
-      return Err("__CANCELLED__".into());
-    }
+  'reading: loop {
+    if cancel.load(Ordering::SeqCst) { return Err("__CANCELLED__".into()); }
     let next_chunk = tokio::select! {
       _ = cancel_notify.notified() => return Err("__CANCELLED__".into()),
       item = stream.next() => item,
     };
     let Some(chunk) = next_chunk else { break; };
-    let bytes = chunk.map_err(|e| e.to_string())?;
-    buf.push_str(&String::from_utf8_lossy(&bytes));
-    while let Some(pos) = buf.find('\n') {
-      let line = buf[..pos].trim().to_string();
-      buf = buf[pos + 1..].to_string();
-      if let Some(data) = line.strip_prefix("data:") {
-        let d = data.trim();
-        if d == "[DONE]" || d.is_empty() {
-          continue;
-        }
-        if let Ok(val) = serde_json::from_str::<Value>(d) {
-          if let Some(u) = val.get("usage") {
-            let p = u
-              .get("prompt_tokens")
-              .or_else(|| u.get("input_tokens"))
-              .and_then(|v| v.as_u64())
-              .unwrap_or(0);
-            let c = u
-              .get("completion_tokens")
-              .or_else(|| u.get("output_tokens"))
-              .and_then(|v| v.as_u64())
-              .unwrap_or(0);
-            let t = u
-              .get("total_tokens")
-              .and_then(|v| v.as_u64())
-              .unwrap_or(p + c);
-            if t > 0 || p > 0 || c > 0 {
-              exact_in = p;
-              exact_out = c;
-              exact_tot = t.max(p + c);
-              saw_exact = true;
-            }
-          }
-          if let Some(delta) = val
-            .pointer("/choices/0/delta/content")
-            .and_then(|v| v.as_str())
-          {
-            full.push_str(delta);
-            on_partial(full.clone());
-          }
-        }
+    let bytes = chunk.map_err(|_| "API 流读取失败".to_string())?;
+    received = received.saturating_add(bytes.len());
+    if received > 2 * 1024 * 1024 { return Err("API 响应超过 2 MiB".into()); }
+    buf.extend_from_slice(&bytes);
+    if !is_sse { continue; }
+    // Decode only complete lines so UTF-8 codepoints split by TCP are preserved.
+    while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+      if pos > 256 * 1024 { return Err("API SSE 事件过大".into()); }
+      let line_bytes: Vec<u8> = buf.drain(..=pos).collect();
+      let line = std::str::from_utf8(&line_bytes).map_err(|_| "API SSE UTF-8 无效".to_string())?.trim();
+      let Some(data) = line.strip_prefix("data:") else { continue; };
+      let d = data.trim();
+      if d == "[DONE]" { completed = true; break 'reading; }
+      if d.is_empty() { continue; }
+      let val = serde_json::from_str::<Value>(d).map_err(|_| "API SSE JSON 无效".to_string())?;
+      if has_provider_value(val.get("error")) { return Err("API 流报告错误".into()); }
+      if has_provider_value(val.pointer("/choices/0/delta/tool_calls")) {
+        return Err("群聊文字 API 不支持自动执行工具".into());
+      }
+      if val.pointer("/choices/0/finish_reason").and_then(Value::as_str).map(|v| !v.is_empty()).unwrap_or(false) {
+        completed = true;
+      }
+      if let Some(u) = compatible_usage(&val, estimated) { reported_usage = Some(u); }
+      if let Some(delta) = val.pointer("/choices/0/delta/content").and_then(Value::as_str) {
+        full.push_str(delta);
+        on_partial(full.clone());
       }
     }
+    if buf.len() > 256 * 1024 { return Err("API SSE 事件过大".into()); }
   }
-  if full.trim().is_empty() {
-    return Err("API 未返回有效文本内容".into());
-  }
-  let usage = if saw_exact {
-    crate::usage::ExternalApiUsage {
-      input_tokens: exact_in,
-      output_tokens: exact_out,
-      total_tokens: exact_tot,
-      exact: true,
-    }
+  if cancel.load(Ordering::SeqCst) { return Err("__CANCELLED__".into()); }
+  if is_sse {
+    if !completed { return Err("API 流未收到完成标记".into()); }
   } else {
+    let val = serde_json::from_slice::<Value>(&buf).map_err(|_| "API JSON 无效".to_string())?;
+    if has_provider_value(val.get("error")) || has_provider_value(val.pointer("/choices/0/message/tool_calls")) {
+      return Err("API JSON 报告错误或不支持的工具调用".into());
+    }
+    full = val.pointer("/choices/0/message/content").and_then(Value::as_str)
+      .ok_or_else(|| "API JSON 缺少有效回复内容".to_string())?.to_string();
+    reported_usage = compatible_usage(&val, estimated);
+    on_partial(full.clone());
+  }
+  if full.trim().is_empty() { return Err("API 未返回有效文本内容".into()); }
+  let usage = reported_usage.unwrap_or_else(|| {
     let ei = crate::usage::estimate_tokens(&format!("{system_prompt}\n{user_prompt}"));
     let eo = crate::usage::estimate_tokens(&full);
     crate::usage::ExternalApiUsage {
-      input_tokens: ei,
-      output_tokens: eo,
-      total_tokens: ei + eo,
-      exact: false,
+      input_tokens: ei, output_tokens: eo, total_tokens: ei.saturating_add(eo), exact: false,
     }
-  };
+  });
   Ok((full, usage))
 }
 
@@ -907,6 +887,103 @@ pub fn validate_custom_plugin_manifest(raw: &str) -> Result<PluginRecord, String
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn compatible_usage_keeps_estimated_marker() {
+    let value = serde_json::json!({"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}});
+    let u = compatible_usage(&value, true).unwrap();
+    assert_eq!(u.total_tokens, 7);
+    assert!(!u.exact);
+    assert!(compatible_usage(&value, false).unwrap().exact);
+    assert!(compatible_usage(&serde_json::json!({"usage":{"total_tokens":0}}), true).is_none());
+  }
+
+  // Exercise the actual Rust transport against an isolated, synthetic HTTP endpoint.
+  // No external provider, account, or credentials are involved.
+  async fn mock_compatible_turn(status: &str, response: &str) -> (Result<(String, crate::usage::ExternalApiUsage), String>, Value) {
+    use tokio::io::AsyncWriteExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let body = response.as_bytes().to_vec();
+    let header = format!(
+      "HTTP/1.1 {status}\r\nContent-Type: text/event-stream\r\nX-Muse2api-Usage: estimated\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()
+    );
+    let server = tokio::spawn(async move {
+      let (mut socket, _) = listener.accept().await.unwrap();
+      let mut request = Vec::new();
+      let mut chunk = [0u8; 4096];
+      let (body_start, body_len) = loop {
+        let n = socket.read(&mut chunk).await.unwrap();
+        assert!(n > 0, "request ended before headers");
+        request.extend_from_slice(&chunk[..n]);
+        assert!(request.len() < 65536, "fixture request too large");
+        if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+          let headers = std::str::from_utf8(&request[..end]).unwrap();
+          assert!(headers.starts_with("POST /v1/chat/completions "));
+          let content_length = headers.lines().find_map(|line| {
+            let (k, v) = line.split_once(':')?;
+            if k.eq_ignore_ascii_case("content-length") { v.trim().parse::<usize>().ok() } else { None }
+          }).expect("content-length required");
+          break (end + 4, content_length);
+        }
+      };
+      while request.len() < body_start + body_len {
+        let n = socket.read(&mut chunk).await.unwrap();
+        assert!(n > 0, "request ended before body");
+        request.extend_from_slice(&chunk[..n]);
+      }
+      let payload: Value = serde_json::from_slice(&request[body_start..body_start + body_len]).unwrap();
+      socket.write_all(header.as_bytes()).await.unwrap();
+      // Write pieces that deliberately divide non-ASCII UTF-8 codepoints.
+      for piece in body.chunks(7) {
+        if socket.write_all(piece).await.is_err() { break; }
+      }
+      let _ = socket.shutdown().await;
+      // Replaying a rejected POST would create a second connection.
+      assert!(tokio::time::timeout(Duration::from_millis(200), listener.accept()).await.is_err(), "unexpected replay");
+      payload
+    });
+    let agent = ExternalAgentRecord {
+      id: "fixture".into(), kind: "openai_api".into(), name: "fixture".into(), created_at_ms: 0,
+      base_url: Some(format!("http://{addr}/v1")), api_key: None, model: Some("fixture-model".into()),
+      command: None, args: vec![], workdir: None,
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let notify = Arc::new(Notify::new());
+    let result = tokio::time::timeout(Duration::from_secs(5), execute_openai_api_turn(
+      &agent, "", "hello", &[], &cancel, &notify, |_| {}
+    )).await.expect("fixture turn timed out");
+    let payload = tokio::time::timeout(Duration::from_secs(5), server).await
+      .expect("fixture server timed out").expect("fixture server failed");
+    (result, payload)
+  }
+
+  #[tokio::test]
+  async fn compatible_transport_keeps_utf8_and_estimated_usage_without_injection() {
+    let response = concat!(
+      "data: {\"choices\":[{\"delta\":{\"content\":\"繁體中文\"}}]}\n\n",
+      "data: {\"choices\":[{\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":4,\"total_tokens\":7}}\n\n",
+      "data: [DONE]\n\n"
+    );
+    let (result, request) = mock_compatible_turn("200 OK", response).await;
+    let (reply, usage) = result.unwrap();
+    assert_eq!(reply, "繁體中文");
+    assert_eq!(usage.total_tokens, 7);
+    assert!(!usage.exact);
+    assert!(request.get("stream_options").is_none());
+  }
+
+  #[tokio::test]
+  async fn compatible_transport_does_not_replay_or_accept_truncation() {
+    let (error, request) = mock_compatible_turn("400 Bad Request", "stream_options unsupported").await;
+    assert!(error.unwrap_err().contains("400"));
+    assert!(request.get("stream_options").is_none());
+
+    let (error, _) = mock_compatible_turn(
+      "200 OK", "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n"
+    ).await;
+    assert!(error.unwrap_err().contains("完成标记"));
+  }
 
   #[test]
   fn commander_stage_instructions_include_roles_and_outputs() {

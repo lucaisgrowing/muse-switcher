@@ -189,6 +189,62 @@ func isValidGroupImageDataUrl(_ raw: String) -> Bool {
     || lower.hasPrefix("data:image/gif;base64,")
 }
 
+// Shared policy for explicitly configured API providers. Never reuse website cookies.
+func isCompatibleProviderBaseURL(_ raw: String) -> Bool {
+  guard let url = URLComponents(string: raw),
+        let scheme = url.scheme?.lowercased(),
+        let host = url.host?.lowercased(), !host.isEmpty,
+        url.user == nil, url.password == nil,
+        url.query == nil, url.fragment == nil else { return false }
+  return scheme == "https" || (scheme == "http" &&
+    ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host))
+}
+
+func makeCompatibleProviderSession() -> URLSession {
+  let config = URLSessionConfiguration.ephemeral
+  config.httpShouldSetCookies = false
+  config.httpCookieStorage = nil
+  config.urlCredentialStorage = nil
+  return URLSession(configuration: config, delegate: NoRedirectDelegate(), delegateQueue: nil)
+}
+
+// Retain exact streaming usage for the canonical OpenAI endpoint only.
+// Other compatible providers may reject this extension; do not guess or retry.
+@discardableResult
+func addKnownStreamingUsage(_ body: inout [String: Any], endpoint: URL) -> Bool {
+  guard let url = URLComponents(url: endpoint, resolvingAgainstBaseURL: false),
+        url.scheme?.lowercased() == "https", url.host?.lowercased() == "api.openai.com",
+        url.port == nil || url.port == 443,
+        url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+        url.path == "/v1/chat/completions", body["stream"] as? Bool == true,
+        body["stream_options"] == nil else { return false }
+  body["stream_options"] = ["include_usage": true]
+  return true
+}
+
+func isEstimatedProviderUsage(_ response: HTTPURLResponse?) -> Bool {
+  let marker = response?.value(forHTTPHeaderField: "X-Muse2api-Usage") ?? ""
+  return marker.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "estimated"
+}
+
+// Reject malformed or negative token values and guard against signed overflow.
+func compatibleProviderReportedUsage(_ json: [String: Any], estimated: Bool) -> ExternalApiUsage? {
+  guard let u = json["usage"] as? [String: Any] else { return nil }
+  let p = (u["prompt_tokens"] as? NSNumber)?.int64Value ?? (u["input_tokens"] as? NSNumber)?.int64Value ?? 0
+  let c = (u["completion_tokens"] as? NSNumber)?.int64Value ?? (u["output_tokens"] as? NSNumber)?.int64Value ?? 0
+  let (sum, overflow) = p.addingReportingOverflow(c)
+  guard !overflow, p >= 0, c >= 0 else { return nil }
+  let total = (u["total_tokens"] as? NSNumber)?.int64Value ?? sum
+  guard total >= 0, p > 0 || c > 0 || total > 0 else { return nil }
+  return ExternalApiUsage(inputTokens: p, outputTokens: c, totalTokens: max(sum, total), exact: !estimated)
+}
+
+private func hasProviderValue(_ value: Any?) -> Bool {
+  guard let value, !(value is NSNull) else { return false }
+  if let list = value as? [Any] { return !list.isEmpty }
+  return true
+}
+
 func executeOpenAiApiTurn(
   agent: ExternalAgentRecord,
   systemPrompt: String,
@@ -199,7 +255,9 @@ func executeOpenAiApiTurn(
 ) async throws -> String {
   let cleanBase = agent.baseUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
   let endpointStr = cleanBase.hasSuffix("/chat/completions") ? cleanBase : "\(cleanBase)/chat/completions"
-  guard let endpoint = URL(string: endpointStr) else { throw AppError("API Base URL 无效") }
+  guard isCompatibleProviderBaseURL(cleanBase), let endpoint = URL(string: endpointStr) else {
+    throw AppError("API Base URL 须使用 HTTPS 或本机 HTTP，且不得含凭据、查询或片段")
+  }
 
   var messages: [[String: Any]] = []
   if !systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -216,10 +274,9 @@ func executeOpenAiApiTurn(
     messages.append(["role": "user", "content": parts])
   }
 
-  let bodyObj: [String: Any] = [
+  var bodyObj: [String: Any] = [
     "model": agent.model,
     "stream": true,
-    "stream_options": ["include_usage": true],
     "messages": messages,
   ]
   var req = URLRequest(url: endpoint)
@@ -229,52 +286,36 @@ func executeOpenAiApiTurn(
   if !agent.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
     req.setValue("Bearer \(agent.apiKey.trimmingCharacters(in: .whitespacesAndNewlines))", forHTTPHeaderField: "Authorization")
   }
+  addKnownStreamingUsage(&bodyObj, endpoint: endpoint)
   req.httpBody = try JSONSerialization.data(withJSONObject: bodyObj)
 
-  var (bytes, response) = try await URLSession.shared.bytes(for: req)
-  var httpResp = response as? HTTPURLResponse
-  var status = httpResp?.statusCode ?? 0
-  if status == 400 {
-    var errBuf = ""
-    for try await line in bytes.lines {
-      errBuf += line
-      if errBuf.count > 400 { break }
-    }
-    if errBuf.lowercased().contains("stream_options") {
-      let fallbackObj: [String: Any] = ["model": agent.model, "stream": true, "messages": messages]
-      req.httpBody = try JSONSerialization.data(withJSONObject: fallbackObj)
-      let retry = try await URLSession.shared.bytes(for: req)
-      bytes = retry.0; response = retry.1
-      httpResp = response as? HTTPURLResponse
-      status = httpResp?.statusCode ?? 0
-    } else {
-      throw AppError("HTTP \(status): \(errBuf.prefix(240))")
-    }
-  }
-  guard (200...299).contains(status) else {
-    var errBuf = ""
-    for try await line in bytes.lines {
-      errBuf += line
-      if errBuf.count > 400 { break }
-    }
-    throw AppError("HTTP \(status): \(errBuf.prefix(240))")
-  }
+  // Never replay a generation POST in response to compatibility errors.
+  let session = makeCompatibleProviderSession()
+  defer { session.invalidateAndCancel() }
+  let (bytes, response) = try await session.bytes(for: req)
+  let httpResp = response as? HTTPURLResponse
+  let status = httpResp?.statusCode ?? 0
+  guard (200...299).contains(status) else { throw AppError("API HTTP \(status)") }
+  let estimatedByProvider = isEstimatedProviderUsage(httpResp)
 
   let ct = (httpResp?.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
   if !ct.contains("event-stream") && ct.contains("json") {
-    var full = ""
-    for try await line in bytes.lines { full += line }
-    if let data = full.data(using: .utf8),
-       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+    var data = Data()
+    for try await byte in bytes {
+      try Task.checkCancellation()
+      guard data.count < 2 * 1024 * 1024 else { throw AppError("API 响应超过 2 MiB") }
+      data.append(byte)
+    }
+    if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+       !hasProviderValue(json["error"]),
        let choices = json["choices"] as? [[String: Any]],
        let msg = choices.first?["message"] as? [String: Any],
        let content = msg["content"] as? String {
+      guard !hasProviderValue(msg["tool_calls"]) else { throw AppError("群聊文字 API 不支持自动执行工具") }
       let clean = content.trimmingCharacters(in: .whitespacesAndNewlines)
-      if let u = json["usage"] as? [String: Any] {
-        let pTok = (u["prompt_tokens"] as? NSNumber)?.int64Value ?? (u["input_tokens"] as? NSNumber)?.int64Value ?? 0
-        let cTok = (u["completion_tokens"] as? NSNumber)?.int64Value ?? (u["output_tokens"] as? NSNumber)?.int64Value ?? 0
-        let tTok = (u["total_tokens"] as? NSNumber)?.int64Value ?? (pTok + cTok)
-        onUsage?(ExternalApiUsage(inputTokens: pTok, outputTokens: cTok, totalTokens: max(pTok + cTok, tTok), exact: tTok > 0 || pTok > 0 || cTok > 0))
+      guard !clean.isEmpty else { throw AppError("模型 API 未返回有效回复") }
+      if let usage = compatibleProviderReportedUsage(json, estimated: estimatedByProvider) {
+        onUsage?(usage)
       } else {
         let estIn = UsageTracker.estimateTokens(systemPrompt + "\n" + userPrompt)
         let estOut = UsageTracker.estimateTokens(clean)
@@ -286,31 +327,42 @@ func executeOpenAiApiTurn(
     throw AppError("API 返回 JSON 缺少有效回复内容")
   }
 
+  guard ct.contains("event-stream") else { throw AppError("API 未返回兼容的 JSON 或 SSE") }
+  var completed = false
+  var receivedBytes = 0
   var acc = ""
   var lastEmit = Date.distantPast
-  var exactIn: Int64 = 0
-  var exactOut: Int64 = 0
-  var exactTot: Int64 = 0
-  var sawExactUsage = false
-  for try await rawLine in bytes.lines {
-    if Task.isCancelled { throw CancellationError() }
-    let line = rawLine.trimmingCharacters(in: .whitespaces)
+  var reportedUsage: ExternalApiUsage?
+  var pending = Data()
+  for try await byte in bytes {
+    try Task.checkCancellation()
+    receivedBytes += 1
+    guard receivedBytes <= 2 * 1024 * 1024 else { throw AppError("API 流超过 2 MiB") }
+    if byte != 10 {
+      guard pending.count < 256 * 1024 else { throw AppError("API SSE 事件过大") }
+      pending.append(byte)
+      continue
+    }
+    guard let rawLine = String(data: pending, encoding: .utf8) else { throw AppError("API SSE UTF-8 无效") }
+    pending.removeAll(keepingCapacity: true)
+    let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
     guard line.hasPrefix("data:") else { continue }
     let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-    if payload.isEmpty || payload == "[DONE]" { continue }
+    if payload == "[DONE]" { completed = true; break }
+    if payload.isEmpty { continue }
+    guard payload.utf8.count <= 256 * 1024 else { throw AppError("API SSE 事件过大") }
     if let data = payload.data(using: .utf8),
        let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-      if let u = json["usage"] as? [String: Any] {
-        let pTok = (u["prompt_tokens"] as? NSNumber)?.int64Value ?? (u["input_tokens"] as? NSNumber)?.int64Value ?? 0
-        let cTok = (u["completion_tokens"] as? NSNumber)?.int64Value ?? (u["output_tokens"] as? NSNumber)?.int64Value ?? 0
-        let tTok = (u["total_tokens"] as? NSNumber)?.int64Value ?? (pTok + cTok)
-        if tTok > 0 || pTok > 0 || cTok > 0 {
-          exactIn = pTok; exactOut = cTok; exactTot = max(pTok + cTok, tTok)
-          sawExactUsage = true
-        }
+      if hasProviderValue(json["error"]) { throw AppError("API 流报告错误") }
+      if let usage = compatibleProviderReportedUsage(json, estimated: estimatedByProvider) {
+        reportedUsage = usage
       }
       if let choices = json["choices"] as? [[String: Any]],
          let c0 = choices.first {
+        if let delta = c0["delta"] as? [String: Any], hasProviderValue(delta["tool_calls"]) {
+          throw AppError("群聊文字 API 不支持自动执行工具")
+        }
+        if let finish = c0["finish_reason"] as? String, !finish.isEmpty { completed = true }
         let piece = ((c0["delta"] as? [String: Any])?["content"] as? String)
           ?? ((c0["message"] as? [String: Any])?["content"] as? String)
           ?? (c0["text"] as? String)
@@ -322,12 +374,15 @@ func executeOpenAiApiTurn(
           }
         }
       }
+    } else {
+      throw AppError("API SSE JSON 无效")
     }
   }
+  guard completed else { throw AppError("API 流未收到完成标记") }
   let finalOut = acc.trimmingCharacters(in: .whitespacesAndNewlines)
   guard !finalOut.isEmpty else { throw AppError("模型 API 未返回有效回复") }
-  if sawExactUsage {
-    onUsage?(ExternalApiUsage(inputTokens: exactIn, outputTokens: exactOut, totalTokens: exactTot, exact: true))
+  if let usage = reportedUsage {
+    onUsage?(usage)
   } else {
     let estIn = UsageTracker.estimateTokens(systemPrompt + "\n" + userPrompt)
     let estOut = UsageTracker.estimateTokens(finalOut)

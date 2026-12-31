@@ -224,12 +224,9 @@ enum MuseCodeManager {
 
   static func testProvider(baseUrl: String, apiKey: String, authMode: String) async -> MuseCodeTestResult {
     let cleanBase = normalizeBaseUrl(baseUrl)
-    guard !cleanBase.isEmpty,
-          let url = URL(string: "\(cleanBase)/models"),
-          let scheme = url.scheme?.lowercased(),
-          scheme == "http" || scheme == "https",
-          let host = url.host, !host.isEmpty else {
-      return MuseCodeTestResult(ok: false, latencyMs: 0, statusCode: nil, models: [], message: "Base URL 仅支持有效的 http/https 地址")
+    guard isCompatibleProviderBaseURL(cleanBase),
+          let url = URL(string: "\(cleanBase)/models") else {
+      return MuseCodeTestResult(ok: false, latencyMs: 0, statusCode: nil, models: [], message: "Base URL 须使用 HTTPS 或本机 HTTP，不得含凭据")
     }
     var req = URLRequest(url: url)
     req.httpMethod = "GET"
@@ -242,25 +239,35 @@ enum MuseCodeManager {
 
     let start = Date()
     do {
-      let (data, resp) = try await URLSession.shared.data(for: req)
+      let session = makeCompatibleProviderSession()
+      defer { session.invalidateAndCancel() }
+      let (bytes, resp) = try await session.bytes(for: req)
+      var data = Data()
+      for try await byte in bytes {
+        try Task.checkCancellation()
+        guard data.count < 2 * 1024 * 1024 else { throw AppError("模型列表响应过大") }
+        data.append(byte)
+      }
       let elapsed = max(1, Int(Date().timeIntervalSince(start) * 1000.0))
       let code = (resp as? HTTPURLResponse)?.statusCode
       guard let statusCode = code, (200...299).contains(statusCode) else {
-        let snippet = String(data: data.prefix(180), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return MuseCodeTestResult(
           ok: false,
           latencyMs: elapsed,
           statusCode: code,
           models: [],
-          message: "HTTP \(code ?? 0)\(snippet.isEmpty ? "" : ": \(snippet)")"
+          message: "HTTP \(code ?? 0)"
         )
       }
+      guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let list = obj["data"] as? [[String: Any]] else {
+        return MuseCodeTestResult(ok: false, latencyMs: elapsed, statusCode: statusCode, models: [], message: "API 未返回有效模型列表")
+      }
       var models: [String] = []
-      if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-         let list = obj["data"] as? [[String: Any]] {
+      do {
         var seen = Set<String>()
         for item in list {
-          if let mid = item["id"] as? String, !mid.isEmpty, !seen.contains(mid) {
+          if let mid = item["id"] as? String, !mid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, mid.utf8.count <= 256, !seen.contains(mid) {
             seen.insert(mid)
             models.append(mid)
           }
@@ -281,7 +288,7 @@ enum MuseCodeManager {
         latencyMs: elapsed,
         statusCode: nil,
         models: [],
-        message: "连接失败：\(error.localizedDescription)"
+        message: "API 连接或响应验证失败"
       )
     }
   }

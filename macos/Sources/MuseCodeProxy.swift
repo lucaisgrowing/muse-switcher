@@ -360,8 +360,9 @@ final class MuseCodeProxyServer: @unchecked Sendable {
       return
     }
 
-    guard let targetURL = resolveUpstreamURL(baseUrl: provider.baseUrl, requestPath: req.path) else {
-      await sendJsonError(conn, status: 500, message: "上游 Base URL 无效：\(provider.baseUrl)")
+    guard isCompatibleProviderBaseURL(MuseCodeManager.normalizeBaseUrl(provider.baseUrl)),
+          let targetURL = resolveUpstreamURL(baseUrl: provider.baseUrl, requestPath: req.path) else {
+      await sendJsonError(conn, status: 400, message: "上游 Base URL 无效或不安全")
       return
     }
 
@@ -373,7 +374,7 @@ final class MuseCodeProxyServer: @unchecked Sendable {
 
     var requestedModel = provider.model
     var isStreamRequest = false
-    var injectedStreamOptions = false
+    var bodyChanged = false
     var bodyToSend = req.body
     var estimatedInputChars = ""
 
@@ -383,6 +384,7 @@ final class MuseCodeProxyServer: @unchecked Sendable {
         requestedModel = m.trimmingCharacters(in: .whitespacesAndNewlines)
       } else if !provider.model.isEmpty {
         json["model"] = provider.model
+        bodyChanged = true
       }
       if let s = json["stream"] as? Bool { isStreamRequest = s }
       if let msgs = json["messages"] as? [[String: Any]] {
@@ -392,12 +394,10 @@ final class MuseCodeProxyServer: @unchecked Sendable {
       } else if let pr = json["prompt"] as? String {
         estimatedInputChars = pr
       }
-      if isStreamRequest && req.path.contains("/chat/completions") && json["stream_options"] == nil {
-        json["stream_options"] = ["include_usage": true]
-        if let encoded = try? JSONSerialization.data(withJSONObject: json) {
-          bodyToSend = encoded
-          injectedStreamOptions = true
-        }
+      // Preserve caller options; only the known OpenAI endpoint gets a default.
+      if addKnownStreamingUsage(&json, endpoint: targetURL) { bodyChanged = true }
+      if bodyChanged, let encoded = try? JSONSerialization.data(withJSONObject: json) {
+        bodyToSend = encoded
       }
     }
 
@@ -406,7 +406,7 @@ final class MuseCodeProxyServer: @unchecked Sendable {
       ureq.httpMethod = req.method
       ureq.timeoutInterval = 300
       for (k, v) in req.headers {
-        if ["host", "authorization", "content-length", "connection", "transfer-encoding", "accept-encoding"].contains(k) {
+        if ["host", "authorization", "content-length", "connection", "transfer-encoding", "accept-encoding", "cookie", "proxy-authorization"].contains(k) {
           continue
         }
         ureq.setValue(v, forHTTPHeaderField: k)
@@ -426,48 +426,26 @@ final class MuseCodeProxyServer: @unchecked Sendable {
       return ureq
     }
 
+    var responseStarted = false
     do {
-      var ureq = buildUpstreamReq(body: bodyToSend)
-      var (bytes, response) = try await URLSession.shared.bytes(for: ureq)
-      var httpResp = response as? HTTPURLResponse
-      var status = httpResp?.statusCode ?? 502
-
-      // If upstream rejected our injected stream_options, transparently retry once with original body.
-      if status == 400 && injectedStreamOptions {
-        var errPeek = ""
-        for try await line in bytes.lines {
-          errPeek += line
-          if errPeek.count > 512 { break }
-        }
-        if errPeek.lowercased().contains("stream_options") {
-          ureq = buildUpstreamReq(body: req.body)
-          let retry = try await URLSession.shared.bytes(for: ureq)
-          bytes = retry.0
-          response = retry.1
-          httpResp = response as? HTTPURLResponse
-          status = httpResp?.statusCode ?? 502
-        } else {
-          let errData = Data(errPeek.utf8)
-          let head = "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: \(errData.count)\r\nConnection: close\r\n\r\n"
-          var full = Data(head.utf8)
-          full.append(errData)
-          await sendRaw(conn, data: full)
-          conn.cancel()
-          return
-        }
-      }
+      let session = makeCompatibleProviderSession()
+      defer { session.invalidateAndCancel() }
+      let ureq = buildUpstreamReq(body: bodyToSend)
+      let (bytes, response) = try await session.bytes(for: ureq)
+      let httpResp = response as? HTTPURLResponse
+      let status = httpResp?.statusCode ?? 502
+      let estimatedByProvider = isEstimatedProviderUsage(httpResp)
+      let usageHeader = estimatedByProvider ? "X-Muse2api-Usage: estimated\r\n" : ""
 
       let ct = httpResp?.value(forHTTPHeaderField: "Content-Type") ?? (isStreamRequest ? "text/event-stream" : "application/json")
       let isEventStream = ct.lowercased().contains("event-stream")
 
       if isEventStream {
-        let head = "HTTP/1.1 \(status) OK\r\nContent-Type: \(ct)\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+        let head = "HTTP/1.1 \(status) OK\r\nContent-Type: \(ct)\r\n\(usageHeader)Cache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+        responseStarted = true
         await sendRaw(conn, data: Data(head.utf8))
 
-        var exactIn: Int64 = 0
-        var exactOut: Int64 = 0
-        var exactTot: Int64 = 0
-        var sawExactUsage = false
+        var reportedUsage: ExternalApiUsage?
         var outputTextAcc = ""
         var resolvedModel = requestedModel
 
@@ -484,14 +462,8 @@ final class MuseCodeProxyServer: @unchecked Sendable {
                let pData = payload.data(using: .utf8),
                let obj = try? JSONSerialization.jsonObject(with: pData) as? [String: Any] {
               if let m = obj["model"] as? String, !m.isEmpty { resolvedModel = m }
-              if let u = obj["usage"] as? [String: Any] {
-                let pTok = (u["prompt_tokens"] as? NSNumber)?.int64Value ?? (u["input_tokens"] as? NSNumber)?.int64Value ?? 0
-                let cTok = (u["completion_tokens"] as? NSNumber)?.int64Value ?? (u["output_tokens"] as? NSNumber)?.int64Value ?? 0
-                let tTok = (u["total_tokens"] as? NSNumber)?.int64Value ?? (pTok + cTok)
-                if tTok > 0 || pTok > 0 || cTok > 0 {
-                  exactIn = pTok; exactOut = cTok; exactTot = max(pTok + cTok, tTok)
-                  sawExactUsage = true
-                }
+              if let usage = compatibleProviderReportedUsage(obj, estimated: estimatedByProvider) {
+                reportedUsage = usage
               }
               if let choices = obj["choices"] as? [[String: Any]],
                  let delta = choices.first?["delta"] as? [String: Any],
@@ -508,8 +480,8 @@ final class MuseCodeProxyServer: @unchecked Sendable {
 
         if (200...299).contains(status) && isChatOrComp {
           let usage: ExternalApiUsage
-          if sawExactUsage {
-            usage = ExternalApiUsage(inputTokens: exactIn, outputTokens: exactOut, totalTokens: exactTot, exact: true)
+          if let reportedUsage {
+            usage = reportedUsage
           } else {
             let estIn = UsageTracker.estimateTokens(estimatedInputChars)
             let estOut = UsageTracker.estimateTokens(outputTextAcc)
@@ -528,7 +500,7 @@ final class MuseCodeProxyServer: @unchecked Sendable {
           }
           respData.append(byte)
         }
-        let head = "HTTP/1.1 \(status) OK\r\nContent-Type: \(ct)\r\nContent-Length: \(respData.count)\r\nConnection: close\r\n\r\n"
+        let head = "HTTP/1.1 \(status) OK\r\nContent-Type: \(ct)\r\n\(usageHeader)Content-Length: \(respData.count)\r\nConnection: close\r\n\r\n"
         var full = Data(head.utf8)
         full.append(respData)
         await sendRaw(conn, data: full)
@@ -539,14 +511,7 @@ final class MuseCodeProxyServer: @unchecked Sendable {
           var usage: ExternalApiUsage? = nil
           if let obj = try? JSONSerialization.jsonObject(with: respData) as? [String: Any] {
             if let m = obj["model"] as? String, !m.isEmpty { resolvedModel = m }
-            if let u = obj["usage"] as? [String: Any] {
-              let pTok = (u["prompt_tokens"] as? NSNumber)?.int64Value ?? (u["input_tokens"] as? NSNumber)?.int64Value ?? 0
-              let cTok = (u["completion_tokens"] as? NSNumber)?.int64Value ?? (u["output_tokens"] as? NSNumber)?.int64Value ?? 0
-              let tTok = (u["total_tokens"] as? NSNumber)?.int64Value ?? (pTok + cTok)
-              if tTok > 0 || pTok > 0 || cTok > 0 {
-                usage = ExternalApiUsage(inputTokens: pTok, outputTokens: cTok, totalTokens: max(pTok + cTok, tTok), exact: true)
-              }
-            }
+            usage = compatibleProviderReportedUsage(obj, estimated: estimatedByProvider)
             if usage == nil {
               var outText = ""
               if let choices = obj["choices"] as? [[String: Any]],
@@ -566,8 +531,10 @@ final class MuseCodeProxyServer: @unchecked Sendable {
         }
       }
     } catch {
-      lock.withLock { lastError = error.localizedDescription }
-      await sendJsonError(conn, status: 502, message: "上游请求失败：\(error.localizedDescription)")
+      lock.withLock { lastError = "上游请求或响应读取失败" }
+      // Do not write a second HTTP response after streaming has started.
+      if responseStarted { conn.cancel() }
+      else { await sendJsonError(conn, status: 502, message: "上游请求或响应读取失败") }
     }
   }
 }
