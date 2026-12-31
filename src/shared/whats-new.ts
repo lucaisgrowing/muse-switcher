@@ -34,6 +34,38 @@ export interface WhatsNewRelease {
  */
 export const WHATS_NEW_RELEASES: readonly WhatsNewRelease[] = [
   {
+    version: "1.9.14",
+    headlineZh: "v1.9.14 新功能指引",
+    headlineEn: "What's New in v1.9.14",
+    items: [
+      {
+        id: "four-platform-and-privacy",
+        badgeZh: "全平台升级",
+        badgeEn: "NEW",
+        titleZh: "正式支持 Linux 桌面端 & 隐私透明说明",
+        titleEn: "Linux Desktop Support & Privacy Transparency",
+        descZh: "Muse Switcher 正式覆盖 macOS / Windows / Linux（.deb 与 AppImage）/ Android 四端（感谢 @ccwu0918）；同步上线《隐私与本地数据安全说明》（PRIVACY.md），并强化单号代理隔离与防 WebRTC 泄露（感谢 @Thelazy25）。",
+        descEn: "Official Linux desktop builds (.deb & AppImage, thanks @ccwu0918), new PRIVACY.md transparency sheet, and stricter per-account fail-closed proxy & WebRTC isolation (thanks @Thelazy25).",
+        targetSelector: '[data-nav="accounts"]',
+        actionLabelZh: "知道了",
+        actionLabelEn: "Got it",
+      },
+      {
+        id: "external-api-and-downloads",
+        badgeZh: "稳定与修复",
+        badgeEn: "FIXES",
+        titleZh: "外部接口传输加固 & 连续下载体验修复",
+        titleEn: "External API Hardening & Download Fixes",
+        descZh: "加固 OpenAI 兼容外部接口的流式传输与用量统计，支持公网 HTTPS 与局域网 Ollama/vLLM（感谢 @ccwu0918）；修复 Windows 连续下载拦截、补齐下载完成提示与安卓深色模式加粗文字显示。",
+        descEn: "Hardened OpenAI-compatible streaming & usage tracking for HTTPS and LAN Ollama/vLLM (thanks @ccwu0918), fixed Windows consecutive downloads with completion toasts, and fixed Android dark-mode bold text.",
+        targetSelector: '[data-nav="muse_code"]',
+        action: "open_muse_code",
+        actionLabelZh: "去 Muse Code 看看",
+        actionLabelEn: "Open Muse Code",
+      },
+    ],
+  },
+  {
     version: "1.9.13",
     headlineZh: "v1.9.13 新功能指引",
     headlineEn: "What's New in v1.9.13",
