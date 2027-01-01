@@ -193,6 +193,20 @@ function saveSidebarRailMode(enabled: boolean): void {
 
 let sidebarCollapsed = false;
 let sidebarRailMode = loadSidebarRailMode();
+const HIDE_SUBBAR_KEY = "muse-switcher-hide-subbar";
+const HIDE_PROMPT_BAR_KEY = "muse-switcher-hide-prompt-bar";
+let hideAccountSubbar = (() => {
+  try { return localStorage.getItem(HIDE_SUBBAR_KEY) === "1"; } catch { return false; }
+})();
+let hidePromptBar = (() => {
+  try { return localStorage.getItem(HIDE_PROMPT_BAR_KEY) === "1"; } catch { return false; }
+})();
+function saveAccountBarVisibility(): void {
+  try {
+    localStorage.setItem(HIDE_SUBBAR_KEY, hideAccountSubbar ? "1" : "0");
+    localStorage.setItem(HIDE_PROMPT_BAR_KEY, hidePromptBar ? "1" : "0");
+  } catch {}
+}
 let railHoverExpanded = false;
 let railEnterTimer: number | null = null;
 let railLeaveTimer: number | null = null;
@@ -2592,6 +2606,22 @@ function renderTopBar(): string {
             ? `<button class="top-icon-btn ${sidebarCollapsed ? "" : "active"} ${sidebarCollapsed && pendingAuthCount > 0 ? "has-alert-dot" : ""}" id="btn-toggle-sidebar" data-no-drag="1" title="${pendingAuthCount > 0 ? `有 ${pendingAuthCount} 个账号等待确认，展开侧栏查看` : `展开 / 收起侧栏 (${modKeyLabel()}\\)`}">${ICO.sidebar}</button>`
             : ""
         }
+        ${
+          sec === "accounts" && snapshot.accounts.length > 0
+            ? `<button class="top-icon-btn ${hideAccountSubbar || hidePromptBar ? "active" : ""}" id="btn-toggle-account-bars" data-no-drag="1" title="${bi(
+                hideAccountSubbar && hidePromptBar
+                  ? "展开账号工具栏与常用指令栏"
+                  : "一键收起账号工具栏与常用指令栏（释放聊天空间）",
+                hideAccountSubbar && hidePromptBar
+                  ? "Show account toolbar & quick prompts"
+                  : "Hide account toolbar & quick prompts for more chat space"
+              )}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${
+                hideAccountSubbar && hidePromptBar
+                  ? `<polyline points="6 9 12 15 18 9"/>`
+                  : `<polyline points="18 15 12 9 6 15"/>`
+              }</svg></button>`
+            : ""
+        }
         <div class="brand-pill">
           <div class="brand-mark">${BRAND_LOGO_SVG}</div>
           <span class="brand-name">Muse Switcher</span>
@@ -3410,9 +3440,9 @@ function renderAccountsStage(): string {
   const isQuotaTight = planPct !== null && planPct >= 90;
   const quickPrompts = snapshot.quickPrompts || [];
 
-  return `
-    <main class="stage">
-      <div class="subbar">
+  const subbarHtml = hideAccountSubbar
+    ? ""
+    : `<div class="subbar">
         <div class="nav-icon-group">
           <button class="icon-op" id="btn-muse-back" title="后退">${ICO.arrowLeft}</button>
           <button class="icon-op" id="btn-muse-forward" title="前进">${ICO.arrowRight}</button>
@@ -3485,8 +3515,11 @@ function renderAccountsStage(): string {
         <button class="btn sm" id="btn-refresh-cur-quota" title="同步当前账号额度">${ICO.zap} 额度</button>
         <button class="icon-op" id="btn-muse-copy-url" title="复制当前页面链接">${ICO.link}</button>
         <button class="icon-op" id="btn-reload-muse" title="刷新当前页面">${ICO.refresh}</button>
-      </div>
-      <div class="prompt-bar">
+      </div>`;
+
+  const promptBarHtml = hidePromptBar
+    ? ""
+    : `<div class="prompt-bar">
         <span class="prompt-bar-label">${ICO.sparkles} 常用指令</span>
         ${
           isSplitViewActive()
@@ -3506,7 +3539,12 @@ function renderAccountsStage(): string {
           <option value="">快捷注入 Skill…</option>
           ${skillOptions}
         </select>
-      </div>
+      </div>`;
+
+  return `
+    <main class="stage">
+      ${subbarHtml}
+      ${promptBarHtml}
       ${(() => {
         if (!isSplitViewActive() || !splitSecondaryAccountId) {
           return `
@@ -6246,6 +6284,20 @@ function renderSettingsStage(): string {
                 <option value="dark" ${st.theme === "dark" ? "selected" : ""}>${t("settingsThemeDark", languagePref)}</option>
               </select>
             </div>
+            <div class="toggle-row">
+              <div>
+                <strong>${bi("隐藏账号页工具栏（第 2 排）", "Hide Account Toolbar (Row 2)")}</strong>
+                <small>${bi("收起快发、生产线、最充裕号、Spaces、导出与额度栏，释放更多垂直对话空间（也可在顶栏一键切换）。", "Hides Quick Send, Pipeline, Best Quota, Spaces, Export & Quota bar for more vertical chat space.")}</small>
+              </div>
+              <input type="checkbox" class="switch" id="set-hide-subbar" ${hideAccountSubbar ? "checked" : ""} />
+            </div>
+            <div class="toggle-row">
+              <div>
+                <strong>${bi("隐藏常用指令栏（第 3 排）", "Hide Quick Prompt Bar (Row 3)")}</strong>
+                <small>${bi("收起常用指令快捷按钮与 Skill 下拉栏，平时专注聊天更清爽。", "Hides quick prompt pills and the Skill injector bar.")}</small>
+              </div>
+              <input type="checkbox" class="switch" id="set-hide-prompt-bar" ${hidePromptBar ? "checked" : ""} />
+            </div>
             ${
               typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent)
                 ? `<div class="toggle-row">
@@ -8136,11 +8188,13 @@ function scheduleStageLayoutReport(): void {
 function reportStageLayout(opts?: { sidebarWidth?: number | null }): void {
   const sidebar = document.querySelector(".sidebar:not(.collapsed)");
   const topbar = document.querySelector(".topbar");
+  const subbar = document.querySelector(".subbar");
   const promptBar = document.querySelector(".prompt-bar");
   const rect = (el: Element | null) => (el ? el.getBoundingClientRect() : null);
   const sidebarRect = rect(sidebar);
   const topbarRect = rect(topbar);
-  const promptRect = rect(promptBar);
+  const isAccountsView = snapshot?.activeSection === "accounts";
+  const stageAnchorRect = isAccountsView ? rect(promptBar || subbar || topbar) : null;
   const explicitW = opts && typeof opts.sidebarWidth === "number" ? opts.sidebarWidth : null;
   const resolvedSidebarW =
     explicitW !== null
@@ -8150,7 +8204,7 @@ function reportStageLayout(opts?: { sidebarWidth?: number | null }): void {
         : null;
   const layout = {
     sidebarWidth: resolvedSidebarW,
-    stageTop: promptRect && promptRect.bottom > 40 ? promptRect.bottom : null,
+    stageTop: stageAnchorRect && stageAnchorRect.bottom > 30 ? stageAnchorRect.bottom : null,
     topBarHeight: topbarRect && topbarRect.height > 10 ? topbarRect.height : null,
     viewportWidth: window.innerWidth,
     viewportHeight: window.innerHeight,
@@ -8844,6 +8898,15 @@ function bindEvents(): void {
 
   document.getElementById("btn-toggle-sidebar")?.addEventListener("click", () => {
     void toggleSidebar();
+  });
+
+  document.getElementById("btn-toggle-account-bars")?.addEventListener("click", () => {
+    const bothHidden = hideAccountSubbar && hidePromptBar;
+    hideAccountSubbar = !bothHidden;
+    hidePromptBar = !bothHidden;
+    saveAccountBarVisibility();
+    render();
+    requestAnimationFrame(() => reportStageLayout());
   });
 
   document.getElementById("btn-toggle-lang")?.addEventListener("click", () => {
@@ -10901,6 +10964,18 @@ function bindEvents(): void {
     void runAction(() =>
       api.updateSettings({ theme: (e.target as HTMLSelectElement).value as "system" | "light" | "dark" })
     );
+  });
+  document.getElementById("set-hide-subbar")?.addEventListener("change", (e) => {
+    hideAccountSubbar = (e.target as HTMLInputElement).checked;
+    saveAccountBarVisibility();
+    render();
+    requestAnimationFrame(() => reportStageLayout());
+  });
+  document.getElementById("set-hide-prompt-bar")?.addEventListener("change", (e) => {
+    hidePromptBar = (e.target as HTMLInputElement).checked;
+    saveAccountBarVisibility();
+    render();
+    requestAnimationFrame(() => reportStageLayout());
   });
   document.getElementById("set-win-gpu-mode")?.addEventListener("change", (e) => {
     const mode = (e.target as HTMLSelectElement).value as "auto" | "software" | "hardware";

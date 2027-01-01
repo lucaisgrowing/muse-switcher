@@ -564,6 +564,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   private var modalOpen: Bool = false
   private var sidebarCollapsed: Bool = false
   private var measuredSidebarWidth: CGFloat? = nil
+  private var measuredStageTop: CGFloat? = nil
   private var railHoverExpanded: Bool = false
   private var lastRailCollapsePingAt: TimeInterval = 0
   private var relayMediaDataUrlCache: [String: String] = [:]
@@ -1380,7 +1381,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     }
     let effectiveSidebarW = measuredSidebarWidth ?? SIDEBAR_WIDTH
     let leftW: CGFloat = (sidebarCollapsed || miniMode) ? 0 : effectiveSidebarW
-    let topInset: CGFloat = miniMode ? TOP_BAR_HEIGHT : (TOP_BAR_HEIGHT + ACCOUNT_SUBBAR_HEIGHT)
+    let topInset: CGFloat = miniMode ? TOP_BAR_HEIGHT : (measuredStageTop ?? (TOP_BAR_HEIGHT + ACCOUNT_SUBBAR_HEIGHT))
     let w = max(200, bounds.width - leftW)
     let h = max(200, bounds.height - topInset)
     // AppKit origin is bottom-left: y = 0, height = bounds.height - topInset
@@ -2548,15 +2549,26 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         }
         let rawW = (dict["sidebarWidth"] as? Double) ?? (dict["sidebarWidth"] as? NSNumber)?.doubleValue
         let nextW: CGFloat? = rawW.map { CGFloat(min(max($0, 56.0), 420.0)) }
-        let changed: Bool = {
+        let rawTop = (dict["stageTop"] as? Double) ?? (dict["stageTop"] as? NSNumber)?.doubleValue
+        let maxTop = max(40.0, Double((containerView?.bounds.height ?? 800.0) - 200.0))
+        let nextTop: CGFloat? = rawTop.map { CGFloat(min(max($0, 40.0), maxTop)) }
+        let widthChanged: Bool = {
           switch (measuredSidebarWidth, nextW) {
           case (nil, nil): return false
           case let (a?, b?): return abs(a - b) >= 1.0
           default: return true
           }
         }()
-        if changed {
+        let topChanged: Bool = {
+          switch (measuredStageTop, nextTop) {
+          case (nil, nil): return false
+          case let (a?, b?): return abs(a - b) >= 1.0
+          default: return true
+          }
+        }()
+        if widthChanged || topChanged {
           measuredSidebarWidth = nextW
+          if let nextTop { measuredStageTop = nextTop }
           layoutWebViews(animated: true)
         }
       }
