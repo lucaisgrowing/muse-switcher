@@ -544,21 +544,27 @@
     });
   }
 
+  const DARK_SURFACE_SELECTOR =
+    "body, main, header, nav, aside, footer, section, article, div, form, textarea, input, button, ul, ol, li, p, span, strong, b, em, i, code, pre, blockquote, h1, h2, h3, h4, h5, h6, a, label, small, dd, dt, figcaption, summary, table, tr, td, th";
+
   function tagDarkModeSurfaces() {
     try {
       if (document.documentElement.getAttribute("data-muse-dark") !== "1") return;
-      const nodes = document.querySelectorAll(
-        "body, main, header, nav, aside, footer, section, article, div, form, textarea, input, button, ul, ol, li, p, span, strong, b, em, i, code, pre, blockquote, h1, h2, h3, h4, h5, h6, a, label, small, dd, dt, figcaption, summary, table, tr, td, th"
-      );
       // Scan from newest/bottom nodes upward with a per-pass budget of newly inspected nodes,
       // so long chat threads never leave newly streamed messages untagged.
-      const MAX_NEW_INSPECTED = 1200;
+      tagDarkNodes(document.querySelectorAll(DARK_SURFACE_SELECTOR), 1200);
+    } catch (_) {}
+  }
+
+  // Classifies not-yet-checked nodes (last to first) and tags light surfaces / dark text.
+  // Returns how many nodes were inspected.
+  function tagDarkNodes(nodes, maxInspected) {
       let inspected = 0;
       // Batch reads first, then writes, to avoid forced synchronous style recalculation thrashing
       const toBg1 = [];
       const toBg2 = [];
       const toFg = [];
-      for (let i = nodes.length - 1; i >= 0 && inspected < MAX_NEW_INSPECTED; i--) {
+      for (let i = nodes.length - 1; i >= 0 && inspected < maxInspected; i--) {
         const el = nodes[i];
         if (!el || el.nodeType !== 1 || darkCheckedNodes.has(el)) continue;
         darkCheckedNodes.add(el);
@@ -584,7 +590,116 @@
       for (let i = 0; i < toBg1.length; i++) toBg1[i].setAttribute("data-muse-dark-bg", "1");
       for (let i = 0; i < toBg2.length; i++) toBg2[i].setAttribute("data-muse-dark-bg", "2");
       for (let i = 0; i < toFg.length; i++) toFg[i].setAttribute("data-muse-dark-fg", "1");
-    } catch (_) {}
+      return inspected;
+  }
+
+  // Elements the page adds (menus opened from a reply's "…" button, dialogs, popovers, toasts)
+  // are tagged inside the MutationObserver callback, which runs before the next paint, so they
+  // never flash light until the 1.6 s interval catches up. Portals often mount first and get
+  // their colour class a frame later, so for 300 ms new subtrees are also watched for class /
+  // style changes (re-tagged in the same pre-paint callback), and checked once more on the next
+  // frame and after 150 ms. Each callback inspects at most 400 nodes; anything beyond that is
+  // left to the interval scan, so long streamed replies stay cheap.
+  const DARK_MUTATION_BUDGET = 400;
+  let darkObserver = null;
+  let darkRecheckRoots = [];
+  let darkRecheckScheduled = false;
+
+  function collectDarkSubtree(root, out) {
+    if (!root || root.nodeType !== 1 || !root.isConnected) return;
+    if (root.matches && root.matches(DARK_SURFACE_SELECTOR)) out.push(root);
+    const inner = root.querySelectorAll ? root.querySelectorAll(DARK_SURFACE_SELECTOR) : [];
+    for (let i = 0; i < inner.length; i++) out.push(inner[i]);
+  }
+
+  function tagDarkRoots(roots, forget) {
+    const nodes = [];
+    for (let i = 0; i < roots.length; i++) collectDarkSubtree(roots[i], nodes);
+    if (forget) {
+      // Re-check: drop the "already checked" mark on nodes that are still untagged.
+      for (let i = 0; i < nodes.length; i++) {
+        const el = nodes[i];
+        if (!el.hasAttribute("data-muse-dark-bg") || !el.hasAttribute("data-muse-dark-fg")) darkCheckedNodes.delete(el);
+      }
+    }
+    // tagDarkNodes walks last to first; reverse so the earliest added (outermost) nodes go first.
+    nodes.reverse();
+    tagDarkNodes(nodes, DARK_MUTATION_BUDGET);
+  }
+
+  // Short-lived watcher for class/style changes on freshly added subtrees (at most 8 at a time).
+  let darkAttrWatchers = 0;
+  function watchNewRootStyles(roots) {
+    if (typeof MutationObserver !== "function") return;
+    for (let i = 0; i < roots.length && darkAttrWatchers < 8; i++) {
+      const root = roots[i];
+      if (!root || root.nodeType !== 1) continue;
+      darkAttrWatchers += 1;
+      const mo = new MutationObserver((records) => {
+        try {
+          if (document.documentElement.getAttribute("data-muse-dark") !== "1") return;
+          const targets = [];
+          for (let r = 0; r < records.length; r++) {
+            const t = records[r].target;
+            if (t && t.nodeType === 1 && targets.indexOf(t) < 0) targets.push(t);
+          }
+          if (targets.length) tagDarkRoots(targets, true);
+        } catch (_) {}
+      });
+      mo.observe(root, { attributes: true, attributeFilter: ["class", "style"], subtree: true });
+      setTimeout(() => {
+        mo.disconnect();
+        darkAttrWatchers -= 1;
+      }, 300);
+    }
+  }
+
+  function scheduleDarkRecheck(roots) {
+    for (let i = 0; i < roots.length && darkRecheckRoots.length < 64; i++) darkRecheckRoots.push(roots[i]);
+    if (darkRecheckScheduled) return;
+    darkRecheckScheduled = true;
+    const run = (final) => {
+      try {
+        if (document.documentElement.getAttribute("data-muse-dark") !== "1") return;
+        tagDarkRoots(darkRecheckRoots, true);
+      } catch (_) {}
+      if (final) {
+        darkRecheckRoots = [];
+        darkRecheckScheduled = false;
+      }
+    };
+    requestAnimationFrame(() => run(false));
+    setTimeout(() => run(true), 150);
+  }
+
+  function startDarkObserver() {
+    if (darkObserver || typeof MutationObserver !== "function") return;
+    darkObserver = new MutationObserver((records) => {
+      try {
+        if (document.documentElement.getAttribute("data-muse-dark") !== "1") return;
+        const roots = [];
+        for (let r = 0; r < records.length; r++) {
+          const added = records[r].addedNodes;
+          for (let i = 0; i < added.length; i++) {
+            const n = added[i];
+            if (n.nodeType === 1 && n.id !== "muse-switcher-dark-css") roots.push(n);
+          }
+        }
+        if (!roots.length) return;
+        tagDarkRoots(roots, false);
+        watchNewRootStyles(roots);
+        scheduleDarkRecheck(roots);
+      } catch (_) {}
+    });
+    darkObserver.observe(document.documentElement, { childList: true, subtree: true });
+  }
+
+  function stopDarkObserver() {
+    if (darkObserver) {
+      darkObserver.disconnect();
+      darkObserver = null;
+    }
+    darkRecheckRoots = [];
   }
 
   window.__museApplyDarkTheme = function (enabled) {
@@ -593,6 +708,7 @@
       document.documentElement.style.colorScheme = dark ? "dark" : "light";
       let styleEl = document.getElementById("muse-switcher-dark-css");
       if (!dark) {
+        stopDarkObserver();
         document.documentElement.removeAttribute("data-muse-dark");
         if (styleEl) styleEl.remove();
         clearDarkModeTags();
@@ -604,6 +720,7 @@
       const htmlC = parseRgbColor(getComputedStyle(document.documentElement).backgroundColor);
       const effectiveLum = bodyC !== null ? bodyC.lum : (htmlC !== null ? htmlC.lum : null);
       if (effectiveLum !== null && effectiveLum < 0.35) {
+        stopDarkObserver();
         if (styleEl) styleEl.remove();
         clearDarkModeTags();
         return;
@@ -627,6 +744,7 @@
       darkCheckedNodes = new WeakSet();
       document.documentElement.setAttribute("data-muse-dark", "1");
       tagDarkModeSurfaces();
+      startDarkObserver();
     } catch (_) {}
   };
 
