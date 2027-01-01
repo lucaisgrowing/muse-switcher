@@ -6745,7 +6745,19 @@ pub fn build_upload_local_file_js(
         return '';
       };
       const composer = findComposer();
-      const formScope = composer ? (composer.closest('form') || composer.parentElement?.parentElement || document) : document;
+      const formScope = composer ? (composer.closest('form') || composer.parentElement?.parentElement?.parentElement || composer.parentElement?.parentElement || document) : document;
+      const countAttachmentPreviews = () => {
+        try {
+          const scope = composer ? (composer.closest('form') || composer.parentElement?.parentElement?.parentElement || document) : document;
+          const imgs = Array.from(scope.querySelectorAll('img')).filter((img) => {
+            const s = img.currentSrc || img.src || '';
+            return s.startsWith('blob:') || s.startsWith('data:') || Boolean(img.closest('[class*="attachment" i], [data-testid*="attachment" i], [class*="preview" i]'));
+          });
+          const chips = scope.querySelectorAll('[class*="attachment" i], [data-testid*="attachment" i], [aria-label*="移除"], [aria-label*="Remove" i]');
+          return imgs.length + chips.length;
+        } catch (_) { return 0; }
+      };
+      const beforeAttachCount = countAttachmentPreviews();
       const fileInput = formScope.querySelector('input[type="file"]') || document.querySelector('input[type="file"]');
       let attachedVia = 'none';
       if (fileInput) {
@@ -6770,6 +6782,35 @@ pub fn build_upload_local_file_js(
         return JSON.stringify({ ok: false, error: '未在 Muse 页面找到可上传文件的输入框' });
       }
 
+      // 若 file_input 触发后 550ms 内未看到附件预览挂载，自动补发 paste / drop 双通道兜底（防冷启动吞图）
+      const tryAttachFallback = () => {
+        try {
+          if (countAttachmentPreviews() > beforeAttachCount) return true;
+          const comp = findComposer();
+          const dt2 = new DataTransfer();
+          dt2.items.add(file);
+          if (comp) {
+            try { comp.focus({ preventScroll: true }); } catch (_) {}
+            try {
+              const pev = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt2 });
+              comp.dispatchEvent(pev);
+            } catch (_) {}
+            try {
+              const dev = new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt2 });
+              comp.dispatchEvent(dev);
+            } catch (_) {}
+          }
+          if (fileInput && countAttachmentPreviews() <= beforeAttachCount) {
+            try {
+              fileInput.files = dt2.files;
+              fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+            } catch (_) {}
+          }
+          return countAttachmentPreviews() > beforeAttachCount;
+        } catch (_) { return false; }
+      };
+      setTimeout(tryAttachFallback, 550);
+
       let promptInjected = false;
       const promptText = String(cfg.prompt || '').trim();
       if (promptText && composer) {
@@ -6782,8 +6823,21 @@ pub fn build_upload_local_file_js(
             else composer.value = promptText;
             composer.dispatchEvent(new Event('input', { bubbles: true }));
           } else {
-            composer.textContent = promptText;
-            composer.dispatchEvent(new InputEvent('input', { bubbles: true, data: promptText, inputType: 'insertText' }));
+            try {
+              const sel = window.getSelection();
+              if (sel) {
+                const range = document.createRange();
+                range.selectNodeContents(composer);
+                sel.removeAllRanges();
+                sel.addRange(range);
+              }
+              document.execCommand('insertText', false, promptText);
+            } catch (_) {}
+            if ((composer.innerText || composer.textContent || '').trim() !== promptText.trim()) {
+              composer.textContent = promptText;
+              try { composer.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: promptText })); } catch (_) {}
+              try { composer.dispatchEvent(new InputEvent('input', { bubbles: true, data: promptText, inputType: 'insertText' })); } catch (_) { composer.dispatchEvent(new Event('input', { bubbles: true })); }
+            }
           }
           promptInjected = true;
         } catch (_) {}
@@ -6796,25 +6850,106 @@ pub fn build_upload_local_file_js(
       }
       if (cfg.autoSubmit === true) {
         submitScheduled = true;
-        setTimeout(() => {
+        const clickBtnReal = (btn) => {
+          try { btn.focus?.({ preventScroll: true }); } catch (_) {}
           try {
-            if (findNewAttachmentRejection()) return;
-            const comp = findComposer();
-            const scope = comp ? (comp.closest('form') || comp.parentElement?.parentElement || document) : document;
-            const btns = Array.from(scope.querySelectorAll('button, [role="button"]')).filter((b) => {
-              if (!b || b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
-              const lbl = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.textContent || '')).toLowerCase();
-              if (/stop|停止|attach|upload|voice|mic|上传|附件|语音/.test(lbl)) return false;
-              return b.type === 'submit' || /send|submit|发送|提交/.test(lbl);
-            });
-            const target = btns[btns.length - 1];
-            if (target) {
-              target.click();
-            } else if (comp) {
-              comp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
-            }
+            const r = btn.getBoundingClientRect?.();
+            const cx = r && r.width > 0 ? Math.round(r.left + r.width / 2) : 1;
+            const cy = r && r.height > 0 ? Math.round(r.top + r.height / 2) : 1;
+            const opts = { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: 0 };
+            if (typeof PointerEvent === 'function') btn.dispatchEvent(new PointerEvent('pointerdown', { ...opts, pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 1 }));
+            btn.dispatchEvent(new MouseEvent('mousedown', { ...opts, buttons: 1 }));
+            if (typeof PointerEvent === 'function') btn.dispatchEvent(new PointerEvent('pointerup', { ...opts, pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 0 }));
+            btn.dispatchEvent(new MouseEvent('mouseup', { ...opts, buttons: 0 }));
           } catch (_) {}
-        }, 700);
+          btn.click();
+        };
+        const isUsableBtn = (b) => {
+          if (!b || !b.isConnected || b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
+          try {
+            const st = getComputedStyle(b);
+            if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) <= 0.05) return false;
+          } catch (_) {}
+          const lbl = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.getAttribute('data-testid') || '') + ' ' + (b.textContent || '')).toLowerCase();
+          if (/stop|停止|attach|upload|voice|mic|record|menu|上传|上傳|附件|附加|语音|語音|录音|錄音|听写|聽寫|dictat|模型|plus|add|新增|新建/.test(lbl)) return false;
+          return true;
+        };
+        const findSubmitBtn = (comp, allowSvgFallback) => {
+          const scopes = [];
+          const form = comp?.closest?.('form');
+          if (form) scopes.push(form);
+          let cur = comp?.parentElement || null;
+          for (let d = 0; cur && d < 6; d++) {
+            if (!scopes.includes(cur)) scopes.push(cur);
+            cur = cur.parentElement;
+          }
+          if (scopes.length === 0) scopes.push(document);
+          for (const scope of scopes) {
+            const explicit = Array.from(scope.querySelectorAll('button, [role="button"]')).filter((b) => {
+              if (!isUsableBtn(b)) return false;
+              const lbl = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.getAttribute('data-testid') || '') + ' ' + (b.textContent || '')).toLowerCase();
+              return b.type === 'submit' || /send|submit|发送|傳送|送出|發送|提交|提问|提問/.test(lbl);
+            });
+            if (explicit.length > 0) return explicit[explicit.length - 1];
+          }
+          if (allowSvgFallback) {
+            // 兜底匹配输入框右侧蓝色圆形 ↑ 图标按钮（无 aria-label/type=submit 时）
+            const near = comp?.closest?.('form') || comp?.parentElement?.parentElement || comp?.parentElement || document;
+            const svgBtns = Array.from(near.querySelectorAll('button, [role="button"]')).filter((b) => {
+              if (!isUsableBtn(b)) return false;
+              return Boolean(b.querySelector('svg'));
+            });
+            if (svgBtns.length > 0) return svgBtns[svgBtns.length - 1];
+          }
+          return null;
+        };
+        // 等待附件挂载与发送按钮解禁后再点击（最多 ~12.5s）
+        let submitted = false;
+        const trySubmit = (attempt) => {
+          if (submitted) return;
+          try {
+            if (findNewAttachmentRejection()) { submitted = true; return; }
+            const comp = findComposer();
+            // 前 4 次（前 ~1.5s）若未看到附件预览则先等附件兜底挂载完成
+            if (attempt < 4 && countAttachmentPreviews() <= beforeAttachCount) {
+              setTimeout(() => trySubmit(attempt + 1), 250);
+              return;
+            }
+            const target = findSubmitBtn(comp, attempt >= 2);
+            if (target) {
+              submitted = true;
+              try { comp?.focus?.({ preventScroll: true }); } catch (_) {}
+              clickBtnReal(target);
+              // 点击 600ms 后若输入框仍有完整原文未清空，补一次 Enter 键兜底
+              if (promptText && comp) {
+                setTimeout(() => {
+                  try {
+                    const rem = (comp.value || comp.innerText || comp.textContent || '').trim();
+                    if (rem.length >= Math.min(16, promptText.length)) {
+                      ['keydown', 'keypress', 'keyup'].forEach((evType) => {
+                        comp.dispatchEvent(new KeyboardEvent(evType, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+                      });
+                    }
+                  } catch (_) {}
+                }, 600);
+              }
+              return;
+            }
+            if (attempt < 48) {
+              setTimeout(() => trySubmit(attempt + 1), 250);
+              return;
+            }
+            if (comp) {
+              submitted = true;
+              ['keydown', 'keypress', 'keyup'].forEach((evType) => {
+                comp.dispatchEvent(new KeyboardEvent(evType, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+              });
+            }
+          } catch (_) {
+            if (attempt < 48) setTimeout(() => trySubmit(attempt + 1), 250);
+          }
+        };
+        setTimeout(() => trySubmit(0), 650);
       }
 
       return JSON.stringify({
@@ -6888,8 +7023,56 @@ pub fn build_mcp_media_card_action_js(card_index: usize, phase: &str) -> String 
       const SAVE_LOOSE_RE = /(?:保存|下载|下載|저장|다운로드|\bsave\b|\bdownload\b)/i;
       const SAVE_EXCLUDE_RE = /(?:复制|複製|链接|連結|分享|删除|刪除|移除|举报|檢舉|복사|링크|공유|삭제|신고|copy|link|share|delete|remove|report)/i;
       const MORE_BTN_RE = /(?:更多选项|更多選項|更多操作|更多|더보기|옵션|more\s*options?|more\s*actions?|options|menu)/i;
+      const PLAYBACK_CTRL_RE = /(?:play|pause|mute|unmute|volume|fullscreen|picture.?in.?picture|\bpip\b|captions?|subtitles?|seek|replay|播放|暂停|暫停|静音|靜音|音量|全屏|全螢幕|画中画|字幕|倍速|重播)/i;
 
-      if (cfg.phase === 'click_menu_save') {
+      const isDirectSaveBtn = (b) => {
+        if (b.tagName === 'A' && b.hasAttribute('download')) return true;
+        const l = btnLabel(b);
+        return Boolean(l && l.length <= 36 && SAVE_ITEM_RE.test(l) && !SAVE_EXCLUDE_RE.test(l));
+      };
+      const isExplicitMoreBtn = (b) => {
+        const l = btnLabel(b);
+        if (l && PLAYBACK_CTRL_RE.test(l)) return false;
+        if (l && MORE_BTN_RE.test(l)) return true;
+        const popup = (b.getAttribute('aria-haspopup') || '').toLowerCase();
+        if ((popup === 'menu' || popup === 'true') && (!l || !SAVE_EXCLUDE_RE.test(l))) return true;
+        const circles = b.querySelectorAll('svg circle');
+        if (circles.length === 3) return true;
+        const t = (b.innerText || b.textContent || '').trim();
+        return t === '⋯' || t === '…' || t === '...' || t === '⋮';
+      };
+
+      const isGeomBox = (el, minW = 8, minH = 8) => {
+        if (!el || !el.isConnected) return false;
+        const r = el.getBoundingClientRect();
+        if (r.width < minW || r.height < minH) return false;
+        try {
+          if (getComputedStyle(el).display === 'none') return false;
+        } catch (_) {}
+        return true;
+      };
+      const centerOf = (el) => {
+        const r = el.getBoundingClientRect();
+        return {
+          x: Math.round(r.left + r.width * 0.5),
+          y: Math.round(r.top + r.height * 0.5),
+          w: Math.round(r.width),
+          h: Math.round(r.height),
+          left: Math.round(r.left),
+          top: Math.round(r.top),
+          right: Math.round(r.right),
+          bottom: Math.round(r.bottom)
+        };
+      };
+
+      if (cfg.phase === 'dismiss_menu') {
+        try {
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+        } catch (_) {}
+        return JSON.stringify({ ok: true, dismissed: true });
+      }
+
+      if (cfg.phase === 'click_menu_save' || cfg.phase === 'locate_menu_save') {
         const isFloatingMenu = (el) => {
           if (!isVis(el, 40, 24)) return false;
           if (el.closest('nav, aside, header, footer')) return false;
@@ -6906,7 +7089,7 @@ pub fn build_mcp_media_card_action_js(card_index: usize, phase: &str) -> String 
         )).filter(isFloatingMenu);
         const menuItems = [];
         for (const box of menuContainers) {
-          for (const item of box.querySelectorAll('[role="menuitem"], [role="option"], button, a')) {
+          for (const item of box.querySelectorAll('[role="menuitem"], [role="option"], button, a, li, div')) {
             if (isVis(item, 24, 16) && !item.disabled && item.getAttribute('aria-disabled') !== 'true') {
               menuItems.push(item);
             }
@@ -6927,10 +7110,59 @@ pub fn build_mcp_media_card_action_js(card_index: usize, phase: &str) -> String 
             return l && l.length <= 40 && SAVE_LOOSE_RE.test(l) && !SAVE_EXCLUDE_RE.test(l);
           });
         }
+        // 兜底：Muse 新版弹出菜单（包含「回复 / 保存」）可能是普通 position:fixed/absolute 浮层 div，而非 role="menu"
+        if (!target) {
+          const allClickables = Array.from(document.querySelectorAll('button, a, [role="menuitem"], [role="button"], li, div, span')).filter((el) => {
+            if (!isVis(el, 24, 16)) return false;
+            if (el.closest('nav, aside, header, footer, form, [contenteditable]')) return false;
+            const r = el.getBoundingClientRect();
+            if (r.width > 300 || r.height > 72) return false;
+            const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+            if (!txt || txt.length > 24 || !SAVE_ITEM_RE.test(txt) || SAVE_EXCLUDE_RE.test(txt)) return false;
+            let cur = el;
+            for (let d = 0; cur && d < 8; d++) {
+              try {
+                const st = getComputedStyle(cur);
+                if (st.position === 'fixed' || st.position === 'absolute' || (st.zIndex && st.zIndex !== 'auto' && parseInt(st.zIndex, 10) >= 10)) {
+                  return true;
+                }
+              } catch (_) {}
+              cur = cur.parentElement;
+            }
+            return false;
+          });
+          if (allClickables.length > 0) {
+            allClickables.sort((a, b) => {
+              const ra = a.getBoundingClientRect();
+              const rb = b.getBoundingClientRect();
+              return (ra.width * ra.height) - (rb.width * rb.height);
+            });
+            target = allClickables[0];
+          }
+        }
+        const sampleTexts = menuItems.slice(0, 8).map((el) => btnLabel(el).slice(0, 32));
         if (target) {
           const pickedLabel = btnLabel(target);
+          const c = centerOf(target);
+          if (cfg.phase === 'locate_menu_save') {
+            return JSON.stringify({
+              ok: true,
+              found: true,
+              label: pickedLabel,
+              saveX: c.x,
+              saveY: c.y,
+              menuDiag: { menuItemCount: menuItems.length, sampleTexts }
+            });
+          }
           realClick(target);
-          return JSON.stringify({ ok: true, clicked: true, label: pickedLabel });
+          return JSON.stringify({ ok: true, clicked: true, label: pickedLabel, saveX: c.x, saveY: c.y });
+        }
+        if (cfg.phase === 'locate_menu_save') {
+          return JSON.stringify({
+            ok: true,
+            found: false,
+            menuDiag: { menuItemCount: menuItems.length, sampleTexts }
+          });
         }
         try {
           document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
@@ -6938,11 +7170,56 @@ pub fn build_mcp_media_card_action_js(card_index: usize, phase: &str) -> String 
         return JSON.stringify({ ok: true, clicked: false, menuItemCount: menuItems.length });
       }
 
-      // Phase: open_or_direct — locate media cards in the latest assistant turn
+      // Locate media cards in the latest assistant turn (excluding right profile panel, composer bar & user right-aligned uploads)
       const root = document.querySelector('main, [role="main"]') || document.body;
+      const vpW = window.innerWidth || 1200;
+      const vpH = window.innerHeight || 900;
       const USER_BUBBLE_SEL = '[data-message-author-role="user"], [data-role="user"], [data-testid*="user-message" i], [data-testid*="user_message" i], [class*="user-message" i], [class*="userMessage" i]';
-      const UPLOAD_EXCLUDE_SEL = 'nav, aside, header, footer, form, [contenteditable], [class*="composer" i], [class*="attachment" i], [data-testid*="attachment" i], [data-testid*="upload" i]';
-      const userNodes = Array.from(root.querySelectorAll(USER_BUBBLE_SEL)).filter((el) => isVis(el, 20, 12));
+      // 注意：绝不能全局排除 [class*="attachment"]，因为 Muse 助手生成的视频/图片卡片容器类名可能包含 attachment；仅排除导航栏与底部输入栏
+      const CHROME_EXCLUDE_SEL = 'nav, aside, header, footer, form, [contenteditable], [class*="composer" i]';
+      const activeComposer = (() => {
+        const cands = Array.from(document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]'))
+          .filter((el) => isVis(el, 20, 12) && !el.closest('header, nav'));
+        return cands[cands.length - 1] || null;
+      })();
+      const composerBox = activeComposer
+        ? (activeComposer.closest('form, [class*="composer" i]') || activeComposer.parentElement?.parentElement?.parentElement || activeComposer.parentElement)
+        : null;
+      const isInExcludedChrome = (el) => {
+        if (!el) return true;
+        if (el.closest(CHROME_EXCLUDE_SEL)) return true;
+        if (composerBox && composerBox.contains(el)) return true;
+        return false;
+      };
+
+      // 估算中间聊天主列的水平范围（扣除左侧窄图标栏 ~60px 与右侧 Muse 信息面板 ~300-380px）
+      const chatLeftBound = 48;
+      const chatRightBound = vpW > 760 ? vpW * 0.70 : vpW * 0.92;
+      const chatMidX = (chatLeftBound + chatRightBound) * 0.5;
+
+      let userNodes = Array.from(root.querySelectorAll(USER_BUBBLE_SEL)).filter((el) => isVis(el, 20, 12));
+      if (userNodes.length === 0) {
+        userNodes = Array.from(root.querySelectorAll('div')).filter((el) => {
+          if (isInExcludedChrome(el)) return false;
+          if (!isVis(el, 48, 24)) return false;
+          const r = el.getBoundingClientRect();
+          if (r.left >= chatRightBound) return false;
+          const centerX = r.left + r.width * 0.5;
+          if (centerX < chatMidX || r.width > (chatRightBound - chatLeftBound) * 0.90) return false;
+          try {
+            const st = getComputedStyle(el);
+            const bg = (st.backgroundColor || '') + ' ' + (st.backgroundImage || '');
+            const m = bg.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+            if (!m) return false;
+            const rv = Number(m[1]), gv = Number(m[2]), bv = Number(m[3]);
+            if (bv >= 210 && bv - rv >= 20 && gv >= 185) {
+              const txt = (el.innerText || '').trim();
+              return txt.length >= 2 && txt.length <= 4000;
+            }
+          } catch (_) {}
+          return false;
+        });
+      }
       const lastUser = userNodes.length ? userNodes[userNodes.length - 1] : null;
       const isAfterLastUser = (el) => {
         if (!lastUser) return true;
@@ -6951,6 +7228,7 @@ pub fn build_mcp_media_card_action_js(card_index: usize, phase: &str) -> String 
       };
 
       const bestImgSrc = (img) => {
+        if (!img || img.tagName !== 'IMG') return '';
         const srcset = (img.getAttribute('srcset') || '').trim();
         let best = img.currentSrc || img.src || '';
         let bestW = 0;
@@ -6969,37 +7247,106 @@ pub fn build_mcp_media_card_action_js(card_index: usize, phase: &str) -> String 
         return best;
       };
 
-      const rawMedia = Array.from(root.querySelectorAll('video, img')).filter((el) => {
-        if (el.closest(UPLOAD_EXCLUDE_SEL)) return false;
+      // 先确保聊天主滚动列表位于最底部，使最新生成的视频卡片处于视口内
+      if (cfg.phase === 'locate_and_scroll') {
+        try {
+          const scrollers = Array.from(root.querySelectorAll('div, main, section')).filter((el) => {
+            if (!isVis(el, 200, 200)) return false;
+            const r = el.getBoundingClientRect();
+            if (r.left >= chatRightBound) return false;
+            try {
+              const st = getComputedStyle(el);
+              return (st.overflowY === 'auto' || st.overflowY === 'scroll' || st.overflowY === 'overlay') && el.scrollHeight > el.clientHeight + 40;
+            } catch (_) { return false; }
+          });
+          if (scrollers.length > 0) {
+            scrollers.sort((a, b) => (b.clientWidth * b.clientHeight) - (a.clientWidth * a.clientHeight));
+            const mainScroller = scrollers[0];
+            if (mainScroller.scrollHeight - (mainScroller.scrollTop + mainScroller.clientHeight) <= 600) {
+              mainScroller.scrollTop = mainScroller.scrollHeight;
+            }
+          }
+        } catch (_) {}
+      }
+
+      // 1) 标准媒体标签：video / img / canvas
+      const isRightAlignedUserUpload = (r) => {
+        // 助手生成的媒体卡片全部左对齐（left ~90-320）；靠在聊天主列右侧（如 left:770）的是用户自己上传的右对齐参考图
+        return vpW > 760 && r.left > chatMidX + 20 && r.right > chatRightBound - 160;
+      };
+      const rawMedia = Array.from(root.querySelectorAll('video, img, canvas')).filter((el) => {
+        if (isInExcludedChrome(el)) return false;
         if (el.closest(USER_BUBBLE_SEL)) return false;
         if (!isAfterLastUser(el)) return false;
-        if (!isVis(el, 100, 70)) return false;
+        if (!isVis(el, 64, 48)) return false;
+        const r = el.getBoundingClientRect();
+        if (vpW > 600 && r.left >= chatRightBound) return false;
+        if (isRightAlignedUserUpload(r)) return false;
         if (el.tagName === 'IMG') {
           const nw = el.naturalWidth || 0;
           const nh = el.naturalHeight || 0;
-          const r = el.getBoundingClientRect();
-          if (Math.max(nw, r.width) < 140 || Math.max(nh, r.height) < 90) return false;
+          if (Math.max(nw, r.width) < 72 || Math.max(nh, r.height) < 48) return false;
+          if (Math.abs(r.width - r.height) <= 8 && r.width <= 185) {
+            try {
+              const br = getComputedStyle(el).borderRadius || '';
+              if (br.includes('50%') || parseFloat(br) >= r.width * 0.45) return false;
+            } catch (_) {}
+          }
         }
         return true;
       });
 
-      const cards = [];
+      // 2) 补充识别：用 CSS background-image 或带时长角标（如 "0:12" / "0:16"）渲染的生成视频缩略卡容器
+      const extraMediaCards = Array.from(root.querySelectorAll('div, button, a')).filter((el) => {
+        if (isInExcludedChrome(el)) return false;
+        if (el.closest(USER_BUBBLE_SEL)) return false;
+        if (!isAfterLastUser(el)) return false;
+        if (!isVis(el, 72, 72)) return false;
+        const r = el.getBoundingClientRect();
+        if (vpW > 600 && r.left >= chatRightBound) return false;
+        if (isRightAlignedUserUpload(r)) return false;
+        if (r.width > 460 || r.height > 680) return false;
+        if (rawMedia.some((rm) => el === rm || el.contains(rm) || rm.contains(el))) return false;
+        try {
+          const bgImg = getComputedStyle(el).backgroundImage || '';
+          if (bgImg && bgImg !== 'none' && /url\(/i.test(bgImg)) return true;
+        } catch (_) {}
+        const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+        if (/^\d{1,2}:\d{2}$/.test(txt) && r.width >= 72 && r.height >= 96) return true;
+        return false;
+      });
+      // 对嵌套命中的 extraMediaCards 只保留最外层卡片容器
+      for (const em of extraMediaCards) {
+        if (!extraMediaCards.some((other) => other !== em && other.contains(em))) {
+          rawMedia.push(em);
+        }
+      }
+
+      const allCards = [];
       const seenCards = new Set();
       for (const m of rawMedia) {
         let card = m.parentElement;
         let bestCard = card || m;
-        for (let depth = 0; depth < 5 && card && card !== root && card !== document.body; depth++) {
+        let fallbackBtnCard = null;
+        for (let depth = 0; depth < 7 && card && card !== root && card !== document.body; depth++) {
           const r = card.getBoundingClientRect();
-          if (r.width > 0 && r.height > 0 && r.width <= window.innerWidth * 0.92 && r.height <= window.innerHeight * 0.92) {
+          if (r.width > 0 && r.height > 0 && r.width <= vpW * 0.92 && r.height <= (window.innerHeight || 900) * 0.92) {
             const mediaInside = rawMedia.filter((rm) => card.contains(rm));
             if (mediaInside.length > 1) break;
-            const btns = card.querySelectorAll('button, [role="button"], a[download]');
-            if (btns.length >= 1 && btns.length <= 12) {
+            const btns = Array.from(card.querySelectorAll('button, [role="button"], a[download]'));
+            if (btns.length >= 1 && btns.length <= 16) {
+              if (btns.some((b) => isDirectSaveBtn(b) || isExplicitMoreBtn(b))) {
+                bestCard = card;
+                break;
+              }
+              if (!fallbackBtnCard) fallbackBtnCard = card;
               bestCard = card;
-              break;
             }
           }
           card = card.parentElement;
+        }
+        if (bestCard === (m.parentElement || m) && fallbackBtnCard) {
+          bestCard = fallbackBtnCard;
         }
         if (seenCards.has(bestCard)) continue;
         seenCards.add(bestCard);
@@ -7010,37 +7357,202 @@ pub fn build_mcp_media_card_action_js(card_index: usize, phase: &str) -> String 
         const hasPlayHint = Boolean(videoEl) || hasDurationBadge || Boolean(bestCard.querySelector('[aria-label*="play" i], [aria-label*="播放"], [data-testid*="video" i]'));
         const videoSrc = videoEl ? (videoEl.currentSrc || videoEl.src || (videoEl.querySelector('source')?.src || '')) : '';
         const imageSrc = imgEl ? bestImgSrc(imgEl) : '';
-        cards.push({
+        const mRect = m.getBoundingClientRect();
+        allCards.push({
           el: bestCard,
+          mediaEl: m,
+          top: mRect.top,
+          bottom: mRect.bottom,
           kind: hasPlayHint ? 'video' : 'image',
           videoSrc,
           imageSrc
         });
       }
 
-      // If no media after lastUser (e.g. user role attribute missing), cards already includes whole main;
-      // keep latest cards first if there are many.
+      // 倒序排列：使最底部最新生成的媒体卡片排在 index 0，并剔除上方跨轮次的历史旧图（垂直间距 > 780px）
+      allCards.reverse();
+      const cards = [];
+      for (const c of allCards) {
+        if (cards.length === 0) {
+          cards.push(c);
+        } else {
+          const prev = cards[cards.length - 1];
+          if (Math.abs(prev.top - c.bottom) <= 780) {
+            cards.push(c);
+          } else {
+            break;
+          }
+        }
+      }
+
       const idx = Number(cfg.cardIndex || 0);
       if (idx < 0 || idx >= cards.length) {
         return JSON.stringify({ ok: true, totalCards: cards.length, hasCard: false });
       }
       const targetCard = cards[idx];
-      try { targetCard.el.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch (_) {}
-      try {
-        targetCard.el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
-        targetCard.el.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
-        if (typeof PointerEvent === 'function') {
-          targetCard.el.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }));
-        }
-      } catch (_) {}
+      const anchorEl = targetCard.mediaEl || targetCard.el;
 
-      const cardBtns = Array.from(targetCard.el.querySelectorAll('button, [role="button"], a[download]')).filter((b) => !b.disabled && b.getAttribute('aria-disabled') !== 'true');
-      const directSave = cardBtns.find((b) => {
-        if (b.tagName === 'A' && b.hasAttribute('download')) return true;
-        const l = btnLabel(b);
-        return l && l.length <= 36 && SAVE_ITEM_RE.test(l) && !SAVE_EXCLUDE_RE.test(l);
-      });
+      const ensureInSafeViewport = (el) => {
+        if (!el) return;
+        const safeTop = 84; // 避开顶部悬浮「≡ 聊天」遮罩栏
+        const safeBottom = Math.max(safeTop + 120, vpH - 88); // 避开底部消息输入栏
+        let r = el.getBoundingClientRect();
+        if (r.top >= safeTop && r.bottom <= safeBottom) return;
+        // 查找实际可滚动的聊天列表祖先，精确滚动到视口中央偏下安全区（避免原生 scrollIntoView 把嵌套容器滚到 top < 0）
+        let sc = el.parentElement;
+        while (sc && sc !== document.body && sc !== document.documentElement) {
+          try {
+            const st = getComputedStyle(sc);
+            if ((st.overflowY === 'auto' || st.overflowY === 'scroll' || st.overflowY === 'overlay') && sc.scrollHeight > sc.clientHeight + 16) {
+              const targetCenter = vpH * 0.52;
+              const curCenter = r.top + r.height * 0.5;
+              sc.scrollTop = Math.max(0, sc.scrollTop + (curCenter - targetCenter));
+              return;
+            }
+          } catch (_) {}
+          sc = sc.parentElement;
+        }
+        try { el.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch (_) {}
+      };
+
+      if (cfg.phase === 'locate_and_scroll') {
+        ensureInSafeViewport(anchorEl);
+        const c = centerOf(anchorEl);
+        // 选取安全未遮挡的悬停点（限制在 y >= 92 且 <= vpH - 92 范围内）
+        const safeY = Math.max(92, Math.min(vpH - 92, c.y));
+        return JSON.stringify({
+          ok: true,
+          totalCards: cards.length,
+          hasCard: true,
+          kind: targetCard.kind,
+          videoSrc: targetCard.videoSrc,
+          imageSrc: targetCard.imageSrc,
+          hoverX: c.x,
+          hoverY: safeY,
+          mediaRect: c
+        });
+      }
+
+      const fireHover = (el) => {
+        if (!el) return;
+        try {
+          const r = el.getBoundingClientRect?.();
+          const cx = r && r.width > 0 ? Math.round(r.left + r.width / 2) : 1;
+          const cy = r && r.height > 0 ? Math.round(r.top + r.height / 2) : 1;
+          const base = { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, relatedTarget: document.body };
+          el.dispatchEvent(new MouseEvent('mouseover', base));
+          el.dispatchEvent(new MouseEvent('mouseenter', { ...base, bubbles: false }));
+          el.dispatchEvent(new MouseEvent('mousemove', base));
+          if (typeof PointerEvent === 'function') {
+            el.dispatchEvent(new PointerEvent('pointerover', { ...base, pointerType: 'mouse' }));
+            el.dispatchEvent(new PointerEvent('pointerenter', { ...base, bubbles: false, pointerType: 'mouse' }));
+            el.dispatchEvent(new PointerEvent('pointermove', { ...base, pointerType: 'mouse' }));
+          }
+        } catch (_) {}
+      };
+      if (cfg.phase === 'hover' || cfg.phase === 'open_or_direct') {
+        try { anchorEl.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch (_) {}
+        let hoverCur = anchorEl;
+        for (let d = 0; hoverCur && d < 7 && hoverCur !== root && hoverCur !== document.body; d++) {
+          const mediaInside = rawMedia.filter((rm) => hoverCur.contains(rm));
+          if (mediaInside.length > 1) break;
+          fireHover(hoverCur);
+          hoverCur = hoverCur.parentElement;
+        }
+      }
+
+      if (cfg.phase === 'hover') {
+        return JSON.stringify({
+          ok: true,
+          totalCards: cards.length,
+          hasCard: true,
+          hovered: true,
+          kind: targetCard.kind
+        });
+      }
+
+      // 收集卡片内部按钮 + 媒体右侧同行悬浮操作栏按钮（兼容 button / [role=button] / 含 svg 或 cursor:pointer 的紧凑 div/span）
+      const mediaRect = anchorEl.getBoundingClientRect();
+      const RIGHT_CLICKABLE_SEL = 'button, [role="button"], a[download], [aria-label], [title], [aria-haspopup]';
+      const isActionCandidate = (b) => {
+        if (!b || b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
+        if (b.tagName === 'BUTTON' || b.tagName === 'A' || b.getAttribute('role') === 'button') return true;
+        if (b.getAttribute('aria-label') || b.getAttribute('title') || b.getAttribute('aria-haspopup')) return true;
+        if (b.querySelector && b.querySelector('svg')) {
+          try {
+            if (getComputedStyle(b).cursor === 'pointer') return true;
+          } catch (_) {}
+        }
+        return false;
+      };
+      const matchRightSide = (b, checkVisFn) => {
+        if (!isActionCandidate(b)) return false;
+        if (!checkVisFn(b, 14, 14)) return false;
+        if (isInExcludedChrome(b)) return false;
+        if (b === anchorEl || b.contains(anchorEl)) return false;
+        const r = b.getBoundingClientRect();
+        if (r.width > 68 || r.height > 68) return false;
+        const rightOfMedia = r.left >= mediaRect.right - 28 && r.left <= mediaRect.right + 260;
+        const vertOverlap = r.bottom >= mediaRect.top - 28 && r.top <= mediaRect.bottom + 28;
+        return rightOfMedia && vertOverlap;
+      };
+
+      const cardBtns = Array.from(targetCard.el.querySelectorAll(RIGHT_CLICKABLE_SEL))
+        .filter((b) => isActionCandidate(b) && isVis(b, 14, 14) && b !== anchorEl && !b.contains(anchorEl));
+      const allRightCands = Array.from(root.querySelectorAll('button, [role="button"], a[download], div, span'));
+      let rightSideBtns = allRightCands.filter((b) => matchRightSide(b, isVis));
+      if (rightSideBtns.length === 0) {
+        rightSideBtns = allRightCands.filter((b) => matchRightSide(b, isGeomBox));
+      }
+      // 去重父子嵌套：若父与子同时命中（如外层 button 与内层 div），保留最外层语义 button 或较小点击热区
+      rightSideBtns = rightSideBtns.filter((b) => !rightSideBtns.some((other) => other !== b && b.contains(other) && (other.tagName === 'BUTTON' || other.getAttribute('role') === 'button')));
+      rightSideBtns = rightSideBtns.filter((b) => !rightSideBtns.some((other) => other !== b && other.contains(b) && (other.tagName === 'BUTTON' || other.getAttribute('role') === 'button')));
+      rightSideBtns.sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+
+      const allCandBtns = [...cardBtns];
+      for (const rb of rightSideBtns) {
+        if (!allCandBtns.includes(rb)) allCandBtns.push(rb);
+      }
+
+      // 采集外层祖先 DOM 简报以便诊断
+      const ancSummary = [];
+      let anc = anchorEl.parentElement;
+      for (let d = 0; anc && d < 5 && anc !== document.body; d++) {
+        const ar = centerOf(anc);
+        const childTags = Array.from(anc.children || []).slice(0, 6).map((ch) => {
+          const lb = btnLabel(ch).slice(0, 16);
+          return `${ch.tagName.toLowerCase()}${ch.querySelector?.('svg') ? '[svg]' : ''}${lb ? '(' + lb + ')' : ''}`;
+        });
+        ancSummary.push({ depth: d + 1, tag: anc.tagName.toLowerCase(), rect: [ar.left, ar.top, ar.w, ar.h], children: childTags });
+        anc = anc.parentElement;
+      }
+
+      const diag = {
+        vp: [vpW, vpH],
+        mediaTag: anchorEl.tagName,
+        mediaRect: centerOf(anchorEl),
+        cardBtnCount: cardBtns.length,
+        rightBtnCount: rightSideBtns.length,
+        rightBtnLabels: rightSideBtns.map((b) => ({ tag: b.tagName, label: btnLabel(b).slice(0, 28), xy: [centerOf(b).x, centerOf(b).y] })),
+        ancestors: ancSummary
+      };
+
+      const directSave = allCandBtns.find(isDirectSaveBtn);
       if (directSave) {
+        const c = centerOf(directSave);
+        if (cfg.phase === 'locate_save_or_more') {
+          return JSON.stringify({
+            ok: true,
+            totalCards: cards.length,
+            hasCard: true,
+            kind: targetCard.kind,
+            action: 'direct',
+            btnX: c.x,
+            btnY: c.y,
+            label: btnLabel(directSave),
+            diag
+          });
+        }
         realClick(directSave);
         return JSON.stringify({
           ok: true,
@@ -7054,16 +7566,46 @@ pub fn build_mcp_media_card_action_js(card_index: usize, phase: &str) -> String 
         });
       }
 
-      let moreBtn = cardBtns.find((b) => MORE_BTN_RE.test(btnLabel(b)));
+      let moreBtn = allCandBtns.find(isExplicitMoreBtn);
+      if (!moreBtn && rightSideBtns.length > 0) {
+        const NON_MORE_RE = /(?:react|emoji|mood|心情|表情|点赞|like|share|forward|分享|转发|reply|回复)/i;
+        const rightFiltered = rightSideBtns.filter((b) => {
+          const l = btnLabel(b);
+          if (l && (PLAYBACK_CTRL_RE.test(l) || NON_MORE_RE.test(l))) return false;
+          return true;
+        });
+        moreBtn = rightFiltered.length > 0
+          ? rightFiltered[rightFiltered.length - 1]
+          : rightSideBtns[rightSideBtns.length - 1];
+      }
       if (!moreBtn) {
+        const cardRect = targetCard.el.getBoundingClientRect();
         moreBtn = cardBtns.find((b) => {
-          const circles = b.querySelectorAll('svg circle');
-          if (circles.length === 3) return true;
-          const t = (b.innerText || b.textContent || '').trim();
-          return t === '⋯' || t === '…' || t === '...' || t === '⋮';
+          const l = btnLabel(b);
+          if (l && (PLAYBACK_CTRL_RE.test(l) || SAVE_EXCLUDE_RE.test(l))) return false;
+          if (!b.querySelector('svg')) return false;
+          const r = b.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0 || r.width > 52 || r.height > 52) return false;
+          const nearTop = cardRect.height <= 0 || (r.top <= cardRect.top + 96);
+          const nearRight = cardRect.width <= 0 || (r.right >= cardRect.left + cardRect.width * 0.5);
+          return nearTop && nearRight;
         });
       }
       if (moreBtn) {
+        const c = centerOf(moreBtn);
+        if (cfg.phase === 'locate_save_or_more') {
+          return JSON.stringify({
+            ok: true,
+            totalCards: cards.length,
+            hasCard: true,
+            kind: targetCard.kind,
+            action: 'more',
+            btnX: c.x,
+            btnY: c.y,
+            label: btnLabel(moreBtn),
+            diag
+          });
+        }
         realClick(moreBtn);
         return JSON.stringify({
           ok: true,
@@ -7074,6 +7616,19 @@ pub fn build_mcp_media_card_action_js(card_index: usize, phase: &str) -> String 
           menuOpened: true,
           videoSrc: targetCard.videoSrc,
           imageSrc: targetCard.imageSrc
+        });
+      }
+
+      if (cfg.phase === 'locate_save_or_more') {
+        return JSON.stringify({
+          ok: true,
+          totalCards: cards.length,
+          hasCard: true,
+          kind: targetCard.kind,
+          action: 'none',
+          btnX: 0,
+          btnY: 0,
+          diag
         });
       }
 
