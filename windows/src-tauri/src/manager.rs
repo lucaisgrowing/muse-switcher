@@ -9927,18 +9927,38 @@ impl AppManager {
         let Some((target_id, alias)) = target_opt else {
           return json!({ "ok": false, "error": "No eligible Muse account found" });
         };
-        let is_fg = {
+        let (is_fg, was_warm_ready) = {
           let st = self.inner.lock().await;
-          st.active_account_id.as_deref() == Some(target_id.as_str())
-            || st.split_secondary_account_id.as_deref() == Some(target_id.as_str())
+          let fg = st.active_account_id.as_deref() == Some(target_id.as_str())
+            || st.split_secondary_account_id.as_deref() == Some(target_id.as_str());
+          let warm = st.warm_pool.get(&target_id).map(|e| e.ready).unwrap_or(false);
+          (fg, warm)
         };
-        let _ = self.ensure_account_view(app, &target_id, is_fg).await;
-        for _ in 0..15 {
+        // Windows WebView2 对隐藏(wv.hide)视图会冻结首屏连接与上传管线；冷启动或非前台上传时先自动激活到前台
+        let mut effective_fg = is_fg;
+        if !is_fg && !was_warm_ready {
+          {
+            let mut st = self.inner.lock().await;
+            let prev_active = st.active_account_id.clone();
+            if st.split_secondary_account_id.as_deref() == Some(target_id.as_str()) {
+              st.split_secondary_account_id = prev_active.filter(|p| p != &target_id);
+            }
+            st.active_account_id = Some(target_id.clone());
+            st.store.last_active_account_id = Some(target_id.clone());
+            st.active_section = "accounts".into();
+          }
+          effective_fg = true;
+          let _ = self.persist_and_emit(app).await;
+        }
+        let _ = self.ensure_account_view(app, &target_id, effective_fg).await;
+        let mut container_ready = was_warm_ready;
+        for _ in 0..50 {
           let is_ready = {
             let st = self.inner.lock().await;
             st.warm_pool.get(&target_id).map(|e| e.ready).unwrap_or(false)
           };
           if is_ready {
+            container_ready = true;
             break;
           }
           tokio::time::sleep(Duration::from_millis(400)).await;
@@ -9951,6 +9971,61 @@ impl AppManager {
           return json!({ "ok": false, "error": "Account container unavailable" });
         };
         let _ = wv.eval("window.__museSetBgSuspended && window.__museSetBgSuspended(false);");
+        // 等待冷启动页面的输入框、上传控件与聊天连接实际就绪（避免停在「空闲中/骨架屏」阶段吞素材）
+        let dom_probe_js = r#"(() => {
+          try {
+            if (document.readyState === 'loading') return JSON.stringify({ ready: false });
+            const cands = Array.from(document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]'))
+              .filter((el) => {
+                try {
+                  const cs = getComputedStyle(el);
+                  return cs.display !== 'none' && cs.visibility !== 'hidden' && !el.closest('header, nav');
+                } catch (_) { return false; }
+              });
+            const composer = cands[cands.length - 1] || null;
+            const hasFileInput = Boolean(document.querySelector('input[type="file"]'));
+            const bodyTxt = (document.body?.innerText || '');
+            const isConnected = /(?:已连接|已連結|\bConnected\b)/i.test(bodyTxt);
+            const stillIdleConnecting = !isConnected && /(?:空闲中|閒置|连接中|正在连接|Connecting|Warming\s*up)/i.test(bodyTxt);
+            return JSON.stringify({
+              ready: Boolean(composer && hasFileInput && !stillIdleConnecting),
+              hasComposer: Boolean(composer),
+              hasFileInput,
+              isConnected,
+              stillIdleConnecting
+            });
+          } catch (_) {
+            return JSON.stringify({ ready: false });
+          }
+        })()"#;
+        let mut dom_ready = false;
+        let mut basic_dom_ready = false;
+        for _ in 0..30 {
+          if let Some(probe) = Self::eval_json(&wv, dom_probe_js).await {
+            if probe.get("hasComposer").and_then(|v| v.as_bool()) == Some(true)
+              && probe.get("hasFileInput").and_then(|v| v.as_bool()) == Some(true)
+            {
+              basic_dom_ready = true;
+            }
+            if probe.get("ready").and_then(|v| v.as_bool()) == Some(true) {
+              dom_ready = true;
+              break;
+            }
+          }
+          tokio::time::sleep(Duration::from_millis(350)).await;
+        }
+        if !container_ready && !basic_dom_ready {
+          return json!({
+            "ok": false,
+            "accountId": target_id,
+            "accountAlias": alias,
+            "error": "账号页面尚未预热完成（输入框或上传控件未就绪），请稍后重试或先切换到该账号"
+          });
+        }
+        if !was_warm_ready {
+          // 冷启动视图刚挂载完，额外等待 React 事件监听与 WebSocket 绑定稳定
+          tokio::time::sleep(Duration::from_millis(if dom_ready { 900 } else { 1500 })).await;
+        }
         let file_name = resolved
           .file_name()
           .and_then(|s| s.to_str())
@@ -9997,6 +10072,41 @@ impl AppManager {
           .and_then(|v| v.as_i64())
           .map(|n| n.clamp(1, 8) as usize)
           .unwrap_or(4);
+        let requested_fg = {
+          let st = self.inner.lock().await;
+          let tid = if requested_id.is_empty() {
+            st.active_account_id.clone().unwrap_or_default()
+          } else {
+            requested_id.clone()
+          };
+          let fg = st.active_account_id.as_deref() == Some(tid.as_str())
+            || st.split_secondary_account_id.as_deref() == Some(tid.as_str());
+          (tid, fg)
+        };
+        if trigger_download && prefer_original && !requested_fg.0.is_empty() && !requested_fg.1 {
+          // CDP 真实鼠标悬停与布局坐标要求目标 WebView 处于前台可见态
+          let tid = requested_fg.0.clone();
+          let exists = {
+            let mut st = self.inner.lock().await;
+            if st.store.accounts.iter().any(|a| a.id == tid) {
+              let prev_active = st.active_account_id.clone();
+              if st.split_secondary_account_id.as_deref() == Some(tid.as_str()) {
+                st.split_secondary_account_id = prev_active.filter(|p| p != &tid);
+              }
+              st.active_account_id = Some(tid.clone());
+              st.store.last_active_account_id = Some(tid.clone());
+              st.active_section = "accounts".into();
+              true
+            } else {
+              false
+            }
+          };
+          if exists {
+            let _ = self.ensure_account_view(app, &tid, true).await;
+            let _ = self.persist_and_emit(app).await;
+            tokio::time::sleep(Duration::from_millis(220)).await;
+          }
+        }
         let (target_id, label_opt, before_download_ids) = {
           let st = self.inner.lock().await;
           let tid = if requested_id.is_empty() {
@@ -10065,23 +10175,25 @@ impl AppManager {
         }
         let mut native_triggered_count: usize = 0;
         let mut native_actions: Vec<Value> = Vec::new();
+        let mut card_diagnostics: Vec<Value> = Vec::new();
         let mut detected_card_count: usize = 0;
         if trigger_download && prefer_original {
           for card_idx in 0..max_items {
-            let open_js = muse_scripts::build_mcp_media_card_action_js(card_idx, "open_or_direct");
-            let open_val = Self::eval_json(&wv, &open_js).await.unwrap_or(Value::Null);
-            if let Some(tc) = open_val.get("totalCards").and_then(|v| v.as_u64()) {
+            // 1. 倒序定位最新媒体卡片（排除右侧栏头像）并滚入视口中央，拿到真实视口坐标
+            let loc_js = muse_scripts::build_mcp_media_card_action_js(card_idx, "locate_and_scroll");
+            let loc_val = Self::eval_json(&wv, &loc_js).await.unwrap_or(Value::Null);
+            if let Some(tc) = loc_val.get("totalCards").and_then(|v| v.as_u64()) {
               detected_card_count = tc as usize;
             }
-            if open_val.get("hasCard").and_then(|v| v.as_bool()) != Some(true) {
+            if loc_val.get("hasCard").and_then(|v| v.as_bool()) != Some(true) {
               break;
             }
-            let kind = open_val
+            let kind = loc_val
               .get("kind")
               .and_then(|v| v.as_str())
               .unwrap_or("image")
               .to_string();
-            if let Some(v_src) = open_val.get("videoSrc").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+            if let Some(v_src) = loc_val.get("videoSrc").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
               if Self::is_safe_media_download_url(v_src) {
                 let already = videos.iter().any(|v| {
                   v.get("url").or_else(|| v.get("src")).and_then(|x| x.as_str()) == Some(v_src)
@@ -10094,7 +10206,7 @@ impl AppManager {
                 }
               }
             }
-            if let Some(i_src) = open_val.get("imageSrc").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+            if let Some(i_src) = loc_val.get("imageSrc").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
               if Self::is_safe_media_download_url(i_src) {
                 if !images.iter().any(|x| x == i_src) && images.len() < max_items {
                   images.push(i_src.to_string());
@@ -10104,28 +10216,98 @@ impl AppManager {
                 }
               }
             }
-            if open_val.get("directClicked").and_then(|v| v.as_bool()) == Some(true) {
+
+            // 2. 使用 WebView2 CDP 发送内核级真实鼠标移入卡片中心（同步等待 CDP 完成），激活 CSS :hover 与 React onMouseEnter
+            let hx = loc_val.get("hoverX").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let hy = loc_val.get("hoverY").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let mut cdp_hover_res = String::new();
+            if hx > 1.0 && hy > 1.0 {
+              let _ = Self::cdp_mouse_move(&wv, (hx - 24.0).max(4.0), hy).await;
+              tokio::time::sleep(Duration::from_millis(40)).await;
+              cdp_hover_res = Self::cdp_mouse_move(&wv, hx, hy).await;
+              tokio::time::sleep(Duration::from_millis(35)).await;
+              // 在卡片中偏下位置再轻移一次，贴合图 2 右侧中下方操作栏唤醒区
+              let hy2 = (hy + 28.0).min(loc_val.pointer("/mediaRect/bottom").and_then(|v| v.as_f64()).unwrap_or(hy + 28.0) - 8.0);
+              if hy2 > hy {
+                let _ = Self::cdp_mouse_move(&wv, hx + 12.0, hy2).await;
+              }
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+
+            // 3. 定位悬停后显现的「保存」或右侧「⋯（更多）」按钮坐标，用 CDP 真实鼠标点击
+            let open_js = muse_scripts::build_mcp_media_card_action_js(card_idx, "locate_save_or_more");
+            let open_val = Self::eval_json(&wv, &open_js).await.unwrap_or(Value::Null);
+            let action = open_val.get("action").and_then(|v| v.as_str()).unwrap_or("none");
+            let bx = open_val.get("btnX").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let by = open_val.get("btnY").and_then(|v| v.as_f64()).unwrap_or(0.0);
+
+            if action == "direct" {
+              if bx > 1.0 && by > 1.0 {
+                Self::cdp_mouse_click(&wv, bx, by).await;
+              } else {
+                let _ = Self::eval_json(&wv, &muse_scripts::build_mcp_media_card_action_js(card_idx, "open_or_direct")).await;
+              }
               native_triggered_count += 1;
               native_actions.push(json!({
                 "cardIndex": card_idx,
                 "kind": kind,
-                "method": "direct_save_button"
+                "method": "cdp_direct_save_button",
+                "x": bx,
+                "y": by
               }));
-              tokio::time::sleep(Duration::from_millis(250)).await;
-            } else if open_val.get("menuOpened").and_then(|v| v.as_bool()) == Some(true) {
-              tokio::time::sleep(Duration::from_millis(320)).await;
-              let save_js = muse_scripts::build_mcp_media_card_action_js(card_idx, "click_menu_save");
-              let save_val = Self::eval_json(&wv, &save_js).await.unwrap_or(Value::Null);
-              if save_val.get("clicked").and_then(|v| v.as_bool()) == Some(true) {
+              card_diagnostics.push(json!({ "cardIndex": card_idx, "kind": kind, "step": "direct_clicked", "diag": open_val.get("diag") }));
+              tokio::time::sleep(Duration::from_millis(280)).await;
+            } else if action == "more" {
+              if bx > 1.0 && by > 1.0 {
+                Self::cdp_mouse_click(&wv, bx, by).await;
+              } else {
+                let _ = Self::eval_json(&wv, &muse_scripts::build_mcp_media_card_action_js(card_idx, "open_or_direct")).await;
+              }
+              tokio::time::sleep(Duration::from_millis(340)).await;
+
+              // 4. 在弹出的浮层菜单中定位「保存」项并用 CDP 真实鼠标点击（自带真实 User Gesture）
+              let save_loc_js = muse_scripts::build_mcp_media_card_action_js(card_idx, "locate_menu_save");
+              let save_val = Self::eval_json(&wv, &save_loc_js).await.unwrap_or(Value::Null);
+              if save_val.get("found").and_then(|v| v.as_bool()) == Some(true) {
+                let sx = save_val.get("saveX").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let sy = save_val.get("saveY").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                if sx > 1.0 && sy > 1.0 {
+                  Self::cdp_mouse_click(&wv, sx, sy).await;
+                } else {
+                  let _ = Self::eval_json(&wv, &muse_scripts::build_mcp_media_card_action_js(card_idx, "click_menu_save")).await;
+                }
                 native_triggered_count += 1;
                 native_actions.push(json!({
                   "cardIndex": card_idx,
                   "kind": kind,
-                  "method": "more_options_save",
-                  "label": save_val.get("label").and_then(|v| v.as_str()).unwrap_or("")
+                  "method": "cdp_more_options_save",
+                  "label": save_val.get("label").and_then(|v| v.as_str()).unwrap_or(""),
+                  "moreXY": [bx, by],
+                  "saveXY": [sx, sy]
                 }));
-                tokio::time::sleep(Duration::from_millis(250)).await;
+                card_diagnostics.push(json!({ "cardIndex": card_idx, "kind": kind, "step": "menu_save_clicked", "moreXY": [bx, by], "saveXY": [sx, sy] }));
+                tokio::time::sleep(Duration::from_millis(280)).await;
+              } else {
+                // 关闭未命中保存项的弹层，防止遮挡后续卡片
+                let _ = Self::eval_json(&wv, &muse_scripts::build_mcp_media_card_action_js(card_idx, "dismiss_menu")).await;
+                card_diagnostics.push(json!({
+                  "cardIndex": card_idx,
+                  "kind": kind,
+                  "step": "menu_opened_but_save_not_found",
+                  "moreXY": [bx, by],
+                  "openDiag": open_val.get("diag"),
+                  "menuDiag": save_val.get("menuDiag")
+                }));
               }
+            } else {
+              card_diagnostics.push(json!({
+                "cardIndex": card_idx,
+                "kind": kind,
+                "step": "no_save_or_more_btn",
+                "hoverXY": [hx, hy],
+                "cdpHover": cdp_hover_res,
+                "openDiag": open_val.get("diag")
+              }));
             }
           }
         }
@@ -10166,7 +10348,7 @@ impl AppManager {
         let mut saved_files: Vec<Value> = Vec::new();
         if trigger_download && expected_downloads > 0 {
           let deadline = std::time::Instant::now() + Duration::from_secs(wait_seconds);
-          let no_start_cutoff = std::time::Instant::now() + Duration::from_millis(3500);
+          let no_start_cutoff = (std::time::Instant::now() + Duration::from_millis(8000)).min(deadline);
           let mut last_count: usize = 0;
           let mut last_arrival = std::time::Instant::now();
           while std::time::Instant::now() < deadline {
@@ -10230,6 +10412,7 @@ impl AppManager {
           "detectedCardCount": detected_card_count,
           "nativeTriggeredCount": native_triggered_count,
           "nativeActions": native_actions,
+          "cardDiagnostics": card_diagnostics,
           "savedFiles": saved_files,
           "images": images,
           "videos": videos,
@@ -10259,6 +10442,99 @@ impl AppManager {
 
       _ => json!({ "ok": false, "error": format!("Unknown tool: {name}") }),
     }
+  }
+
+  async fn cdp_dispatch_mouse(
+    wv: &tauri::Webview,
+    ev_type: &str,
+    x: f64,
+    y: f64,
+    button: &str,
+    buttons: i32,
+    click_count: i32,
+  ) -> String {
+    #[cfg(windows)]
+    {
+      let params = serde_json::json!({
+        "type": ev_type,
+        "x": x.round(),
+        "y": y.round(),
+        "button": button,
+        "buttons": buttons,
+        "clickCount": click_count,
+        "pointerType": "mouse"
+      })
+      .to_string();
+      let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+      let tx_cell = std::sync::Arc::new(std::sync::Mutex::new(Some(tx)));
+      let tx_cb = std::sync::Arc::clone(&tx_cell);
+      let call_res = wv.with_webview(move |platform_wv| unsafe {
+        use webview2_com::{CallDevToolsProtocolMethodCompletedHandler, CoTaskMemPWSTR};
+        match platform_wv.controller().CoreWebView2() {
+          Ok(core) => {
+            let m = CoTaskMemPWSTR::from("Input.dispatchMouseEvent");
+            let p = CoTaskMemPWSTR::from(params.as_str());
+            let tx_done = std::sync::Arc::clone(&tx_cb);
+            let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |hr, res_str| {
+              let msg = if hr.is_ok() {
+                format!("ok:{res_str}")
+              } else {
+                format!("hr_err:{hr:?}")
+              };
+              if let Ok(mut g) = tx_done.lock() {
+                if let Some(s) = g.take() {
+                  let _ = s.send(msg);
+                }
+              }
+              Ok(())
+            }));
+            if let Err(e) = core.CallDevToolsProtocolMethod(
+              *m.as_ref().as_pcwstr(),
+              *p.as_ref().as_pcwstr(),
+              &handler,
+            ) {
+              if let Ok(mut g) = tx_cb.lock() {
+                if let Some(s) = g.take() {
+                  let _ = s.send(format!("call_err:{e:?}"));
+                }
+              }
+            }
+          }
+          Err(e) => {
+            if let Ok(mut g) = tx_cb.lock() {
+              if let Some(s) = g.take() {
+                let _ = s.send(format!("core_err:{e:?}"));
+              }
+            }
+          }
+        }
+      });
+      if let Err(e) = call_res {
+        return format!("wv_err:{e}");
+      }
+      match tokio::time::timeout(Duration::from_millis(800), rx).await {
+        Ok(Ok(s)) => s,
+        Ok(Err(_)) => "chan_closed".into(),
+        Err(_) => "cdp_timeout".into(),
+      }
+    }
+    #[cfg(not(windows))]
+    {
+      let _ = (wv, ev_type, x, y, button, buttons, click_count);
+      "unsupported".into()
+    }
+  }
+
+  async fn cdp_mouse_move(wv: &tauri::Webview, x: f64, y: f64) -> String {
+    Self::cdp_dispatch_mouse(wv, "mouseMoved", x, y, "none", 0, 0).await
+  }
+
+  async fn cdp_mouse_click(wv: &tauri::Webview, x: f64, y: f64) {
+    let _ = Self::cdp_dispatch_mouse(wv, "mouseMoved", x, y, "none", 0, 0).await;
+    tokio::time::sleep(Duration::from_millis(45)).await;
+    let _ = Self::cdp_dispatch_mouse(wv, "mousePressed", x, y, "left", 1, 1).await;
+    tokio::time::sleep(Duration::from_millis(45)).await;
+    let _ = Self::cdp_dispatch_mouse(wv, "mouseReleased", x, y, "left", 0, 1).await;
   }
 
   fn is_safe_media_download_url(raw: &str) -> bool {
