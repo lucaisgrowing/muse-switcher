@@ -2157,6 +2157,10 @@ enum MuseScripts {
         try {
           document.dispatchEvent(new Event('visibilitychange'));
           window.dispatchEvent(new Event('focus'));
+          window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+          if (navigator.onLine !== false) {
+            window.dispatchEvent(new Event('online'));
+          }
         } catch (_) {}
       });
     } catch (_) {}

@@ -2108,6 +2108,10 @@ pub const FOREGROUND_RESUME_REFLOW_JS: &str = r####"  (() => {
         try {
           document.dispatchEvent(new Event('visibilitychange'));
           window.dispatchEvent(new Event('focus'));
+          window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+          if (navigator.onLine !== false) {
+            window.dispatchEvent(new Event('online'));
+          }
         } catch (_) {}
       });
     } catch (_) {}

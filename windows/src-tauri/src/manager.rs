@@ -1202,7 +1202,7 @@ impl AppManager {
   /// 组合账号 WebView2 的启动参数，确保代理参数、GPU 渲染模式与默认禁用项同时生效
   fn build_account_browser_args_with_gpu(proxy: Option<&Url>, gpu_mode: &str) -> String {
     let mut args = String::from(
-      "--disable-popup-blocking --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection",
+      "--disable-popup-blocking --disable-background-timer-throttling --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection",
     );
     let gpu_args = Self::gpu_browser_args_for_mode(gpu_mode);
     if !gpu_args.is_empty() {
@@ -10640,7 +10640,7 @@ mod tests {
 
   #[test]
   fn account_browser_args_includes_proxy_server_when_configured() {
-    let base = "--disable-popup-blocking --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
+    let base = "--disable-popup-blocking --disable-background-timer-throttling --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
     assert_eq!(AppManager::build_account_browser_args(None), base);
 
     let webrtc_flag = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp";
