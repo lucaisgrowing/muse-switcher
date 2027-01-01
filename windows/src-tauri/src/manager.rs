@@ -9929,8 +9929,10 @@ impl AppManager {
         };
         let (is_fg, was_warm_ready) = {
           let st = self.inner.lock().await;
-          let fg = st.active_account_id.as_deref() == Some(target_id.as_str())
-            || st.split_secondary_account_id.as_deref() == Some(target_id.as_str());
+          let fg = st.active_section == "accounts"
+            && !st.modal_open
+            && (st.active_account_id.as_deref() == Some(target_id.as_str())
+              || st.split_secondary_account_id.as_deref() == Some(target_id.as_str()));
           let warm = st.warm_pool.get(&target_id).map(|e| e.ready).unwrap_or(false);
           (fg, warm)
         };
@@ -10079,8 +10081,10 @@ impl AppManager {
           } else {
             requested_id.clone()
           };
-          let fg = st.active_account_id.as_deref() == Some(tid.as_str())
-            || st.split_secondary_account_id.as_deref() == Some(tid.as_str());
+          let fg = st.active_section == "accounts"
+            && !st.modal_open
+            && (st.active_account_id.as_deref() == Some(tid.as_str())
+              || st.split_secondary_account_id.as_deref() == Some(tid.as_str()));
           (tid, fg)
         };
         if trigger_download && prefer_original && !requested_fg.0.is_empty() && !requested_fg.1 {

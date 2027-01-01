@@ -6826,30 +6826,44 @@ pub fn build_upload_local_file_js(
         return JSON.stringify({ ok: false, error: '未在 Muse 页面找到可上传文件的输入框' });
       }
 
-      // 若 file_input 触发后 550ms 内未看到附件预览挂载，自动补发 paste / drop 双通道兜底（防冷启动吞图）
+      // 若 file_input 触发后 550ms 内未看到附件预览挂载，异步错开补发 paste -> drop -> change 兜底（防同 tick 重复挂多份）
       const tryAttachFallback = () => {
         try {
           if (countAttachmentPreviews() > beforeAttachCount) return true;
           const comp = findComposer();
-          const dt2 = new DataTransfer();
-          dt2.items.add(file);
+          const makeDt = () => {
+            const d = new DataTransfer();
+            d.items.add(file);
+            return d;
+          };
           if (comp) {
             try { comp.focus({ preventScroll: true }); } catch (_) {}
             try {
-              const pev = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt2 });
+              const pev = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: makeDt() });
               comp.dispatchEvent(pev);
             } catch (_) {}
-            try {
-              const dev = new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt2 });
-              comp.dispatchEvent(dev);
-            } catch (_) {}
           }
-          if (fileInput && countAttachmentPreviews() <= beforeAttachCount) {
+          setTimeout(() => {
             try {
-              fileInput.files = dt2.files;
-              fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+              if (countAttachmentPreviews() > beforeAttachCount) return;
+              const comp2 = findComposer();
+              if (comp2) {
+                try {
+                  const dev = new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: makeDt() });
+                  comp2.dispatchEvent(dev);
+                } catch (_) {}
+              }
+              setTimeout(() => {
+                try {
+                  if (countAttachmentPreviews() > beforeAttachCount) return;
+                  if (fileInput) {
+                    fileInput.files = makeDt().files;
+                    fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+                  }
+                } catch (_) {}
+              }, 220);
             } catch (_) {}
-          }
+          }, 220);
           return countAttachmentPreviews() > beforeAttachCount;
         } catch (_) { return false; }
       };
@@ -6915,7 +6929,7 @@ pub fn build_upload_local_file_js(
             if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) <= 0.05) return false;
           } catch (_) {}
           const lbl = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.getAttribute('data-testid') || '') + ' ' + (b.textContent || '')).toLowerCase();
-          if (/stop|停止|attach|upload|voice|mic|record|menu|上传|上傳|附件|附加|语音|語音|录音|錄音|听写|聽寫|dictat|模型|plus|add|新增|新建/.test(lbl)) return false;
+          if (/stop|停止|attach|upload|voice|mic|record|menu|上传|上傳|附件|附加|语音|語音|录音|錄音|听写|聽寫|dictat|模型|plus|add|新增|新建|remove|delete|close|cancel|clear|移除|删除|刪除|关闭|關閉|取消|emoji/.test(lbl)) return false;
           return true;
         };
         const findSubmitBtn = (comp, allowSvgFallback) => {
@@ -6928,15 +6942,22 @@ pub fn build_upload_local_file_js(
             cur = cur.parentElement;
           }
           if (scopes.length === 0) scopes.push(document);
+          let sawDisabledExplicit = false;
           for (const scope of scopes) {
-            const explicit = Array.from(scope.querySelectorAll('button, [role="button"]')).filter((b) => {
-              if (!isUsableBtn(b)) return false;
+            const allBtns = Array.from(scope.querySelectorAll('button, [role="button"]'));
+            const explicit = allBtns.filter((b) => {
               const lbl = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.getAttribute('data-testid') || '') + ' ' + (b.textContent || '')).toLowerCase();
-              return b.type === 'submit' || /send|submit|发送|傳送|送出|發送|提交|提问|提問/.test(lbl);
+              const isExplicit = b.type === 'submit' || /send|submit|发送|傳送|送出|發送|提交|提问|提問/.test(lbl);
+              if (!isExplicit) return false;
+              if (!isUsableBtn(b)) {
+                if (b.disabled || b.getAttribute('aria-disabled') === 'true') sawDisabledExplicit = true;
+                return false;
+              }
+              return true;
             });
             if (explicit.length > 0) return explicit[explicit.length - 1];
           }
-          if (allowSvgFallback) {
+          if (allowSvgFallback && !sawDisabledExplicit) {
             // 兜底匹配输入框右侧蓝色圆形 ↑ 图标按钮（无 aria-label/type=submit 时）
             const near = comp?.closest?.('form') || comp?.parentElement?.parentElement || comp?.parentElement || document;
             const svgBtns = Array.from(near.querySelectorAll('button, [role="button"]')).filter((b) => {
@@ -6959,7 +6980,7 @@ pub fn build_upload_local_file_js(
               setTimeout(() => trySubmit(attempt + 1), 250);
               return;
             }
-            const target = findSubmitBtn(comp, attempt >= 2);
+            const target = findSubmitBtn(comp, attempt >= 8);
             if (target) {
               submitted = true;
               try { comp?.focus?.({ preventScroll: true }); } catch (_) {}
@@ -7620,7 +7641,7 @@ pub fn build_mcp_media_card_action_js(card_index: usize, phase: &str) -> String 
         });
         moreBtn = rightFiltered.length > 0
           ? rightFiltered[rightFiltered.length - 1]
-          : rightSideBtns[rightSideBtns.length - 1];
+          : null;
       }
       if (!moreBtn) {
         const cardRect = targetCard.el.getBoundingClientRect();
