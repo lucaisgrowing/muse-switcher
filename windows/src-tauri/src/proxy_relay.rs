@@ -2,24 +2,27 @@
 //!
 //! WebView2/Chromium cannot use SOCKS5 proxies that require
 //! username/password authentication (ERR_SOCKS_CONNECTION_FAILED), and
-//! HTTP proxies with embedded credentials are unreliable there too.
+//! HTTP/HTTPS proxies with embedded credentials are unreliable or trigger
+//! interactive auth prompts there too.
 //! When an account proxy URL carries credentials, we start a tiny
 //! loopback-only SOCKS5 server per account and point the webview at
 //! `socks5://127.0.0.1:<port>`; the relay performs authentication
-//! against the real upstream (SOCKS5 or HTTP CONNECT) itself.
+//! against the real upstream (SOCKS5, HTTP CONNECT, or HTTPS CONNECT over TLS) itself.
 //! This mirrors how anti-detect browsers handle authenticated proxies.
 
 use std::io;
-use std::sync::{Arc, RwLock};
+use std::pin::Pin;
+use std::sync::{Arc, OnceLock, RwLock};
+use std::task::{Context, Poll};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 use url::Url;
 
 #[derive(Clone)]
 pub struct UpstreamProxy {
-  pub scheme: String, // "socks5" | "http"
+  pub scheme: String, // "socks5" | "http" | "https"
   pub host: String,
   pub port: u16,
   pub username: String,
@@ -71,6 +74,7 @@ pub fn parse_authenticated_upstream(raw: &str) -> Option<UpstreamProxy> {
   let scheme = match parsed.scheme().to_lowercase().as_str() {
     "socks5" | "socks5h" => "socks5",
     "http" => "http",
+    "https" => "https",
     _ => return None,
   };
   let username = pct_decode(parsed.username());
@@ -86,7 +90,11 @@ pub fn parse_authenticated_upstream(raw: &str) -> Option<UpstreamProxy> {
   if host.is_empty() || host.bytes().any(|b| b <= 0x20 || b == 0x7f) {
     return None;
   }
-  let port = parsed.port().unwrap_or(if scheme == "http" { 8080 } else { 1080 });
+  let port = parsed.port().unwrap_or(match scheme {
+    "http" => 8080,
+    "https" => 443,
+    _ => 1080,
+  });
   let front = parsed.query_pairs().find_map(|(k, v)| {
     if k != "front" {
       return None;
@@ -212,10 +220,110 @@ impl Target {
   }
 }
 
-async fn read_exact_timeout(stream: &mut TcpStream, buf: &mut [u8]) -> io::Result<()> {
+/// 统一封装明文 TCP 与 TLS 上游连接，便于复用双向转发逻辑
+enum UpstreamStream {
+  Plain(TcpStream),
+  Tls(Box<tokio_rustls::client::TlsStream<TcpStream>>),
+}
+
+impl AsyncRead for UpstreamStream {
+  fn poll_read(
+    self: Pin<&mut Self>,
+    cx: &mut Context<'_>,
+    buf: &mut ReadBuf<'_>,
+  ) -> Poll<io::Result<()>> {
+    match self.get_mut() {
+      UpstreamStream::Plain(s) => Pin::new(s).poll_read(cx, buf),
+      UpstreamStream::Tls(s) => Pin::new(s.as_mut()).poll_read(cx, buf),
+    }
+  }
+}
+
+impl AsyncWrite for UpstreamStream {
+  fn poll_write(
+    self: Pin<&mut Self>,
+    cx: &mut Context<'_>,
+    buf: &[u8],
+  ) -> Poll<io::Result<usize>> {
+    match self.get_mut() {
+      UpstreamStream::Plain(s) => Pin::new(s).poll_write(cx, buf),
+      UpstreamStream::Tls(s) => Pin::new(s.as_mut()).poll_write(cx, buf),
+    }
+  }
+
+  fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    match self.get_mut() {
+      UpstreamStream::Plain(s) => Pin::new(s).poll_flush(cx),
+      UpstreamStream::Tls(s) => Pin::new(s.as_mut()).poll_flush(cx),
+    }
+  }
+
+  fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    match self.get_mut() {
+      UpstreamStream::Plain(s) => Pin::new(s).poll_shutdown(cx),
+      UpstreamStream::Tls(s) => Pin::new(s.as_mut()).poll_shutdown(cx),
+    }
+  }
+}
+
+/// 缓存 HTTPS 上游代理使用的 TLS 连接器（显式使用 ring 与 HTTP/1.1 ALPN，避免依赖全局 CryptoProvider）
+fn upstream_tls_connector() -> &'static tokio_rustls::TlsConnector {
+  static CONNECTOR: OnceLock<tokio_rustls::TlsConnector> = OnceLock::new();
+  CONNECTOR.get_or_init(|| {
+    let roots = tokio_rustls::rustls::RootCertStore::from_iter(
+      webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
+    );
+    let mut cfg = tokio_rustls::rustls::ClientConfig::builder_with_provider(Arc::new(
+      tokio_rustls::rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("rustls default protocol versions")
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    // 强制协商 HTTP/1.1 以匹配 HTTP/1.1 CONNECT 握手
+    cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+    tokio_rustls::TlsConnector::from(Arc::new(cfg))
+  })
+}
+
+async fn read_exact_timeout<S: AsyncRead + Unpin>(stream: &mut S, buf: &mut [u8]) -> io::Result<()> {
   tokio::time::timeout(Duration::from_secs(30), stream.read_exact(buf))
     .await
     .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "relay read timeout"))??;
+  Ok(())
+}
+
+/// 执行 HTTP/1.1 CONNECT 隧道握手（供 http 明文上游与 https TLS 上游共用）
+async fn http_connect_handshake<S: AsyncRead + AsyncWrite + Unpin>(
+  stream: &mut S,
+  up: &UpstreamProxy,
+  target: &Target,
+) -> io::Result<()> {
+  let authority = target.http_authority();
+  let auth = base64_encode(format!("{}:{}", up.username, up.password).as_bytes());
+  let req = format!(
+    "CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\nProxy-Authorization: Basic {auth}\r\nProxy-Connection: keep-alive\r\n\r\n"
+  );
+  stream.write_all(req.as_bytes()).await?;
+  stream.flush().await?;
+  // 逐字节读取响应头直至 CRLFCRLF（限制最大长度防止异常响应耗尽内存）
+  let mut buf: Vec<u8> = Vec::with_capacity(512);
+  let mut byte = [0u8; 1];
+  loop {
+    read_exact_timeout(stream, &mut byte).await?;
+    buf.push(byte[0]);
+    if buf.ends_with(b"\r\n\r\n") {
+      break;
+    }
+    if buf.len() >= 8192 {
+      return Err(io::Error::new(io::ErrorKind::InvalidData, "http proxy CONNECT header too large"));
+    }
+  }
+  let text = String::from_utf8_lossy(&buf);
+  let status_ok = is_http_connect_200(&text);
+  if !status_ok {
+    return Err(io::Error::new(io::ErrorKind::PermissionDenied, "http proxy CONNECT rejected"));
+  }
   Ok(())
 }
 
@@ -285,7 +393,7 @@ async fn handle_conn(mut client: TcpStream, upstream: UpstreamProxy) -> io::Resu
   Ok(())
 }
 
-async fn dial_upstream(up: &UpstreamProxy, target: &Target) -> io::Result<TcpStream> {
+async fn dial_upstream(up: &UpstreamProxy, target: &Target) -> io::Result<UpstreamStream> {
   let mut stream = match &up.front {
     // Front chain: connect to the front SOCKS5 (no auth, e.g. local
     // v2rayN inbound) and CONNECT through it to the upstream proxy,
@@ -345,31 +453,21 @@ async fn dial_upstream(up: &UpstreamProxy, target: &Target) -> io::Result<TcpStr
   };
 
   if up.scheme == "http" {
-    let authority = target.http_authority();
-    let auth = base64_encode(format!("{}:{}", up.username, up.password).as_bytes());
-    let req = format!(
-      "CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\nProxy-Authorization: Basic {auth}\r\nProxy-Connection: keep-alive\r\n\r\n"
-    );
-    stream.write_all(req.as_bytes()).await?;
-    // Read response headers byte-wise until CRLFCRLF (bounded).
-    let mut buf: Vec<u8> = Vec::with_capacity(512);
-    let mut byte = [0u8; 1];
-    loop {
-      read_exact_timeout(&mut stream, &mut byte).await?;
-      buf.push(byte[0]);
-      if buf.ends_with(b"\r\n\r\n") {
-        break;
-      }
-      if buf.len() >= 8192 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "http proxy CONNECT header too large"));
-      }
-    }
-    let text = String::from_utf8_lossy(&buf);
-    let status_ok = is_http_connect_200(&text);
-    if !status_ok {
-      return Err(io::Error::new(io::ErrorKind::PermissionDenied, "http proxy CONNECT rejected"));
-    }
-    return Ok(stream);
+    http_connect_handshake(&mut stream, up, target).await?;
+    return Ok(UpstreamStream::Plain(stream));
+  }
+
+  if up.scheme == "https" {
+    let server_name = tokio_rustls::rustls::pki_types::ServerName::try_from(up.host.clone())
+      .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "https upstream: invalid server name"))?;
+    let mut tls_stream = tokio::time::timeout(
+      Duration::from_secs(30),
+      upstream_tls_connector().connect(server_name, stream),
+    )
+    .await
+    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "https upstream tls timeout"))??;
+    http_connect_handshake(&mut tls_stream, up, target).await?;
+    return Ok(UpstreamStream::Tls(Box::new(tls_stream)));
   }
 
   // SOCKS5 upstream with username/password auth.
@@ -421,7 +519,7 @@ async fn dial_upstream(up: &UpstreamProxy, target: &Target) -> io::Result<TcpStr
     }
     _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "socks upstream: bad atyp")),
   }
-  Ok(stream)
+  Ok(UpstreamStream::Plain(stream))
 }
 
 fn is_http_connect_200(resp_head: &str) -> bool {
@@ -486,8 +584,105 @@ mod tests {
   }
 
   #[test]
+  fn parses_authenticated_https() {
+    let up = parse_authenticated_upstream("https://user:p%40ss@proxy.example.com").unwrap();
+    assert_eq!(up.scheme, "https");
+    assert_eq!(up.host, "proxy.example.com");
+    assert_eq!(up.port, 443);
+    assert_eq!(up.username, "user");
+    assert_eq!(up.password, "p@ss");
+    assert_eq!(up.front, None);
+    let dbg = format!("{up:?}");
+    assert!(!dbg.contains("p@ss"));
+
+    let with_port_front = parse_authenticated_upstream(
+      "https://u:pw@proxy.example.com:8443?front=127.0.0.1:10808",
+    )
+    .unwrap();
+    assert_eq!(with_port_front.scheme, "https");
+    assert_eq!(with_port_front.port, 8443);
+    assert_eq!(
+      with_port_front.front,
+      Some(("127.0.0.1".to_string(), 10808))
+    );
+
+    let ipv6 = parse_authenticated_upstream("https://u:p@[::1]").unwrap();
+    assert_eq!(ipv6.host, "::1");
+    assert_eq!(ipv6.port, 443);
+  }
+
+  #[test]
+  fn builds_upstream_tls_connector_without_panic() {
+    let _ = upstream_tls_connector();
+  }
+
+  #[tokio::test]
+  async fn http_connect_handshake_handles_200_and_407() {
+    let up = UpstreamProxy {
+      scheme: "https".to_string(),
+      host: "proxy.example.com".to_string(),
+      port: 443,
+      username: "alice".to_string(),
+      password: "secret".to_string(),
+      front: None,
+    };
+    let target = Target::Domain("muse.ai".to_string(), 443);
+    let expected_auth = format!(
+      "Proxy-Authorization: Basic {}",
+      base64_encode(b"alice:secret")
+    );
+
+    // 200 成功路径
+    let (mut client, mut server) = tokio::io::duplex(4096);
+    let server_task = tokio::spawn(async move {
+      let mut buf = Vec::new();
+      let mut byte = [0u8; 1];
+      loop {
+        server.read_exact(&mut byte).await.unwrap();
+        buf.push(byte[0]);
+        if buf.ends_with(b"\r\n\r\n") {
+          break;
+        }
+      }
+      server
+        .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+        .await
+        .unwrap();
+      String::from_utf8(buf).unwrap()
+    });
+    assert!(http_connect_handshake(&mut client, &up, &target).await.is_ok());
+    let req_text = server_task.await.unwrap();
+    assert!(req_text.starts_with("CONNECT muse.ai:443 HTTP/1.1\r\n"));
+    assert!(req_text.contains(&expected_auth));
+
+    // 407 鉴权拒绝路径
+    let (mut client, mut server) = tokio::io::duplex(4096);
+    let server_task = tokio::spawn(async move {
+      let mut buf = Vec::new();
+      let mut byte = [0u8; 1];
+      loop {
+        server.read_exact(&mut byte).await.unwrap();
+        buf.push(byte[0]);
+        if buf.ends_with(b"\r\n\r\n") {
+          break;
+        }
+      }
+      server
+        .write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n")
+        .await
+        .unwrap();
+    });
+    let err = http_connect_handshake(&mut client, &up, &target)
+      .await
+      .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    server_task.await.unwrap();
+  }
+
+  #[test]
   fn skips_credential_free() {
     assert!(parse_authenticated_upstream("socks5://127.0.0.1:7890").is_none());
     assert!(parse_authenticated_upstream("http://127.0.0.1:7890").is_none());
+    assert!(parse_authenticated_upstream("https://proxy.example.com:443").is_none());
   }
 }
