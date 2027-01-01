@@ -1524,6 +1524,8 @@ enum MuseScripts {
           let userReadingHistory = false;
           let lockedScroller = null;
           let prevLockedDist = null;
+          let lastLockedScrollHeight = 0;
+          let lockedGrowObserver = null;
           let draggingScrollbar = false;
           let lastUserScrollInputTs = 0;
           let lastUserDownScrollTs = 0;
@@ -1570,14 +1572,44 @@ enum MuseScripts {
             }
             return best;
           };
+          const stopLockedGrowObserver = () => {
+            if (lockedGrowObserver) {
+              try { lockedGrowObserver.disconnect(); } catch (_) {}
+              lockedGrowObserver = null;
+            }
+          };
           const lockFeed = (sc) => {
             userReadingHistory = true;
-            lockedScroller = sc;
+            if (lockedScroller !== sc) {
+              stopLockedGrowObserver();
+              lockedScroller = sc;
+              lastLockedScrollHeight = sc.scrollHeight || 0;
+              if (typeof MutationObserver === 'function') {
+                lockedGrowObserver = new MutationObserver(() => {
+                  if (!userReadingHistory || !lockedScroller || !lockedScroller.isConnected) return;
+                  const nextSh = lockedScroller.scrollHeight || 0;
+                  const dh = nextSh - lastLockedScrollHeight;
+                  lastLockedScrollHeight = nextSh;
+                  // In column-reverse feeds, new streaming tokens grow from the bottom and push
+                  // older messages upward unless scrollTop shifts negatively by dh.
+                  if (dh > 0 && dh < 800 && !draggingScrollbar && isColRev(lockedScroller)) {
+                    const cur = getScrollTop(lockedScroller);
+                    if (cur < -20 && origSetScrollTop) {
+                      try { origSetScrollTop.call(lockedScroller, cur - dh); } catch (_) {}
+                    }
+                  }
+                });
+                try { lockedGrowObserver.observe(sc, { childList: true, subtree: true, characterData: true }); } catch (_) {}
+              }
+            } else {
+              lastLockedScrollHeight = sc.scrollHeight || 0;
+            }
             prevLockedDist = distFromBottom(sc);
           };
           const unlockFeed = () => {
             userReadingHistory = false;
             prevLockedDist = null;
+            stopLockedGrowObserver();
           };
           const resetIfRouteChanged = () => {
             const curPath = location.pathname + location.search;
@@ -1586,6 +1618,8 @@ enum MuseScripts {
               userReadingHistory = false;
               lockedScroller = null;
               prevLockedDist = null;
+              lastLockedScrollHeight = 0;
+              stopLockedGrowObserver();
               draggingScrollbar = false;
             }
           };
@@ -1720,6 +1754,15 @@ enum MuseScripts {
             return Boolean(allowDescendant && targetEl instanceof Node && lockedScroller.contains(targetEl));
           };
 
+          const isJumpToBottom = (el, targetTop) => {
+            if (!Number.isFinite(targetTop)) return false;
+            const cur = getScrollTop(el);
+            if (targetTop <= cur + 8) return false;
+            if (cur < 0 || isColRev(el)) return Math.abs(targetTop) <= 140;
+            const maxTop = Math.max(0, (el.scrollHeight || 0) - (el.clientHeight || 0));
+            return maxTop - targetTop <= 140;
+          };
+
           if (origGetScrollTop && origSetScrollTop) {
             try {
               Object.defineProperty(Element.prototype, 'scrollTop', {
@@ -1729,10 +1772,8 @@ enum MuseScripts {
                   return origGetScrollTop.call(this);
                 },
                 set(val) {
-                  const cur = origGetScrollTop.call(this);
                   const num = Number(val);
-                  const isDownward = Number.isFinite(num) && num > cur + 8;
-                  if (shouldBlockProgrammaticScroll(this, isDownward, false)) return;
+                  if (shouldBlockProgrammaticScroll(this, isJumpToBottom(this, num), false)) return;
                   origSetScrollTop.call(this, val);
                 }
               });
@@ -1751,8 +1792,7 @@ enum MuseScripts {
             let targetTop = null;
             if (args.length >= 2 && typeof args[1] === 'number') targetTop = args[1];
             else if (args[0] && typeof args[0] === 'object' && typeof args[0].top === 'number') targetTop = args[0].top;
-            const isDownward = targetTop !== null && targetTop > getScrollTop(this) + 8;
-            if (shouldBlockProgrammaticScroll(this, isDownward, false)) return;
+            if (shouldBlockProgrammaticScroll(this, targetTop !== null && isJumpToBottom(this, targetTop), false)) return;
             return origFn.apply(this, args);
           };
           if (typeof Element.prototype.scrollTo === 'function') {
@@ -1768,7 +1808,7 @@ enum MuseScripts {
               let dy = 0;
               if (args.length >= 2 && typeof args[1] === 'number') dy = args[1];
               else if (args[0] && typeof args[0] === 'object' && typeof args[0].top === 'number') dy = args[0].top;
-              if (shouldBlockProgrammaticScroll(this, dy > 8, false)) return;
+              if (shouldBlockProgrammaticScroll(this, dy > 8 && isJumpToBottom(this, getScrollTop(this) + dy), false)) return;
               return origScrollBy.apply(this, args);
             };
           }
