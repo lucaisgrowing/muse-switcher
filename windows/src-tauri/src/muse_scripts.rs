@@ -4562,7 +4562,7 @@ pub fn build_inject_composer_js_with_url(text: &str, auto_submit: bool, expected
         if (autoSubmit) {
           setTimeout(() => {
             if (!sameSession()) return;
-            const btn = document.querySelector('button[aria-label*="发送"], button[aria-label*="傳送"], button[aria-label*="送出"], button[aria-label*="發送"], button[aria-label*="Send" i], button[type="submit"]');
+            const btn = document.querySelector('button[aria-label*="发送"], button[aria-label*="傳送"], button[aria-label*="送出"], button[aria-label*="發送"], button[aria-label*="보내기"], button[title*="보내기"], button[aria-label*="전송"], button[title*="전송"], button[aria-label*="Send" i], button[type="submit"]');
             if (btn && !btn.disabled) btn.click();
           }, 120);
         }
@@ -4595,7 +4595,7 @@ pub fn build_submit_composer_js(expected_url: &str) -> String {
         if (expectedUrl && normUrl(location.href) !== normUrl(expectedUrl)) {
           return JSON.stringify({ ok: false, error: 'SESSION_MISMATCH', currentUrl: location.href });
         }
-        const btn = document.querySelector('button[aria-label*="发送"], button[aria-label*="傳送"], button[aria-label*="送出"], button[aria-label*="發送"], button[aria-label*="Send" i], button[type="submit"]');
+        const btn = document.querySelector('button[aria-label*="发送"], button[aria-label*="傳送"], button[aria-label*="送出"], button[aria-label*="發送"], button[aria-label*="보내기"], button[title*="보내기"], button[aria-label*="전송"], button[title*="전송"], button[aria-label*="Send" i], button[type="submit"]');
         if (!btn || btn.disabled) {
           return JSON.stringify({ ok: false, error: '发送按钮不可用', pageUrl: location.href });
         }
