@@ -318,7 +318,8 @@ fun MainScreen(
                                             Text(
                                                 text = reset,
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.primary,
                                                 maxLines = 1,
                                             )
                                         }
@@ -867,7 +868,7 @@ private fun formatCompactSize(bytes: Long): String {
     return String.format(java.util.Locale.US, "%.1f MB", mb)
 }
 
-/** Reset date of the Muse quota in the user's date format, e.g. "1/5 重置" / "resets 1/5". */
+/** Reset date of the Muse quota in the user's date format, e.g. "2027/1/5 重置" / "resets 1/5/2027". */
 internal fun quotaResetLabel(acc: AccountRecord, locale: UiLocale): String? {
     val ms = acc.quota?.resetsAtMs ?: return null
     if (ms < System.currentTimeMillis() - 3_600_000L) return null
@@ -879,7 +880,7 @@ internal fun quotaResetLabel(acc: AccountRecord, locale: UiLocale): String? {
         UiLocale.RUSSIAN -> java.util.Locale("ru", "RU")
         UiLocale.INDONESIAN -> java.util.Locale("id", "ID")
     }
-    val pattern = android.text.format.DateFormat.getBestDateTimePattern(javaLocale, "Md")
+    val pattern = android.text.format.DateFormat.getBestDateTimePattern(javaLocale, "yMd")
     val day = java.text.SimpleDateFormat(pattern, javaLocale).format(java.util.Date(ms))
     return AppLang.tr(locale, "$day 重置", "resets $day", "$day 초기화", "сброс $day")
 }
