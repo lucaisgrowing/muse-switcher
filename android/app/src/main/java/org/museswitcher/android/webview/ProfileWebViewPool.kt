@@ -63,6 +63,8 @@ class ProfileWebViewPool(
         const val MUSE_HOME_URL = "https://muse.ai/"
         private const val DESKTOP_CHROME_UA =
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+        private const val QUOTA_PROBE_INTERVAL_MS = 5 * 60_000L
+        private const val QUOTA_PROBE_MIN_GAP_MS = 2 * 60_000L
     }
 
     val isMultiProfileSupported: Boolean =
@@ -98,6 +100,17 @@ class ProfileWebViewPool(
     private var currentSettings: AppSettings = AppSettings()
     private val bridgeScript: String by lazy {
         context.assets.open("muse_bridge.js").bufferedReader().use { it.readText() }
+    }
+    private val quotaProbeScript: String by lazy {
+        context.assets.open("muse_quota_probe.js").bufferedReader().use { it.readText() }
+    }
+    private val lastQuotaProbeAt = HashMap<String, Long>()
+    private var quotaTimerRunning = false
+    private val quotaTicker = object : Runnable {
+        override fun run() {
+            probeAllWarmQuota(force = false)
+            mainHandler.postDelayed(this, QUOTA_PROBE_INTERVAL_MS)
+        }
     }
 
     fun containerView(): FrameLayout = hostContainer
@@ -436,6 +449,7 @@ class ProfileWebViewPool(
     }
 
     fun destroyAll() {
+        quotaTimerRunning = false
         injectGeneration += 1
         mainHandler.removeCallbacksAndMessages(null)
         downloadHelper.cancelAll()
@@ -724,6 +738,38 @@ class ProfileWebViewPool(
             wv.evaluateJavascript(tzJs, null)
         }
         wv.evaluateJavascript(bridgeScript, null)
+        // Muse only reports usage passively on its own usage page; ask for it actively so
+        // the remaining quota stays current (same as the desktop and iOS apps).
+        wv.evaluateJavascript(quotaProbeScript, null)
+        mainHandler.postDelayed({ probeQuota(account.id, force = false) }, 4_000L)
+    }
+
+    /** Refreshes one account's quota through its open page; at most once per 2 minutes unless forced. */
+    fun probeQuota(accountId: String, force: Boolean) {
+        val wv = warmViews[accountId] ?: return
+        val uri = runCatching { Uri.parse(wv.url ?: "") }.getOrNull() ?: return
+        val host = uri.host?.lowercase() ?: ""
+        if (uri.scheme != "https" || (host != "muse.ai" && !host.endsWith(".muse.ai"))) return
+        val now = System.currentTimeMillis()
+        if (!force && now - (lastQuotaProbeAt[accountId] ?: 0L) < QUOTA_PROBE_MIN_GAP_MS) return
+        lastQuotaProbeAt[accountId] = now
+        wv.evaluateJavascript(
+            "(function(){ try { if (typeof window.__museProbeQuota === 'function') window.__museProbeQuota(); } catch(_) {} return true; })()",
+            null,
+        )
+    }
+
+    /** Refreshes every open account page, e.g. when the app returns to the foreground. */
+    fun probeAllWarmQuota(force: Boolean) {
+        warmViews.keys.toList().forEach { probeQuota(it, force) }
+    }
+
+    /** Periodic refresh while the app is in the foreground. */
+    fun setQuotaTimerEnabled(enabled: Boolean) {
+        if (enabled == quotaTimerRunning) return
+        quotaTimerRunning = enabled
+        mainHandler.removeCallbacks(quotaTicker)
+        if (enabled) mainHandler.postDelayed(quotaTicker, QUOTA_PROBE_INTERVAL_MS)
     }
 
     private fun pushAutoApproveFlags(wv: WebView) {
