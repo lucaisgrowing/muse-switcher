@@ -5758,3 +5758,33 @@ code {
     transition: none !important;
   }
 }
+
+/* ===== Native restyle: flat, restrained, no AI gloss ===== */
+:root{
+  --chrome-bg:#f3f3f3;--chrome-border:#e0e0e0;--sidebar-bg:#f3f3f3;--sidebar-hover:#eaeaea;
+  --panel-bg:#fff;--panel-subtle:#fafafa;--stage-bg:#fff;--dot-color:transparent;
+  --card-bg:#fff;--card-hover:#f7f7f7;--card-active:#eef3fb;--card-active-border:#0067c0;
+  --border:#e0e0e0;--border-strong:#c8c8c8;--text-main:#1a1a1a;--text-sub:#444;--text-muted:#767676;
+  --primary:#0067c0;--primary-hover:#005a9e;--primary-grad:#0067c0;
+  --primary-soft:#eef3fb;--primary-soft-border:#bcd4ee;--input-bg:#fff;--seg-track:#eaeaea;
+  --card-shadow:none;--card-shadow-hover:none;--deck-active-shadow:none;
+  --modal-shadow:0 8px 28px rgba(0,0,0,.18);
+  font-family:"Segoe UI","Microsoft YaHei UI",-apple-system,"PingFang SC",sans-serif;font-size:13px;
+}
+:root[data-theme="dark"]{
+  --chrome-bg:#202020;--chrome-border:#333;--sidebar-bg:#202020;--sidebar-hover:#2a2a2a;
+  --panel-bg:#282828;--panel-subtle:#242424;--stage-bg:#282828;--card-bg:#282828;
+  --card-hover:#2e2e2e;--card-active:#1d2c3f;--border:#383838;--border-strong:#4a4a4a;
+  --text-main:#f0f0f0;--text-sub:#c8c8c8;--text-muted:#9a9a9a;--primary:#4cc2ff;
+  --primary-hover:#7cd0ff;--primary-grad:#4cc2ff;--primary-soft:#1d2c3f;--input-bg:#1c1c1c;--seg-track:#2a2a2a;
+}
+*,*::before,*::after{box-shadow:none!important;background-image:none!important;animation-duration:.01ms!important;transition-duration:.08s!important}
+.brand-mark{filter:none}
+button,input,select,textarea{border-radius:4px!important;font-family:inherit}
+[class*="card"],[class*="panel"],[class*="modal"],[class*="dialog"],[class*="pill"],[class*="badge"],[class*="chip"],[class*="tag"]{border-radius:6px!important}
+h1{font-size:18px;font-weight:600;letter-spacing:0}
+h2{font-size:15px;font-weight:600;letter-spacing:0}
+h3{font-size:13px;font-weight:600;letter-spacing:0}
+.brand-name{font-weight:600;letter-spacing:0}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-thumb{border-radius:0;background:var(--border-strong)}
