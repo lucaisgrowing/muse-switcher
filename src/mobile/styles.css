@@ -1738,3 +1738,9 @@ input, textarea, select {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ===== Native restyle ===== */
+:root{--bg:#fff;--panel:#fff;--text:#1a1a1a;--muted:#767676;--border:#e0e0e0;--primary:#0067c0}
+*,*::before,*::after{box-shadow:none!important;background-image:none!important}
+body{font-family:"Segoe UI","Microsoft YaHei UI",-apple-system,"PingFang SC",sans-serif}
+button,input,select,textarea,[class*="card"],[class*="pill"],[class*="badge"]{border-radius:6px!important}
