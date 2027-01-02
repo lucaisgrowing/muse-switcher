@@ -868,19 +868,11 @@ private fun formatCompactSize(bytes: Long): String {
     return String.format(java.util.Locale.US, "%.1f MB", mb)
 }
 
-/** Reset date of the Muse quota in the user's date format, e.g. "2027/1/5 重置" / "resets 1/5/2027". */
+/** Reset date of the Muse quota, e.g. "2027/01/05 重置" / "resets 2027/01/05". */
 internal fun quotaResetLabel(acc: AccountRecord, locale: UiLocale): String? {
     val ms = acc.quota?.resetsAtMs ?: return null
     if (ms < System.currentTimeMillis() - 3_600_000L) return null
-    val javaLocale = when (locale) {
-        UiLocale.CHINESE -> java.util.Locale.SIMPLIFIED_CHINESE
-        UiLocale.TRADITIONAL_CHINESE -> java.util.Locale.TRADITIONAL_CHINESE
-        UiLocale.ENGLISH -> java.util.Locale.US
-        UiLocale.KOREAN -> java.util.Locale.KOREA
-        UiLocale.RUSSIAN -> java.util.Locale("ru", "RU")
-        UiLocale.INDONESIAN -> java.util.Locale("id", "ID")
-    }
-    val pattern = android.text.format.DateFormat.getBestDateTimePattern(javaLocale, "yMd")
-    val day = java.text.SimpleDateFormat(pattern, javaLocale).format(java.util.Date(ms))
+    // Always two-digit month and day, e.g. 2027/01/07.
+    val day = java.text.SimpleDateFormat("yyyy/MM/dd", java.util.Locale.US).format(java.util.Date(ms))
     return AppLang.tr(locale, "$day 重置", "resets $day", "$day 초기화", "сброс $day")
 }
