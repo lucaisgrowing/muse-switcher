@@ -511,6 +511,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (::webViewPool.isInitialized) {
+            webViewPool.probeAllWarmQuota(force = true)
+            webViewPool.setQuotaTimerEnabled(true)
+        }
         hasNotificationPerm = MuseNotificationHelper.hasNotificationPermission(this)
         val apk = pendingInstallApk
         if (apk != null && apk.exists() && isAppForeground) {
@@ -546,6 +550,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         isAppForeground = false
+        if (::webViewPool.isInitialized) webViewPool.setQuotaTimerEnabled(false)
         super.onStop()
     }
 
