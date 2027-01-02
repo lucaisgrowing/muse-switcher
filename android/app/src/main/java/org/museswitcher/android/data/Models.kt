@@ -25,6 +25,8 @@ data class QuotaInfo(
     val planName: String? = null,
     val extraRemainingPercent: Int? = null,
     val updatedAtMs: Long = 0L,
+    /** When Muse resets the quota (epoch ms), from the active quota probe. */
+    val resetsAtMs: Long? = null,
 )
 
 @Serializable

@@ -57,16 +57,18 @@
     var plan = str(s.usageRowLabel) || str(s.usage_row_label) || tier ||
       (subType === "PAID" ? (zh ? "订阅版" : "Paid") : subType === "FREE" ? (zh ? "免费版" : "Free") : "");
     var reset = str(s.statusSubtitle) || str(s.usageRowFooter) || "";
+    var resetRaw = u.resetsAt != null ? u.resetsAt : u.resets_at;
+    var resetsAtMs = typeof resetRaw === "number" && resetRaw > 1e9 ? (resetRaw > 1e11 ? resetRaw : resetRaw * 1000) : null;
     if (!reset) {
-      var r = u.resetsAt != null ? u.resetsAt : u.resets_at;
-      if (typeof r === "number" && r > 1e9) {
-        var d = new Date(r > 1e11 ? r : r * 1000);
+      if (resetsAtMs !== null) {
+        var d = new Date(resetsAtMs);
         if (!isNaN(d.getTime())) {
           reset = zh ? (d.getMonth() + 1) + "月" + d.getDate() + "日重置" : "Resets " + (d.getMonth() + 1) + "/" + d.getDate();
         }
       }
     }
     var out = { updatedAtMs: Date.now() };
+    if (resetsAtMs) out.resetsAtMs = Math.round(resetsAtMs);
     if (used !== null) { out.usedPercent = used; out.remainingPercent = 100 - used; }
     if (plan) out.planName = plan;
     if (reset) out.resetText = reset;
