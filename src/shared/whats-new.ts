@@ -34,6 +34,38 @@ export interface WhatsNewRelease {
  */
 export const WHATS_NEW_RELEASES: readonly WhatsNewRelease[] = [
   {
+    version: "1.9.15",
+    headlineZh: "v1.9.15 新功能指引",
+    headlineEn: "What's New in v1.9.15",
+    items: [
+      {
+        id: "collapsible-account-bars",
+        badgeZh: "全新体验",
+        badgeEn: "NEW",
+        titleZh: "顶栏一键收起地址栏与快捷发词栏",
+        titleEn: "One-Click Collapse for Address & Quick-Send Bars",
+        descZh: "点击顶栏折叠按钮即可一键隐藏账号地址栏和底部快捷发词栏（也可在设置里分别开关），让聊天画布更宽敞专注。",
+        descEn: "Collapse the address bar and quick-send bar from the top bar (or toggle each individually in Settings) for a cleaner, taller chat canvas.",
+        targetSelector: "#btn-toggle-account-bars",
+        fallbackSelector: '[data-nav="accounts"]',
+        actionLabelZh: "知道了",
+        actionLabelEn: "Got it",
+      },
+      {
+        id: "cross-platform-reliability-1915",
+        badgeZh: "全端稳定",
+        badgeEn: "FIXES",
+        titleZh: "Windows 代理/发图/后台保活 & 安卓额度自动同步",
+        titleEn: "Windows Proxy/Upload/Keepalive & Android Quota Sync",
+        descZh: "Windows 支持带密码的 HTTPS 代理（@csszyft）、加固附件传图下载（@god9657）并修复后台休眠断连；修复长对话回看历史被拉回底部与韩语发送按钮（@Blue-B）；安卓端支持自动同步额度与重置日期、深色菜单不闪白（@ccwu0918）及 Figma 等 MCP 嵌套授权弹窗。",
+        descEn: "Authenticated HTTPS proxies on Windows (@csszyft), steadier attachments/downloads (@god9657), background keepalive, scroll-back lock & Korean send labels (@Blue-B), plus Android active quota sync with reset dates, flash-free dark menus (@ccwu0918), and nested OAuth popups.",
+        targetSelector: '[data-nav="settings"]',
+        actionLabelZh: "知道了",
+        actionLabelEn: "Got it",
+      },
+    ],
+  },
+  {
     version: "1.9.14",
     headlineZh: "v1.9.14 新功能指引",
     headlineEn: "What's New in v1.9.14",
