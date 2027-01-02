@@ -1580,7 +1580,7 @@ enum MuseScripts {
           };
           const lockFeed = (sc) => {
             userReadingHistory = true;
-            if (lockedScroller !== sc) {
+            if (lockedScroller !== sc || !lockedGrowObserver) {
               stopLockedGrowObserver();
               lockedScroller = sc;
               lastLockedScrollHeight = sc.scrollHeight || 0;
@@ -1677,7 +1677,7 @@ enum MuseScripts {
             const btn = ev.target && ev.target.closest ? ev.target.closest('button, [role="button"], a[href]') : null;
             if (btn) {
               const lbl = ((btn.getAttribute('aria-label') || '') + ' ' + (btn.getAttribute('title') || '') + ' ' + (btn.textContent || '')).toLowerCase();
-              const isExplicitNav = /send|submit|bottom|latest|发送|提交|回到底部|最新/.test(lbl);
+              const isExplicitNav = /send|submit|bottom|latest|发送|提交|回到底部|最新|보내기|전송/.test(lbl);
               const insideLockedFeed = Boolean(lockedScroller && lockedScroller.isConnected && lockedScroller.contains(btn));
               if (isExplicitNav) {
                 lastUserNavClickTs = now;
@@ -1758,7 +1758,7 @@ enum MuseScripts {
             if (!Number.isFinite(targetTop)) return false;
             const cur = getScrollTop(el);
             if (targetTop <= cur + 8) return false;
-            if (cur < 0 || isColRev(el)) return Math.abs(targetTop) <= 140;
+            if (cur < 0 || isColRev(el)) return targetTop >= -140;
             const maxTop = Math.max(0, (el.scrollHeight || 0) - (el.clientHeight || 0));
             return maxTop - targetTop <= 140;
           };

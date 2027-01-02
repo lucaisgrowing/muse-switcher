@@ -2561,9 +2561,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         }()
         let topChanged: Bool = {
           switch (measuredStageTop, nextTop) {
-          case (nil, nil): return false
+          case (_, nil): return false
           case let (a?, b?): return abs(a - b) >= 1.0
-          default: return true
+          case (nil, _?): return true
           }
         }()
         if widthChanged || topChanged {

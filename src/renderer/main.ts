@@ -8193,7 +8193,7 @@ function reportStageLayout(opts?: { sidebarWidth?: number | null }): void {
   const rect = (el: Element | null) => (el ? el.getBoundingClientRect() : null);
   const sidebarRect = rect(sidebar);
   const topbarRect = rect(topbar);
-  const isAccountsView = snapshot?.activeSection === "accounts";
+  const isAccountsView = !miniMode && snapshot?.activeSection === "accounts" && (snapshot?.accounts?.length ?? 0) > 0;
   const stageAnchorRect = isAccountsView ? rect(promptBar || subbar || topbar) : null;
   const explicitW = opts && typeof opts.sidebarWidth === "number" ? opts.sidebarWidth : null;
   const resolvedSidebarW =

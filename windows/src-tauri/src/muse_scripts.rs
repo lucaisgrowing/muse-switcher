@@ -1542,7 +1542,7 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
           };
           const lockFeed = (sc) => {
             userReadingHistory = true;
-            if (lockedScroller !== sc) {
+            if (lockedScroller !== sc || !lockedGrowObserver) {
               stopLockedGrowObserver();
               lockedScroller = sc;
               lastLockedScrollHeight = sc.scrollHeight || 0;
@@ -1639,7 +1639,7 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
             const btn = ev.target && ev.target.closest ? ev.target.closest('button, [role="button"], a[href]') : null;
             if (btn) {
               const lbl = ((btn.getAttribute('aria-label') || '') + ' ' + (btn.getAttribute('title') || '') + ' ' + (btn.textContent || '')).toLowerCase();
-              const isExplicitNav = /send|submit|bottom|latest|发送|提交|回到底部|最新/.test(lbl);
+              const isExplicitNav = /send|submit|bottom|latest|发送|提交|回到底部|最新|보내기|전송/.test(lbl);
               const insideLockedFeed = Boolean(lockedScroller && lockedScroller.isConnected && lockedScroller.contains(btn));
               if (isExplicitNav) {
                 lastUserNavClickTs = now;
@@ -1720,7 +1720,7 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
             if (!Number.isFinite(targetTop)) return false;
             const cur = getScrollTop(el);
             if (targetTop <= cur + 8) return false;
-            if (cur < 0 || isColRev(el)) return Math.abs(targetTop) <= 140;
+            if (cur < 0 || isColRev(el)) return targetTop >= -140;
             const maxTop = Math.max(0, (el.scrollHeight || 0) - (el.clientHeight || 0));
             return maxTop - targetTop <= 140;
           };
@@ -6947,7 +6947,7 @@ pub fn build_upload_local_file_js(
             const allBtns = Array.from(scope.querySelectorAll('button, [role="button"]'));
             const explicit = allBtns.filter((b) => {
               const lbl = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.getAttribute('data-testid') || '') + ' ' + (b.textContent || '')).toLowerCase();
-              const isExplicit = b.type === 'submit' || /send|submit|发送|傳送|送出|發送|提交|提问|提問/.test(lbl);
+              const isExplicit = b.type === 'submit' || /send|submit|发送|傳送|送出|發送|提交|提问|提問|보내기|전송/.test(lbl);
               if (!isExplicit) return false;
               if (!isUsableBtn(b)) {
                 if (b.disabled || b.getAttribute('aria-disabled') === 'true') sawDisabledExplicit = true;

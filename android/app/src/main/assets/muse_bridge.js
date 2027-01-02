@@ -25,10 +25,12 @@
   let coreAuthFailCount = 0;
   let quotaFetchInflight = false;
   let quotaFetchedAt = 0;
+  let quotaLastAttemptAt = 0;
   let quotaScriptsScanned = false;
   let quotaSubActionId = "";
   let quotaPreloadModId = 0;
   let quotaTpCtx = null;
+  const origFetch = window.fetch;
 
   function isBtnDisabled(el) {
     return Boolean(el && (el.disabled || (el.getAttribute && el.getAttribute("aria-disabled") === "true")));
@@ -90,6 +92,7 @@
         u: obj.usedPercent,
         r: obj.remainingPercent,
         p: obj.planName || "",
+        t: obj.resetText || "",
         x: obj.extraRemainingPercent ?? null,
       });
       if (dedupKey === lastQuotaKey) return;
@@ -154,12 +157,15 @@
 
   async function refreshBackendQuota(force) {
     if (quotaFetchInflight) return;
-    if (!force && quotaFetchedAt && (Date.now() - quotaFetchedAt) < 120000) return;
+    const now = Date.now();
+    if (!force && quotaFetchedAt && (now - quotaFetchedAt) < 120000) return;
+    if (!force && quotaLastAttemptAt && (now - quotaLastAttemptAt) < 120000) return;
     if (lastAuthState === "logged_out") return;
     const tpGlobal = globalThis.TURBOPACK;
     if (!tpGlobal || Array.isArray(tpGlobal) || typeof tpGlobal.push !== "function") return;
     const fetchFn = typeof origFetch === "function" ? origFetch : window.fetch;
     if (typeof fetchFn !== "function") return;
+    quotaLastAttemptAt = now;
     quotaFetchInflight = true;
     try {
       if (!quotaTpCtx) {
@@ -169,8 +175,8 @@
       const tp = quotaTpCtx;
       if (!tp) return;
       if (!quotaSubActionId && !quotaScriptsScanned) {
-        quotaScriptsScanned = true;
         const scripts = Array.from(document.querySelectorAll('script[src*="/_next/static/"]'));
+        if (scripts.length > 0) quotaScriptsScanned = true;
         for (let i = 0; i < scripts.length; i++) {
           const src = scripts[i].src;
           if (!src) continue;
@@ -413,11 +419,15 @@
         lastBotState = botState;
         reportStatusSafe(authState, botState);
         if (authState === "authenticated") {
-          if (prevAuth !== "authenticated" && !quotaFetchedAt) {
+          if (prevAuth !== "authenticated" && !quotaFetchedAt && !quotaLastAttemptAt) {
             setTimeout(() => { void refreshBackendQuota(false); }, 1800);
           } else if (prevBot === "working" && botState === "idle") {
             setTimeout(() => { void refreshBackendQuota(true); }, 2500);
-          } else if (!document.hidden && (!quotaFetchedAt || (Date.now() - quotaFetchedAt) >= 120000)) {
+          } else if (
+            !document.hidden &&
+            (!quotaFetchedAt || (Date.now() - quotaFetchedAt) >= 120000) &&
+            (!quotaLastAttemptAt || (Date.now() - quotaLastAttemptAt) >= 120000)
+          ) {
             void refreshBackendQuota(false);
           }
         }
@@ -441,7 +451,6 @@
   }
 
   // Intercept JSON responses for Muse usage/quota and core auth endpoints only
-  const origFetch = window.fetch;
   if (typeof origFetch === "function") {
     window.fetch = function (...args) {
       const p = origFetch.apply(this, args);
@@ -806,10 +815,12 @@
       try {
         if (document.documentElement.getAttribute("data-muse-dark") !== "1") return;
         tagDarkRoots(darkRecheckRoots, true);
-      } catch (_) {}
-      if (final) {
-        darkRecheckRoots = [];
-        darkRecheckScheduled = false;
+      } catch (_) {
+      } finally {
+        if (final) {
+          darkRecheckRoots = [];
+          darkRecheckScheduled = false;
+        }
       }
     };
     requestAnimationFrame(() => run(false));
@@ -844,6 +855,7 @@
       darkObserver = null;
     }
     darkRecheckRoots = [];
+    darkRecheckScheduled = false;
   }
 
   window.__museApplyDarkTheme = function (enabled) {
@@ -957,7 +969,7 @@
     };
     const lockFeed = (sc) => {
       userReadingHistory = true;
-      if (lockedScroller !== sc) {
+      if (lockedScroller !== sc || !lockedGrowObserver) {
         stopLockedGrowObserver();
         lockedScroller = sc;
         lastLockedScrollHeight = sc.scrollHeight || 0;
@@ -1033,7 +1045,7 @@
       const btn = ev.target && ev.target.closest ? ev.target.closest('button, [role="button"], a[href]') : null;
       if (btn) {
         const lbl = ((btn.getAttribute("aria-label") || "") + " " + (btn.getAttribute("title") || "") + " " + (btn.textContent || "")).toLowerCase();
-        const isExplicitNav = /send|submit|bottom|latest|发送|提交|回到底部|最新/.test(lbl);
+        const isExplicitNav = /send|submit|bottom|latest|发送|提交|回到底部|最新|보내기|전송/.test(lbl);
         const insideLockedFeed = Boolean(lockedScroller && lockedScroller.isConnected && lockedScroller.contains(btn));
         if (isExplicitNav) {
           lastUserNavClickTs = now;
@@ -1081,7 +1093,7 @@
       if (!Number.isFinite(targetTop)) return false;
       const cur = getScrollTop(el);
       if (targetTop <= cur + 8) return false;
-      if (cur < 0 || isColRev(el)) return Math.abs(targetTop) <= 140;
+      if (cur < 0 || isColRev(el)) return targetTop >= -140;
       const maxTop = Math.max(0, (el.scrollHeight || 0) - (el.clientHeight || 0));
       return maxTop - targetTop <= 140;
     };
