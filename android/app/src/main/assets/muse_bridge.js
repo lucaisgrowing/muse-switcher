@@ -19,7 +19,16 @@
   let lastApproveAt = 0;
   let lastStatusKey = "";
   let lastQuotaKey = "";
+  let lastAuthQuotaAt = 0;
+  let lastBotState = "idle";
+  let lastAuthState = "unknown";
   let coreAuthFailCount = 0;
+  let quotaFetchInflight = false;
+  let quotaFetchedAt = 0;
+  let quotaScriptsScanned = false;
+  let quotaSubActionId = "";
+  let quotaPreloadModId = 0;
+  let quotaTpCtx = null;
 
   function isBtnDisabled(el) {
     return Boolean(el && (el.disabled || (el.getAttribute && el.getAttribute("aria-disabled") === "true")));
@@ -70,17 +79,139 @@
     } catch (_) {}
   }
 
-  function reportQuotaSafe(obj) {
+  function reportQuotaSafe(obj, isAuthoritative) {
     try {
+      if (!obj || typeof obj !== "object") return;
+      if (!isAuthoritative && lastAuthQuotaAt && (Date.now() - lastAuthQuotaAt) < 600000) {
+        return;
+      }
+      if (isAuthoritative) lastAuthQuotaAt = Date.now();
+      const dedupKey = JSON.stringify({
+        u: obj.usedPercent,
+        r: obj.remainingPercent,
+        p: obj.planName || "",
+        x: obj.extraRemainingPercent ?? null,
+      });
+      if (dedupKey === lastQuotaKey) return;
+      lastQuotaKey = dedupKey;
       const json = JSON.stringify(obj);
-      if (json === lastQuotaKey) return;
-      lastQuotaKey = json;
       if (postBridge({ type: "quota", quotaJson: json })) return;
       if (window.MuseAndroid && typeof window.MuseAndroid.reportQuota === "function") {
         window.MuseAndroid.reportQuota(json);
       }
     } catch (_) {}
   }
+
+  function extractQuotaFromSubscription(node) {
+    try {
+      if (!node || typeof node !== "object") return null;
+      const s = (node.subscription && typeof node.subscription === "object" && node.subscription.usage)
+        ? node.subscription
+        : node;
+      const u = s.usage;
+      if (!u || typeof u !== "object") return null;
+      const rawUsed = typeof u.percentUsed === "number"
+        ? u.percentUsed
+        : (typeof u.percent_used === "number" ? u.percent_used : null);
+      if (rawUsed === null || !Number.isFinite(rawUsed)) return null;
+      const used = Math.min(100, Math.max(0, Math.round(rawUsed)));
+      const remaining = Math.min(100, Math.max(0, 100 - used));
+      const planName = String(
+        (s.tier && (s.tier.name || s.tier.label)) ||
+        s.subscriptionType ||
+        s.subscription_type ||
+        s.usageRowLabel ||
+        ""
+      ).trim() || null;
+      const resetText = String(u.resetsAt || u.resets_at || s.statusSubtitle || "").trim() || null;
+      let extraRemainingPercent = null;
+      const topup = s.topup || s.extraUsage || s.extra_usage || null;
+      if (topup && typeof topup === "object") {
+        const exRem = typeof topup.percentRemaining === "number"
+          ? topup.percentRemaining
+          : (typeof topup.percent_remaining === "number" ? topup.percent_remaining : null);
+        const exUsed = typeof topup.percentUsed === "number"
+          ? topup.percentUsed
+          : (typeof topup.percent_used === "number" ? topup.percent_used : null);
+        if (exRem !== null && Number.isFinite(exRem)) {
+          extraRemainingPercent = Math.min(100, Math.max(0, Math.round(exRem)));
+        } else if (exUsed !== null && Number.isFinite(exUsed)) {
+          extraRemainingPercent = Math.min(100, Math.max(0, 100 - Math.round(exUsed)));
+        }
+      }
+      return {
+        usedPercent: used,
+        remainingPercent: remaining,
+        resetText: resetText,
+        planName: planName,
+        extraRemainingPercent: extraRemainingPercent,
+        updatedAtMs: Date.now(),
+      };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function refreshBackendQuota(force) {
+    if (quotaFetchInflight) return;
+    if (!force && quotaFetchedAt && (Date.now() - quotaFetchedAt) < 120000) return;
+    if (lastAuthState === "logged_out") return;
+    const tpGlobal = globalThis.TURBOPACK;
+    if (!tpGlobal || Array.isArray(tpGlobal) || typeof tpGlobal.push !== "function") return;
+    const fetchFn = typeof origFetch === "function" ? origFetch : window.fetch;
+    if (typeof fetchFn !== "function") return;
+    quotaFetchInflight = true;
+    try {
+      if (!quotaTpCtx) {
+        tpGlobal.push(["__muse_android_q_init__", 999999992, (ctx) => { quotaTpCtx = ctx; }]);
+        tpGlobal.push(["__muse_android_q_run__", { otherChunks: [], runtimeModuleIds: [999999992] }]);
+      }
+      const tp = quotaTpCtx;
+      if (!tp) return;
+      if (!quotaSubActionId && !quotaScriptsScanned) {
+        quotaScriptsScanned = true;
+        const scripts = Array.from(document.querySelectorAll('script[src*="/_next/static/"]'));
+        for (let i = 0; i < scripts.length; i++) {
+          const src = scripts[i].src;
+          if (!src) continue;
+          try {
+            const txt = await fetchFn.call(window, src, { cache: "force-cache" }).then((r) => r.text());
+            const mPre = txt.match(/\.A\((\d+)\)\.then\(\(\{preloadHatchSettingsData\b/);
+            if (mPre) quotaPreloadModId = parseInt(mPre[1], 10);
+            const mAct = txt.match(/createServerReference\)\("([0-9a-f]{32,64})"[^)]*"fetchSubscriptionAction"\)/);
+            if (mAct) quotaSubActionId = mAct[1];
+            if (quotaPreloadModId && quotaSubActionId) break;
+          } catch (_) {}
+        }
+      }
+      if (quotaPreloadModId && typeof tp.A === "function") {
+        await tp.A(quotaPreloadModId).catch(() => {});
+      }
+      let callServerFn = null;
+      if (tp.c && typeof tp.c.values === "function") {
+        for (const m of tp.c.values()) {
+          if (m && m.exports && typeof m.exports.callServer === "function") {
+            callServerFn = m.exports.callServer;
+            break;
+          }
+        }
+      }
+      const aid = quotaSubActionId || "40e0249eeae158685b6a8d0c3b203f53dd4f2c7d63";
+      if (callServerFn && aid) {
+        const res = await callServerFn(aid, [{ includeAgreement: true }]);
+        const mapped = extractQuotaFromSubscription(res);
+        if (mapped) {
+          quotaFetchedAt = Date.now();
+          reportQuotaSafe(mapped, true);
+        }
+      }
+    } catch (_) {
+      // Never affect login status if a rotated Turbopack action or transient request fails.
+    } finally {
+      quotaFetchInflight = false;
+    }
+  }
+  window.__museRefreshBackendQuota = refreshBackendQuota;
 
   function triggerRealClick(btn) {
     try { btn.focus && btn.focus({ preventScroll: true }); } catch (_) {}
@@ -276,7 +407,20 @@
         ? "needs_auth"
         : (stopBtn && isVisible(stopBtn) ? "working" : "idle");
       if (authState !== "unknown") {
+        const prevAuth = lastAuthState;
+        const prevBot = lastBotState;
+        lastAuthState = authState;
+        lastBotState = botState;
         reportStatusSafe(authState, botState);
+        if (authState === "authenticated") {
+          if (prevAuth !== "authenticated" && !quotaFetchedAt) {
+            setTimeout(() => { void refreshBackendQuota(false); }, 1800);
+          } else if (prevBot === "working" && botState === "idle") {
+            setTimeout(() => { void refreshBackendQuota(true); }, 2500);
+          } else if (!document.hidden && (!quotaFetchedAt || (Date.now() - quotaFetchedAt) >= 120000)) {
+            void refreshBackendQuota(false);
+          }
+        }
       }
 
       // Lightweight quota text scrape when settings / usage banner is visible
@@ -340,7 +484,7 @@
                     usedPercent: Math.min(100, Math.max(0, used)),
                     remainingPercent: Math.min(100, Math.max(0, remaining)),
                     updatedAtMs: Date.now(),
-                  });
+                  }, true);
                 }
               }).catch(() => {});
             } catch (_) {}
