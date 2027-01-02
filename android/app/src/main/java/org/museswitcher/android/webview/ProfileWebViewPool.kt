@@ -595,7 +595,11 @@ class ProfileWebViewPool(
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun createOAuthPopupWebView(account: AccountRecord, hostWebView: WebView): WebView {
+    private fun createOAuthPopupWebView(
+        account: AccountRecord,
+        hostWebView: WebView,
+        depth: Int = 1,
+    ): WebView {
         val dialog = Dialog(context, android.R.style.Theme_DeviceDefault_Light_NoActionBar_Fullscreen)
         val popup = WebView(context)
         if (isMultiProfileSupported) {
@@ -614,7 +618,7 @@ class ProfileWebViewPool(
                 val uri = req.url ?: return false
                 val host = uri.host?.lowercase() ?: ""
                 val path = uri.path?.lowercase() ?: ""
-                val isMuseSpaceOrApp = uri.scheme == "https" &&
+                val isMuseSpaceOrApp = depth == 1 && uri.scheme == "https" &&
                     (host == "muse.ai" || host.endsWith(".muse.ai")) &&
                     !path.startsWith("/login") &&
                     !path.startsWith("/auth") &&
@@ -630,9 +634,24 @@ class ProfileWebViewPool(
             }
         }
         popup.webChromeClient = object : WebChromeClient() {
+            override fun onCreateWindow(
+                view: WebView?,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: Message?,
+            ): Boolean {
+                // Support nested OAuth popups (e.g. Muse -> Figma MCP login -> Google OAuth)
+                // while capping depth to prevent runaway popup chains.
+                if (depth >= 4) return false
+                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                val nested = createOAuthPopupWebView(account, hostWebView, depth + 1)
+                transport.webView = nested
+                resultMsg.sendToTarget()
+                return true
+            }
+
             override fun onCloseWindow(window: WebView?) {
-                dialog.dismiss()
-                popup.destroy()
+                runCatching { dialog.dismiss() }
             }
         }
         popup.setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
@@ -643,6 +662,7 @@ class ProfileWebViewPool(
         activePopupDialogs.add(dialog)
         dialog.setOnDismissListener {
             activePopupDialogs.remove(dialog)
+            runCatching { cm.flush() }
             try {
                 popup.stopLoading()
                 popup.destroy()
