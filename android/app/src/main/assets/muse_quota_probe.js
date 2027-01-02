@@ -56,6 +56,8 @@
     var plan = str(s.usageRowLabel) || str(s.usage_row_label) || tier ||
       (subType === "PAID" ? (zh ? "订阅版" : "Paid") : subType === "FREE" ? (zh ? "免费版" : "Free") : "");
     var reset = str(s.statusSubtitle) || str(s.usageRowFooter) || "";
+    var resetRaw = u.resetsAt != null ? u.resetsAt : u.resets_at;
+    var resetsAtMs = typeof resetRaw === "number" && resetRaw > 1e9 ? (resetRaw > 1e11 ? resetRaw : resetRaw * 1000) : null;
     if (!reset) {
       var r = u.resetsAt != null ? u.resetsAt : u.resets_at;
       if (typeof r === "number" && r > 1e9) {
@@ -66,6 +68,7 @@
       }
     }
     var out = { updatedAtMs: Date.now() };
+    if (resetsAtMs) out.resetsAtMs = Math.round(resetsAtMs);
     if (used !== null) { out.usedPercent = used; out.remainingPercent = 100 - used; }
     if (plan) out.planName = plan;
     if (reset) out.resetText = reset;

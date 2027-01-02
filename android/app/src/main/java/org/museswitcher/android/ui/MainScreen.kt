@@ -314,6 +314,14 @@ fun MainScreen(
                                                 },
                                             )
                                         }
+                                        quotaResetLabel(activeAccount, locale)?.let { reset ->
+                                            Text(
+                                                text = reset,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                            )
+                                        }
                                         Text(
                                             text = if (sortedAccounts.size >= 2) "▾ ${sortedAccounts.size}" else "▾",
                                             style = MaterialTheme.typography.labelSmall,
@@ -840,6 +848,7 @@ private fun buildAccountSubtitle(acc: AccountRecord, locale: UiLocale): String {
     AccountRouting.remainingQuotaPercent(acc)?.let {
         parts.add(AppLang.tr(locale, "剩余 $it%", "$it% left", "잔여 $it%", "ост. $it%"))
     }
+    quotaResetLabel(acc, locale)?.let { parts.add(it) }
     if (!acc.proxyUrl.isNullOrBlank()) {
         parts.add(AppLang.tr(locale, "独立代理", "Proxy", "프록시", "Прокси"))
     }
@@ -856,4 +865,21 @@ private fun formatCompactSize(bytes: Long): String {
     val mb = kb / 1024.0
     if (mb < 1.0) return String.format(java.util.Locale.US, "%.0f KB", kb)
     return String.format(java.util.Locale.US, "%.1f MB", mb)
+}
+
+/** Reset date of the Muse quota in the user's date format, e.g. "1/5 重置" / "resets 1/5". */
+internal fun quotaResetLabel(acc: AccountRecord, locale: UiLocale): String? {
+    val ms = acc.quota?.resetsAtMs ?: return null
+    if (ms < System.currentTimeMillis() - 3_600_000L) return null
+    val javaLocale = when (locale) {
+        UiLocale.CHINESE -> java.util.Locale.SIMPLIFIED_CHINESE
+        UiLocale.TRADITIONAL_CHINESE -> java.util.Locale.TRADITIONAL_CHINESE
+        UiLocale.ENGLISH -> java.util.Locale.US
+        UiLocale.KOREAN -> java.util.Locale.KOREA
+        UiLocale.RUSSIAN -> java.util.Locale("ru", "RU")
+        UiLocale.INDONESIAN -> java.util.Locale("id", "ID")
+    }
+    val pattern = android.text.format.DateFormat.getBestDateTimePattern(javaLocale, "Md")
+    val day = java.text.SimpleDateFormat(pattern, javaLocale).format(java.util.Date(ms))
+    return AppLang.tr(locale, "$day 重置", "resets $day", "$day 초기화", "сброс $day")
 }
