@@ -697,7 +697,20 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     !store.settings.minimizeToTray
   }
 
+  private var pendingHideAfterExitFullScreen = false
+
+  private func hideMainWindowSafely() {
+    if window.styleMask.contains(.fullScreen) {
+      guard !pendingHideAfterExitFullScreen else { return }
+      pendingHideAfterExitFullScreen = true
+      window.toggleFullScreen(nil)
+      return
+    }
+    window.orderOut(nil)
+  }
+
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+    pendingHideAfterExitFullScreen = false
     if !flag { window.makeKeyAndOrderFront(nil) }
     return true
   }
@@ -728,10 +741,23 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
   func windowShouldClose(_ sender: NSWindow) -> Bool {
     if !isQuitting && store.settings.minimizeToTray {
-      window.orderOut(nil)
+      hideMainWindowSafely()
       return false
     }
     return true
+  }
+
+  func windowDidExitFullScreen(_ notification: Notification) {
+    positionTrafficLights()
+    layoutWebViews()
+    if pendingHideAfterExitFullScreen {
+      pendingHideAfterExitFullScreen = false
+      window.orderOut(nil)
+    }
+  }
+
+  func windowDidFailToExitFullScreen(_ window: NSWindow, error: Error) {
+    pendingHideAfterExitFullScreen = false
   }
 
   func windowDidResize(_ notification: Notification) {
@@ -1290,11 +1316,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
   @objc private func toggleWindow() {
     if window.isVisible && window.isKeyWindow {
-      window.orderOut(nil)
+      hideMainWindowSafely()
     } else {
+      pendingHideAfterExitFullScreen = false
       NSApp.activate(ignoringOtherApps: true)
       window.acceptsMouseMovedEvents = true
-    window.makeKeyAndOrderFront(nil)
+      window.makeKeyAndOrderFront(nil)
     }
   }
 
