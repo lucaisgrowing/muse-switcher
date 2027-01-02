@@ -14,6 +14,7 @@
 
   function post(obj) {
     try {
+      window.__museLastAuthQuotaAt = Date.now();
       if (window.MuseAndroidBridge && typeof window.MuseAndroidBridge.postMessage === "function") {
         window.MuseAndroidBridge.postMessage(JSON.stringify({ type: "quota", quotaJson: JSON.stringify(obj) }));
       }
