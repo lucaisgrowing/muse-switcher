@@ -402,6 +402,7 @@ class ProfileWebViewPool(
     }
 
     fun clearAccountSession(account: AccountRecord) {
+        lastQuotaProbeAt.remove(account.id)
         if (!isMultiProfileSupported) {
             fallbackCookiesByAccount.remove(account.id)
             destroyWebView(account.id)
@@ -430,6 +431,7 @@ class ProfileWebViewPool(
     }
 
     fun deleteAccountProfile(account: AccountRecord) {
+        lastQuotaProbeAt.remove(account.id)
         destroyWebView(account.id)
         val wasActive = activeAccountId == account.id
         if (wasActive) activeAccountId = null
